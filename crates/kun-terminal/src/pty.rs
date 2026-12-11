@@ -186,6 +186,13 @@ impl Drop for LocalPty {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn spawns_default_shell() {
+        let (pty, _rx) = LocalPty::spawn_default(100, 30).unwrap();
+        pty.kill();
+    }
+
     #[test]
     fn spawns_command_and_reads_output() {
         #[cfg(not(windows))]

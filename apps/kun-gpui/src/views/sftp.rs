@@ -4,20 +4,21 @@ mod endpoint;
 mod operations;
 mod transfer_queue;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, Checkbox, CheckboxState};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::button::{Button as ToolbarButton, ButtonVariants};
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, FontWeight, Hsla, KeyDownEvent, PathBuilder, Pixels,
     SharedString, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
 };
-use kun_core::sftp::{DirectoryEntry, EntryKind, RemotePath};
+use kun_core::sftp::{DirectoryEntry, EntryKind, RemotePath, local_drives};
 use kun_proto::Connection;
 
 use crate::app::KunTerminalApp;
@@ -130,10 +131,33 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
         let transfer_enabled = state.can_transfer() && picked != 0;
         let can_manage = state.can_manage_files(side);
         let parent = TransferSource::new(side, state.pane(side).path());
+        // The drive switcher takes the place of the drive-root crumb, so it follows
+        // the pane's own endpoint rather than its position: either side may browse
+        // the local filesystem.
+        let drive_switcher = if state.pane(side).is_local
+            && can_browse
+            && state.editing_address != Some(side)
+        {
+            let drives = local_drives();
+            let current = match state.pane(side).path() {
+                BrowsePath::Local(path) => {
+                    local_drive_letter(&path).map(|letter| format!("{letter}:"))
+                }
+                BrowsePath::Remote(_) => None,
+            };
+            match current {
+                Some(current) if drives.len() > 1 => {
+                    Some(drive_picker(side, drives, current, theme, app))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let path_editor = if state.editing_address == Some(side) {
             editable_path(side, &files.address, theme, app)
         } else {
-            render_crumbs(side, breadcrumbs, can_browse, theme, app)
+            render_crumbs(side, breadcrumbs, drive_switcher, can_browse, theme, app)
         };
 
         let pane = div()
@@ -188,7 +212,15 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
                                     }),
                             ),
                     )
-                    .child(div().mt(px(6.0)).min_w_0().child(path_editor)),
+                    .child(
+                        div()
+                            .mt(px(6.0))
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().min_w_0().flex_1().child(path_editor)),
+                    ),
             )
             .child(div().min_h(px(28.0)).mb(px(8.0)).flex_shrink_0().flex().items_center()
                 .flex_wrap().gap(px(5.0))
@@ -699,14 +731,101 @@ fn editable_path(
         .into_any_element()
 }
 
+fn drive_picker(
+    side: Side,
+    drives: Vec<PathBuf>,
+    current: String,
+    theme: &KunTheme,
+    app: &WeakEntity<KunTerminalApp>,
+) -> AnyElement {
+    let (popover_id, trigger_id) = match side {
+        Side::Left => ("sftp-drive-switch-left", "sftp-drive-switch-left-trigger"),
+        Side::Right => ("sftp-drive-switch-right", "sftp-drive-switch-right-trigger"),
+    };
+    let theme_copy = theme.clone();
+    let app_copy = app.clone();
+
+    Popover::new(popover_id)
+        .appearance(false)
+        .offset(px(6.0))
+        .w(px(150.0))
+        .p(px(4.0))
+        .rounded(px(2.0))
+        .border_1()
+        .border_color(theme.line)
+        .bg(theme.surface)
+        .text_color(theme.text)
+        .shadow_lg()
+        .trigger(
+            Button::new(trigger_id)
+                .h(px(24.0))
+                .px(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .rounded(px(2.0))
+                .border_1()
+                .border_color(theme.line)
+                .bg(theme.surface)
+                .text_color(theme.text)
+                .text_size(px(11.0))
+                .font_family(MONO_FONT)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(current)
+                .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(theme.text)),
+        )
+        .content(move |_, _, cx| {
+            let popover = cx.weak_entity();
+            let theme = &theme_copy;
+            let mut items = div()
+                .id(SharedString::from(format!("{popover_id}-options")))
+                .flex()
+                .flex_col();
+            for drive in &drives {
+                let id = display_local_path(drive);
+                let title = id.clone();
+                let target = drive.clone();
+                let app = app_copy.clone();
+                let popover = popover.clone();
+                items = items.child(
+                    Button::new(SharedString::from(format!("{popover_id}-option-{id}")))
+                        .w_full()
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .rounded(px(2.0))
+                        .text_color(theme.text)
+                        .text_size(px(11.0))
+                        .font_family(MONO_FONT)
+                        .hover(|el| el.bg(theme.primary_soft).text_color(theme.accent_text()))
+                        .on_click(move |_, window, cx| {
+                            let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                            dispatch(
+                                &app,
+                                SftpAction::Open(side, BrowsePath::Local(target.clone())),
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(title),
+                );
+            }
+            items
+        })
+        .into_any_element()
+}
+
 fn render_crumbs(
     side: Side,
     crumbs: Vec<(String, SftpAction)>,
+    drive_switcher: Option<AnyElement>,
     can_browse: bool,
     theme: &KunTheme,
     app: &WeakEntity<KunTerminalApp>,
 ) -> AnyElement {
     let total = crumbs.len();
+    // The switcher stands in for the drive-root crumb, so every remaining crumb
+    // now follows a separator.
+    let skip_root = drive_switcher.is_some();
     div()
         .id("sftp-breadcrumbs")
         .h(px(32.0))
@@ -717,10 +836,12 @@ fn render_crumbs(
         .gap(px(4.0))
         .overflow_x_scroll()
         .scrollbar_width(px(0.0))
+        .children(drive_switcher)
         .children(
             crumbs
                 .into_iter()
                 .enumerate()
+                .filter(|(index, _)| !(skip_root && *index == 0))
                 .map(|(index, (name, action))| {
                     let action = if index + 1 == total {
                         SftpAction::EditAddress(side)
@@ -732,7 +853,7 @@ fn render_crumbs(
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .when(index != 0, |el| {
+                        .when(skip_root || index != 0, |el| {
                             el.child(
                                 Icon::new(IconName::ChevronRight)
                                     .size(px(12.0))
@@ -760,6 +881,19 @@ fn render_crumbs(
                 }),
         )
         .into_any_element()
+}
+
+/// Reads the drive letter of a local Windows path, if it has one.
+///
+/// `list_local` canonicalizes paths, so Windows hands back verbatim paths such
+/// as `\\?\C:\Users`; `display_local_path` strips that prefix first. UNC paths
+/// have no drive letter and return `None`.
+fn local_drive_letter(path: &Path) -> Option<char> {
+    let display = display_local_path(path);
+    let mut chars = display.chars();
+    let letter = chars.next()?;
+    (letter.is_ascii_alphabetic() && chars.next() == Some(':'))
+        .then(|| letter.to_ascii_uppercase())
 }
 
 fn local_crumbs(side: Side, path: &Path) -> Vec<(String, SftpAction)> {
@@ -890,4 +1024,30 @@ fn format_bytes(bytes: u64) -> String {
         }
     }
     unreachable!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_drive_letter_from_display_path() {
+        assert_eq!(local_drive_letter(Path::new(r"C:/Users")), Some('C'));
+        assert_eq!(local_drive_letter(Path::new(r"d:/data")), Some('D'));
+    }
+
+    #[test]
+    fn ignores_paths_without_drive_letter() {
+        assert_eq!(local_drive_letter(Path::new("/home/user")), None);
+        assert_eq!(local_drive_letter(Path::new(r"\\server\share")), None);
+        assert_eq!(local_drive_letter(Path::new("relative")), None);
+        assert_eq!(local_drive_letter(Path::new("")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_drive_letter_from_verbatim_path() {
+        assert_eq!(local_drive_letter(Path::new(r"\\?\C:/Users")), Some('C'));
+        assert_eq!(local_drive_letter(Path::new(r"\\?\UNC\server\share")), None);
+    }
 }

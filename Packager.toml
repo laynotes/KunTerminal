@@ -3,18 +3,27 @@ productName = "KunTerminal"
 version = "0.1.0"
 identifier = "com.kunterminal.app"
 publisher = "KunTerminal"
+authors = ["LayCoding <no-reply@laycoding.com>"]
 description = "Cross-platform SSH, SFTP and local terminal client."
+category = "Utility"
 icons = [
   "packaging/macos/icons.icns",
   "packaging/windows/icon.ico",
   "packaging/appicon.png",
+  "packaging/linux/16x16.png",
+  "packaging/linux/32x32.png",
+  "packaging/linux/48x48.png",
+  "packaging/linux/64x64.png",
+  "packaging/linux/128x128.png",
+  "packaging/linux/256x256.png",
+  "packaging/linux/512x512.png",
 ]
 binariesDir = "target/release"
 beforePackagingCommand = "cargo build --release --locked -p kun-gpui"
 outDir = "dist"
 
 [[binaries]]
-path = "kun-gpui"
+path = "KunTerminal"
 main = true
 
 [macos]
@@ -22,3 +31,6 @@ minimumSystemVersion = "12.0"
 
 [windows]
 timestampUrl = "http://timestamp.digicert.com"
+
+[nsis]
+installerIcon = "packaging/windows/icon.ico"

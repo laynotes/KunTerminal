@@ -19,7 +19,7 @@ ICON_PATH="$ROOT_DIR/packaging/macos/icons.icns"
 echo "==> Building KunTerminal v${VERSION} (${ARCH}) in release mode..."
 cargo build --release --locked -p kun-gpui
 
-BIN_PATH="$ROOT_DIR/target/release/kun-gpui"
+BIN_PATH="$ROOT_DIR/target/release/KunTerminal"
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "error: release binary not found at $BIN_PATH" >&2
   exit 1

@@ -428,7 +428,13 @@ impl KunTerminalApp {
                     BrowsePath::Local(base) if input == display_local_path(&base) => BrowsePath::Local(base),
                     BrowsePath::Local(base) => {
                         let path = PathBuf::from(input);
-                        BrowsePath::Local(if let Ok(suffix) = path.strip_prefix("~") { local_home().join(suffix) } else { base.join(path) })
+                        BrowsePath::Local(if let Some(root) = local_drive_root(input.trim()) {
+                            root
+                        } else if let Ok(suffix) = path.strip_prefix("~") {
+                            local_home().join(suffix)
+                        } else {
+                            base.join(path)
+                        })
                     }
                     BrowsePath::Remote(base) => BrowsePath::Remote(if input.is_empty() || input == base.to_string_lossy().as_ref() {
                         base
@@ -609,6 +615,19 @@ pub(crate) fn endpoint_address(username: &str, host: &str, port: i32) -> String 
     }
 }
 
+/// Normalize a Windows drive-only input (`D:` / `D:\` / `D:/`) to its root.
+pub(crate) fn local_drive_root(input: &str) -> Option<PathBuf> {
+    let bytes = input.as_bytes();
+    if bytes.len() < 2 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+        return None;
+    }
+    let rest = &input[2..];
+    if !rest.is_empty() && rest != "\\" && rest != "/" {
+        return None;
+    }
+    Some(PathBuf::from(format!("{}:\\", bytes[0].to_ascii_uppercase() as char)))
+}
+
 pub(crate) fn display_local_path(path: &Path) -> String {
     let path = path.to_string_lossy();
     #[cfg(windows)]
@@ -621,4 +640,17 @@ pub(crate) fn display_local_path(path: &Path) -> String {
         }
     }
     path.into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_only_input_maps_to_root() {
+        assert_eq!(local_drive_root("D:"), Some(PathBuf::from(r"D:\")));
+        assert_eq!(local_drive_root("d:/"), Some(PathBuf::from(r"D:\")));
+        assert_eq!(local_drive_root(r"C:\Users"), None);
+        assert_eq!(local_drive_root("notes"), None);
+    }
 }

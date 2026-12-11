@@ -3,6 +3,11 @@ name = "kun-gpui"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "KunTerminal"
+path = "src/main.rs"
 
 [dependencies]
 async-channel.workspace = true
@@ -18,3 +23,6 @@ serde_json.workspace = true
 tempfile = "3"
 tokio.workspace = true
 uuid.workspace = true
+
+[build-dependencies]
+embed-resource = "3"

@@ -1,5 +1,8 @@
+#[cfg(any(target_os = "macos", test))]
 use std::collections::HashSet;
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 use portable_pty::CommandBuilder;
 
@@ -12,6 +15,12 @@ pub fn default_shell_command() -> CommandBuilder {
     cmd.env("SHELL", &shell);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+
+    // Match the Go implementation: skip the PowerShell logo on Windows.
+    #[cfg(windows)]
+    if shell.to_ascii_lowercase().contains("powershell") {
+        cmd.arg("-NoLogo");
+    }
 
     if !has_utf8_locale() {
         cmd.env("LANG", "en_US.UTF-8");
@@ -32,7 +41,8 @@ pub fn default_shell_command() -> CommandBuilder {
         }
     }
 
-    if let Some(home) = std::env::var_os("HOME") {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if let Some(home) = home {
         let home_path = Path::new(&home);
         if home_path.is_dir() {
             cmd.cwd(home_path);
@@ -45,15 +55,47 @@ pub fn default_shell_command() -> CommandBuilder {
 fn resolve_default_shell() -> String {
     #[cfg(windows)]
     {
-        for candidate in ["pwsh.exe", "powershell.exe", "cmd.exe"] {
-            if let Ok(path) = std::env::var("COMSPEC") {
-                if candidate == "cmd.exe" && !path.is_empty() {
-                    return path;
+        // Mirror the legacy Go implementation: only probe absolute paths.
+        // Never hand a bare `pwsh.exe` to ConPTY, because GUI-launched apps do
+        // not inherit a shell PATH that contains PowerShell 7.
+        let sysroot = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+
+        for base in [
+            std::env::var_os("ProgramFiles").map(PathBuf::from),
+            std::env::var_os("ProgramFiles(x86)").map(PathBuf::from),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for relative in [r"PowerShell\7\pwsh.exe", r"PowerShell\6\pwsh.exe"] {
+                let candidate = base.join(relative);
+                if candidate.is_file() {
+                    return candidate.to_string_lossy().into_owned();
                 }
             }
-            return candidate.to_string();
         }
-        "cmd.exe".to_string()
+
+        for root in [sysroot.clone(), PathBuf::from(r"C:\"), PathBuf::from(r"D:\")] {
+            let candidate = root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+
+        if let Ok(comspec) = std::env::var("COMSPEC") {
+            let trimmed = comspec.trim();
+            if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+                return trimmed.to_string();
+            }
+        }
+
+        let cmd = sysroot.join(r"System32\cmd.exe");
+        if cmd.is_file() {
+            return cmd.to_string_lossy().into_owned();
+        }
+        r"C:\Windows\System32\cmd.exe".to_string()
     }
 
     #[cfg(not(windows))]
@@ -111,5 +153,15 @@ mod tests {
         let joined = enrich_macos_path("/usr/bin:/bin:/usr/bin");
         assert!(joined.starts_with("/usr/bin:/bin"));
         assert_eq!(joined.matches("/usr/bin").count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_default_shell_resolves_to_existing_file() {
+        let shell = resolve_default_shell();
+        assert!(
+            Path::new(&shell).is_absolute() && Path::new(&shell).is_file(),
+            "resolved shell is not an existing absolute path: {shell}"
+        );
     }
 }

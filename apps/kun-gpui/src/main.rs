@@ -98,7 +98,11 @@ fn open_window(
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some("KunTerminal".into()),
-            appears_transparent: true,
+            // Only macOS draws its own title bar (`render_titlebar` in `app.rs`
+            // returns `None` elsewhere). Hiding the Windows title bar without a
+            // custom replacement leaves the window with no drag area and no
+            // minimize/maximize/close buttons, so keep the native one there.
+            appears_transparent: cfg!(target_os = "macos"),
             traffic_light_position: Some(point(px(14.0), px(12.0))),
         }),
         ..Default::default()
