@@ -1,0 +1,15 @@
+[package]
+name = "kun-gpui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+gpui-kit.workspace = true
+jiff = "1"
+kun-core.workspace = true
+kun-layout.workspace = true
+kun-proto.workspace = true
+kun-terminal.workspace = true
+uuid.workspace = true

@@ -1,0 +1,411 @@
+use gpui_kit::assets::IconName;
+use gpui_kit::base::Button;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::{
+    AnyElement, Context, Focusable, FontWeight, Pixels, SharedString, WeakEntity, div, prelude::*,
+    px,
+};
+use kun_proto::Connection;
+
+use crate::app::KunTerminalApp;
+use crate::app::connections::is_ftp;
+use crate::app::sftp::{SftpAction, SftpUi, Side, endpoint_address, endpoint_name};
+use crate::theme::KunTheme;
+
+use super::{MONO_FONT, button, dispatch};
+
+pub(super) fn local(
+    width: Pixels,
+    state: &SftpUi,
+    theme: &KunTheme,
+    app: &WeakEntity<KunTerminalApp>,
+) -> AnyElement {
+    let enabled = state.can_browse(Side::Local);
+    let theme_copy = theme.clone();
+    let app = app.clone();
+    surface("sftp-local-endpoints", width, theme)
+        .trigger(trigger(
+            "local-endpoint",
+            ("本地文件系统".into(), None),
+            true,
+            false,
+            !enabled,
+            width,
+            theme,
+        ))
+        .content(move |_, _, cx| {
+            let popover = cx.weak_entity();
+            let app = app.clone();
+            option(
+                "local",
+                "本地文件系统".into(),
+                "localhost".into(),
+                true,
+                &theme_copy,
+            )
+            .on_click(move |_, window, cx| {
+                let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                dispatch(&app, SftpAction::LocalHome, window, cx);
+            })
+        })
+        .into_any_element()
+}
+
+pub(super) fn remote(
+    width: Pixels,
+    profiles: &[Connection],
+    state: &SftpUi,
+    ssh_busy: bool,
+    theme: &KunTheme,
+    app: &WeakEntity<KunTerminalApp>,
+    cx: &Context<KunTerminalApp>,
+) -> AnyElement {
+    let endpoints: Vec<_> = profiles
+        .iter()
+        .filter(|profile| !is_ftp(profile))
+        .map(|profile| {
+            let title = endpoint_name(profile).to_owned();
+            let subtitle = endpoint_address(&profile.username, &profile.host, profile.port);
+            let searchable = format!("{title} {subtitle} {}", profile.group).to_lowercase();
+            (profile.id.clone(), title, subtitle, searchable)
+        })
+        .collect();
+    let active = state.connection.as_ref().map(|conn| conn.id().to_owned());
+    let address = state.connection.as_ref().map(|conn| conn.address());
+    let title = if state.connecting {
+        "连接中...".into()
+    } else {
+        state
+            .connection
+            .as_ref()
+            .map_or_else(|| "选择端点".into(), |conn| conn.name.clone())
+    };
+    let search = state.endpoint_search.clone();
+    let reset_search = search.clone();
+    let search_focus = search.read(cx).focus_handle(cx);
+    let app = app.clone();
+    let theme_copy = theme.clone();
+
+    surface("sftp-remote-endpoints", width, theme)
+        .track_focus(&search_focus)
+        .trigger(trigger(
+            "remote-endpoint",
+            (title, address),
+            active.is_some(),
+            state.connecting,
+            ssh_busy || !state.can_choose_server(),
+            width,
+            theme,
+        ))
+        .on_open_change(move |open, window, cx| {
+            if !open {
+                reset_search.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+        })
+        .content(move |_, _, cx| {
+            let query = search.read(cx).value().trim().to_lowercase();
+            let popover = cx.weak_entity();
+            let theme = &theme_copy;
+            let mut options = div()
+                .id("sftp-endpoint-options")
+                .max_h(px(248.0))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col();
+            if query.is_empty() {
+                let app = app.clone();
+                let popover = popover.clone();
+                options = options.child(
+                    option(
+                        "empty",
+                        "选择端点".into(),
+                        "未选择右侧文件端点".into(),
+                        active.is_none(),
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                        dispatch(&app, SftpAction::Disconnect, window, cx);
+                    }),
+                );
+            }
+            let matches: Vec<_> = endpoints
+                .iter()
+                .filter(|(_, _, _, text)| text.contains(&query))
+                .collect();
+            if matches.is_empty() && !query.is_empty() {
+                options = options.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(20.0))
+                        .text_center()
+                        .text_size(px(12.0))
+                        .text_color(theme.secondary_text())
+                        .child("未找到匹配的端点"),
+                );
+            }
+            options = options.children(matches.into_iter().map(|(id, title, subtitle, _)| {
+                let selected = active.as_ref() == Some(id);
+                let action = SftpAction::Connect(id.clone());
+                let app = app.clone();
+                let popover = popover.clone();
+                option(
+                    SharedString::from(id.clone()),
+                    title.clone(),
+                    subtitle.clone(),
+                    selected,
+                    theme,
+                )
+                .on_click(move |_, window, cx| {
+                    let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                    dispatch(&app, action.clone(), window, cx);
+                })
+            }));
+
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .border_1()
+                        .border_color(theme.line)
+                        .rounded(px(2.0))
+                        .bg(theme.canvas)
+                        .child(
+                            Input::new(&search)
+                                .appearance(false)
+                                .small()
+                                .aria_label("搜索文件端点")
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .prefix(
+                                    Icon::new(IconName::Search)
+                                        .size(px(14.0))
+                                        .text_color(theme.muted),
+                                ),
+                        ),
+                )
+                .child(options)
+        })
+        .into_any_element()
+}
+
+fn surface(id: &'static str, width: Pixels, theme: &KunTheme) -> Popover {
+    Popover::new(id)
+        .appearance(false)
+        .offset(px(8.0))
+        .w(width)
+        .p(px(4.0))
+        .rounded(px(2.0))
+        .border_1()
+        .border_color(theme.line)
+        .bg(theme.surface)
+        .text_color(theme.text)
+        .shadow_lg()
+}
+
+fn trigger(
+    id: &'static str,
+    label: (String, Option<String>),
+    online: bool,
+    connecting: bool,
+    disabled: bool,
+    width: Pixels,
+    theme: &KunTheme,
+) -> Button {
+    let (title, address) = label;
+    Button::new(id)
+        .w(width)
+        .h(px(36.0))
+        .px(px(12.0))
+        .min_w_0()
+        .disabled(disabled)
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .rounded(px(2.0))
+        .border_1()
+        .border_color(theme.line)
+        .bg(theme.surface)
+        .text_color(theme.text)
+        .text_size(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(
+            div()
+                .flex_shrink_0()
+                .when(connecting, |el| {
+                    el.child(Spinner::new().small().color(theme.primary))
+                })
+                .when(!connecting, |el| {
+                    el.child(div().size(px(6.0)).rounded_full().bg(if online {
+                        theme.primary
+                    } else {
+                        theme.muted
+                    }))
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(div().truncate().line_height(px(14.0)).child(title))
+                .children(address.map(|address| {
+                    div()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(10.0))
+                        .line_height(px(12.0))
+                        .text_color(theme.secondary_text())
+                        .child(address)
+                })),
+        )
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size(px(16.0))
+                .text_color(theme.text),
+        )
+}
+
+fn option(
+    id: impl Into<gpui_kit::ElementId>,
+    title: String,
+    subtitle: String,
+    selected: bool,
+    theme: &KunTheme,
+) -> Button {
+    Button::new(id)
+        .w_full()
+        .flex_shrink_0()
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(8.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .min_w_0()
+        .when(selected, |el| {
+            el.bg(theme.primary_soft).text_color(theme.accent_text())
+        })
+        .when(!selected, |el| el.hover(|el| el.bg(theme.surface_hover)))
+        .child(div().size(px(16.0)).flex_shrink_0().when(selected, |el| {
+            el.child(Icon::new(IconName::Check).size(px(16.0)))
+        }))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .text_size(px(11.0))
+                        .text_color(theme.secondary_text())
+                        .child(subtitle),
+                ),
+        )
+}
+
+pub(super) fn failure(
+    state: &SftpUi,
+    theme: &KunTheme,
+    app: &WeakEntity<KunTerminalApp>,
+) -> Option<impl IntoElement> {
+    let feedback = state
+        .feedback
+        .as_ref()
+        .filter(|feedback| !feedback.success)?;
+    let active = state
+        .connection
+        .as_ref()
+        .map(|conn| format!("右侧仍连接「{}」 · {}", conn.name, conn.address()));
+    Some(
+        div()
+            .id("sftp-endpoint-error")
+            .mb(px(12.0))
+            .px(px(10.0))
+            .py(px(8.0))
+            .flex()
+            .items_start()
+            .gap(px(8.0))
+            .flex_shrink_0()
+            .rounded(px(4.0))
+            .bg(theme.danger_soft)
+            .text_color(theme.error_text())
+            .text_size(px(12.0))
+            .child(
+                Icon::new(IconName::CircleAlert)
+                    .size(px(14.0))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().child(feedback.message.clone()))
+                    .children(active.map(|address| {
+                        div()
+                            .mt(px(2.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(address)
+                    })),
+            )
+            .child(
+                button(
+                    "dismiss-sftp-endpoint-error",
+                    SftpAction::DismissEndpointFeedback,
+                    app,
+                )
+                .size(px(18.0))
+                .flex_shrink_0()
+                .rounded(px(4.0))
+                .hover(|el| el.bg(theme.surface_hover))
+                .accessibility_label("关闭端点提示")
+                .child(Icon::new(IconName::X).size(px(12.0))),
+            ),
+    )
+}
+
+pub(super) fn status(state: &SftpUi, theme: &KunTheme) -> impl IntoElement {
+    let ready = state.connection.is_some();
+    let color = if state.connecting || ready {
+        theme.accent_text()
+    } else {
+        theme.secondary_text()
+    };
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .font_family(MONO_FONT)
+        .text_size(px(10.0))
+        .text_color(color)
+        .child(div().size(px(6.0)).rounded_full().bg(color))
+        .child(if state.connecting {
+            "连接中..."
+        } else if ready {
+            "就绪"
+        } else {
+            "离线"
+        })
+}

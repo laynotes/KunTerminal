@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kun-proto",
+    "crates/kun-layout",
+    "crates/kun-terminal",
+    "crates/kun-core",
+    "apps/kun-gpui",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+async-channel = "2.5"
+alacritty_terminal = "0.26.0"
+portable-pty = "0.9.0"
+aes-gcm = "0.10"
+base64 = "0.22"
+rand = "0.8"
+dirs = "6"
+gpui-kit = "0.13.0"
+russh = "0.66.1"
+russh-sftp = { version = "4.0.0", features = ["raw-string"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "fs", "io-util"] }
+
+kun-proto = { path = "crates/kun-proto" }
+kun-layout = { path = "crates/kun-layout" }
+kun-terminal = { path = "crates/kun-terminal" }
+kun-core = { path = "crates/kun-core" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

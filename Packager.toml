@@ -1,0 +1,23 @@
+name = "kun-gpui"
+productName = "KunTerminal"
+version = "0.1.0"
+identifier = "com.kunterminal.app"
+publisher = "KunTerminal"
+description = "Cross-platform SSH, SFTP and local terminal client."
+icons = [
+  "packaging/macos/icons.icns",
+  "packaging/windows/icon.ico",
+  "packaging/appicon.png",
+]
+beforePackagingCommand = "cargo build --release -p kun-gpui"
+outDir = "dist"
+
+[[binaries]]
+path = "target/release/kun-gpui"
+main = true
+
+[macos]
+minimumSystemVersion = "12.0"
+
+[windows]
+timestampUrl = "http://timestamp.digicert.com"

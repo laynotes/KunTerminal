@@ -1,0 +1,35 @@
+# KunTerminal（Rust 重构版）
+
+目标：用 Rust + GPUI 重构现有 KunTerminal，实现跨平台 SSH/SFTP 客户端、本地终端、AI Copilot 与可持久化的多窗口会话。
+
+当前状态：**M1 骨架与本地终端原型落地中**（文档已修订为 Terminal-First 路线，并搭建 5-crate Rust workspace 与保留原版 UI 框架的 `kun-gpui` 桌面端）。
+
+## 迁移原则
+
+1. **全 Rust 自研**：UI、core daemon、AI、SSH/SFTP、配置全部迁移到 Rust 技术栈，不保留 Go sidecar。
+2. **保留原型框架与双套主题**：严格延续旧版 KunTerminal 的整体外壳与交互布局（`38px` macOS 标题栏、`56px` 左侧极窄图标导航栏、`36px` 终端标签栏、自绘终端主区、右侧可折叠 Commands / AI Copilot 侧栏、非终端页底部折叠式通信控制台），并沿用 Light / Dark 精确主题与终端 16 色令牌。
+3. **精简 Workspace + 先行终端垂直切片**：起步收拢为 5 个清晰 crate（`kun-proto`、`kun-layout`、`kun-terminal`、`kun-core`、`apps/kun-gpui`），按 **M1–M6** 垂直交付，优先打通真正日常可用的本地终端。
+4. **UI 进程与 core 分离边界**：通过 `SessionBackend` trait 与混合帧 IPC（`0x01` 控制面 JSON + `0x02` 原始终端字节流）隔离 UI 与核心状态；支持 `--in-process`（M1 开发调试）与常驻 daemon（M3）双模式。
+5. **磁盘数据 100% 兼容**：兼容旧版 `config.json` 与 `.secret.key`（`enc:v1:` AES-256-GCM 密文与字段脱敏），不破坏老用户本地配置。
+6. **参考边界**：herdr-app / herdr-core 仅作为"UI 与会话独立存活"的产品形态参考，不复制其代码、IPC schema 或 layout schema；不以 GPL 项目作为代码基础。
+
+## Workspace 结构
+
+- `apps/kun-gpui`：GPUI 桌面应用（基于 `gpui-kit 0.13.0` / `gpui-pre 0.3.16` + `gpui-component`）
+- `crates/kun-proto`：混合帧编解码（JSON + 二进制终端流）、IPC 协议与兼容旧版 `config.json` 的 serde 模型
+- `crates/kun-layout`：强类型二叉树 Split / Tabs / Pane 布局模型与纯函数操作
+- `crates/kun-terminal`：`TerminalEngine` trait、`AlacrittyEngine`（`alacritty_terminal 0.26.0`）、`LocalPty`（`portable-pty 0.9.0`）、原版双主题调色板与 Shell 环境探测
+- `crates/kun-core`：加密/脱敏（`enc:v1:`）、`ConfigStore`、会话后端抽象（M1 同进程，M3 演进为独立 daemon）
+
+## 文档入口
+
+- [`docs/00-migration-charter.md`](docs/00-migration-charter.md)：迁移边界、原型约束、兼容性规则与决策摘要。
+- [`docs/01-target-architecture.md`](docs/01-target-architecture.md)：5-crate 架构、终端状态机分工、混合帧数据流与 UI 原型规范。
+- [`docs/02-api-mapping.md`](docs/02-api-mapping.md)：旧 Wails/Go 方法、事件与 serde 显式字段映射表。
+- [`docs/03-ai-rust-migration.md`](docs/03-ai-rust-migration.md)：AI 模块 Rust 化设计（含 `waiting_confirm` 状态机与脱敏规则）。
+- [`docs/04-implementation-plan.md`](docs/04-implementation-plan.md)：Terminal-First M1–M6 分阶段实施计划与验收标准。
+- [`docs/05-session-layout-ipc.md`](docs/05-session-layout-ipc.md)：会话生命周期、二叉树布局、混合帧 IPC 与 daemon 运维边界。
+- [`docs/06-tech-decisions.md`](docs/06-tech-decisions.md)：已验证并锁定的技术选型与依赖版本清单。
+- 按优先级追踪功能对齐与交付状态。 [原版功能对照清单](docs/07-feature-parity-checklist.md)
+
+旧项目参考位置：`/Users/laycoding/projects/goCode/KunTerminal`。

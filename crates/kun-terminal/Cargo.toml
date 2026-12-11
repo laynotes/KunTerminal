@@ -1,0 +1,11 @@
+[package]
+name = "kun-terminal"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+alacritty_terminal.workspace = true
+async-channel.workspace = true
+portable-pty.workspace = true
+thiserror.workspace = true

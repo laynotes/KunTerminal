@@ -1,0 +1,420 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcError {
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcRequest {
+    pub id: String,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcResponse {
+    pub id: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<IpcError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcEvent {
+    pub event: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub name: String,
+    pub version: String,
+    pub runtime: String,
+    pub description: String,
+}
+
+impl Default for AppInfo {
+    fn default() -> Self {
+        Self {
+            name: "KunTerminal".to_string(),
+            version: "2.0.0-m1".to_string(),
+            runtime: "Rust + GPUI".to_string(),
+            description: "Cross-platform SSH, SFTP and local terminal client.".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Connection {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: i32,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub password: String,
+    #[serde(default)]
+    pub auth_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub private_key_path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub private_key_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub passphrase: String,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub os_type: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub last_connected: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub demo: bool,
+}
+
+fn default_ssh_port() -> i32 {
+    22
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTestResult {
+    pub ok: bool,
+    pub message: String,
+    #[serde(default)]
+    pub latency: String,
+    #[serde(default)]
+    pub protocol: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandGroup {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomCommand {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub group_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandCollapseState {
+    #[serde(default)]
+    pub open_key: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandState {
+    #[serde(default)]
+    pub groups: Vec<CommandGroup>,
+    #[serde(default)]
+    pub commands: Vec<CustomCommand>,
+    #[serde(default)]
+    pub hidden_builtin_commands: Vec<String>,
+    #[serde(default)]
+    pub collapsed_groups: CommandCollapseState,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AIProviderSettings {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub local_command: String,
+    #[serde(default, rename = "openAIBaseURL", alias = "openaiBaseUrl")]
+    pub openai_base_url: String,
+    #[serde(
+        default,
+        rename = "openAIAPIKey",
+        alias = "openaiApiKey",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub openai_api_key: String,
+    #[serde(default, rename = "openAIModel", alias = "openaiModel")]
+    pub openai_model: String,
+    #[serde(
+        default,
+        rename = "openAIModels",
+        alias = "openaiModels",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub openai_models: Vec<String>,
+    #[serde(
+        default,
+        rename = "openAIMultiModal",
+        alias = "openaiMultiModal"
+    )]
+    pub openai_multi_modal: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    #[serde(default = "default_keepalive")]
+    pub keepalive: i32,
+    #[serde(default = "default_max_transfers")]
+    pub max_transfers: i32,
+    #[serde(default = "default_font_size")]
+    pub terminal_font_size: i32,
+    #[serde(default = "default_font_family")]
+    pub terminal_font_family: String,
+    #[serde(default = "default_true")]
+    pub enable_animate: bool,
+    #[serde(default)]
+    pub local_home: String,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default)]
+    pub ai: AIProviderSettings,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            keepalive: default_keepalive(),
+            max_transfers: default_max_transfers(),
+            terminal_font_size: default_font_size(),
+            terminal_font_family: default_font_family(),
+            enable_animate: true,
+            local_home: String::new(),
+            theme: default_theme(),
+            language: default_language(),
+            ai: AIProviderSettings::default(),
+        }
+    }
+}
+
+fn default_keepalive() -> i32 {
+    45
+}
+
+fn default_max_transfers() -> i32 {
+    5
+}
+
+fn default_font_size() -> i32 {
+    14
+}
+
+fn default_font_family() -> String {
+    "JetBrains Mono, SFMono-Regular, Consolas, monospace".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_theme() -> String {
+    "dark".to_string()
+}
+
+fn default_language() -> String {
+    "zh".to_string()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    pub id: String,
+    #[serde(default)]
+    pub connection_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub username: String,
+    pub protocol: String,
+    pub os_type: String,
+    pub mode: String,
+    pub started_at: String,
+    #[serde(default)]
+    pub remote_home: String,
+}
+
+/// One-shot command output (mapped from Go `models.TerminalOutput`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandExecutionOutput {
+    pub input: String,
+    #[serde(default)]
+    pub output: Vec<String>,
+    pub exit_code: i32,
+    #[serde(default)]
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+    #[serde(rename = "type")]
+    pub entry_type: String,
+    pub size: String,
+    pub bytes: i64,
+    #[serde(default, rename = "mtime", alias = "modifiedAt")]
+    pub modified_at: String,
+    #[serde(default)]
+    pub permission: String,
+    #[serde(default)]
+    pub symlink: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub links: String,
+}
+
+/// Top-level JSON persisted in legacy `KunTerminal/config.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyConfigState {
+    #[serde(default)]
+    pub connections: Vec<Connection>,
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub commands: CommandState,
+    #[serde(default)]
+    pub ai_tasks: Vec<Value>,
+    #[serde(default)]
+    pub ai_audit_records: Vec<Value>,
+    #[serde(default)]
+    pub ai_knowledge_documents: Vec<Value>,
+    #[serde(default)]
+    pub ai_server_memories: Vec<Value>,
+    #[serde(default)]
+    pub custom_ai_skills: Vec<Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_legacy_go_config_fields() {
+        let json = r#"{
+            "connections": [{
+                "id": "conn-1",
+                "name": "Prod Web",
+                "host": "10.0.0.10",
+                "port": 22,
+                "username": "root",
+                "password": "enc:v1:abc",
+                "authType": "password",
+                "protocol": "ssh",
+                "osType": "linux",
+                "group": "生产环境",
+                "lastConnected": "2026-08-10",
+                "status": "disconnected",
+                "demo": false
+            }],
+            "settings": {
+                "keepalive": 45,
+                "maxTransfers": 5,
+                "terminalFontSize": 15,
+                "terminalFontFamily": "JetBrains Mono",
+                "enableAnimate": true,
+                "localHome": "/Users/test",
+                "theme": "dark",
+                "language": "zh",
+                "ai": {
+                    "mode": "openai",
+                    "localCommand": "codex",
+                    "openAIBaseURL": "https://api.openai.com",
+                    "openAIAPIKey": "enc:v1:secret",
+                    "openAIModel": "gpt-4o",
+                    "openAIModels": ["gpt-4o", "gpt-4.1"],
+                    "openAIMultiModal": true
+                }
+            },
+            "commands": {
+                "groups": [{"id": "g1", "name": "My commands"}],
+                "commands": [],
+                "hiddenBuiltinCommands": [],
+                "collapsedGroups": {"openKey": "system"}
+            }
+        }"#;
+
+        let parsed: LegacyConfigState = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.connections.len(), 1);
+        assert_eq!(parsed.connections[0].name, "Prod Web");
+        assert_eq!(parsed.settings.terminal_font_size, 15);
+        assert_eq!(parsed.settings.ai.openai_base_url, "https://api.openai.com");
+        assert_eq!(parsed.settings.ai.openai_api_key, "enc:v1:secret");
+        assert_eq!(parsed.settings.ai.openai_model, "gpt-4o");
+        assert_eq!(parsed.settings.ai.openai_models, vec!["gpt-4o", "gpt-4.1"]);
+        assert!(parsed.settings.ai.openai_multi_modal);
+
+        // Ensure re-serialization keeps legacy keys exact.
+        let roundtrip = serde_json::to_value(&parsed.settings.ai).unwrap();
+        assert!(roundtrip.get("openAIBaseURL").is_some());
+        assert!(roundtrip.get("openAIAPIKey").is_some());
+        assert!(roundtrip.get("openAIModel").is_some());
+        assert!(roundtrip.get("openAIModels").is_some());
+        assert!(roundtrip.get("openAIMultiModal").is_some());
+    }
+
+    #[test]
+    fn file_entry_uses_mtime_key() {
+        let json = r#"{
+            "name": "app.log",
+            "path": "/var/log/app.log",
+            "type": "file",
+            "size": "1.2 KB",
+            "bytes": 1200,
+            "mtime": "2026-08-10 10:00"
+        }"#;
+        let entry: FileEntry = serde_json::from_str(json).unwrap();
+        assert_eq!(entry.modified_at, "2026-08-10 10:00");
+        let val = serde_json::to_value(&entry).unwrap();
+        assert!(val.get("mtime").is_some());
+        assert!(val.get("modifiedAt").is_none());
+    }
+}

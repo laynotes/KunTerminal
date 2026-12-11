@@ -1,0 +1,777 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use async_channel::{Receiver, Sender};
+use kun_proto::{Connection, ConnectionTestResult, SessionInfo};
+use kun_terminal::{PtyError, PtyEvent, TerminalTransport};
+use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
+use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
+use russh::{Channel, ChannelMsg, Disconnect, MethodKind};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::mpsc::{self, UnboundedSender};
+use uuid::Uuid;
+
+use crate::known_hosts::{
+    HostKeyCheckResult, accept_known_host_at, check_known_host_at, format_fingerprint,
+    normalize_fingerprint,
+};
+use crate::session::{CoreError, HostKeyConflict, HostKeyConflictKind};
+
+static SSH_RUNTIME: OnceLock<Runtime> = OnceLock::new();
+pub(crate) const SSH_SETUP_TIMEOUT: Duration = Duration::from_secs(12);
+
+pub(crate) fn ssh_runtime() -> Result<&'static Runtime, CoreError> {
+    if let Some(rt) = SSH_RUNTIME.get() {
+        return Ok(rt);
+    }
+    let rt = Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .thread_name("kun-ssh-rt")
+        .build()
+        .map_err(|err| CoreError::Internal(format!("failed to start ssh tokio runtime: {err}")))?;
+    let _ = SSH_RUNTIME.set(rt);
+    Ok(SSH_RUNTIME.get().expect("runtime initialized"))
+}
+
+enum SshCommand {
+    Data(Vec<u8>),
+    Resize { cols: u16, rows: u16 },
+    Close,
+}
+
+pub struct SshTransport {
+    cmd_tx: UnboundedSender<SshCommand>,
+}
+
+impl TerminalTransport for SshTransport {
+    fn write(&self, data: &[u8]) -> Result<(), PtyError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        self.cmd_tx
+            .send(SshCommand::Data(data.to_vec()))
+            .map_err(|_| PtyError::Write("ssh channel closed".to_string()))
+    }
+
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
+        self.cmd_tx
+            .send(SshCommand::Resize {
+                cols: cols.max(2),
+                rows: rows.max(1),
+            })
+            .map_err(|_| PtyError::Resize("ssh channel closed".to_string()))
+    }
+
+    fn close(&self) {
+        let _ = self.cmd_tx.send(SshCommand::Close);
+    }
+}
+
+impl Drop for SshTransport {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+pub(crate) struct SshClientHandler {
+    host: String,
+    port: u16,
+    known_hosts_path: PathBuf,
+    accept_fingerprint: Option<String>,
+    conflict: Arc<Mutex<Option<HostKeyConflict>>>,
+    accepted: Arc<AtomicBool>,
+}
+
+impl client::Handler for SshClientHandler {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let pubkey = server_public_key.public_key();
+        let fingerprint = format_fingerprint(&pubkey);
+        let key_type = pubkey.algorithm().as_str().to_string();
+
+        if let Some(expected_fp) = &self.accept_fingerprint {
+            if normalize_fingerprint(expected_fp) != normalize_fingerprint(&fingerprint) {
+                if let Ok(mut guard) = self.conflict.lock() {
+                    *guard = Some(HostKeyConflict {
+                        kind: HostKeyConflictKind::Mismatch,
+                        host: self.host.clone(),
+                        port: self.port,
+                        key_type,
+                        fingerprint: fingerprint.clone(),
+                        message: format!(
+                            "knownhosts: fingerprint mismatch for {}:{} (got {}, want {})",
+                            self.host, self.port, fingerprint, expected_fp
+                        ),
+                    });
+                }
+                return Ok(false);
+            }
+            if accept_known_host_at(&self.known_hosts_path, &self.host, self.port, &pubkey).is_err()
+            {
+                return Ok(false);
+            }
+            self.accepted.store(true, Ordering::SeqCst);
+            return Ok(true);
+        }
+
+        match check_known_host_at(&self.known_hosts_path, &self.host, self.port, &pubkey) {
+            Ok(HostKeyCheckResult::Matched) => Ok(true),
+            Ok(HostKeyCheckResult::Unknown {
+                host,
+                port,
+                key_type,
+                fingerprint,
+            }) => {
+                if let Ok(mut guard) = self.conflict.lock() {
+                    *guard = Some(HostKeyConflict {
+                        kind: HostKeyConflictKind::Unknown,
+                        message: format!(
+                            "knownhosts: unknown host key for {}:{} ({} {})",
+                            host, port, key_type, fingerprint
+                        ),
+                        host,
+                        port,
+                        key_type,
+                        fingerprint,
+                    });
+                }
+                Ok(false)
+            }
+            Ok(HostKeyCheckResult::Mismatch {
+                host,
+                port,
+                key_type,
+                fingerprint,
+            }) => {
+                if let Ok(mut guard) = self.conflict.lock() {
+                    *guard = Some(HostKeyConflict {
+                        kind: HostKeyConflictKind::Mismatch,
+                        message: format!(
+                            "knownhosts: key mismatch for {}:{} ({} {})",
+                            host, port, key_type, fingerprint
+                        ),
+                        host,
+                        port,
+                        key_type,
+                        fingerprint,
+                    });
+                }
+                Ok(false)
+            }
+            Err(_) => Ok(false),
+        }
+    }
+}
+
+fn normalized_host_port(conn: &Connection) -> Result<(String, u16, String), CoreError> {
+    let host = conn.host.trim();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    let username = conn.username.trim().to_string();
+    if host.is_empty() {
+        return Err(CoreError::Validation("主机地址不能为空".to_string()));
+    }
+    if username.is_empty() {
+        return Err(CoreError::Validation("用户名不能为空".to_string()));
+    }
+    let port = if conn.port <= 0 {
+        22
+    } else {
+        u16::try_from(conn.port)
+            .map_err(|_| CoreError::Validation(format!("端口超出范围: {}", conn.port)))?
+    };
+    Ok((host.to_owned(), port, username))
+}
+
+fn resolve_private_key_path(conn: &Connection) -> Result<PathBuf, CoreError> {
+    let raw = if !conn.private_key_path.trim().is_empty() {
+        conn.private_key_path.trim()
+    } else {
+        conn.private_key_name.trim()
+    };
+    if raw.is_empty() {
+        return Err(CoreError::Validation("请填写私钥文件路径".to_string()));
+    }
+
+    let expanded = expand_tilde(raw);
+    if expanded.exists() {
+        return Ok(expanded);
+    }
+    if !raw.contains('/') && !raw.contains('\\') {
+        if let Some(home) = dirs::home_dir() {
+            let candidate = home.join(".ssh").join(raw);
+            if candidate.exists() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(CoreError::Validation(format!(
+        "找不到私钥文件: {}",
+        expanded.display()
+    )))
+}
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    if raw == "~" {
+        return dirs::home_dir().unwrap_or_else(|| PathBuf::from(raw));
+    }
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+async fn dial_handle(
+    host: &str,
+    port: u16,
+    keepalive_secs: i32,
+    known_hosts_path: &Path,
+    accept_fingerprint: Option<String>,
+) -> Result<(client::Handle<SshClientHandler>, Arc<AtomicBool>), CoreError> {
+    let conflict = Arc::new(Mutex::new(None));
+    let accepted = Arc::new(AtomicBool::new(false));
+    let handler = SshClientHandler {
+        host: host.to_string(),
+        port,
+        known_hosts_path: known_hosts_path.to_path_buf(),
+        accept_fingerprint,
+        conflict: Arc::clone(&conflict),
+        accepted: Arc::clone(&accepted),
+    };
+
+    let mut config = client::Config::default();
+    config.nodelay = true;
+    config.inactivity_timeout = None;
+    if keepalive_secs > 0 {
+        config.keepalive_interval = Some(Duration::from_secs(keepalive_secs as u64));
+        config.keepalive_max = 3;
+    }
+
+    let connect_res = tokio::time::timeout(
+        SSH_SETUP_TIMEOUT,
+        client::connect(Arc::new(config), (host, port), handler),
+    )
+    .await;
+
+    if let Ok(mut guard) = conflict.lock()
+        && let Some(c) = guard.take()
+    {
+        return Err(CoreError::HostKeyConflict(c));
+    }
+
+    match connect_res {
+        Ok(Ok(handle)) => Ok((handle, accepted)),
+        Ok(Err(err)) => Err(CoreError::Ssh(format!("SSH 握手失败: {err}"))),
+        Err(_) => Err(CoreError::Ssh(format!("连接超时 (12s): {host}:{port}"))),
+    }
+}
+
+async fn authenticate_handle(
+    handle: &mut client::Handle<SshClientHandler>,
+    conn: &Connection,
+    username: &str,
+) -> Result<(), CoreError> {
+    if conn.auth_type.trim().eq_ignore_ascii_case("key") {
+        let key_path = resolve_private_key_path(conn)?;
+        let passphrase = (!conn.passphrase.is_empty()).then_some(conn.passphrase.as_str());
+        let key = load_secret_key(&key_path, passphrase).map_err(|err| {
+            let msg = err.to_string();
+            if msg.to_lowercase().contains("encrypted") {
+                CoreError::Auth("私钥已加密，请填写正确的私钥口令".to_string())
+            } else {
+                CoreError::Auth(format!("加载私钥失败 ({}): {err}", key_path.display()))
+            }
+        })?;
+
+        let rsa_hash = if key.algorithm().is_rsa() {
+            handle
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten()
+        } else {
+            None
+        };
+        let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash);
+        let auth_res = handle
+            .authenticate_publickey(username, key_with_alg)
+            .await
+            .map_err(|err| CoreError::Auth(format!("公钥认证请求失败: {err}")))?;
+        return match auth_res {
+            AuthResult::Success => Ok(()),
+            AuthResult::Failure { .. } => {
+                Err(CoreError::Auth("服务器拒绝了该公钥认证".to_string()))
+            }
+        };
+    }
+
+    if conn.password.is_empty() {
+        return Err(CoreError::Validation("请填写密码".to_string()));
+    }
+
+    let auth_res = handle
+        .authenticate_password(username, &conn.password)
+        .await
+        .map_err(|err| CoreError::Auth(format!("密码认证请求失败: {err}")))?;
+
+    match auth_res {
+        AuthResult::Success => Ok(()),
+        AuthResult::Failure {
+            remaining_methods, ..
+        } => {
+            if remaining_methods.contains(&MethodKind::KeyboardInteractive) {
+                let mut kbi = handle
+                    .authenticate_keyboard_interactive_start(username, None::<String>)
+                    .await
+                    .map_err(|err| CoreError::Auth(format!("交互式认证失败: {err}")))?;
+                for _ in 0..4 {
+                    match kbi {
+                        KeyboardInteractiveAuthResponse::Success => return Ok(()),
+                        KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                            let answers = vec![conn.password.clone(); prompts.len()];
+                            kbi = handle
+                                .authenticate_keyboard_interactive_respond(answers)
+                                .await
+                                .map_err(|err| {
+                                    CoreError::Auth(format!("交互式认证响应失败: {err}"))
+                                })?;
+                        }
+                        KeyboardInteractiveAuthResponse::Failure { .. } => break,
+                    }
+                }
+            }
+            Err(CoreError::Auth("用户名或密码不正确".to_string()))
+        }
+    }
+}
+
+async fn authenticate_with_timeout(
+    handle: &mut client::Handle<SshClientHandler>,
+    conn: &Connection,
+    username: &str,
+) -> Result<(), CoreError> {
+    tokio::time::timeout(
+        SSH_SETUP_TIMEOUT,
+        authenticate_handle(handle, conn, username),
+    )
+    .await
+    .map_err(|_| CoreError::Ssh("SSH 用户认证超时".to_string()))?
+}
+
+pub(crate) async fn connect_authenticated(
+    conn: &Connection,
+    keepalive_secs: i32,
+    known_hosts_path: &Path,
+) -> Result<(client::Handle<SshClientHandler>, String, String), CoreError> {
+    let (host, port, username) = normalized_host_port(conn)?;
+    let (mut handle, _) = dial_handle(&host, port, keepalive_secs, known_hosts_path, None).await?;
+    if let Err(err) = authenticate_with_timeout(&mut handle, conn, &username).await {
+        let _ = handle
+            .disconnect(Disconnect::ByApplication, "auth failed", "en")
+            .await;
+        return Err(err);
+    }
+    Ok((handle, host, username))
+}
+
+async fn wait_for_channel_reply(
+    channel: &mut Channel<client::Msg>,
+    events: &Sender<PtyEvent>,
+    request: &str,
+) -> Result<(), CoreError> {
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Success) => return Ok(()),
+            Some(ChannelMsg::Failure) => {
+                return Err(CoreError::Ssh(format!("服务器拒绝{request}")));
+            }
+            Some(ChannelMsg::Eof | ChannelMsg::Close) | None => {
+                return Err(CoreError::Ssh(format!("{request}时 SSH 通道已关闭")));
+            }
+            Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                events
+                    .send(PtyEvent::Data(data.to_vec()))
+                    .await
+                    .map_err(|_| CoreError::Ssh("终端接收通道已关闭".to_string()))?;
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn accept_known_host(
+    conn: &Connection,
+    fingerprint: &str,
+    known_hosts_path: &Path,
+) -> Result<(), CoreError> {
+    if normalize_fingerprint(fingerprint).is_empty() {
+        return Err(CoreError::Validation("缺少主机指纹".to_string()));
+    }
+    let (host, port, _) = normalized_host_port(conn)?;
+    let rt = ssh_runtime()?;
+    rt.block_on(async {
+        let (handle, accepted) = dial_handle(
+            &host,
+            port,
+            0,
+            known_hosts_path,
+            Some(fingerprint.to_string()),
+        )
+        .await?;
+        let _ = handle
+            .disconnect(Disconnect::ByApplication, "host key accepted", "en")
+            .await;
+        if accepted.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(CoreError::Ssh("未能写入主机指纹到 known_hosts".to_string()))
+        }
+    })
+}
+
+pub fn test_ssh_connection(
+    conn: &Connection,
+    known_hosts_path: &Path,
+) -> Result<ConnectionTestResult, CoreError> {
+    let (host, port, username) = normalized_host_port(conn)?;
+    let rt = ssh_runtime()?;
+    let started = Instant::now();
+
+    rt.block_on(async {
+        let (mut handle, _) = dial_handle(&host, port, 0, known_hosts_path, None).await?;
+        let auth_res = authenticate_with_timeout(&mut handle, conn, &username).await;
+        let _ = handle
+            .disconnect(Disconnect::ByApplication, "test complete", "en")
+            .await;
+        auth_res?;
+        let ms = started.elapsed().as_millis();
+        Ok(ConnectionTestResult {
+            ok: true,
+            message: format!("SSH 连接测试成功 ({}@{}:{})", username, host, port),
+            latency: format!("{ms}ms"),
+            protocol: "ssh".to_string(),
+        })
+    })
+}
+
+pub fn connect_ssh_session(
+    conn: &Connection,
+    keepalive_secs: i32,
+    cols: u16,
+    rows: u16,
+    known_hosts_path: &Path,
+) -> Result<(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>), CoreError> {
+    let cols = cols.max(2);
+    let rows = rows.max(1);
+    let rt = ssh_runtime()?;
+    let (event_tx, event_rx) = async_channel::bounded::<PtyEvent>(512);
+
+    let (handle, mut channel, host, username) = rt.block_on(async {
+        let (handle, host, username) =
+            connect_authenticated(conn, keepalive_secs, known_hosts_path).await?;
+
+        let channel = tokio::time::timeout(SSH_SETUP_TIMEOUT, async {
+            let mut channel = handle
+                .channel_open_session()
+                .await
+                .map_err(|err| CoreError::Ssh(format!("打开 SSH 会话通道失败: {err}")))?;
+            channel
+                .request_pty(true, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
+                .await
+                .map_err(|err| CoreError::Ssh(format!("请求远程 PTY 失败: {err}")))?;
+            wait_for_channel_reply(&mut channel, &event_tx, "分配远程 PTY").await?;
+
+            channel
+                .request_shell(true)
+                .await
+                .map_err(|err| CoreError::Ssh(format!("启动远程 Shell 失败: {err}")))?;
+            wait_for_channel_reply(&mut channel, &event_tx, "启动远程 Shell").await?;
+            Ok::<_, CoreError>(channel)
+        })
+        .await
+        .map_err(|_| CoreError::Ssh("启动远程终端超时".to_string()))??;
+
+        Ok::<_, CoreError>((handle, channel, host, username))
+    })?;
+
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SshCommand>();
+
+    rt.spawn(async move {
+        let mut exit_reason = "closed".to_string();
+        loop {
+            tokio::select! {
+                maybe_cmd = cmd_rx.recv() => {
+                    match maybe_cmd {
+                        Some(SshCommand::Data(bytes)) => {
+                            if channel.data_bytes(bytes).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(SshCommand::Resize { cols, rows }) => {
+                            let _ = channel.window_change(cols as u32, rows as u32, 0, 0).await;
+                        }
+                        Some(SshCommand::Close) | None => {
+                            let _ = channel.eof().await;
+                            let _ = handle.disconnect(Disconnect::ByApplication, "closed", "en").await;
+                            break;
+                        }
+                    }
+                }
+                maybe_msg = channel.wait() => {
+                    match maybe_msg {
+                        Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                            if event_tx.send(PtyEvent::Data(data.to_vec())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(ChannelMsg::ExitStatus { exit_status }) => {
+                            exit_reason = format!("exited ({exit_status})");
+                        }
+                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let _ = event_tx.send(PtyEvent::Exit(exit_reason)).await;
+    });
+
+    let id = format!("ssh-{}", Uuid::new_v4());
+    let started_at = format!(
+        "{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    );
+    let display_name = if conn.name.trim().is_empty() {
+        format!("{username}@{host}")
+    } else {
+        conn.name.trim().to_string()
+    };
+
+    let info = SessionInfo {
+        id,
+        connection_id: conn.id.clone(),
+        name: display_name,
+        host,
+        username,
+        protocol: "ssh".to_string(),
+        os_type: if conn.os_type.trim().is_empty() {
+            "linux".to_string()
+        } else {
+            conn.os_type.trim().to_string()
+        },
+        mode: "ssh".to_string(),
+        started_at,
+        remote_home: String::new(),
+    };
+
+    let transport: Arc<dyn TerminalTransport> = Arc::new(SshTransport { cmd_tx });
+    Ok((info, transport, event_rx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use russh::keys::decode_secret_key;
+    use russh::server::{self, Auth, Handler as ServerHandler, Msg, Server as _, Session};
+    use russh::{Channel, ChannelId};
+    use tokio::net::TcpListener;
+
+    const TEST_HOST_ED25519_PEM: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+QyNTUxOQAAACDf3o5+PuBXL5diZYaYIE/sAkcaUr7aqqVa0KyjdfwNtgAAAJBxwy52Gb2E
+uh/UN0tzZOK4t0dowGZUJQW1KLOVZB6WIDcOuSglgk17T+8ntnMzAt8459q/fKSS6G7C2E
+IEYhyL/wlHQHbKm7zDxAgfsJf1EvvibYkquumehiLfPNJ7JD4dtI8TjtxedkqF9SHjuQ
++T132a30mZcOkvHO28MqdFR8Q3sEcff8DbJwzNE+5y7/0=
+-----END OPENSSH PRIVATE KEY-----";
+
+    // Valid key copied from russh::keys tests (unencrypted RSA or decryptable Ed25519).
+    const TEST_ED25519_ENC_PEM: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABD1phlku5
+A2G7Q9iP+DcOc9AAAAEAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIHeLC1lWiCYrXsf/
+85O/pkbUFZ6OGIt49PX3nw8iRoXEAAAAkKRF0st5ZI7xxo9g6A4m4l6NarkQre3mycqNXQ
+dP3jryYgvsCIBAA5jMWSjrmnOTXhidqcOy4xYCrAttzSnZ/cUadfBenL+DQq6neffw7j8r
+0tbCxVGp6yCQlKrgSZf6c0Hy7dNEIU2bJFGxLe6/kWChcUAt/5Ll5rI7DVQPJdLgehLzvv
+sJWR7W+cGvJ/vLsw==
+-----END OPENSSH PRIVATE KEY-----";
+
+    struct TestServer;
+
+    #[derive(Default)]
+    struct TestSessionHandler {
+        refuse_shell: bool,
+    }
+
+    impl server::Server for TestServer {
+        type Handler = TestSessionHandler;
+
+        fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self::Handler {
+            TestSessionHandler::default()
+        }
+    }
+
+    impl ServerHandler for TestSessionHandler {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+            if matches!(user, "kun" | "no-shell") && password == "secret-pw" {
+                self.refuse_shell = user == "no-shell";
+                Ok(Auth::Accept)
+            } else {
+                Ok(Auth::reject())
+            }
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: Channel<Msg>,
+            reply: server::ChannelOpenHandle,
+            _session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn pty_request(
+            &mut self,
+            channel: ChannelId,
+            _term: &str,
+            _col_width: u32,
+            _row_height: u32,
+            _pix_width: u32,
+            _pix_height: u32,
+            _modes: &[(russh::Pty, u32)],
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            let _ = session.channel_success(channel);
+            Ok(())
+        }
+
+        async fn shell_request(
+            &mut self,
+            channel: ChannelId,
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            if self.refuse_shell {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
+            let _ = session.channel_success(channel);
+            let _ = session.data(channel, "welcome-kun-ssh\r\n");
+            Ok(())
+        }
+
+        async fn data(
+            &mut self,
+            channel: ChannelId,
+            data: &[u8],
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            let _ = session.data(channel, data.to_vec());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn loopback_ssh_handles_unknown_host_accept_test_and_shell_io() {
+        let _ = TEST_HOST_ED25519_PEM;
+        let host_key = decode_secret_key(TEST_ED25519_ENC_PEM, Some("test")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let kh_path = dir.path().join("known_hosts");
+
+        let rt = ssh_runtime().unwrap();
+        let port = rt.block_on(async {
+            let mut srv_cfg = server::Config::default();
+            srv_cfg.auth_rejection_time = Duration::from_millis(50);
+            srv_cfg.keys.push(host_key);
+            let srv_cfg = Arc::new(srv_cfg);
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                let mut srv = TestServer;
+                let running = srv.run_on_socket(srv_cfg, &listener);
+                let _ = running.await;
+            });
+            port
+        });
+
+        let conn = Connection {
+            id: "test-1".to_string(),
+            name: "Local SSH".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: port as i32,
+            username: "kun".to_string(),
+            password: "secret-pw".to_string(),
+            auth_type: "password".to_string(),
+            protocol: "ssh".to_string(),
+            ..Default::default()
+        };
+
+        // 1. Unknown host must fail with structured HostKeyConflict.
+        let err = test_ssh_connection(&conn, &kh_path).unwrap_err();
+        let fp = match err {
+            CoreError::HostKeyConflict(c) => {
+                assert_eq!(c.kind, HostKeyConflictKind::Unknown);
+                c.fingerprint
+            }
+            other => panic!("expected HostKeyConflict, got {other:?}"),
+        };
+
+        // 2. Accept host key into known_hosts.
+        accept_known_host(&conn, &fp, &kh_path).unwrap();
+
+        // 3. Test connection now succeeds.
+        let test_res = test_ssh_connection(&conn, &kh_path).unwrap();
+        assert!(test_res.ok);
+
+        let denied = Connection {
+            username: "no-shell".to_string(),
+            ..conn.clone()
+        };
+        assert!(test_ssh_connection(&denied, &kh_path).unwrap().ok);
+        assert!(matches!(
+            connect_ssh_session(&denied, 30, 80, 24, &kh_path),
+            Err(CoreError::Ssh(message)) if message.contains("服务器拒绝启动远程 Shell")
+        ));
+
+        // 4. Open interactive SSH shell session and verify echo IO.
+        let (info, transport, rx) = connect_ssh_session(&conn, 30, 80, 24, &kh_path).unwrap();
+        assert_eq!(info.mode, "ssh");
+        assert_eq!(info.connection_id, "test-1");
+
+        transport.resize(100, 32).unwrap();
+        transport.write(b"ping-ssh").unwrap();
+
+        let mut received = String::new();
+        for _ in 0..20 {
+            if let Ok(PtyEvent::Data(bytes)) = rx.recv_blocking() {
+                received.push_str(&String::from_utf8_lossy(&bytes));
+                if received.contains("welcome-kun-ssh") && received.contains("ping-ssh") {
+                    break;
+                }
+            }
+        }
+        assert!(
+            received.contains("welcome-kun-ssh") && received.contains("ping-ssh"),
+            "received: {received:?}"
+        );
+        transport.close();
+    }
+}

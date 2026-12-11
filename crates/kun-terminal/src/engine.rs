@@ -1,0 +1,365 @@
+use std::sync::{Arc, Mutex};
+
+use alacritty_terminal::Term;
+use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Point};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Config, TermMode, point_to_viewport, viewport_to_point};
+use alacritty_terminal::vte::ansi::{CursorShape, Processor};
+
+use crate::palette::{TerminalPalette, TerminalRgb, resolve_color};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalCursorShape {
+    Block,
+    Underline,
+    Beam,
+    HollowBlock,
+    Hidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalCursor {
+    pub col: usize,
+    pub row: usize,
+    pub visible: bool,
+    pub shape: TerminalCursorShape,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotCell {
+    pub c: char,
+    pub fg: TerminalRgb,
+    pub bg: TerminalRgb,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub wide: bool,
+    pub wide_spacer: bool,
+    pub wrapline: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalSnapshot {
+    pub cols: usize,
+    pub rows: usize,
+    pub display_offset: usize,
+    pub history_size: usize,
+    pub cursor: TerminalCursor,
+    pub mode_app_cursor: bool,
+    pub mode_bracketed_paste: bool,
+    pub mode_alt_screen: bool,
+    pub title: Option<String>,
+    pub cells: Vec<SnapshotCell>,
+}
+
+pub trait TerminalEngine: Send {
+    fn feed(&mut self, bytes: &[u8]);
+    fn resize(&mut self, cols: usize, rows: usize);
+    fn cols(&self) -> usize;
+    fn rows(&self) -> usize;
+    fn scroll_display(&mut self, delta: i32);
+    fn reset_scroll(&mut self);
+    fn clear_history(&mut self);
+    fn snapshot(&self, palette: &TerminalPalette) -> TerminalSnapshot;
+    fn take_pty_responses(&mut self) -> Vec<Vec<u8>>;
+    fn text_in_selection(&self, start: (usize, usize), end: (usize, usize)) -> String;
+}
+
+#[derive(Default)]
+struct SharedEventState {
+    title: Option<String>,
+    pty_responses: Vec<Vec<u8>>,
+}
+
+#[derive(Clone)]
+struct EventProxy {
+    shared: Arc<Mutex<SharedEventState>>,
+}
+
+impl EventListener for EventProxy {
+    fn send_event(&self, event: Event) {
+        let Ok(mut state) = self.shared.lock() else {
+            return;
+        };
+        match event {
+            Event::Title(title) => {
+                state.title = Some(title);
+            }
+            Event::ResetTitle => {
+                state.title = None;
+            }
+            Event::PtyWrite(text) => {
+                if !text.is_empty() {
+                    state.pty_responses.push(text.into_bytes());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TermDimensions {
+    cols: usize,
+    rows: usize,
+}
+
+impl Dimensions for TermDimensions {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+pub struct AlacrittyEngine {
+    term: Term<EventProxy>,
+    processor: Processor,
+    shared: Arc<Mutex<SharedEventState>>,
+    cols: usize,
+    rows: usize,
+}
+
+impl AlacrittyEngine {
+    pub fn new(cols: usize, rows: usize) -> Self {
+        let cols = cols.max(2);
+        let rows = rows.max(1);
+        let shared = Arc::new(Mutex::new(SharedEventState::default()));
+        let proxy = EventProxy {
+            shared: Arc::clone(&shared),
+        };
+        let dims = TermDimensions { cols, rows };
+        let config = Config {
+            scrolling_history: 10_000,
+            ..Config::default()
+        };
+        let term = Term::new(config, &dims, proxy);
+        Self {
+            term,
+            processor: Processor::new(),
+            shared,
+            cols,
+            rows,
+        }
+    }
+}
+
+impl TerminalEngine for AlacrittyEngine {
+    fn feed(&mut self, bytes: &[u8]) {
+        self.processor.advance(&mut self.term, bytes);
+    }
+
+    fn resize(&mut self, cols: usize, rows: usize) {
+        let cols = cols.max(2);
+        let rows = rows.max(1);
+        if cols == self.cols && rows == self.rows {
+            return;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.term.resize(TermDimensions { cols, rows });
+    }
+
+    fn cols(&self) -> usize {
+        self.cols
+    }
+
+    fn rows(&self) -> usize {
+        self.rows
+    }
+
+    fn scroll_display(&mut self, delta: i32) {
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+        }
+    }
+
+    fn reset_scroll(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    fn clear_history(&mut self) {
+        self.term.grid_mut().clear_history();
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    fn snapshot(&self, palette: &TerminalPalette) -> TerminalSnapshot {
+        let content = self.term.renderable_content();
+        let display_offset = content.display_offset;
+        let term_colors = content.colors;
+        let grid = self.term.grid();
+        let history_size = grid.total_lines().saturating_sub(grid.screen_lines());
+
+        let blank_cell = SnapshotCell {
+            c: ' ',
+            fg: palette.foreground,
+            bg: palette.background,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            wide: false,
+            wide_spacer: false,
+            wrapline: false,
+        };
+        let mut cells = vec![blank_cell; self.rows * self.cols];
+
+        for indexed in content.display_iter {
+            let Some(vp) = point_to_viewport(display_offset, indexed.point) else {
+                continue;
+            };
+            if vp.line >= self.rows || vp.column.0 >= self.cols {
+                continue;
+            }
+            let cell = indexed.cell;
+            let flags = cell.flags;
+
+            let mut fg = resolve_color(cell.fg, true, flags, palette, term_colors);
+            let mut bg = resolve_color(cell.bg, false, flags, palette, term_colors);
+            if flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if flags.contains(Flags::HIDDEN) {
+                fg = bg;
+            }
+
+            let idx = vp.line * self.cols + vp.column.0;
+            cells[idx] = SnapshotCell {
+                c: cell.c,
+                fg,
+                bg,
+                bold: flags.contains(Flags::BOLD),
+                italic: flags.contains(Flags::ITALIC),
+                underline: flags.intersects(Flags::ALL_UNDERLINES),
+                strikethrough: flags.contains(Flags::STRIKEOUT),
+                wide: flags.contains(Flags::WIDE_CHAR),
+                wide_spacer: flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
+                wrapline: flags.contains(Flags::WRAPLINE),
+            };
+        }
+
+        let cursor_vp = point_to_viewport(display_offset, content.cursor.point);
+        let cursor_shape = match content.cursor.shape {
+            CursorShape::Block => TerminalCursorShape::Block,
+            CursorShape::Underline => TerminalCursorShape::Underline,
+            CursorShape::Beam => TerminalCursorShape::Beam,
+            CursorShape::HollowBlock => TerminalCursorShape::HollowBlock,
+            CursorShape::Hidden => TerminalCursorShape::Hidden,
+        };
+        let cursor = match cursor_vp {
+            Some(pt) if pt.line < self.rows && pt.column.0 < self.cols => TerminalCursor {
+                col: pt.column.0,
+                row: pt.line,
+                visible: cursor_shape != TerminalCursorShape::Hidden,
+                shape: cursor_shape,
+            },
+            _ => TerminalCursor {
+                col: 0,
+                row: 0,
+                visible: false,
+                shape: TerminalCursorShape::Hidden,
+            },
+        };
+
+        let title = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|state| state.title.clone());
+
+        TerminalSnapshot {
+            cols: self.cols,
+            rows: self.rows,
+            display_offset,
+            history_size,
+            cursor,
+            mode_app_cursor: content.mode.contains(TermMode::APP_CURSOR),
+            mode_bracketed_paste: content.mode.contains(TermMode::BRACKETED_PASTE),
+            mode_alt_screen: content.mode.contains(TermMode::ALT_SCREEN),
+            title,
+            cells,
+        }
+    }
+
+    fn take_pty_responses(&mut self) -> Vec<Vec<u8>> {
+        let Ok(mut state) = self.shared.lock() else {
+            return Vec::new();
+        };
+        std::mem::take(&mut state.pty_responses)
+    }
+
+    fn text_in_selection(&self, start: (usize, usize), end: (usize, usize)) -> String {
+        let display_offset = self.term.grid().display_offset();
+        let (a_col, a_row) = (start.0.min(self.cols - 1), start.1.min(self.rows - 1));
+        let (b_col, b_row) = (end.0.min(self.cols - 1), end.1.min(self.rows - 1));
+        let (s, e) = if (a_row, a_col) <= (b_row, b_col) {
+            ((a_col, a_row), (b_col, b_row))
+        } else {
+            ((b_col, b_row), (a_col, a_row))
+        };
+
+        let start_pt = viewport_to_point(display_offset, Point::new(s.1, Column(s.0)));
+        let end_pt = viewport_to_point(display_offset, Point::new(e.1, Column(e.0)));
+        self.term.bounds_to_string(start_pt, end_pt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ansi_colors_and_cjk_wide_cells() {
+        let mut engine = AlacrittyEngine::new(20, 5);
+        engine.feed(b"\x1b[32mOK\x1b[0m \xe4\xb8\xad\xe6\x96\x87");
+        let palette = TerminalPalette::kun_dark();
+        let snap = engine.snapshot(&palette);
+
+        assert_eq!(snap.cells[0].c, 'O');
+        assert_eq!(snap.cells[0].fg, palette.ansi[2]);
+        assert_eq!(snap.cells[1].c, 'K');
+        assert_eq!(snap.cells[2].c, ' ');
+        assert_eq!(snap.cells[3].c, '中');
+        assert!(snap.cells[3].wide);
+        assert!(snap.cells[4].wide_spacer);
+        assert_eq!(snap.cells[5].c, '文');
+        assert!(snap.cells[5].wide);
+    }
+
+    #[test]
+    fn emits_pty_response_on_dsr_query() {
+        let mut engine = AlacrittyEngine::new(80, 24);
+        engine.feed(b"abc\x1b[6n");
+        let responses = engine.take_pty_responses();
+        assert_eq!(responses, vec![b"\x1b[1;4R".to_vec()]);
+    }
+
+    #[test]
+    fn extracts_selection_text() {
+        let mut engine = AlacrittyEngine::new(20, 5);
+        engine.feed(b"hello world\r\nsecond line");
+        let selected = engine.text_in_selection((0, 0), (4, 0));
+        assert_eq!(selected, "hello");
+    }
+
+    #[test]
+    fn updates_title_and_resizes() {
+        let mut engine = AlacrittyEngine::new(40, 10);
+        engine.feed(b"\x1b]0;KunShell\x07");
+        engine.resize(100, 30);
+        let snap = engine.snapshot(&TerminalPalette::kun_dark());
+        assert_eq!(snap.cols, 100);
+        assert_eq!(snap.rows, 30);
+        assert_eq!(snap.title.as_deref(), Some("KunShell"));
+    }
+}

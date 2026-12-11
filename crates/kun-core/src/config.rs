@@ -1,0 +1,529 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use kun_proto::{Connection, LegacyConfigState, Settings};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::secrets::{
+    decrypt_secret, encrypt_secret, redact_connection, redact_settings, resolve_connection_secrets,
+};
+use crate::session::CoreError;
+
+#[derive(Debug, Clone)]
+pub struct ConfigLoadResult {
+    pub path: PathBuf,
+    pub loaded_from_disk: bool,
+    pub state: LegacyConfigState,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigStore {
+    path: PathBuf,
+}
+
+impl ConfigStore {
+    pub fn default_store() -> Self {
+        let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+        Self {
+            path: base.join("KunTerminal").join("config.json"),
+        }
+    }
+
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn config_dir(&self) -> &Path {
+        self.path.parent().unwrap_or_else(|| Path::new("."))
+    }
+
+    /// Reads existing `KunTerminal/config.json` in read-only mode so legacy Go configurations
+    /// are never modified or overwritten on startup. Returns redacted connections and settings.
+    pub fn load_readonly(&self) -> ConfigLoadResult {
+        if !self.path.exists() {
+            return ConfigLoadResult {
+                path: self.path.clone(),
+                loaded_from_disk: false,
+                state: default_state(),
+                warning: None,
+            };
+        }
+
+        let raw = match fs::read_to_string(&self.path) {
+            Ok(content) => content,
+            Err(err) => {
+                return ConfigLoadResult {
+                    path: self.path.clone(),
+                    loaded_from_disk: false,
+                    state: default_state(),
+                    warning: Some(format!("failed to read config.json: {err}")),
+                };
+            }
+        };
+
+        let mut parsed: LegacyConfigState = match serde_json::from_str(&raw) {
+            Ok(state) => state,
+            Err(err) => {
+                return ConfigLoadResult {
+                    path: self.path.clone(),
+                    loaded_from_disk: false,
+                    state: default_state(),
+                    warning: Some(format!("failed to parse legacy config.json: {err}")),
+                };
+            }
+        };
+
+        parsed.settings = normalize_settings(parsed.settings);
+        parsed.settings = redact_settings(parsed.settings);
+        parsed.connections = parsed
+            .connections
+            .into_iter()
+            .map(redact_connection)
+            .collect();
+
+        ConfigLoadResult {
+            path: self.path.clone(),
+            loaded_from_disk: true,
+            state: parsed,
+            warning: None,
+        }
+    }
+
+    fn read_raw_state_or_default(&self) -> Result<Map<String, Value>, CoreError> {
+        match fs::read_to_string(&self.path) {
+            Ok(raw) => serde_json::from_str(&raw)
+                .map_err(|err| CoreError::Internal(format!("解析配置文件失败: {err}"))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                encode_object(default_state())
+            }
+            Err(err) => Err(CoreError::Internal(format!("读取配置文件失败: {err}"))),
+        }
+    }
+
+    fn write_raw_state(&self, state: &Map<String, Value>) -> Result<(), CoreError> {
+        let dir = self.config_dir();
+        fs::create_dir_all(dir)
+            .map_err(|err| CoreError::Internal(format!("创建配置目录失败: {err}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        }
+
+        let serialized = serde_json::to_string_pretty(state)
+            .map_err(|err| CoreError::Internal(format!("序列化配置失败: {err}")))?;
+
+        let tmp_path = self.path.with_extension("json.tmp");
+        {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&tmp_path)
+                .map_err(|err| CoreError::Internal(format!("打开临时配置失败: {err}")))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+            }
+            file.write_all(serialized.as_bytes())
+                .map_err(|err| CoreError::Internal(format!("写入临时配置失败: {err}")))?;
+            file.flush()
+                .map_err(|err| CoreError::Internal(format!("刷新临时配置失败: {err}")))?;
+        }
+        fs::rename(&tmp_path, &self.path)
+            .map_err(|err| CoreError::Internal(format!("更新配置文件失败: {err}")))?;
+        Ok(())
+    }
+
+    /// Reads a raw (decrypted) connection by id from disk without mutating the file.
+    pub fn read_connection_with_secrets(&self, id: &str) -> Option<Connection> {
+        let raw = fs::read_to_string(&self.path).ok()?;
+        let parsed: LegacyConfigState = serde_json::from_str(&raw).ok()?;
+        let mut conn = parsed.connections.into_iter().find(|c| c.id == id)?;
+        let dir = self.config_dir();
+        conn.password = decrypt_secret(dir, &conn.password).unwrap_or_default();
+        conn.passphrase = decrypt_secret(dir, &conn.passphrase).unwrap_or_default();
+        Some(conn)
+    }
+
+    /// Resolves any omitted password/passphrase from stored secrets on disk (without mutating disk).
+    pub fn resolve_connection_with_secrets(&self, conn: Connection) -> Connection {
+        if conn.id.trim().is_empty() {
+            return conn;
+        }
+        let stored = self.read_connection_with_secrets(&conn.id);
+        resolve_connection_secrets(conn, stored.as_ref())
+    }
+
+    /// Saves the theme preference while preserving the rest of the raw config.
+    pub fn save_theme(&self, theme: &str) -> Result<(), CoreError> {
+        if !matches!(theme, "dark" | "light") {
+            return Err(CoreError::Validation(
+                "主题必须为 dark 或 light".to_string(),
+            ));
+        }
+        let mut state = self.read_raw_state_or_default()?;
+        let settings = state
+            .entry("settings")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| CoreError::Internal("配置中的 settings 必须为对象".to_string()))?;
+        settings.insert("theme".to_string(), Value::String(theme.to_string()));
+        serde_json::from_value::<LegacyConfigState>(Value::Object(state.clone()))
+            .map_err(|err| CoreError::Internal(format!("解析配置文件失败: {err}")))?;
+        self.write_raw_state(&state)
+    }
+
+    /// Saves or updates a connection, preserving unrelated fields and encrypting secrets with `enc:v1:`.
+    pub fn save_connection(&self, mut conn: Connection) -> Result<Connection, CoreError> {
+        conn.name = conn.name.trim().to_string();
+        conn.host = conn.host.trim().to_string();
+        conn.username = conn.username.trim().to_string();
+        conn.group = conn.group.trim().to_string();
+        conn.private_key_path = conn.private_key_path.trim().to_string();
+        conn.private_key_name = conn.private_key_name.trim().to_string();
+
+        if conn.name.is_empty() || conn.host.is_empty() || conn.username.is_empty() {
+            return Err(CoreError::Validation(
+                "别名、主机和用户名不能为空".to_string(),
+            ));
+        }
+        if conn.port <= 0 || conn.port > 65535 {
+            conn.port = 22;
+        }
+        if conn.protocol.trim().is_empty() {
+            conn.protocol = if conn.port == 21 {
+                "ftp".to_string()
+            } else {
+                "ssh".to_string()
+            };
+        }
+        if conn.auth_type != "key" {
+            conn.auth_type = "password".to_string();
+        }
+        if conn.os_type.trim().is_empty() {
+            conn.os_type = "auto".to_string();
+        }
+        if conn.status.trim().is_empty() {
+            conn.status = "disconnected".to_string();
+        }
+
+        let mut state = self.read_raw_state_or_default()?;
+        let connections = raw_connections(&mut state)?;
+        let dir = self.config_dir();
+
+        if conn.id.trim().is_empty() {
+            conn.id = format!("conn-{}", Uuid::new_v4());
+        }
+        let slot = connections
+            .iter_mut()
+            .find(|item| connection_id(item) == Some(&conn.id));
+        if let Some(existing) = slot.as_deref() {
+            if conn.password.is_empty() {
+                conn.password = existing["password"].as_str().unwrap_or_default().to_owned();
+            }
+            if conn.passphrase.is_empty() {
+                conn.passphrase = existing["passphrase"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+            }
+            if conn.last_connected.is_empty() {
+                conn.last_connected = existing["lastConnected"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+            }
+        }
+
+        if !conn.password.is_empty() {
+            conn.password = encrypt_secret(dir, &conn.password)
+                .map_err(|err| CoreError::Internal(format!("加密密码失败: {err}")))?;
+        }
+        if !conn.passphrase.is_empty() {
+            conn.passphrase = encrypt_secret(dir, &conn.passphrase)
+                .map_err(|err| CoreError::Internal(format!("加密口令失败: {err}")))?;
+        }
+
+        let fields = encode_object(&conn)?;
+        if let Some(existing) = slot.and_then(Value::as_object_mut) {
+            for field in ["password", "passphrase", "privateKeyPath", "privateKeyName"] {
+                existing.remove(field);
+            }
+            existing.extend(fields);
+        } else {
+            connections.push(Value::Object(fields));
+        }
+
+        self.write_raw_state(&state)?;
+        Ok(redact_connection(conn))
+    }
+
+    pub fn delete_connection(&self, id: &str) -> Result<(), CoreError> {
+        let mut state = self.read_raw_state_or_default()?;
+        let connections = raw_connections(&mut state)?;
+        let before = connections.len();
+        connections.retain(|conn| connection_id(conn) != Some(id));
+        if connections.len() != before {
+            self.write_raw_state(&state)?;
+        }
+        Ok(())
+    }
+
+    pub fn touch_connection(&self, id: &str, last_connected: &str) -> Result<(), CoreError> {
+        if id.trim().is_empty() || !self.path.exists() {
+            return Ok(());
+        }
+        let mut state = self.read_raw_state_or_default()?;
+        if let Some(conn) = raw_connections(&mut state)?
+            .iter_mut()
+            .find(|conn| connection_id(conn) == Some(id))
+        {
+            conn["lastConnected"] = Value::String(last_connected.to_string());
+            self.write_raw_state(&state)?;
+        }
+        Ok(())
+    }
+}
+
+fn encode_object(value: impl serde::Serialize) -> Result<Map<String, Value>, CoreError> {
+    match serde_json::to_value(value) {
+        Ok(Value::Object(fields)) => Ok(fields),
+        Ok(_) => Err(CoreError::Internal("配置必须为 JSON 对象".to_string())),
+        Err(err) => Err(CoreError::Internal(format!("序列化配置失败: {err}"))),
+    }
+}
+
+fn raw_connections(state: &mut Map<String, Value>) -> Result<&mut Vec<Value>, CoreError> {
+    let list = state
+        .entry("connections")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if list.is_null() {
+        *list = Value::Array(Vec::new());
+    }
+    list.as_array_mut()
+        .ok_or_else(|| CoreError::Internal("配置中的 connections 必须为数组".to_string()))
+}
+
+fn connection_id(value: &Value) -> Option<&str> {
+    value.get("id").and_then(Value::as_str)
+}
+
+pub fn normalize_settings(mut settings: Settings) -> Settings {
+    if settings.theme != "light" {
+        settings.theme = "dark".to_string();
+    }
+    if settings.language != "en" {
+        settings.language = "zh".to_string();
+    }
+    if settings.keepalive <= 0 {
+        settings.keepalive = 45;
+    }
+    if settings.max_transfers <= 0 {
+        settings.max_transfers = 5;
+    }
+    if settings.terminal_font_size <= 0 {
+        settings.terminal_font_size = 14;
+    }
+    settings.terminal_font_size = settings.terminal_font_size.clamp(10, 32);
+    if settings.terminal_font_family.trim().is_empty() {
+        settings.terminal_font_family =
+            "JetBrains Mono, SFMono-Regular, Consolas, monospace".to_string();
+    }
+    settings
+}
+
+fn default_state() -> LegacyConfigState {
+    LegacyConfigState {
+        settings: normalize_settings(Settings::default()),
+        ..LegacyConfigState::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::ENCRYPTED_SECRET_PREFIX;
+
+    #[test]
+    fn reads_legacy_config_readonly_and_redacts_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let encrypted_pw = encrypt_secret(dir.path(), "my-ssh-pass").unwrap();
+        let encrypted_key = encrypt_secret(dir.path(), "sk-live-test").unwrap();
+
+        let legacy_json = serde_json::json!({
+            "connections": [{
+                "id": "c-prod",
+                "name": "Prod API",
+                "host": "192.168.1.50",
+                "port": 22,
+                "username": "deploy",
+                "password": encrypted_pw,
+                "authType": "password",
+                "protocol": "ssh",
+                "osType": "linux",
+                "group": "生产环境",
+                "status": "disconnected"
+            }],
+            "settings": {
+                "theme": "light",
+                "terminalFontSize": 16,
+                "ai": {
+                    "mode": "openai",
+                    "openAIBaseURL": "https://api.openai.com",
+                    "openAIAPIKey": encrypted_key,
+                    "openAIModel": "gpt-4o"
+                }
+            }
+        });
+        let raw_text = serde_json::to_string_pretty(&legacy_json).unwrap();
+        fs::write(&config_path, &raw_text).unwrap();
+
+        let store = ConfigStore::at(&config_path);
+        let result = store.load_readonly();
+        assert!(result.loaded_from_disk);
+        assert!(result.warning.is_none());
+        assert_eq!(result.state.settings.theme, "light");
+        assert_eq!(result.state.settings.terminal_font_size, 16);
+        assert!(result.state.settings.ai.openai_api_key.is_empty());
+        assert_eq!(result.state.connections.len(), 1);
+        assert!(result.state.connections[0].password.is_empty());
+
+        let unsealed = store.read_connection_with_secrets("c-prod").unwrap();
+        assert_eq!(unsealed.password, "my-ssh-pass");
+
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), raw_text);
+    }
+
+    #[test]
+    fn missing_config_returns_clean_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("missing.json"));
+        let res = store.load_readonly();
+        assert!(!res.loaded_from_disk);
+        assert_eq!(res.state.settings.theme, "dark");
+        assert_eq!(res.state.settings.terminal_font_size, 14);
+    }
+
+    #[test]
+    fn saves_theme_without_changing_other_config_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let mut expected = serde_json::json!({
+            "connections": [{"id": "legacy", "password": "enc:v1:example"}],
+            "settings": {
+                "theme": "dark",
+                "terminalFontSize": 18,
+                "ai": {"openAIAPIKey": "enc:v1:example"},
+                "legacyExtension": {"enabled": true}
+            },
+            "legacyExtension": {"version": 1}
+        });
+        fs::write(store.path(), serde_json::to_vec(&expected).unwrap()).unwrap();
+
+        store.save_theme("light").unwrap();
+        expected["settings"]["theme"] = "light".into();
+        let on_disk: Value = serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+        assert_eq!(on_disk, expected);
+        assert_eq!(store.load_readonly().state.settings.theme, "light");
+    }
+
+    #[test]
+    fn saves_theme_for_missing_config_and_preserves_invalid_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        assert!(store.save_theme("system").is_err());
+        assert!(!store.path().exists());
+        store.save_theme("light").unwrap();
+        assert_eq!(store.load_readonly().state.settings.theme, "light");
+
+        let invalid = r#"{"settings":{"terminalFontSize":"large"}}"#;
+        fs::write(store.path(), invalid).unwrap();
+        assert!(store.save_theme("dark").is_err());
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), invalid);
+    }
+
+    #[test]
+    fn saves_edits_and_deletes_connections_while_preserving_ai_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let seed = serde_json::json!({
+            "connections": [],
+            "settings": {"theme": "light", "legacyExtension": {"enabled": true}},
+            "aiTasks": [{"id": "t1", "goal": "keep-me"}],
+            "aiKnowledgeDocuments": [{"id": "k1", "title": "doc"}],
+            "legacyExtension": {"version": 1}
+        });
+        fs::write(&config_path, serde_json::to_string(&seed).unwrap()).unwrap();
+
+        let store = ConfigStore::at(&config_path);
+        let saved = store
+            .save_connection(Connection {
+                name: "Prod".to_string(),
+                host: "10.0.0.5".to_string(),
+                port: 2222,
+                username: "ops".to_string(),
+                password: "pw-1".to_string(),
+                auth_type: "password".to_string(),
+                group: "生产环境".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!saved.id.is_empty());
+        assert!(saved.password.is_empty());
+
+        // Check encrypted on disk and decrypted on demand.
+        let disk_raw = fs::read_to_string(&config_path).unwrap();
+        assert!(disk_raw.contains(ENCRYPTED_SECRET_PREFIX));
+        assert!(disk_raw.contains("keep-me"));
+        assert_eq!(
+            store
+                .read_connection_with_secrets(&saved.id)
+                .unwrap()
+                .password,
+            "pw-1"
+        );
+
+        let mut on_disk: Value = serde_json::from_str(&disk_raw).unwrap();
+        on_disk["connections"][0]["futureField"] = serde_json::json!(["keep"]);
+        fs::write(&config_path, serde_json::to_vec(&on_disk).unwrap()).unwrap();
+
+        // Editing and touching a connection preserve existing secrets and opaque fields.
+        let mut edited = saved.clone();
+        edited.name = "Prod Renamed".to_string();
+        store.save_connection(edited).unwrap();
+        assert_eq!(
+            store
+                .read_connection_with_secrets(&saved.id)
+                .unwrap()
+                .password,
+            "pw-1"
+        );
+        store
+            .touch_connection(&saved.id, "2026-12-11 15:55")
+            .unwrap();
+        let after_edit: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+        assert_eq!(
+            after_edit["connections"][0]["futureField"],
+            serde_json::json!(["keep"])
+        );
+        assert_eq!(
+            after_edit["connections"][0]["lastConnected"],
+            "2026-12-11 15:55"
+        );
+
+        store.delete_connection(&saved.id).unwrap();
+        assert!(store.load_readonly().state.connections.is_empty());
+        let after_delete: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+        assert_eq!(after_delete, seed);
+    }
+}
