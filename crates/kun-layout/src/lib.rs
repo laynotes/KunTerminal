@@ -114,6 +114,17 @@ impl LayoutNode {
         out
     }
 
+    pub fn pane_mut(&mut self, target: &str) -> Option<&mut Self> {
+        match self {
+            Self::Pane { id, .. } if id == target => Some(self),
+            Self::Pane { .. } => None,
+            Self::Split { first, second, .. } => {
+                first.pane_mut(target).or_else(|| second.pane_mut(target))
+            }
+            Self::Tabs { children, .. } => children.iter_mut().find_map(|node| node.pane_mut(target)),
+        }
+    }
+
     fn collect_pane_ids(&self, out: &mut Vec<PaneId>) {
         match self {
             Self::Pane { id, .. } => out.push(id.clone()),

@@ -411,6 +411,53 @@ async fn wait_for_channel_reply(
     }
 }
 
+async fn probe_remote_shell(handle: &client::Handle<SshClientHandler>, command: &str) -> Option<String> {
+    let deadline = Duration::from_millis(750);
+    let mut channel = tokio::time::timeout(deadline, handle.channel_open_session()).await.ok()?.ok()?;
+    let response = tokio::time::timeout(deadline, async {
+        channel.exec(true, command).await.ok()?;
+        let mut bytes = Vec::new();
+        while let Some(message) = channel.wait().await {
+            match message {
+                ChannelMsg::Data { data } if bytes.len() + data.len() <= 8192 => bytes.extend_from_slice(&data),
+                ChannelMsg::Data { .. } | ChannelMsg::Failure | ChannelMsg::ExitStatus { exit_status: 1.. } => return None,
+                ChannelMsg::Eof | ChannelMsg::Close => break,
+                _ => {},
+            }
+        }
+        String::from_utf8(bytes).ok()
+    }).await.ok().flatten();
+    let _ = channel.close().await;
+    response
+}
+
+async fn remote_environment(handle: &client::Handle<SshClientHandler>, configured: &str) -> (String, String) {
+    let mut detected = "auto";
+    let mut home = String::new();
+    if let Some(output) = probe_remote_shell(handle, "printf '%s\\n%s\\n' \"$(uname -s)\" \"$HOME\"").await {
+        let mut lines = output.lines();
+        detected = match lines.next().unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+            "linux" => "linux",
+            "darwin" => "macos",
+            value if value.starts_with("mingw") || value.starts_with("msys") || value.starts_with("cygwin") => "windows",
+            _ => "auto",
+        };
+        home = lines.next().unwrap_or_default().trim_end().to_owned();
+    }
+    let configured = configured.trim().to_ascii_lowercase();
+    if detected == "auto" && matches!(configured.as_str(), "" | "auto" | "windows")
+        && let Some(path) = probe_remote_shell(handle, "cmd.exe /d /c echo %USERPROFILE%").await
+    {
+        let path = path.trim();
+        if path.as_bytes().get(1) == Some(&b':') || path.starts_with("\\\\") {
+            detected = "windows";
+            home = path.to_owned();
+        }
+    }
+    let os = if matches!(configured.as_str(), "" | "auto") { detected.to_owned() } else { configured };
+    (os, home)
+}
+
 pub fn accept_known_host(
     conn: &Connection,
     fingerprint: &str,
@@ -478,9 +525,10 @@ pub fn connect_ssh_session(
     let rt = ssh_runtime()?;
     let (event_tx, event_rx) = async_channel::bounded::<PtyEvent>(512);
 
-    let (handle, mut channel, host, username) = rt.block_on(async {
+    let (handle, mut channel, host, username, os_type, remote_home) = rt.block_on(async {
         let (handle, host, username) =
             connect_authenticated(conn, keepalive_secs, known_hosts_path).await?;
+        let (os_type, remote_home) = remote_environment(&handle, &conn.os_type).await;
 
         let channel = tokio::time::timeout(SSH_SETUP_TIMEOUT, async {
             let mut channel = handle
@@ -503,7 +551,7 @@ pub fn connect_ssh_session(
         .await
         .map_err(|_| CoreError::Ssh("启动远程终端超时".to_string()))??;
 
-        Ok::<_, CoreError>((handle, channel, host, username))
+        Ok::<_, CoreError>((handle, channel, host, username, os_type, remote_home))
     })?;
 
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SshCommand>();
@@ -571,14 +619,10 @@ pub fn connect_ssh_session(
         host,
         username,
         protocol: "ssh".to_string(),
-        os_type: if conn.os_type.trim().is_empty() {
-            "linux".to_string()
-        } else {
-            conn.os_type.trim().to_string()
-        },
+        os_type,
         mode: "ssh".to_string(),
         started_at,
-        remote_home: String::new(),
+        remote_home,
     };
 
     let transport: Arc<dyn TerminalTransport> = Arc::new(SshTransport { cmd_tx });
@@ -773,5 +817,28 @@ sJWR7W+cGvJ/vLsw==
             "received: {received:?}"
         );
         transport.close();
+
+        use crate::{InProcessBackend, SessionBackend};
+        crate::daemon::with_test_backend(InProcessBackend::with_known_hosts_path(kh_path.clone()), |daemon| {
+            let (session, original_transport, original_events) = daemon.create_ssh_session(&conn, 30, 80, 24).unwrap();
+            drop(original_transport);
+            drop(original_events);
+            daemon.write_terminal(&session.id, b"while-detached-ssh").unwrap();
+            let (restored, _transport, events) = daemon.attach_terminal(&session.id).unwrap();
+            assert_eq!(restored, session);
+            rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    let mut replay = String::new();
+                    loop {
+                        match events.recv().await.unwrap() {
+                            PtyEvent::Data(bytes) => replay.push_str(&String::from_utf8_lossy(&bytes)),
+                            PtyEvent::Exit(reason) => panic!("detached SSH exited: {reason}"),
+                        }
+                        if replay.contains("welcome-kun-ssh") && replay.contains("while-detached-ssh") { break; }
+                    }
+                }).await.unwrap();
+            });
+            daemon.close_session(&session.id).unwrap();
+        });
     }
 }

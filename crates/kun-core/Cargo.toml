@@ -11,14 +11,21 @@ base64.workspace = true
 dirs.workspace = true
 kun-proto.workspace = true
 kun-terminal.workspace = true
+http-body-util = "0.1"
+hyper = "1"
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 rand.workspace = true
+regex = "1"
 russh.workspace = true
 russh-sftp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+shell-words = "1"
+suppaftp = { version = "13.0.0", default-features = false }
 tempfile = "3"
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 uuid.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

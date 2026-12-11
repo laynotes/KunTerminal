@@ -106,6 +106,13 @@ impl KunTheme {
         }
     }
 
+    pub fn success_text(&self) -> Hsla {
+        match self.mode {
+            ThemeMode::Dark => self.success,
+            ThemeMode::Light => rgb(0x047857).into(),
+        }
+    }
+
     pub fn danger_foreground(&self) -> Hsla {
         match self.mode {
             ThemeMode::Dark => self.canvas,

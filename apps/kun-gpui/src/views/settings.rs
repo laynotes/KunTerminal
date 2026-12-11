@@ -1,8 +1,15 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
-use gpui_kit::{AnyElement, App, SharedString, Window, div, prelude::*, px};
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{Disableable, Selectable, Sizable};
+use gpui_kit::{AnyElement, App, SharedString, WeakEntity, Window, div, prelude::*, px};
 use kun_core::ConfigLoadResult;
 
+use super::controls::{compact_button, icon_button, list_button};
+use crate::app::{KunTerminalApp, preferences::PreferenceInputs};
+use crate::i18n::tr;
 use crate::theme::{KunTheme, ThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +25,11 @@ pub fn render_settings_view(
     theme: &KunTheme,
     font_size: f32,
     config_info: &ConfigLoadResult,
+    daemon_running: bool,
+    preferences: &PreferenceInputs,
+    ai_settings: &crate::app::ai_settings::AiSettingsUi,
+    app: WeakEntity<KunTerminalApp>,
+    cx: &App,
     on_select_tab: impl Fn(SettingsTab, &mut Window, &mut App) + Clone + 'static,
     on_set_theme: impl Fn(ThemeMode, &mut Window, &mut App) + Clone + 'static,
     on_set_font_size: impl Fn(f32, &mut Window, &mut App) + Clone + 'static,
@@ -25,26 +37,26 @@ pub fn render_settings_view(
     let tabs = [
         (
             SettingsTab::Basic,
-            "基础设置",
-            "主题外观、语言与本地默认目录",
+            crate::i18n::tr("基础设置"),
+            crate::i18n::tr("主题外观、语言与本地默认目录"),
             IconName::SlidersHorizontal,
         ),
         (
             SettingsTab::Terminal,
-            "终端设置",
-            "字体大小、配色方案与滚动缓冲",
+            crate::i18n::tr("终端设置"),
+            crate::i18n::tr("字体大小、配色方案与滚动缓冲"),
             IconName::Terminal,
         ),
         (
             SettingsTab::Ai,
-            "AI 设置",
-            "Provider、OpenAI 与本地 CLI 配置",
+            crate::i18n::tr("AI 设置"),
+            crate::i18n::tr("Provider、OpenAI 与本地 CLI 配置"),
             IconName::Bot,
         ),
         (
             SettingsTab::About,
-            "关于",
-            "架构版本、运行模式与兼容信息",
+            crate::i18n::tr("关于"),
+            crate::i18n::tr("架构版本、运行模式与兼容信息"),
             IconName::Info,
         ),
     ];
@@ -80,7 +92,7 @@ pub fn render_settings_view(
                             div()
                                 .text_base()
                                 .font_weight(gpui_kit::FontWeight::BOLD)
-                                .child("系统设置"),
+                                .child(crate::i18n::tr("系统设置")),
                         ),
                 )
                 .child(
@@ -94,9 +106,9 @@ pub fn render_settings_view(
                         .text_xs()
                         .text_color(theme.muted_strong)
                         .child(if config_info.loaded_from_disk {
-                            "本地 config.json"
+                            crate::i18n::tr("本地 config.json")
                         } else {
-                            "默认配置"
+                            crate::i18n::tr("默认配置")
                         }),
                 ),
         )
@@ -119,74 +131,243 @@ pub fn render_settings_view(
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
-                        .children(tabs.into_iter().enumerate().map(|(idx, (tab, label, desc, icon))| {
-                            let selected = tab == active_tab;
-                            let cb = on_select_tab.clone();
-                            div()
-                                .id(SharedString::from(format!("settings-tab-{idx}")))
-                                .px(px(12.0))
-                                .py(px(10.0))
-                                .rounded(px(4.0))
-                                .border_1()
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
+                        .children(tabs.into_iter().enumerate().map(
+                            |(idx, (tab, label, desc, icon))| {
+                                let selected = tab == active_tab;
+                                let cb = on_select_tab.clone();
+                                list_button(
+                                    SharedString::from(format!("settings-tab-{idx}")),
+                                    label,
+                                    Some(icon),
+                                )
+                                .ghost()
+                                .w_full()
+                                .h(px(36.0))
+                                .selected(selected)
+                                .tooltip(desc)
                                 .when(selected, |el| {
-                                    el.border_color(theme.primary)
-                                        .bg(theme.primary_soft)
+                                    el.bg(theme.primary_soft)
                                         .text_color(theme.accent_text())
-                                })
-                                .when(!selected, |el| {
-                                    el.border_color(gpui_kit::transparent_black())
-                                        .text_color(theme.muted_strong)
-                                        .hover(|h| h.bg(theme.surface_hover).text_color(theme.text))
+                                        .border_1()
+                                        .border_color(theme.primary)
                                 })
                                 .on_click(move |_, window, cx| cb(tab, window, cx))
-                                .child(Icon::new(icon).size(px(16.0)))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                                .child(label),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.secondary_text())
-                                                .truncate()
-                                                .child(desc),
-                                        ),
-                                )
-                        })),
+                            },
+                        )),
                 )
                 .child(
                     div()
+                        .id("settings-scroll")
                         .flex_1()
-                        .p(px(24.0))
+                        .min_h_0()
+                        .min_w_0()
+                        .p(px(20.0))
                         .flex()
                         .flex_col()
-                        .gap(px(16.0))
-                        .child(match active_tab {
-                            SettingsTab::Basic => render_basic_panel(
-                                theme,
-                                config_info,
-                                on_set_theme,
-                            ),
-                            SettingsTab::Terminal => {
-                                render_terminal_panel(theme, font_size, on_set_font_size)
-                            }
-                            SettingsTab::Ai => render_ai_settings_panel(theme, config_info),
-                            SettingsTab::About => render_about_panel(theme, config_info),
-                        }),
+                        .overflow_y_scrollbar()
+                        .child(
+                            div().w_full().max_w(px(860.0)).child(match active_tab {
+                                SettingsTab::Basic => div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.0))
+                                    .child(render_basic_panel(theme, config_info, on_set_theme))
+                                    .child(render_preferences(
+                                        theme,
+                                        config_info,
+                                        preferences,
+                                        app,
+                                        true,
+                                        cx,
+                                    ))
+                                    .into_any_element(),
+                                SettingsTab::Terminal => div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.0))
+                                    .child(render_terminal_panel(
+                                        theme,
+                                        font_size,
+                                        on_set_font_size,
+                                    ))
+                                    .child(render_preferences(
+                                        theme,
+                                        config_info,
+                                        preferences,
+                                        app,
+                                        false,
+                                        cx,
+                                    ))
+                                    .into_any_element(),
+                                SettingsTab::Ai => crate::app::ai_settings::render_ai_settings(
+                                    ai_settings,
+                                    config_info,
+                                    app,
+                                    theme,
+                                    cx,
+                                ),
+                                SettingsTab::About => {
+                                    render_about_panel(theme, config_info, daemon_running)
+                                }
+                            }),
+                        ),
                 ),
         )
         .into_any_element()
+}
+
+fn render_preferences(
+    theme: &KunTheme,
+    info: &ConfigLoadResult,
+    inputs: &PreferenceInputs,
+    app: WeakEntity<KunTerminalApp>,
+    general: bool,
+    cx: &App,
+) -> AnyElement {
+    let saved = &info.state.settings;
+    let keepalive = inputs.keepalive.read(cx).value().trim().parse::<i32>();
+    let transfers = inputs.transfers.read(cx).value().trim().parse::<i32>();
+    let edited = if general {
+        keepalive != Ok(saved.keepalive) || transfers != Ok(saved.max_transfers)
+    } else {
+        inputs.font.read(cx).value().trim() != saved.terminal_font_family
+    };
+    let form = if general {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(setting_row(
+                theme,
+                tr("界面语言"),
+                div()
+                    .flex()
+                    .gap(px(5.0))
+                    .children([("zh", "中文"), ("en", "English")].map(|(value, title)| {
+                        let app = app.clone();
+                        compact_button(value, title)
+                            .selected(saved.language == value)
+                            .when(saved.language == value, |el| {
+                                el.bg(theme.primary_soft).text_color(theme.accent_text())
+                            })
+                            .on_click(move |_, _, cx| {
+                                let _ = app.update(cx, |app, cx| app.set_language(value, cx));
+                            })
+                    })),
+            ))
+            .child(setting_row(
+                theme,
+                tr("SSH 心跳发送间隔（秒）"),
+                Input::new(&inputs.keepalive)
+                    .small()
+                    .w(px(110.0))
+                    .aria_label(tr("SSH 心跳发送间隔（秒）")),
+            ))
+            .child(setting_row(
+                theme,
+                tr("最大并行传输数"),
+                Input::new(&inputs.transfers)
+                    .small()
+                    .w(px(110.0))
+                    .aria_label(tr("最大并行传输数")),
+            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.secondary_text())
+                    .child("心跳间隔在下次连接 SSH 或 SFTP 时生效。"),
+            )
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(Input::new(&inputs.font).aria_label(tr("终端字体")))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.secondary_text())
+                    .child("可填写多个字体，按顺序尝试。"),
+            )
+    };
+    setting_card(
+        theme,
+        if general {
+            "语言与连接"
+        } else {
+            tr("终端字体")
+        },
+        form.when_some(inputs.error.clone(), |el, error| {
+            el.child(
+                div()
+                    .rounded(px(4.0))
+                    .p(px(7.0))
+                    .bg(theme.danger_soft)
+                    .text_xs()
+                    .text_color(theme.error_text())
+                    .child(error),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0))
+                .pt(px(6.0))
+                .border_t_1()
+                .border_color(theme.line_soft)
+                .when(edited, |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.warning_text())
+                            .child("未保存"),
+                    )
+                })
+                .when(!edited && inputs.saved_group == Some(general), |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.success_text())
+                            .child("已保存"),
+                    )
+                })
+                .child(
+                    compact_button("save-preferences", tr("保存"))
+                        .primary()
+                        .icon(IconName::Save)
+                        .disabled(!edited)
+                        .on_click(move |_, window, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                app.save_preference_inputs(general, window, cx)
+                            });
+                        }),
+                ),
+        )
+        .into_any_element(),
+    )
+}
+
+fn setting_row(
+    theme: &KunTheme,
+    title: &'static str,
+    control: impl IntoElement,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .child(title),
+        )
+        .child(control)
 }
 
 fn setting_card(theme: &KunTheme, title: &'static str, content: AnyElement) -> AnyElement {
@@ -204,7 +385,7 @@ fn setting_card(theme: &KunTheme, title: &'static str, content: AnyElement) -> A
                 .text_sm()
                 .font_weight(gpui_kit::FontWeight::BOLD)
                 .text_color(theme.text)
-                .child(title),
+                .child(tr(title)),
         )
         .child(content)
         .into_any_element()
@@ -215,71 +396,43 @@ fn render_basic_panel(
     config_info: &ConfigLoadResult,
     on_set_theme: impl Fn(ThemeMode, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
-    let dark_cb = on_set_theme.clone();
-    let light_cb = on_set_theme;
-
     div()
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(px(12.0))
         .child(setting_card(
             theme,
-            "界面主题（沿用原版双色令牌）",
+            "界面主题",
             div()
                 .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .id("settings-theme-dark-btn")
-                        .px(px(14.0))
-                        .py(px(8.0))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .cursor_pointer()
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .when(theme.mode == ThemeMode::Dark, |el| {
-                            el.bg(theme.primary)
-                                .border_color(theme.primary)
-                                .text_color(theme.text_inverse)
-                        })
-                        .when(theme.mode != ThemeMode::Dark, |el| {
-                            el.bg(theme.canvas)
-                                .border_color(theme.line)
-                                .text_color(theme.text)
-                        })
-                        .on_click(move |_, window, cx| dark_cb(ThemeMode::Dark, window, cx))
-                        .child("深色主题 (Dark)"),
-                )
-                .child(
-                    div()
-                        .id("settings-theme-light-btn")
-                        .px(px(14.0))
-                        .py(px(8.0))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .cursor_pointer()
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .when(theme.mode == ThemeMode::Light, |el| {
-                            el.bg(theme.primary)
-                                .border_color(theme.primary)
-                                .text_color(theme.text_inverse)
-                        })
-                        .when(theme.mode != ThemeMode::Light, |el| {
-                            el.bg(theme.canvas)
-                                .border_color(theme.line)
-                                .text_color(theme.text)
-                        })
-                        .on_click(move |_, window, cx| light_cb(ThemeMode::Light, window, cx))
-                        .child("浅色主题 (Light)"),
+                .flex_wrap()
+                .gap(px(8.0))
+                .children(
+                    [
+                        (ThemeMode::Light, IconName::Sun, tr("浅色主题 (Light)")),
+                        (ThemeMode::Dark, IconName::Moon, tr("深色主题 (Dark)")),
+                    ]
+                    .into_iter()
+                    .map(|(mode, icon, label)| {
+                        let cb = on_set_theme.clone();
+                        let active = mode == theme.mode;
+                        compact_button(label, label)
+                            .icon(icon)
+                            .h(px(34.0))
+                            .selected(active)
+                            .when(active, |el| {
+                                el.bg(theme.primary_soft)
+                                    .text_color(theme.accent_text())
+                                    .border_color(theme.primary)
+                            })
+                            .on_click(move |_, window, cx| cb(mode, window, cx))
+                    }),
                 )
                 .into_any_element(),
         ))
         .child(setting_card(
             theme,
-            "配置文件",
+            crate::i18n::tr("配置文件"),
             div()
                 .flex()
                 .flex_col()
@@ -297,9 +450,9 @@ fn render_basic_panel(
                         .child(format!(
                             "状态: {}（连接数: {}）",
                             if config_info.loaded_from_disk {
-                                "已加载本地配置"
+                                crate::i18n::tr("已加载本地配置")
                             } else {
-                                "使用默认参数"
+                                crate::i18n::tr("使用默认参数")
                             },
                             config_info.state.connections.len()
                         )),
@@ -316,110 +469,51 @@ fn render_terminal_panel(
 ) -> AnyElement {
     let dec_cb = on_set_font_size.clone();
     let inc_cb = on_set_font_size.clone();
-    let reset_cb = on_set_font_size;
-
     setting_card(
         theme,
-        "终端字体大小（快捷键 Cmd + / - / 0）",
+        "终端字号",
         div()
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(px(6.0))
             .child(
-                div()
-                    .id("font-dec-btn")
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.line)
-                    .bg(theme.canvas)
-                    .cursor_pointer()
-                    .text_xs()
-                    .font_weight(gpui_kit::FontWeight::BOLD)
-                    .on_click(move |_, window, cx| dec_cb(font_size - 1.0, window, cx))
-                    .child("-"),
+                icon_button("font-dec-btn", IconName::Minus, "减小字号")
+                    .outline()
+                    .disabled(font_size <= 10.0)
+                    .on_click(move |_, window, cx| dec_cb(font_size - 1.0, window, cx)),
             )
             .child(
                 div()
+                    .w(px(48.0))
+                    .text_center()
                     .text_sm()
-                    .font_weight(gpui_kit::FontWeight::BOLD)
+                    .font_family("monospace")
                     .child(format!("{} px", font_size.round() as i32)),
             )
             .child(
-                div()
-                    .id("font-inc-btn")
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.line)
-                    .bg(theme.canvas)
-                    .cursor_pointer()
-                    .text_xs()
-                    .font_weight(gpui_kit::FontWeight::BOLD)
-                    .on_click(move |_, window, cx| inc_cb(font_size + 1.0, window, cx))
-                    .child("+"),
+                icon_button("font-inc-btn", IconName::Plus, "增大字号")
+                    .outline()
+                    .disabled(font_size >= 32.0)
+                    .on_click(move |_, window, cx| inc_cb(font_size + 1.0, window, cx)),
             )
             .child(
-                div()
-                    .id("font-reset-btn")
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .text_xs()
-                    .text_color(theme.primary)
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| reset_cb(14.0, window, cx))
-                    .child("恢复 14px"),
+                compact_button("font-reset-btn", tr("恢复 14px"))
+                    .ghost()
+                    .disabled(font_size == 14.0)
+                    .on_click(move |_, window, cx| on_set_font_size(14.0, window, cx)),
             )
             .into_any_element(),
     )
 }
 
-fn render_ai_settings_panel(theme: &KunTheme, config_info: &ConfigLoadResult) -> AnyElement {
-    let ai = &config_info.state.settings.ai;
+fn render_about_panel(
+    theme: &KunTheme,
+    config_info: &ConfigLoadResult,
+    daemon_running: bool,
+) -> AnyElement {
     setting_card(
         theme,
-        "AI 配置预览（M5 接入全 Rust kun-ai）",
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .text_xs()
-            .text_color(theme.muted_strong)
-            .child(format!(
-                "当前模式: {}",
-                if ai.mode.is_empty() {
-                    "local"
-                } else {
-                    &ai.mode
-                }
-            ))
-            .child(format!(
-                "OpenAI BaseURL: {}",
-                if ai.openai_base_url.is_empty() {
-                    "https://api.openai.com"
-                } else {
-                    &ai.openai_base_url
-                }
-            ))
-            .child(format!(
-                "OpenAI Model: {}",
-                if ai.openai_model.is_empty() {
-                    "--"
-                } else {
-                    &ai.openai_model
-                }
-            ))
-            .into_any_element(),
-    )
-}
-
-fn render_about_panel(theme: &KunTheme, config_info: &ConfigLoadResult) -> AnyElement {
-    setting_card(
-        theme,
-        "KunTerminal · Rust + GPUI 重构版 (M1)",
+        "KunTerminal",
         div()
             .flex()
             .flex_col()
@@ -428,7 +522,11 @@ fn render_about_panel(theme: &KunTheme, config_info: &ConfigLoadResult) -> AnyEl
             .text_color(theme.muted_strong)
             .child("UI 框架: GPUI (gpui-kit 0.13.0 / gpui-pre 0.3.16)")
             .child("终端引擎: alacritty_terminal 0.26.0 + portable-pty 0.9.0")
-            .child("当前运行模式: In-Process Local Terminal (M3 将支持常驻 daemon)")
+            .child(if daemon_running {
+                "当前运行模式：独立会话服务"
+            } else {
+                "当前运行模式：进程内会话"
+            })
             .child(format!(
                 "已识别旧配置命令数: {}，连接数: {}",
                 config_info.state.commands.commands.len(),

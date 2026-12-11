@@ -1,3 +1,4 @@
+mod operations;
 mod transfer_queue;
 
 use std::collections::VecDeque;
@@ -6,83 +7,65 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, ScrollStrategy, UniformListScrollHandle, Window,
-};
+use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, ScrollStrategy, UniformListScrollHandle, Window};
 use kun_core::CoreError;
-use kun_core::sftp::{
-    ConflictPolicy, Directory, EntryKind, RemotePath, SftpConnection, TransferConflict,
-    TransferOptions, TransferProgress, list_local, local_home,
-};
+use kun_core::sftp::{ConflictPolicy, Directory, DirectoryEntry, EntryKind, FileEndpoint, FtpConnection, RemotePath, SftpConnection, TransferConflict, TransferOptions, TransferProgress, list_local, local_home};
 use kun_proto::Connection;
+use uuid::Uuid;
 
 use super::connections::{ConnectionAction, SshOperation};
 use super::{Feedback, KunTerminalApp, MainTab};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Side {
-    Local,
-    Remote,
+pub(crate) use operations::{FileOperation, FileOperationDialog};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side { Left, Right }
+
+impl Side {
+    pub fn other(self) -> Self {
+        match self { Self::Left => Self::Right, Self::Right => Self::Left }
+    }
+    pub fn id(self) -> &'static str {
+        match self { Self::Left => "left", Self::Right => "right" }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum BrowsePath { Local(PathBuf), Remote(RemotePath) }
+
+impl BrowsePath {
+    pub fn label(&self) -> String {
+        match self { Self::Local(path) => display_local_path(path), Self::Remote(path) => path.to_string() }
+    }
 }
 
 #[derive(Clone)]
-pub(crate) enum TransferSource {
-    Local(PathBuf),
-    Remote(RemotePath),
-}
+pub(crate) struct TransferSource { pub path: BrowsePath, pub side: Side }
 
 impl TransferSource {
-    pub fn side(&self) -> Side {
-        match self {
-            Self::Local(_) => Side::Local,
-            Self::Remote(_) => Side::Remote,
-        }
-    }
-
-    fn verb(&self) -> &'static str {
-        match self {
-            Self::Local(_) => "上传",
-            Self::Remote(_) => "下载",
-        }
-    }
+    pub fn new(side: Side, path: BrowsePath) -> Self { Self { path, side } }
+    pub fn side(&self) -> Side { self.side }
 }
 
 #[derive(Clone)]
 pub(crate) struct TransferFile {
     pub source: TransferSource,
     pub name: String,
+    pub kind: EntryKind,
     pub bytes: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SortColumn {
-    Size,
-    Modified,
-}
+pub(crate) enum SortColumn { Size, Modified }
 
 #[derive(Clone)]
 pub(crate) enum SftpAction {
-    Connect(String),
-    Disconnect,
-    DismissEndpointFeedback,
-    LocalHome,
-    Address(Side),
-    EditAddress(Side),
-    CancelAddress(Side),
-    Parent(Side),
-    Refresh(Side),
-    OpenLocal(PathBuf),
-    OpenRemote(RemotePath),
-    ToggleHidden,
-    Sort(Side, SortColumn),
-    Select(TransferSource, bool),
-    TransferSelected(Side),
-    TransferFiles(Arc<[TransferFile]>),
-    ResolveConflict(Option<ConflictPolicy>),
-    RetryTransfer(usize),
-    CancelTransfer,
-    CancelQueued(usize),
-    ClearTransfers,
+    Connect(Side, String), Disconnect(Side), DismissEndpointFeedback(Side), LocalHome(Side),
+    Address(Side), EditAddress(Side), CancelAddress(Side), Parent(Side), Refresh(Side), Open(Side, BrowsePath),
+    ToggleHidden, Sort(Side, SortColumn), Select(TransferSource, bool), SelectVisible(Side, bool), TransferSelected(Side),
+    TransferFiles(Side, Arc<[TransferFile]>), FileOperation(FileOperation), DeleteSelected(Side),
+    ConfirmFileOperation, CancelFileOperation, ResolveConflict(Option<ConflictPolicy>),
+    RetryTransfer(Uuid), CancelTransfer(Uuid), CancelQueued(Uuid), ClearTransfers,
 }
 
 pub(crate) struct FilePane<P> {
@@ -219,383 +202,289 @@ impl<P: PartialEq> FilePane<P> {
             .map(|entry| TransferFile {
                 source: source(&entry.path),
                 name: entry.name.clone(),
+                kind: entry.kind,
                 bytes: entry.bytes,
             })
             .collect()
     }
+
+    fn select_visible(&mut self, selected: bool)
+    where
+        P: Clone,
+    {
+        self.selected.clear();
+        if selected && let Some(directory) = self.directory.as_ref() {
+            self.selected.extend(self.visible_rows.iter().filter_map(|&index| {
+                let entry = &directory.entries[index];
+                (entry.kind != EntryKind::Other).then(|| entry.path.clone())
+            }));
+        }
+    }
+}
+
+
+pub(crate) enum RemoteClient { Sftp(SftpConnection), Ftp(FtpConnection) }
+
+impl RemoteClient {
+    fn list(&self, path: &RemotePath) -> Result<Directory<RemotePath>, CoreError> {
+        match self { Self::Sftp(client) => client.list(path), Self::Ftp(client) => client.list(path) }
+    }
+    fn is_closed(&self) -> bool { matches!(self, Self::Sftp(client) if client.is_closed()) }
 }
 
 pub(crate) struct RemoteConnection {
-    identity: RemoteIdentity,
+    pub id: String,
     pub name: String,
-    client: Arc<SftpConnection>,
+    pub address: String,
+    client: Arc<RemoteClient>,
     home: RemotePath,
 }
 
-impl RemoteConnection {
-    pub fn id(&self) -> &str {
-        &self.identity.id
+pub(crate) struct BrowserPane {
+    pub files: FilePane<BrowsePath>,
+    pub remote: Option<Arc<RemoteConnection>>,
+    pub is_local: bool,
+    pub connecting: bool,
+    pub feedback: Option<Feedback>,
+    refresh_pending: bool,
+    revision: u64,
+}
+
+impl BrowserPane {
+    fn new(address: Entity<InputState>, is_local: bool) -> Self {
+        Self { files: FilePane::new(address), remote: None, is_local, connecting: false, feedback: None, refresh_pending: false, revision: 0 }
     }
 
-    pub fn address(&self) -> String {
-        let identity = &self.identity;
-        endpoint_address(&identity.username, &identity.host, identity.port)
+    pub fn path(&self) -> BrowsePath {
+        self.files.directory.as_ref().map(|d| d.path.clone()).unwrap_or_else(|| {
+            if self.is_local { BrowsePath::Local(local_home()) }
+            else { BrowsePath::Remote(self.remote.as_ref().map(|remote| remote.home.clone()).unwrap_or_else(|| RemotePath::from("."))) }
+        })
+    }
+
+    fn client(&self) -> Option<Arc<RemoteClient>> {
+        self.remote.as_ref().map(|remote| remote.client.clone())
+    }
+
+    fn reset(&mut self, is_local: bool, remote: Option<Arc<RemoteConnection>>) {
+        self.is_local = is_local;
+        self.remote = remote;
+        self.feedback = None;
+        self.connecting = false;
+        self.refresh_pending = false;
+        self.revision += 1;
+        self.files.loading = false;
+        self.files.error = None;
+        self.files.directory = None;
+        self.files.update_rows(false);
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct RemoteIdentity {
-    id: String,
-    host: String,
-    port: i32,
-    username: String,
-}
-
-#[derive(Clone)]
-enum TransferTarget {
-    Local(PathBuf),
-    Remote(RemotePath),
-}
-
-#[derive(Clone)]
 pub(crate) struct TransferJob {
+    pub id: Uuid,
     pub file: TransferFile,
-    target: TransferTarget,
-    endpoint: RemoteIdentity,
-    options: TransferOptions,
+    target: TransferSource,
+    source_remote: Option<Arc<RemoteConnection>>,
+    target_remote: Option<Arc<RemoteConnection>>,
+    pub options: TransferOptions,
 }
 
-pub(crate) struct PendingConflict {
-    pub job: TransferJob,
-    pub details: TransferConflict,
+impl TransferJob {
+    pub fn can_retry(&self) -> bool {
+        self.source_remote.iter().chain(&self.target_remote).all(|remote| !remote.client.is_closed())
+    }
+    fn affects(&self, id: &str) -> bool {
+        self.source_remote.iter().chain(&self.target_remote).any(|remote| remote.id == id)
+    }
 }
 
-pub(crate) struct ActiveTransfer {
-    pub job: TransferJob,
-    pub started_at: Instant,
-    pub progress: Arc<TransferProgress>,
-}
+pub(crate) struct PendingConflict { pub job: TransferJob, pub details: TransferConflict }
 
-pub(crate) enum TransferStatus {
-    Done { name: String },
-    Failed(String),
-    Cancelled,
-    Skipped,
-}
+pub(crate) struct ActiveTransfer { pub job: TransferJob, pub started_at: Instant, pub progress: Arc<TransferProgress> }
 
-pub(crate) struct FinishedTransfer {
-    pub job: TransferJob,
-    pub bytes: u64,
-    pub total: Option<u64>,
-    pub status: TransferStatus,
-}
+pub(crate) enum TransferStatus { Done { name: String }, Failed(String), Cancelled, Skipped }
+
+pub(crate) struct FinishedTransfer { pub job: TransferJob, pub bytes: u64, pub total: Option<u64>, pub status: TransferStatus }
 
 pub(crate) struct SftpUi {
-    pub local: FilePane<PathBuf>,
-    pub remote: FilePane<RemotePath>,
-    pub connection: Option<RemoteConnection>,
-    pub connecting: bool,
+    left: BrowserPane,
+    right: BrowserPane,
     pub endpoint_search: Entity<InputState>,
     pub editing_address: Option<Side>,
     pub show_hidden: bool,
-    pub transfer: Option<ActiveTransfer>,
+    pub transfers: Vec<ActiveTransfer>,
     pub queued: VecDeque<TransferJob>,
     pub finished: VecDeque<FinishedTransfer>,
-    pub conflict: Option<PendingConflict>,
+    pub conflicts: VecDeque<PendingConflict>,
     pub conflict_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
-    pub feedback: Option<Feedback>,
+    pub file_operation: Option<FileOperationDialog>,
 }
 
 impl SftpUi {
     pub(super) fn new(window: &mut Window, cx: &mut Context<KunTerminalApp>) -> Self {
-        let local = cx.new(|cx| InputState::new(window, cx).placeholder("本地路径"));
-        let remote = cx.new(|cx| InputState::new(window, cx).placeholder("远端路径"));
-        let endpoint_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索 IP、别名、用户名..."));
-        cx.subscribe(&endpoint_search, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })
-        .detach();
-        for (input, side) in [(&local, Side::Local), (&remote, Side::Remote)] {
-            cx.subscribe_in(
-                input,
-                window,
-                move |app, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } => {
-                        app.handle_sftp_action(SftpAction::Address(side), window, cx)
-                    }
-                    InputEvent::Blur => {
-                        app.handle_sftp_action(SftpAction::CancelAddress(side), window, cx)
-                    }
-                    _ => {}
-                },
-            )
-            .detach();
+        let left = cx.new(|cx| InputState::new(window, cx));
+        let right = cx.new(|cx| InputState::new(window, cx));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) { cx.notify(); }
+        }).detach();
+        for (input, side) in [(&left, Side::Left), (&right, Side::Right)] {
+            cx.subscribe_in(input, window, move |app, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => app.handle_sftp_action(SftpAction::Address(side), window, cx),
+                InputEvent::Blur => app.handle_sftp_action(SftpAction::CancelAddress(side), window, cx),
+                _ => {},
+            }).detach();
         }
-
         Self {
-            local: FilePane::new(local),
-            remote: FilePane::new(remote),
-            connection: None,
-            connecting: false,
-            endpoint_search,
-            editing_address: None,
-            show_hidden: false,
-            transfer: None,
-            queued: VecDeque::new(),
-            finished: VecDeque::new(),
-            conflict: None,
-            conflict_focus: cx.focus_handle(),
-            return_focus: None,
-            feedback: None,
+            left: BrowserPane::new(left, true), right: BrowserPane::new(right, false), endpoint_search: search,
+            editing_address: None, show_hidden: false, transfers: Vec::new(), queued: VecDeque::new(),
+            finished: VecDeque::new(), conflicts: VecDeque::new(), conflict_focus: cx.focus_handle(),
+            return_focus: None, file_operation: None,
         }
     }
 
-    pub fn can_choose_server(&self) -> bool {
-        !self.connecting
-            && !self.remote.loading
-            && self.transfer.is_none()
-            && self.conflict.is_none()
-            && self.queued.is_empty()
+    pub fn pane(&self, side: Side) -> &BrowserPane {
+        match side { Side::Left => &self.left, Side::Right => &self.right }
+    }
+
+    pub(super) fn pane_mut(&mut self, side: Side) -> &mut BrowserPane {
+        match side { Side::Left => &mut self.left, Side::Right => &mut self.right }
+    }
+
+    pub fn conflict(&self) -> Option<&PendingConflict> { self.conflicts.front() }
+
+    pub fn can_choose_server(&self, side: Side) -> bool {
+        !self.pane(side).connecting && self.file_operation.is_none() && self.conflicts.is_empty()
     }
 
     pub fn can_browse(&self, side: Side) -> bool {
-        match side {
-            Side::Local => !self.local.loading,
-            Side::Remote => self.connection.is_some() && !self.remote.loading && !self.connecting,
-        }
+        let pane = self.pane(side);
+        !pane.files.loading && !pane.connecting && (pane.is_local || pane.remote.is_some())
     }
 
-    pub fn can_transfer(&self) -> bool {
-        self.can_browse(Side::Local)
-            && self.can_browse(Side::Remote)
-            && self.local.directory.is_some()
-            && self.remote.directory.is_some()
-            && self.conflict.is_none()
+    pub fn can_manage_files(&self, side: Side) -> bool { self.can_send_to(side) && self.file_operation.is_none() }
+
+    pub fn can_send_to(&self, side: Side) -> bool {
+        self.can_browse(side) && self.pane(side).files.directory.is_some() && self.conflicts.is_empty()
     }
 
-    pub fn can_retry(&self, transfer: &FinishedTransfer) -> bool {
-        self.conflict.is_none()
-            && !self.connecting
-            && self
-                .connection
-                .as_ref()
-                .is_some_and(|remote| remote.identity == transfer.job.endpoint)
-    }
+    pub fn can_transfer(&self) -> bool { self.can_send_to(Side::Left) && self.can_send_to(Side::Right) }
 
     pub fn has_parent(&self, side: Side) -> bool {
-        match side {
-            Side::Local => self
-                .local
-                .directory
-                .as_ref()
-                .is_some_and(|dir| dir.path.parent().is_some()),
-            Side::Remote => self
-                .remote
-                .directory
-                .as_ref()
-                .is_some_and(|dir| dir.path != "/"),
-        }
-    }
-
-    fn address(&self, side: Side) -> &Entity<InputState> {
-        match side {
-            Side::Local => &self.local.address,
-            Side::Remote => &self.remote.address,
-        }
-    }
-
-    fn address_text(&self, side: Side) -> String {
-        match side {
-            Side::Local => display_local_path(&self.local_path()),
-            Side::Remote => self.remote_path().to_string(),
-        }
-    }
-
-    pub fn local_path(&self) -> PathBuf {
-        self.local
-            .directory
-            .as_ref()
-            .map(|dir| dir.path.clone())
-            .unwrap_or_else(local_home)
-    }
-
-    pub fn remote_path(&self) -> RemotePath {
-        self.remote
-            .directory
-            .as_ref()
-            .map(|dir| dir.path.clone())
-            .or_else(|| self.connection.as_ref().map(|conn| conn.home.clone()))
-            .unwrap_or_else(|| RemotePath::from("/"))
-    }
-
-    fn cancel_transfer(&self) {
-        if let Some(transfer) = &self.transfer {
-            transfer.progress.cancel();
-        }
+        self.pane(side).files.directory.as_ref().is_some_and(|directory| match &directory.path {
+            BrowsePath::Local(path) => path.parent().is_some(),
+            BrowsePath::Remote(path) => path != "/",
+        })
     }
 }
 
 impl Drop for SftpUi {
     fn drop(&mut self) {
-        self.cancel_transfer();
+        self.transfers.iter().for_each(|transfer| transfer.progress.cancel());
     }
 }
 
+
 impl KunTerminalApp {
     pub(super) fn open_sftp_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sftp.local.directory.is_none() && self.sftp.can_browse(Side::Local) {
-            self.read_local_directory(local_home(), window, cx);
+        for side in [Side::Left, Side::Right] {
+            let pane = self.sftp.pane(side);
+            if self.sftp.can_browse(side) && pane.files.directory.is_none() {
+                self.read_file_directory(side, pane.path(), window, cx);
+            }
         }
         self.focus_sftp_conflict(window, cx);
     }
 
-    pub(crate) fn handle_sftp_action(
-        &mut self,
-        action: SftpAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn handle_sftp_action(&mut self, action: SftpAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            SftpAction::Connect(id) if self.sftp.can_choose_server() => {
-                self.handle_connection_action(
-                    ConnectionAction::Run(id, SshOperation::Sftp),
-                    window,
-                    cx,
-                );
+            SftpAction::Connect(side, id) if self.sftp.can_choose_server(side) => {
+                self.handle_connection_action(ConnectionAction::Run(id, SshOperation::Sftp(side)), window, cx);
             }
-            SftpAction::Disconnect if !self.sftp.connecting => {
-                if let Some(connection) = &self.sftp.connection {
-                    let name = connection.name.clone();
-                    self.close_sftp(cx);
-                    self.report_sftp_result(true, format!("已断开「{name}」的 SFTP 连接"), cx);
-                }
-            }
-            SftpAction::DismissEndpointFeedback => self.sftp.feedback = None,
-            SftpAction::LocalHome if self.sftp.can_browse(Side::Local) => {
-                self.read_local_directory(local_home(), window, cx);
-            }
-            SftpAction::EditAddress(side) if self.sftp.can_browse(side) => {
-                let address = self.sftp.address(side).clone();
-                let value = self.sftp.address_text(side);
-                self.sftp.editing_address = Some(side);
-                cx.focus_view(&address, window);
-                address.update(cx, |input, cx| {
-                    input.set_value(value, window, cx);
-                    input.select_all(window, cx);
-                });
-            }
-            SftpAction::CancelAddress(side) if self.sftp.editing_address == Some(side) => {
+            SftpAction::Disconnect(side) if self.sftp.can_choose_server(side) => {
+                self.sftp.pane_mut(side).reset(false, None);
                 self.sftp.editing_address = None;
             }
-            SftpAction::Address(side)
-                if self.sftp.editing_address == Some(side) && self.sftp.can_browse(side) =>
-            {
-                let value = self.sftp.address(side).read(cx).value();
-                match side {
-                    Side::Local => {
-                        let base = self.sftp.local_path();
-                        let text: &str = value.as_ref();
-                        let input = PathBuf::from(text);
-                        let path = if text == display_local_path(&base) {
-                            base
-                        } else if let Ok(suffix) = input.strip_prefix("~") {
-                            local_home().join(suffix)
-                        } else {
-                            base.join(input)
-                        };
-                        self.read_local_directory(path, window, cx);
+            SftpAction::DismissEndpointFeedback(side) => self.sftp.pane_mut(side).feedback = None,
+            SftpAction::LocalHome(side) if self.sftp.can_choose_server(side) => {
+                self.sftp.pane_mut(side).reset(true, None);
+                self.read_file_directory(side, BrowsePath::Local(local_home()), window, cx);
+            }
+            SftpAction::EditAddress(side) if self.sftp.can_browse(side) => {
+                let pane = self.sftp.pane(side);
+                let address = pane.files.address.clone();
+                let path = pane.path().label();
+                self.sftp.editing_address = Some(side);
+                cx.focus_view(&address, window);
+                address.update(cx, |input, cx| { input.set_value(path, window, cx); input.select_all(window, cx); });
+            }
+            SftpAction::CancelAddress(side) if self.sftp.editing_address == Some(side) => self.sftp.editing_address = None,
+            SftpAction::Address(side) if self.sftp.editing_address == Some(side) && self.sftp.can_browse(side) => {
+                let pane = self.sftp.pane(side);
+                let text = pane.files.address.read(cx).value();
+                let input: &str = text.as_ref();
+                let path = match pane.path() {
+                    BrowsePath::Local(base) if input == display_local_path(&base) => BrowsePath::Local(base),
+                    BrowsePath::Local(base) => {
+                        let path = PathBuf::from(input);
+                        BrowsePath::Local(if let Ok(suffix) = path.strip_prefix("~") { local_home().join(suffix) } else { base.join(path) })
                     }
-                    Side::Remote => {
-                        let input: &str = value.as_ref();
-                        let base = self.sftp.remote_path();
-                        if let Some(connection) = &self.sftp.connection {
-                            let path =
-                                if input.is_empty() || input == base.to_string_lossy().as_ref() {
-                                    base
-                                } else if input.starts_with('/') {
-                                    RemotePath::from(input)
-                                } else if input == "~" {
-                                    connection.home.clone()
-                                } else if let Some(suffix) = input.strip_prefix("~/") {
-                                    connection.home.join(suffix)
-                                } else {
-                                    base.join(input)
-                                };
-                            self.read_remote_directory(path, window, cx);
-                        }
-                    }
+                    BrowsePath::Remote(base) => BrowsePath::Remote(if input.is_empty() || input == base.to_string_lossy().as_ref() {
+                        base
+                    } else if input.starts_with('/') { RemotePath::from(input) }
+                    else if let Some(home) = pane.remote.as_ref().map(|remote| &remote.home) {
+                        if input == "~" { home.clone() } else if let Some(suffix) = input.strip_prefix("~/") { home.join(suffix) } else { base.join(input) }
+                    } else { base.join(input) }),
+                };
+                self.sftp.editing_address = None;
+                self.read_file_directory(side, path, window, cx);
+            }
+            SftpAction::Parent(side) if self.sftp.can_browse(side) && self.sftp.has_parent(side) => {
+                let parent = match self.sftp.pane(side).path() {
+                    BrowsePath::Local(path) => path.parent().map(|p| BrowsePath::Local(p.to_path_buf())),
+                    BrowsePath::Remote(path) => Some(BrowsePath::Remote(path.join(".."))),
+                };
+                if let Some(path) = parent { self.read_file_directory(side, path, window, cx); }
+            }
+            SftpAction::Refresh(side) => {
+                let pane = self.sftp.pane(side);
+                if pane.files.loading {
+                    self.sftp.pane_mut(side).refresh_pending = true;
+                } else if self.sftp.can_browse(side) {
+                    self.read_file_directory(side, pane.path(), window, cx);
                 }
             }
-            SftpAction::Parent(side)
-                if self.sftp.can_browse(side) && self.sftp.has_parent(side) =>
-            {
-                match side {
-                    Side::Local => {
-                        if let Some(parent) = self.sftp.local_path().parent() {
-                            self.read_local_directory(parent.to_path_buf(), window, cx);
-                        }
-                    }
-                    Side::Remote => {
-                        self.read_remote_directory(self.sftp.remote_path().join(".."), window, cx)
-                    }
-                }
-            }
-            SftpAction::Refresh(side) if self.sftp.can_browse(side) => match side {
-                Side::Local => self.read_local_directory(self.sftp.local_path(), window, cx),
-                Side::Remote => self.read_remote_directory(self.sftp.remote_path(), window, cx),
-            },
-            SftpAction::OpenLocal(path) if self.sftp.can_browse(Side::Local) => {
-                self.read_local_directory(path, window, cx);
-            }
-            SftpAction::OpenRemote(path) if self.sftp.can_browse(Side::Remote) => {
-                self.read_remote_directory(path, window, cx);
-            }
+            SftpAction::Open(side, path) if self.sftp.can_browse(side) => self.read_file_directory(side, path, window, cx),
             SftpAction::ToggleHidden => {
                 self.sftp.show_hidden = !self.sftp.show_hidden;
-                self.sftp.local.update_rows(self.sftp.show_hidden);
-                self.sftp.remote.update_rows(self.sftp.show_hidden);
+                self.sftp.left.files.update_rows(self.sftp.show_hidden);
+                self.sftp.right.files.update_rows(self.sftp.show_hidden);
             }
-            SftpAction::Sort(side, column) => match side {
-                Side::Local => self.sftp.local.toggle_sort(column, self.sftp.show_hidden),
-                Side::Remote => self.sftp.remote.toggle_sort(column, self.sftp.show_hidden),
-            },
-            SftpAction::Select(source, checked) if self.sftp.can_browse(source.side()) => {
-                match source {
-                    TransferSource::Local(path) => self.sftp.local.select(path, checked),
-                    TransferSource::Remote(path) => self.sftp.remote.select(path, checked),
-                }
+            SftpAction::Sort(side, column) => {
+                let show = self.sftp.show_hidden;
+                self.sftp.pane_mut(side).files.toggle_sort(column, show);
             }
+            SftpAction::Select(source, checked) if self.sftp.can_browse(source.side) => self.sftp.pane_mut(source.side).files.select(source.path, checked),
+            SftpAction::SelectVisible(side, checked) if self.sftp.can_browse(side) => self.sftp.pane_mut(side).files.select_visible(checked),
             SftpAction::TransferSelected(side) if self.sftp.can_transfer() => {
-                let files = match side {
-                    Side::Local => self
-                        .sftp
-                        .local
-                        .selected_files(|path| TransferSource::Local(path.clone())),
-                    Side::Remote => self
-                        .sftp
-                        .remote
-                        .selected_files(|path| TransferSource::Remote(path.clone())),
-                };
-                self.enqueue_sftp_files(files, window, cx);
+                let files = self.sftp.pane(side).files.selected_files(|path| TransferSource::new(side, path.clone()));
+                self.enqueue_sftp_files(side.other(), files, window, cx);
             }
-            SftpAction::TransferFiles(files) if self.sftp.can_transfer() => {
-                self.enqueue_sftp_files(files.iter().cloned(), window, cx);
-            }
+            SftpAction::TransferFiles(target, files) if self.sftp.can_send_to(target) => self.enqueue_sftp_files(target, files.iter().cloned(), window, cx),
+            SftpAction::FileOperation(operation) => self.open_file_operation(operation, window, cx),
+            SftpAction::DeleteSelected(side) => self.preview_selected_deletion(side, window, cx),
+            SftpAction::ConfirmFileOperation => self.confirm_file_operation(window, cx),
+            SftpAction::CancelFileOperation => self.cancel_file_operation(window, cx),
             SftpAction::ResolveConflict(policy) => self.resolve_sftp_conflict(policy, window, cx),
-            SftpAction::RetryTransfer(index) => self.retry_sftp_transfer(index, window, cx),
-            SftpAction::CancelTransfer => self.sftp.cancel_transfer(),
-            SftpAction::CancelQueued(index) => {
-                if let Some(job) = self.sftp.queued.remove(index) {
-                    self.sftp.finished.push_back(FinishedTransfer {
-                        total: job.file.bytes,
-                        job,
-                        bytes: 0,
-                        status: TransferStatus::Cancelled,
-                    });
+            SftpAction::RetryTransfer(id) => self.retry_sftp_transfer(id, window, cx),
+            SftpAction::CancelTransfer(id) => {
+                if let Some(job) = self.sftp.transfers.iter().find(|job| job.job.id == id) { job.progress.cancel(); }
+            }
+            SftpAction::CancelQueued(id) => {
+                if let Some(index) = self.sftp.queued.iter().position(|job| job.id == id)
+                    && let Some(job) = self.sftp.queued.remove(index) {
+                    self.sftp.finished.push_back(cancelled_transfer(job));
                 }
             }
             SftpAction::ClearTransfers => self.sftp.finished.clear(),
@@ -604,157 +493,99 @@ impl KunTerminalApp {
         cx.notify();
     }
 
-    pub(super) fn set_sftp_connection(
-        &mut self,
-        profile: Connection,
-        client: SftpConnection,
-        directory: Result<Directory<RemotePath>, CoreError>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let home = directory
-            .as_ref()
-            .map(|dir| dir.path.clone())
-            .unwrap_or_else(|_| RemotePath::from("."));
+    pub(super) fn set_sftp_connection(&mut self, side: Side, profile: Connection, client: RemoteClient, home: RemotePath, directory: Result<Directory<RemotePath>, CoreError>, window: &mut Window, cx: &mut Context<Self>) {
+        let home = directory.as_ref().map(|dir| dir.path.clone()).unwrap_or(home);
         let name = endpoint_name(&profile).to_owned();
-        self.sftp.connection = Some(RemoteConnection {
-            identity: RemoteIdentity {
-                id: profile.id,
-                host: profile.host,
-                port: profile.port,
-                username: profile.username,
-            },
-            name: name.clone(),
-            client: Arc::new(client),
-            home,
-        });
-        self.sftp.remote.directory = None;
-        self.sftp.remote.update_rows(self.sftp.show_hidden);
-        self.sftp.remote.finish(
-            directory,
-            self.sftp.show_hidden,
-            |path| path.to_string(),
-            window,
-            cx,
-        );
-        self.report_sftp_result(true, format!("SFTP 已连接到「{name}」"), cx);
+        let address = endpoint_address(&profile.username, &profile.host, profile.port);
+        let remote = RemoteConnection { id: profile.id, address, name: name.clone(), client: Arc::new(client), home };
+        let show = self.sftp.show_hidden;
+        let pane = self.sftp.pane_mut(side);
+        pane.reset(false, Some(Arc::new(remote)));
+        pane.files.finish(directory.map(|d| map_dir(d, BrowsePath::Remote)), show, BrowsePath::label, window, cx);
+        self.report_sftp_result(true, format!("已连接到「{name}」"), cx);
     }
 
     pub(super) fn close_sftp_profile(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self
-            .sftp
-            .connection
-            .as_ref()
-            .is_some_and(|conn| conn.id() == id)
-        {
-            self.close_sftp(cx);
+        for side in [Side::Left, Side::Right] {
+            let pane = self.sftp.pane_mut(side);
+            if pane.remote.as_ref().is_some_and(|remote| remote.id == id) { pane.reset(false, None); }
         }
-    }
-
-    fn close_sftp(&mut self, cx: &mut Context<Self>) {
-        self.sftp.cancel_transfer();
-        if let Some(conflict) = self.sftp.conflict.take() {
-            self.sftp.queued.push_front(conflict.job);
-        }
-        self.sftp.return_focus = None;
-        self.sftp
-            .finished
-            .extend(self.sftp.queued.drain(..).map(|job| FinishedTransfer {
-                total: job.file.bytes,
-                job,
-                bytes: 0,
-                status: TransferStatus::Cancelled,
-            }));
-        self.sftp.connection = None;
-        self.sftp.feedback = None;
-        self.sftp.remote.directory = None;
-        self.sftp.remote.update_rows(self.sftp.show_hidden);
-        self.sftp.remote.loading = false;
-        self.sftp.remote.error = None;
-        if self.sftp.editing_address == Some(Side::Remote) {
-            self.sftp.editing_address = None;
-        }
+        self.sftp.transfers.iter().filter(|transfer| transfer.job.affects(id)).for_each(|transfer| transfer.progress.cancel());
+        let (jobs, queued): (VecDeque<_>, VecDeque<_>) = self.sftp.queued.drain(..).partition(|job| job.affects(id));
+        let (conflicts, pending): (VecDeque<_>, VecDeque<_>) = self.sftp.conflicts.drain(..).partition(|pending| pending.job.affects(id));
+        self.sftp.queued = queued;
+        self.sftp.conflicts = pending;
+        self.sftp.finished.extend(jobs.into_iter().chain(conflicts.into_iter().map(|pending| pending.job)).map(cancelled_transfer));
         cx.notify();
     }
 
-    fn read_local_directory(&mut self, path: PathBuf, window: &Window, cx: &mut Context<Self>) {
-        if self.sftp.editing_address == Some(Side::Local) {
-            self.sftp.editing_address = None;
-        }
-        self.sftp.local.loading = true;
-        self.sftp.local.error = None;
-        let work = cx.background_spawn(async move { list_local(&path) });
+    fn read_file_directory(&mut self, side: Side, path: BrowsePath, window: &Window, cx: &mut Context<Self>) {
+        let pane = self.sftp.pane_mut(side);
+        let client = pane.client();
+        let revision = pane.revision;
+        pane.files.loading = true;
+        pane.files.error = None;
+        let work = cx.background_spawn(async move {
+            match path {
+                BrowsePath::Local(path) => list_local(&path).map(|d| map_dir(d, BrowsePath::Local)),
+                BrowsePath::Remote(path) => client.as_ref().ok_or_else(no_remote)?.list(&path).map(|d| map_dir(d, BrowsePath::Remote)),
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.sftp.local.finish(
-                    result,
-                    this.sftp.show_hidden,
-                    |path| display_local_path(path),
-                    window,
-                    cx,
-                );
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn read_remote_directory(&mut self, path: RemotePath, window: &Window, cx: &mut Context<Self>) {
-        let Some(connection) = &self.sftp.connection else {
-            return;
-        };
-        let client = connection.client.clone();
-        let worker = client.clone();
-        if self.sftp.editing_address == Some(Side::Remote) {
-            self.sftp.editing_address = None;
-        }
-        self.sftp.remote.loading = true;
-        self.sftp.remote.error = None;
-        let work = cx.background_spawn(async move { worker.list(&path) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = work.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if !this.has_sftp_client(&client) {
-                    return;
-                }
-                if client.is_closed() {
-                    this.close_sftp(cx);
-                    this.sftp.remote.error = Some(
-                        result
-                            .err()
-                            .map_or_else(|| "SFTP 连接已关闭".into(), |err| err.to_string()),
-                    );
+            let _ = this.update_in(cx, |app, window, cx| {
+                let show = app.sftp.show_hidden;
+                let pane = app.sftp.pane_mut(side);
+                if pane.revision != revision { return; }
+                if pane.remote.as_ref().is_some_and(|remote| remote.client.is_closed()) {
+                    let error = result.err().unwrap_or_else(no_remote);
+                    pane.reset(false, None);
+                    pane.feedback = Some(Feedback { success: false, message: error.to_string() });
                 } else {
-                    this.sftp.remote.finish(
-                        result,
-                        this.sftp.show_hidden,
-                        |path| path.to_string(),
-                        window,
-                        cx,
-                    );
+                    pane.files.finish(result, show, BrowsePath::label, window, cx);
+                    if std::mem::take(&mut pane.refresh_pending) {
+                        let path = pane.path();
+                        app.read_file_directory(side, path, window, cx);
+                    }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }).detach();
+        cx.notify();
     }
 
-    fn has_sftp_client(&self, client: &Arc<SftpConnection>) -> bool {
-        self.sftp
-            .connection
-            .as_ref()
-            .is_some_and(|conn| Arc::ptr_eq(&conn.client, client))
-    }
-
-    pub(super) fn report_sftp_result(
-        &mut self,
-        success: bool,
-        message: String,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn report_sftp_result(&mut self, success: bool, message: String, cx: &mut Context<Self>) {
         self.push_log(if success { "success" } else { "danger" }, &message, cx);
-        self.sftp.feedback = Some(Feedback { success, message });
+    }
+
+    pub(super) fn report_endpoint_result(&mut self, side: Side, success: bool, message: String, cx: &mut Context<Self>) {
+        self.report_sftp_result(success, message.clone(), cx);
+        self.sftp.pane_mut(side).feedback = Some(Feedback { success, message });
+    }
+}
+
+fn no_remote() -> CoreError { CoreError::File("文件连接已关闭".into()) }
+
+fn cancelled_transfer(job: TransferJob) -> FinishedTransfer {
+    FinishedTransfer { total: job.file.bytes, job, bytes: 0, status: TransferStatus::Cancelled }
+}
+
+fn map_dir<P>(directory: Directory<P>, convert: impl Fn(P) -> BrowsePath) -> Directory<BrowsePath> {
+    Directory {
+        path: convert(directory.path),
+        entries: directory.entries.into_iter().map(|entry| DirectoryEntry {
+            path: convert(entry.path), name: entry.name, kind: entry.kind, bytes: entry.bytes, modified: entry.modified,
+        }).collect(),
+    }
+}
+
+fn file_endpoint<'a>(path: &'a BrowsePath, remote: Option<&'a RemoteConnection>) -> Result<FileEndpoint<'a>, CoreError> {
+    match path {
+        BrowsePath::Local(path) => Ok(FileEndpoint::Local(path)),
+        BrowsePath::Remote(path) => match remote.ok_or_else(no_remote)?.client.as_ref() {
+            RemoteClient::Sftp(ssh) => Ok(FileEndpoint::Sftp(ssh, path)),
+            RemoteClient::Ftp(ftp) => Ok(FileEndpoint::Ftp(ftp, path)),
+        },
     }
 }
 

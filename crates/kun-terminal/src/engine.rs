@@ -3,12 +3,15 @@ use std::sync::{Arc, Mutex};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Point};
+use alacritty_terminal::index::{Column, Direction, Point};
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, TermMode, point_to_viewport, viewport_to_point};
 use alacritty_terminal::vte::ansi::{CursorShape, Processor};
 
 use crate::palette::{TerminalPalette, TerminalRgb, resolve_color};
+
+pub type TerminalMatch = Match;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalCursorShape {
@@ -130,6 +133,54 @@ pub struct AlacrittyEngine {
 }
 
 impl AlacrittyEngine {
+    pub fn scroll_position(&self) -> (usize, usize) {
+        let grid = self.term.grid();
+        (grid.display_offset(), grid.history_size())
+    }
+
+    pub fn search_text(&self, text: &str) -> Vec<TerminalMatch> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let mut literal = String::new();
+        for c in text.chars() {
+            if "\\.+*?()|[]{}^$".contains(c) {
+                literal.push('\\');
+            }
+            literal.push(c);
+        }
+        let Ok(mut regex) = RegexSearch::new(&literal) else { return Vec::new() };
+        let from = Point::new(self.term.topmost_line(), Column(0));
+        let to = Point::new(self.term.bottommost_line(), Column(self.cols - 1));
+        RegexIter::new(from, to, Direction::Right, &self.term, &mut regex).collect()
+    }
+
+    pub fn link_at(&self, column: usize, row: usize) -> Option<String> {
+        if column >= self.cols || row >= self.rows {
+            return None;
+        }
+        let grid = self.term.grid();
+        let point = viewport_to_point(grid.display_offset(), Point::new(row, Column(column)));
+        if let Some(link) = grid[point].hyperlink() {
+            return web_link(link.uri()).map(str::to_owned);
+        }
+        let line = &grid[point.line];
+        let separator = |c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`');
+        if separator(line[point.column].c) {
+            return None;
+        }
+        let mut start = column;
+        while start > 0 && !separator(line[Column(start - 1)].c) {
+            start -= 1;
+        }
+        let mut end = column + 1;
+        while end < self.cols && !separator(line[Column(end)].c) {
+            end += 1;
+        }
+        let token = self.term.bounds_to_string(Point::new(point.line, Column(start)), Point::new(point.line, Column(end - 1)));
+        web_link(token.trim_start_matches(['(', '[', '{']).trim_end_matches([')', ']', '}', '.', ',', ';', '!', '?'])).map(str::to_owned)
+    }
+
     pub fn new(cols: usize, rows: usize) -> Self {
         let cols = cols.max(2);
         let rows = rows.max(1);
@@ -151,6 +202,11 @@ impl AlacrittyEngine {
             rows,
         }
     }
+}
+
+fn web_link(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("https://").or_else(|| text.strip_prefix("http://"))?;
+    (!rest.is_empty() && !text.chars().any(|c| c.is_control() || c.is_whitespace())).then_some(text)
 }
 
 impl TerminalEngine for AlacrittyEngine {
@@ -334,6 +390,17 @@ mod tests {
         assert!(snap.cells[4].wide_spacer);
         assert_eq!(snap.cells[5].c, '文');
         assert!(snap.cells[5].wide);
+    }
+
+    #[test]
+    fn finds_literal_text_in_history_and_terminal_links() {
+        let mut engine = AlacrittyEngine::new(48, 2);
+        engine.feed(b"[one] test\r\nplain text\r\n(https://example.com).\r\n\x1b]8;;https://example.com/link\x1b\\link\x1b]8;;\x1b\\");
+        let hits = engine.search_text("[one]");
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].start().line.0 < 0);
+        assert_eq!(engine.link_at(2, 0).as_deref(), Some("https://example.com"));
+        assert_eq!(engine.link_at(2, 1).as_deref(), Some("https://example.com/link"));
     }
 
     #[test]

@@ -329,7 +329,7 @@ pub struct LegacyConfigState {
     pub ai_knowledge_documents: Vec<Value>,
     #[serde(default)]
     pub ai_server_memories: Vec<Value>,
-    #[serde(default)]
+    #[serde(default, rename = "customAISkills", alias = "customAiSkills")]
     pub custom_ai_skills: Vec<Value>,
 }
 

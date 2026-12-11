@@ -16,9 +16,9 @@ pub(super) fn render(
     app: &WeakEntity<KunTerminalApp>,
 ) -> Option<AnyElement> {
     if state.finished.is_empty()
-        && state.transfer.is_none()
+        && state.transfers.is_empty()
         && state.queued.is_empty()
-        && state.conflict.is_none()
+        && state.conflict().is_none()
     {
         return None;
     }
@@ -33,7 +33,7 @@ pub(super) fn render(
             let (name, label, color, progress, control) = match &item.status {
                 TransferStatus::Done { name } => (
                     name.as_str(),
-                    "已完成",
+                    crate::i18n::tr("已完成"),
                     theme.accent_text(),
                     Some(1.0),
                     None,
@@ -41,7 +41,7 @@ pub(super) fn render(
                 TransferStatus::Failed(_) => {
                     let retry = button(
                         SharedString::from(format!("retry-transfer-{index}")),
-                        SftpAction::RetryTransfer(index),
+                        SftpAction::RetryTransfer(item.job.id),
                         app,
                     )
                     .px(px(6.0))
@@ -51,26 +51,26 @@ pub(super) fn render(
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(10.0))
                     .text_color(theme.error_text())
-                    .child("重试")
+                    .child(crate::i18n::tr("重试"))
                     .into_any_element();
                     (
                         file.name.as_str(),
-                        "失败",
+                        crate::i18n::tr("失败"),
                         theme.error_text(),
                         fraction(item.bytes, item.total),
-                        state.can_retry(item).then_some(retry),
+                        item.job.can_retry().then_some(retry),
                     )
                 }
                 TransferStatus::Cancelled => (
                     file.name.as_str(),
-                    "已取消",
+                    crate::i18n::tr("已取消"),
                     theme.secondary_text(),
                     fraction(item.bytes, item.total),
                     None,
                 ),
                 TransferStatus::Skipped => (
                     file.name.as_str(),
-                    "已跳过",
+                    crate::i18n::tr("已跳过"),
                     theme.secondary_text(),
                     Some(0.0),
                     None,
@@ -88,7 +88,7 @@ pub(super) fn render(
             }
             .render(SharedString::from(format!("finished-{index}")), theme)
         });
-    let active = state.transfer.as_ref().map(|transfer| {
+    let active = state.transfers.iter().map(|transfer| {
         let file = &transfer.job.file;
         let bytes = transfer.progress.bytes();
         let total = transfer.progress.total_bytes().or(file.bytes);
@@ -100,7 +100,7 @@ pub(super) fn render(
         };
         let cancelling = transfer.progress.is_cancelled();
         let control = (!cancelling)
-            .then(|| cancel("cancel-transfer", SftpAction::CancelTransfer, theme, app));
+            .then(|| cancel(SharedString::from(format!("cancel-{}", transfer.job.id)), SftpAction::CancelTransfer(transfer.job.id), theme, app));
         Row {
             file,
             name: &file.name,
@@ -108,16 +108,16 @@ pub(super) fn render(
             progress: fraction(bytes, total),
             speed,
             label: if cancelling {
-                "正在取消"
+                crate::i18n::tr("正在取消")
             } else {
-                "传输中"
+                crate::i18n::tr("传输中")
             },
             color: theme.accent_text(),
             control,
         }
-        .render("active-transfer", theme)
+        .render(SharedString::from(format!("active-{}", transfer.job.id)), theme)
     });
-    let conflict = state.conflict.as_ref().map(|pending| {
+    let conflict = state.conflicts.iter().map(|pending| {
         let file = &pending.job.file;
         Row {
             file,
@@ -125,17 +125,17 @@ pub(super) fn render(
             total: file.bytes,
             progress: Some(0.0),
             speed: "—".into(),
-            label: "待处理重名",
+            label: crate::i18n::tr("待处理重名"),
             color: theme.warning_text(),
             control: None,
         }
-        .render("pending-conflict", theme)
+        .render(SharedString::from(format!("conflict-{}", pending.job.id)), theme)
     });
     let queued = state.queued.iter().enumerate().map(|(index, job)| {
         let file = &job.file;
         let control = cancel(
             SharedString::from(format!("cancel-queued-{index}")),
-            SftpAction::CancelQueued(index),
+            SftpAction::CancelQueued(job.id),
             theme,
             app,
         );
@@ -145,7 +145,7 @@ pub(super) fn render(
             total: file.bytes,
             progress: Some(0.0),
             speed: "—".into(),
-            label: "等待传输",
+            label: crate::i18n::tr("等待传输"),
             color: theme.secondary_text(),
             control: Some(control),
         }
@@ -181,7 +181,7 @@ pub(super) fn render(
                             .text_size(px(12.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme.secondary_text())
-                            .child("传输队列"),
+                            .child(crate::i18n::tr("传输队列")),
                     )
                     .child(
                         button("clear-finished", SftpAction::ClearTransfers, app)
@@ -190,7 +190,7 @@ pub(super) fn render(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.secondary_text())
                             .hover(|el| el.text_color(theme.error_text()))
-                            .child("清空已完成"),
+                            .child(crate::i18n::tr("清空已完成")),
                     ),
             )
             .child(
@@ -240,7 +240,7 @@ fn cancel(
         .rounded(px(2.0))
         .text_color(theme.secondary_text())
         .hover(|el| el.bg(theme.danger_soft).text_color(theme.error_text()))
-        .accessibility_label("取消传输")
+        .accessibility_label(crate::i18n::tr("取消传输"))
         .child(Icon::new(IconName::X).size(px(12.0)))
         .into_any_element()
 }
@@ -269,7 +269,7 @@ impl Row<'_> {
             .text_size(px(12.0))
             .font_family(MONO_FONT)
             .child(div().w(px(20.0)).flex_shrink_0().child(
-                if self.file.source.side() == Side::Local {
+                if self.file.source.side() == Side::Left {
                     "⇢"
                 } else {
                     "⇠"

@@ -1,8 +1,9 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
-use kun_proto::{Connection, LegacyConfigState, Settings};
+use kun_proto::{AIProviderSettings, CommandState, Connection, LegacyConfigState, Settings};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -10,6 +11,12 @@ use crate::secrets::{
     decrypt_secret, encrypt_secret, redact_connection, redact_settings, resolve_connection_secrets,
 };
 use crate::session::CoreError;
+
+static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_config() -> Result<MutexGuard<'static, ()>, CoreError> {
+    CONFIG_WRITE_LOCK.lock().map_err(|_| CoreError::Internal("配置写入锁不可用".into()))
+}
 
 #[derive(Debug, Clone)]
 pub struct ConfigLoadResult {
@@ -170,15 +177,84 @@ impl ConfigStore {
                 "主题必须为 dark 或 light".to_string(),
             ));
         }
+        self.save_preferences(&Settings { theme: theme.to_owned(), ..Settings::default() }, &["theme"])?;
+        Ok(())
+    }
+
+    pub fn save_preferences(&self, preferences: &Settings, fields: &[&str]) -> Result<Settings, CoreError> {
+        let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
         let settings = state
             .entry("settings")
             .or_insert_with(|| Value::Object(Map::new()))
             .as_object_mut()
             .ok_or_else(|| CoreError::Internal("配置中的 settings 必须为对象".to_string()))?;
-        settings.insert("theme".to_string(), Value::String(theme.to_string()));
-        serde_json::from_value::<LegacyConfigState>(Value::Object(state.clone()))
+        let encoded = encode_object(normalize_settings(preferences.clone()))?;
+        for &field in fields {
+            if let Some(value) = encoded.get(field).filter(|_| field != "ai") {
+                settings.insert(field.to_owned(), value.clone());
+            }
+        }
+        let parsed = serde_json::from_value::<LegacyConfigState>(Value::Object(state.clone()))
             .map_err(|err| CoreError::Internal(format!("解析配置文件失败: {err}")))?;
+        self.write_raw_state(&state)?;
+        Ok(redact_settings(normalize_settings(parsed.settings)))
+    }
+
+    pub fn update_commands(&self, edit: impl FnOnce(&mut CommandState)) -> Result<CommandState, CoreError> {
+        let _lock = lock_config()?;
+        let mut raw = self.read_raw_state_or_default()?;
+        let parsed: LegacyConfigState = serde_json::from_value(Value::Object(raw.clone()))
+            .map_err(|err| CoreError::Internal(format!("读取命令配置失败: {err}")))?;
+        let mut commands = parsed.commands;
+        edit(&mut commands);
+        let entry = raw.entry("commands").or_insert_with(|| Value::Object(Map::new()));
+        let mut fields = entry.as_object().cloned().unwrap_or_default();
+        fields.extend(encode_object(&commands)?);
+        *entry = Value::Object(fields);
+        self.write_raw_state(&raw)?;
+        Ok(commands)
+    }
+
+    pub fn load_ai_provider(&self) -> Result<AIProviderSettings, CoreError> {
+        let state: LegacyConfigState = serde_json::from_value(Value::Object(self.read_raw_state_or_default()?))
+            .map_err(|err| CoreError::Internal(format!("读取 AI 配置失败：{err}")))?;
+        let mut provider = state.settings.ai;
+        provider.openai_api_key = decrypt_secret(self.config_dir(), &provider.openai_api_key)
+            .map_err(|err| CoreError::Internal(format!("无法读取已保存的 API Key：{err}")))?;
+        Ok(provider)
+    }
+
+    pub fn save_ai_provider(&self, mut provider: AIProviderSettings) -> Result<AIProviderSettings, CoreError> {
+        let _lock = lock_config()?;
+        let mut state = self.read_raw_state_or_default()?;
+        let settings = state.entry("settings").or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut().ok_or_else(|| CoreError::Internal("配置中的 settings 必须为对象".into()))?;
+        let ai = settings.entry("ai").or_insert_with(|| Value::Object(Map::new()));
+        let mut fields = ai.as_object().cloned().unwrap_or_default();
+        if provider.openai_api_key.trim().is_empty() {
+            provider.openai_api_key = fields.get("openAIAPIKey").or_else(|| fields.get("openaiApiKey"))
+                .and_then(Value::as_str).unwrap_or_default().to_owned();
+        }
+        provider.openai_api_key = encrypt_secret(self.config_dir(), provider.openai_api_key.trim())
+            .map_err(|err| CoreError::Internal(format!("无法加密 API Key：{err}")))?;
+        for alias in ["openaiApiKey", "openaiBaseUrl", "openaiModel", "openaiModels", "openaiMultiModal"] {
+            fields.remove(alias);
+        }
+        fields.extend(encode_object(&provider)?);
+        *ai = Value::Object(fields);
+        self.write_raw_state(&state)?;
+        provider.openai_api_key.clear();
+        Ok(provider)
+    }
+
+    pub fn update_ai_records(&self, collection: AiCollection, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), CoreError> {
+        let _lock = lock_config()?;
+        let mut state = self.read_raw_state_or_default()?;
+        let value = state.entry(collection.key()).or_insert_with(|| Value::Array(Vec::new()));
+        if value.is_null() { *value = Value::Array(Vec::new()); }
+        let items = value.as_array_mut().ok_or_else(|| CoreError::Internal("AI 配置集合必须为数组。".into()))?;
+        edit(items);
         self.write_raw_state(&state)
     }
 
@@ -216,6 +292,7 @@ impl ConfigStore {
             conn.status = "disconnected".to_string();
         }
 
+        let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
         let connections = raw_connections(&mut state)?;
         let dir = self.config_dir();
@@ -268,6 +345,7 @@ impl ConfigStore {
     }
 
     pub fn delete_connection(&self, id: &str) -> Result<(), CoreError> {
+        let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
         let connections = raw_connections(&mut state)?;
         let before = connections.len();
@@ -282,6 +360,7 @@ impl ConfigStore {
         if id.trim().is_empty() || !self.path.exists() {
             return Ok(());
         }
+        let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
         if let Some(conn) = raw_connections(&mut state)?
             .iter_mut()
@@ -291,6 +370,27 @@ impl ConfigStore {
             self.write_raw_state(&state)?;
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum AiCollection {
+    Skills,
+    Knowledge,
+    ServerMemory,
+    Tasks,
+    Audit,
+}
+
+impl AiCollection {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Skills => "customAISkills",
+            Self::Knowledge => "aiKnowledgeDocuments",
+            Self::ServerMemory => "aiServerMemories",
+            Self::Tasks => "aiTasks",
+            Self::Audit => "aiAuditRecords",
+        }
     }
 }
 

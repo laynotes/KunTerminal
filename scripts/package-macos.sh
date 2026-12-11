@@ -8,15 +8,16 @@ VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
 VERSION="${VERSION:-0.1.0}"
 ARCH="$(uname -m)"
 
-DIST_DIR="$ROOT_DIR/dist"
+DIST_DIR="${KUN_DIST_DIR:-$ROOT_DIR/dist}"
 APP_NAME="KunTerminal.app"
 APP_DIR="$DIST_DIR/$APP_NAME"
 DMG_PATH="$DIST_DIR/KunTerminal-${VERSION}-${ARCH}.dmg"
+PKG_PATH="$DIST_DIR/KunTerminal-${VERSION}-${ARCH}.pkg"
 PLIST_TEMPLATE="$ROOT_DIR/packaging/macos/Info.plist"
 ICON_PATH="$ROOT_DIR/packaging/macos/icons.icns"
 
 echo "==> Building KunTerminal v${VERSION} (${ARCH}) in release mode..."
-cargo build --release -p kun-gpui
+cargo build --release --locked -p kun-gpui
 
 BIN_PATH="$ROOT_DIR/target/release/kun-gpui"
 if [[ ! -f "$BIN_PATH" ]]; then
@@ -50,5 +51,17 @@ hdiutil create \
   -format UDZO \
   "$DMG_PATH"
 
+pkg_args=()
+if [[ -n "${KUN_PKG_SIGN_IDENTITY:-}" ]]; then
+  pkg_args+=(--sign "$KUN_PKG_SIGN_IDENTITY")
+fi
+pkgbuild \
+  --component "$APP_DIR" \
+  --identifier com.kunterminal.app \
+  --version "$VERSION" \
+  --install-location /Applications \
+  ${pkg_args[@]+"${pkg_args[@]}"} \
+  "$PKG_PATH"
+
 echo "==> Packaging complete:"
-du -sh "$APP_DIR" "$DMG_PATH"
+du -sh "$APP_DIR" "$DMG_PATH" "$PKG_PATH"

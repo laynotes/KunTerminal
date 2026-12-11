@@ -1,4 +1,6 @@
+pub mod ai;
 pub mod config;
+pub mod daemon;
 pub mod known_hosts;
 pub mod secrets;
 pub mod session;

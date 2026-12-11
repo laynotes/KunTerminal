@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod i18n;
+mod persistence;
 mod terminal_view;
 mod terminal_workspace;
 mod theme;
@@ -15,30 +17,94 @@ use gpui_kit::{
 gpui_kit::actions!(kun_app, [Quit]);
 
 fn main() {
-    gpui_kit::application()
-        .with_assets(AllAssets)
-        .run(|cx: &mut App| {
-            gpui_kit::init(cx);
-            cx.bind_keys(terminal_view::key_bindings());
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys([gpui_kit::KeyBinding::new("cmd-q", Quit, None)]);
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--core-daemon") {
+        let dir = args
+            .next()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                kun_core::ConfigStore::default_store()
+                    .config_dir()
+                    .join("run")
+            });
+        if let Err(err) = kun_core::daemon::serve(&dir) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let desktop = persistence::DesktopRuntime::new();
+    let application = gpui_kit::application().with_assets(AllAssets);
+    application.on_reopen(|cx| {
+        if cx.has_global::<persistence::DesktopRuntime>() && cx.windows().is_empty() {
+            reopen_windows(cx);
+        }
+    });
+    application.run(move |cx: &mut App| {
+        cx.set_global(desktop);
+        gpui_kit::init(cx);
+        cx.bind_keys(terminal_view::key_bindings());
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_app_quit(|cx| {
+            let runtime = cx.global_mut::<persistence::DesktopRuntime>();
+            runtime.quitting = true;
+            let _ = runtime.flush();
+            std::future::ready(())
+        })
+        .detach();
+        cx.bind_keys([gpui_kit::KeyBinding::new("cmd-q", Quit, None)]);
 
-            let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("KunTerminal".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.0), px(12.0))),
-                }),
-                ..Default::default()
-            };
+        cx.on_window_closed(|cx, window| {
+            let keep = cx.windows().is_empty();
+            cx.global_mut::<persistence::DesktopRuntime>()
+                .closed(window, keep);
+        })
+        .detach();
+        reopen_windows(cx);
+        cx.activate(true);
+    });
+}
 
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| KunTerminalApp::new(window, cx))
-            })
-            .detach_and_log_err(cx);
+fn reopen_windows(cx: &mut App) {
+    let saved = cx.global::<persistence::DesktopRuntime>().windows();
+    if saved.is_empty() {
+        open_terminal_window(None, cx);
+    } else {
+        for layout in saved {
+            open_window(None, Some(layout), cx);
+        }
+    }
+}
 
-            cx.activate(true);
-        });
+pub(crate) fn open_terminal_window(connection: Option<String>, cx: &mut App) {
+    open_window(connection, None, cx);
+}
+
+fn open_window(
+    connection: Option<String>,
+    restore: Option<persistence::SavedWindow>,
+    cx: &mut App,
+) {
+    let bounds = restore.as_ref().and_then(|saved| saved.bounds).map_or_else(
+        || Bounds::centered(None, size(px(1280.0), px(820.0)), cx),
+        |bounds| {
+            Bounds::new(
+                point(px(bounds.x), px(bounds.y)),
+                size(px(bounds.width.max(620.0)), px(bounds.height.max(400.0))),
+            )
+        },
+    );
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("KunTerminal".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(14.0), px(12.0))),
+        }),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| KunTerminalApp::new(connection, restore, window, cx))
+    })
+    .detach_and_log_err(cx);
 }

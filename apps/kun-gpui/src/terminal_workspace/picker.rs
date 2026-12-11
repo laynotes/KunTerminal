@@ -40,7 +40,7 @@ impl TerminalPicker {
         cx: &mut Context<TerminalWorkspace>,
     ) -> Self {
         let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索服务器、IP、用户名..."));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::tr("搜索服务器、IP、用户名...")));
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -104,7 +104,7 @@ impl TerminalPicker {
                         };
                         style.bg(background).text_color(trigger_theme.primary)
                     })
-                    .accessibility_label("连接服务器")
+                    .accessibility_label(crate::i18n::tr("连接服务器"))
                     .child(Icon::new(IconName::Plus).size(px(16.0)))
                     .into_any_element()
             })
@@ -190,7 +190,7 @@ impl TerminalPicker {
                                         Input::new(&search)
                                             .small()
                                             .appearance(false)
-                                            .aria_label("搜索服务器")
+                                            .aria_label(crate::i18n::tr("搜索服务器"))
                                             .text_size(px(12.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.text),
@@ -208,7 +208,7 @@ impl TerminalPicker {
                             .child(
                                 row(
                                     "terminal-picker-local",
-                                    "本地终端".into(),
+                                    crate::i18n::tr("本地终端").into(),
                                     "localhost".into(),
                                     "LOCAL",
                                     &theme,
@@ -234,7 +234,7 @@ impl TerminalPicker {
                                         .text_center()
                                         .text_size(px(12.0))
                                         .text_color(theme.secondary_text())
-                                        .child("没有匹配的服务器"),
+                                        .child(crate::i18n::tr("没有匹配的服务器")),
                                 )
                             })
                             .children(choices.into_iter().map(
@@ -250,7 +250,7 @@ impl TerminalPicker {
                                         SharedString::from(format!("terminal-picker-profile-{id}")),
                                         title,
                                         subtitle,
-                                        if connected { "已打开" } else { "连接" },
+                                        if connected { crate::i18n::tr("已打开") } else { crate::i18n::tr("连接") },
                                         &theme,
                                         dot.into_any_element(),
                                     )
@@ -312,7 +312,7 @@ impl TerminalPicker {
                     el.child(
                         Button::new("terminal-picker-dismiss-error")
                             .size(px(20.0))
-                            .accessibility_label("关闭错误提示")
+                            .accessibility_label(crate::i18n::tr("关闭错误提示"))
                             .on_click(cx.listener(|ws, _, _, cx| ws.set_picker_status(None, cx)))
                             .child(Icon::new(IconName::X).size(px(13.0))),
                     )

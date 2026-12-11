@@ -15,7 +15,7 @@ pub(crate) fn render_transfer_conflict(
     theme: &KunTheme,
     cx: &Context<KunTerminalApp>,
 ) -> Option<AnyElement> {
-    let pending = state.conflict.as_ref()?;
+    let pending = state.conflict()?;
     let app = cx.weak_entity();
     let cancel = SftpAction::ResolveConflict(None);
     let keep_both = SftpAction::ResolveConflict(Some(ConflictPolicy::KeepBoth));
@@ -26,9 +26,9 @@ pub(crate) fn render_transfer_conflict(
         pending.details.suggested_name
     );
     let message = if pending.details.can_replace {
-        "目标已存在同名文件，请选择本次传输的处理方式。"
+        crate::i18n::tr("目标已存在同名文件，请选择本次传输的处理方式。")
     } else {
-        "目标已存在同名条目，可换个名字保留两者。"
+        crate::i18n::tr("目标已存在同名条目，可换个名字保留两者。")
     };
 
     Some(
@@ -46,7 +46,7 @@ pub(crate) fn render_transfer_conflict(
                 div()
                     .id("sftp-conflict-dialog")
                     .role(Role::Dialog)
-                    .aria_label("文件名冲突")
+                    .aria_label(crate::i18n::tr("文件名冲突"))
                     .w(px(460.0))
                     .max_w_full()
                     .max_h_full()
@@ -97,14 +97,14 @@ pub(crate) fn render_transfer_conflict(
                                         div()
                                             .text_size(px(17.0))
                                             .font_weight(FontWeight::BOLD)
-                                            .child("文件名冲突"),
+                                            .child(crate::i18n::tr("文件名冲突")),
                                     ),
                             )
                             .child(
                                 button("sftp-conflict-close", cancel.clone(), &app)
                                     .size(px(28.0))
                                     .rounded(px(6.0))
-                                    .accessibility_label("取消")
+                                    .accessibility_label(crate::i18n::tr("取消"))
                                     .text_color(theme.muted)
                                     .hover(|style| style.bg(theme.surface_hover))
                                     .child(Icon::new(IconName::X).size(px(15.0))),
@@ -145,7 +145,7 @@ pub(crate) fn render_transfer_conflict(
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.muted_strong)
-                                            .child("冲突文件"),
+                                            .child(crate::i18n::tr("冲突文件")),
                                     )
                                     .child(
                                         div().text_xs().font_family(MONO_FONT).child(destination),
@@ -181,7 +181,7 @@ pub(crate) fn render_transfer_conflict(
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .hover(|style| style.bg(theme.surface_hover))
-                                    .child("取消"),
+                                    .child(crate::i18n::tr("取消")),
                             )
                             .child(
                                 button("sftp-conflict-keep", keep_both, &app)
@@ -193,7 +193,7 @@ pub(crate) fn render_transfer_conflict(
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .hover(|style| style.bg(theme.primary_hover))
-                                    .child("保留两者"),
+                                    .child(crate::i18n::tr("保留两者")),
                             )
                             .child(
                                 button("sftp-conflict-overwrite", overwrite, &app)
@@ -211,7 +211,7 @@ pub(crate) fn render_transfer_conflict(
                                         0.45
                                     })
                                     .hover(|style| style.bg(theme.danger_hover))
-                                    .child("覆盖原文件"),
+                                    .child(crate::i18n::tr("覆盖原文件")),
                             ),
                     )
                     .focus_trap("sftp-conflict-focus", &state.conflict_focus),

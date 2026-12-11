@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use crate::app::KunTerminalApp;
-use crate::app::sftp::{SftpAction, Side, TransferFile, TransferSource};
+use crate::app::sftp::{BrowsePath, SftpAction, Side, TransferFile, TransferSource};
 use crate::theme::KunTheme;
 
 use super::dispatch;
@@ -95,7 +95,7 @@ pub(super) fn target<E: InteractiveElement>(
                 && (payload
                     .downcast_ref::<FileDrag>()
                     .is_some_and(|drag| drag.owner == owner && drag.side != side)
-                    || (side == Side::Remote && payload.is::<ExternalPaths>()))
+                    || payload.is::<ExternalPaths>())
         })
         .drag_over::<FileDrag>(move |style, drag, _, _| {
             if ready && drag.owner == owner && drag.side != side {
@@ -105,7 +105,7 @@ pub(super) fn target<E: InteractiveElement>(
             }
         })
         .drag_over::<ExternalPaths>(move |style, _, _, _| {
-            if ready && side == Side::Remote {
+            if ready {
                 style.border_1().border_color(outline).bg(background)
             } else {
                 style
@@ -114,18 +114,19 @@ pub(super) fn target<E: InteractiveElement>(
         .on_drop(move |drag: &FileDrag, window, cx| {
             dispatch(
                 &app_internal,
-                SftpAction::TransferFiles(drag.files.clone()),
+                SftpAction::TransferFiles(side, drag.files.clone()),
                 window,
                 cx,
             );
         })
         .on_drop(move |paths: &ExternalPaths, window, cx| {
-            external_drop(&app_external, paths, window, cx);
+            external_drop(&app_external, side, paths, window, cx);
         })
 }
 
 fn external_drop(
     app: &WeakEntity<KunTerminalApp>,
+    target: Side,
     paths: &ExternalPaths,
     window: &mut Window,
     cx: &mut App,
@@ -137,10 +138,11 @@ fn external_drop(
             let name = path.file_name()?.to_string_lossy().into_owned();
             Some(TransferFile {
                 name,
-                source: TransferSource::Local(path.clone()),
+                source: TransferSource::new(target.other(), BrowsePath::Local(path.clone())),
+                kind: kun_core::sftp::EntryKind::Other,
                 bytes: None,
             })
         })
         .collect();
-    dispatch(app, SftpAction::TransferFiles(files), window, cx);
+    dispatch(app, SftpAction::TransferFiles(target, files), window, cx);
 }

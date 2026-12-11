@@ -1,123 +1,1198 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
-use gpui_kit::{AnyElement, div, prelude::*, px};
+use gpui_kit::base::FocusTrapElement;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Editor, Input, InputContentType};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, CursorStyle, DragMoveEvent, FontWeight, KeyDownEvent,
+    Role, SharedString, WeakEntity, Window, div, prelude::*, px, relative,
+};
+use kun_core::sftp::{EntryKind, RemotePath};
+use kun_proto::Connection;
 
+use crate::app::KunTerminalApp;
+use crate::app::connections::is_ftp;
+use crate::app::ide::{IdeAction, IdeDocument, IdePrompt, IdePromptKind, IdeState};
+use crate::terminal_view::TerminalSessionStatus;
 use crate::theme::KunTheme;
 
-pub fn render_ide_view(theme: &KunTheme) -> AnyElement {
+use super::controls::{compact_button, icon_button};
+
+const TERMINAL_MAX_SHARE: f32 = 0.60;
+
+#[derive(Clone)]
+enum Resize {
+    Explorer,
+    Terminal,
+}
+
+struct DividerPreview;
+
+impl Render for DividerPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+pub fn render_ide_view(
+    state: &IdeState,
+    profiles: &[Connection],
+    theme: &KunTheme,
+    cx: &Context<KunTerminalApp>,
+) -> AnyElement {
+    let app = cx.weak_entity();
+    let active = state
+        .documents
+        .iter()
+        .find(|doc| state.active.as_ref() == Some(&doc.path));
+    let typing_in_terminal = state
+        .terminal
+        .as_ref()
+        .filter(|_| !state.layout.terminal_collapsed)
+        .map(|terminal| terminal.read(cx).focus_handle.clone());
+    let dialog = state.prompt.is_some();
+
+    div()
+        .id("ide-workspace")
+        .size_full()
+        .relative()
+        .flex()
+        .overflow_hidden()
+        .bg(theme.canvas)
+        .text_color(theme.text)
+        .capture_key_down({
+            let app = app.clone();
+            let current = state.active.clone();
+            move |event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if dialog {
+                    if key.key == "escape" {
+                        cx.stop_propagation();
+                        dispatch(&app, IdeAction::Cancel, window, cx);
+                    }
+                    return;
+                }
+                if typing_in_terminal
+                    .as_ref()
+                    .is_some_and(|focus| focus.is_focused(window))
+                {
+                    return;
+                }
+                if !(key.modifiers.platform
+                    || (!cfg!(target_os = "macos") && key.modifiers.control))
+                    || key.modifiers.alt
+                {
+                    return;
+                }
+                let action = match key.key.as_str() {
+                    "s" => Some(IdeAction::Save),
+                    "w" => current.clone().map(IdeAction::Close),
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    cx.stop_propagation();
+                    dispatch(&app, action, window, cx);
+                }
+            }
+        })
+        .on_drag_move(
+            cx.listener(|app, event: &DragMoveEvent<Resize>, window, cx| {
+                if matches!(event.drag(cx), Resize::Explorer) {
+                    let width: f32 = (event.event.position.x - event.bounds.left()).into();
+                    let available: f32 = (event.bounds.size.width * 0.48).into();
+                    app.handle_ide_action(
+                        IdeAction::ResizeExplorer(
+                            width.clamp(180.0, available.clamp(180.0, 460.0)),
+                        ),
+                        window,
+                        cx,
+                    );
+                }
+            }),
+        )
+        .child(explorer(state, profiles, theme, &app))
+        .when(!state.layout.explorer_collapsed, |el| {
+            el.child(divider("ide-explorer-divider", Resize::Explorer, theme))
+        })
+        .child(
+            div()
+                .id("ide-editor-workspace")
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .on_drag_move(
+                    cx.listener(|app, event: &DragMoveEvent<Resize>, window, cx| {
+                        if matches!(event.drag(cx), Resize::Terminal) {
+                            let height: f32 =
+                                (event.bounds.bottom() - event.event.position.y - px(32.0)).into();
+                            let available: f32 =
+                                (event.bounds.size.height * TERMINAL_MAX_SHARE - px(36.0)).into();
+                            app.handle_ide_action(
+                                IdeAction::ResizeTerminal(
+                                    height.clamp(120.0, available.max(120.0)),
+                                ),
+                                window,
+                                cx,
+                            );
+                        }
+                    }),
+                )
+                .children((!state.documents.is_empty()).then(|| tabs(state, theme, &app, cx)))
+                .children(active.map(|doc| editor_toolbar(doc, state.busy, theme, &app, cx)))
+                .when_some(state.message.as_ref(), |el, feedback| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .text_xs()
+                            .bg(if feedback.success {
+                                theme.success_soft
+                            } else {
+                                theme.danger_soft
+                            })
+                            .text_color(if feedback.success {
+                                theme.success_text()
+                            } else {
+                                theme.error_text()
+                            })
+                            .child(
+                                Icon::new(if feedback.success {
+                                    IconName::CircleCheck
+                                } else {
+                                    IconName::CircleAlert
+                                })
+                                .size(px(14.0))
+                                .flex_shrink_0(),
+                            )
+                            .child(div().min_w_0().flex_1().child(feedback.message.clone())),
+                    )
+                })
+                .child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(
+                    if let Some(doc) = active {
+                        Editor::new(&doc.editor)
+                            .appearance(false)
+                            .h(relative(1.0))
+                            .into_any_element()
+                    } else {
+                        empty_editor(state, theme)
+                    },
+                ))
+                .child(terminal_panel(state, theme, &app, cx)),
+        )
+        .children(
+            state
+                .prompt
+                .as_ref()
+                .map(|prompt| render_prompt(prompt, theme, &app, cx)),
+        )
+        .into_any_element()
+}
+
+fn explorer(
+    state: &IdeState,
+    profiles: &[Connection],
+    theme: &KunTheme,
+    app: &WeakEntity<KunTerminalApp>,
+) -> AnyElement {
+    if state.layout.explorer_collapsed {
+        return div()
+            .w(px(36.0))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(6.0))
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.line)
+            .child(dispatch_button(
+                icon_button("ide-expand-explorer", IconName::PanelLeft, "展开文件树"),
+                IdeAction::ToggleExplorer,
+                app,
+            ))
+            .into_any_element();
+    }
+
+    let profile_label = state
+        .profile
+        .as_ref()
+        .map(|profile| profile.name.clone())
+        .unwrap_or_else(|| "选择服务器连接…".into());
+    let profile_list: Vec<_> = profiles
+        .iter()
+        .filter(|profile| !is_ftp(profile))
+        .map(|profile| {
+            (
+                profile.id.clone(),
+                profile.name.clone(),
+                format!("{}@{}:{}", profile.username, profile.host, profile.port),
+                profile.group.clone(),
+            )
+        })
+        .collect();
+    let selected = state.profile.as_ref().map(|profile| profile.id.clone());
+    let search = state.host_search.clone();
+    let chooser = Popover::new("ide-profile-picker")
+        .trigger(
+            compact_button("ide-profile", profile_label)
+                .ghost()
+                .w_full()
+                .icon(IconName::Server)
+                .disabled(state.busy),
+        )
+        .content({
+            let app = app.clone();
+            let theme = theme.clone();
+            move |_, _, cx| {
+                let pop = cx.weak_entity();
+                let query = search
+                    .as_ref()
+                    .map(|input| input.read(cx).value().trim().to_lowercase())
+                    .unwrap_or_default();
+                let matching = profile_list
+                    .iter()
+                    .filter(|(_, name, address, group)| {
+                        query.is_empty()
+                            || [name, address, group]
+                                .into_iter()
+                                .any(|value| value.to_lowercase().contains(&query))
+                    })
+                    .collect::<Vec<_>>();
+                div()
+                    .w(px(240.0))
+                    .p(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .children(
+                        search
+                            .as_ref()
+                            .map(|input| Input::new(input).small().aria_label("搜索服务器")),
+                    )
+                    .child(
+                        div()
+                            .id("ide-profile-list")
+                            .max_h(px(250.0))
+                            .overflow_y_scrollbar()
+                            .when(matching.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .p(px(8.0))
+                                        .text_xs()
+                                        .text_color(theme.secondary_text())
+                                        .child(if profile_list.is_empty() {
+                                            "暂无 SSH 连接"
+                                        } else {
+                                            "没有匹配的服务器"
+                                        }),
+                                )
+                            })
+                            .children(matching.into_iter().map(|(id, label, address, _)| {
+                                let action = IdeAction::Connect(id.clone());
+                                let is_selected = selected.as_ref() == Some(id);
+                                let app = app.clone();
+                                let pop = pop.clone();
+                                let hover = theme.surface_hover;
+                                let foreground = theme.secondary_text();
+                                div()
+                                    .id(SharedString::from(id.clone()))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .when(is_selected, |el| el.bg(theme.primary_soft))
+                                    .hover(move |el| el.bg(hover))
+                                    .child(div().size(px(6.0)).rounded_full().flex_shrink_0().bg(
+                                        if is_selected {
+                                            theme.primary
+                                        } else {
+                                            theme.muted
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .truncate()
+                                                    .child(label.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .font_family("monospace")
+                                                    .text_color(foreground)
+                                                    .truncate()
+                                                    .child(address.clone()),
+                                            ),
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        let _ = pop.update(cx, |pop, cx| pop.dismiss(window, cx));
+                                        dispatch(&app, action.clone(), window, cx);
+                                    })
+                            })),
+                    )
+            }
+        });
+
+    div()
+        .w(px(state.layout.explorer_width))
+        .h_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .bg(theme.surface)
+        .border_r_1()
+        .border_color(theme.line)
+        .child(
+            div()
+                .h(px(40.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(6.0))
+                .border_b_1()
+                .border_color(theme.line)
+                .child(div().min_w_0().flex_1().child(chooser))
+                .when_some(state.root.as_ref(), |el, root| {
+                    el.child(
+                        dispatch_button(
+                            icon_button("ide-refresh", IconName::RefreshCw, "刷新文件树"),
+                            IdeAction::Refresh(root.clone()),
+                            app,
+                        )
+                        .disabled(state.busy),
+                    )
+                })
+                .child(dispatch_button(
+                    icon_button("ide-collapse-explorer", IconName::PanelLeft, "折叠文件树"),
+                    IdeAction::ToggleExplorer,
+                    app,
+                )),
+        )
+        .when_some(state.root.as_ref(), |el, root| {
+            let root_menu = {
+                let app = app.clone();
+                let root = root.clone();
+                icon_button("ide-new-entry", IconName::Plus, "新建文件或目录")
+                    .disabled(state.busy)
+                    .dropdown_menu(move |menu, _, _| {
+                        menu.item(menu_item(
+                            "新建文件",
+                            IconName::FilePlus,
+                            IdeAction::Prompt(IdePromptKind::NewFile(root.clone())),
+                            &app,
+                        ))
+                        .item(menu_item(
+                            "新建目录",
+                            IconName::FolderPlus,
+                            IdeAction::Prompt(IdePromptKind::NewFolder(root.clone())),
+                            &app,
+                        ))
+                    })
+            };
+            el.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.0))
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .border_b_1()
+                    .border_color(theme.line_soft)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(breadcrumbs(root, state, theme, app)),
+                    )
+                    .child(
+                        dispatch_button(
+                            icon_button("ide-edit-path", IconName::Pencil, "输入目录路径"),
+                            IdeAction::Prompt(IdePromptKind::Navigate),
+                            app,
+                        )
+                        .disabled(state.busy),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(31.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.0))
+                    .px(px(8.0))
+                    .bg(theme.canvas)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.secondary_text())
+                            .child("EXPLORER"),
+                    )
+                    .child(
+                        dispatch_button(
+                            compact_button("ide-user", state.user.clone())
+                                .ghost()
+                                .icon(IconName::User)
+                                .h(px(24.0))
+                                .max_w(px(135.0))
+                                .tooltip("切换远端文件用户"),
+                            IdeAction::Prompt(IdePromptKind::User),
+                            app,
+                        )
+                        .disabled(state.busy),
+                    )
+                    .child(root_menu),
+            )
+            .child(
+                div()
+                    .id("ide-tree")
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scrollbar()
+                    .p(px(4.0))
+                    .children(render_folder(root, state, app, theme, 0)),
+            )
+        })
+        .into_any_element()
+}
+
+fn breadcrumbs(
+    root: &RemotePath,
+    state: &IdeState,
+    theme: &KunTheme,
+    app: &WeakEntity<KunTerminalApp>,
+) -> impl IntoElement {
+    let mut current = RemotePath::from("/");
+    let mut items = vec![("/".to_owned(), current.clone())];
+    for segment in root
+        .as_bytes()
+        .split(|byte| *byte == b'/')
+        .filter(|bytes| !bytes.is_empty())
+    {
+        current = current.join(segment);
+        items.push((
+            String::from_utf8_lossy(segment).into_owned(),
+            current.clone(),
+        ));
+    }
+    div()
+        .id("ide-breadcrumbs")
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(1.0))
+        .overflow_x_scroll()
+        .children(items.into_iter().enumerate().map(|(index, (label, path))| {
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .when(index > 0, |el| {
+                    el.child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(11.0))
+                            .text_color(theme.secondary_text()),
+                    )
+                })
+                .child(
+                    dispatch_button(
+                        compact_button(SharedString::from(format!("ide-crumb-{index}")), label)
+                            .ghost()
+                            .h(px(24.0)),
+                        IdeAction::Browse(path),
+                        app,
+                    )
+                    .disabled(state.busy),
+                )
+        }))
+}
+
+fn tabs(
+    state: &IdeState,
+    theme: &KunTheme,
+    app: &WeakEntity<KunTerminalApp>,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .id("ide-tabs")
+        .h(px(36.0))
+        .flex_shrink_0()
+        .flex()
+        .items_stretch()
+        .overflow_x_scroll()
+        .border_b_1()
+        .border_color(theme.line)
+        .bg(theme.canvas)
+        .children(state.documents.iter().enumerate().map(|(index, doc)| {
+            let current = state.active.as_ref() == Some(&doc.path);
+            let dirty = doc.dirty(cx);
+            let path = doc.path.clone();
+            let focus = IdeAction::Focus(path.clone());
+            let menu_app = app.clone();
+            div()
+                .id(SharedString::from(format!("ide-tab-{index}")))
+                .relative()
+                .flex_shrink_0()
+                .max_w(px(210.0))
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .pl(px(4.0))
+                .pr(px(3.0))
+                .border_r_1()
+                .border_color(theme.line)
+                .bg(if current { theme.surface } else { theme.canvas })
+                .when(current, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h(px(2.0))
+                            .bg(theme.primary),
+                    )
+                })
+                .child(dispatch_button(
+                    compact_button("ide-tab-select", doc.name.clone())
+                        .ghost()
+                        .icon(file_icon(&doc.name))
+                        .max_w(px(164.0))
+                        .tooltip(path.to_string())
+                        .selected(current),
+                    focus,
+                    app,
+                ))
+                .when(dirty, |el| {
+                    el.child(
+                        div()
+                            .size(px(6.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(theme.warning),
+                    )
+                })
+                .child(
+                    dispatch_button(
+                        icon_button("ide-tab-close", IconName::X, "关闭标签"),
+                        IdeAction::Close(path.clone()),
+                        app,
+                    )
+                    .disabled(doc.saving),
+                )
+                .context_menu(move |menu, _, _| {
+                    menu.item(menu_item(
+                        "重新读取",
+                        IconName::RefreshCw,
+                        IdeAction::Reload(path.clone()),
+                        &menu_app,
+                    ))
+                    .separator()
+                    .item(menu_item(
+                        "关闭",
+                        IconName::X,
+                        IdeAction::Close(path.clone()),
+                        &menu_app,
+                    ))
+                    .item(menu_item(
+                        "关闭其他",
+                        IconName::PanelRightClose,
+                        IdeAction::CloseOthers(path.clone()),
+                        &menu_app,
+                    ))
+                    .item(menu_item(
+                        "关闭全部",
+                        IconName::PanelsTopLeft,
+                        IdeAction::CloseAll,
+                        &menu_app,
+                    ))
+                })
+        }))
+}
+
+fn editor_toolbar(
+    doc: &IdeDocument,
+    busy: bool,
+    theme: &KunTheme,
+    app: &WeakEntity<KunTerminalApp>,
+    cx: &App,
+) -> impl IntoElement {
+    let dirty = doc.dirty(cx);
+    div()
+        .h(px(34.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .px(px(9.0))
+        .bg(theme.surface)
+        .border_b_1()
+        .border_color(theme.line_soft)
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .font_family("monospace")
+                .text_size(px(11.0))
+                .text_color(theme.secondary_text())
+                .child(doc.path.to_string()),
+        )
+        .when(dirty && !doc.saving, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(theme.warning_text())
+                    .child(div().size(px(6.0)).rounded_full().bg(theme.warning))
+                    .child("未保存"),
+            )
+        })
+        .child(
+            dispatch_button(
+                compact_button("ide-save", if doc.saving { "保存中" } else { "保存" })
+                    .icon(IconName::Save)
+                    .h(px(25.0))
+                    .tooltip("保存到远端 · ⌘S / Ctrl+S")
+                    .when(dirty, |el| el.primary()),
+                IdeAction::Save,
+                app,
+            )
+            .disabled(busy || !dirty),
+        )
+}
+
+fn empty_editor(state: &IdeState, theme: &KunTheme) -> AnyElement {
     div()
         .size_full()
         .flex()
-        .flex_row()
+        .flex_col()
+        .justify_center()
+        .items_center()
+        .gap(px(8.0))
         .bg(theme.canvas)
-        .text_color(theme.text)
         .child(
-            // Left FileTreePanel (260px matching IdeView.tsx)
-            div()
-                .w(px(260.0))
-                .h_full()
-                .flex_shrink_0()
-                .bg(theme.surface)
-                .border_r_1()
-                .border_color(theme.line)
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .h(px(40.0))
-                        .px(px(12.0))
-                        .border_b_1()
-                        .border_color(theme.line_soft)
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(Icon::new(IconName::Folder).size(px(15.0)).text_color(theme.primary))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .child("EXPLORER"),
-                        ),
-                )
-                .child(
-                    div()
-                        .p(px(14.0))
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child("M1 保留 Cloud IDE 三栏布局壳；远端文件树将在 M4 对接 SFTP。"),
-                ),
+            Icon::new(IconName::FileCode)
+                .size(px(38.0))
+                .text_color(theme.secondary_text()),
         )
         .child(
-            // Right column: EditorPanel + bottom TerminalPanel (250px matching IdeView.tsx)
             div()
-                .flex_1()
-                .min_w_0()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(if state.busy {
+                    "正在读取远端内容…"
+                } else {
+                    "打开一个文件开始编辑"
+                }),
+        )
+        .child(div().text_xs().text_color(theme.secondary_text()).child(
+            if state.profile.is_some() {
+                "从左侧文件树打开文本文件"
+            } else {
+                "先从左侧选择 SSH 主机"
+            },
+        ))
+        .into_any_element()
+}
+
+fn terminal_panel(
+    state: &IdeState,
+    theme: &KunTheme,
+    app: &WeakEntity<KunTerminalApp>,
+    cx: &App,
+) -> impl IntoElement {
+    let terminal = state.terminal.clone();
+    let connected = terminal
+        .as_ref()
+        .is_some_and(|terminal| terminal.read(cx).status == TerminalSessionStatus::Active);
+    let expanded = terminal.is_some() && !state.layout.terminal_collapsed;
+    div()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .when(expanded, |el| {
+            el.max_h(relative(TERMINAL_MAX_SHARE)).child(divider(
+                "ide-terminal-divider",
+                Resize::Terminal,
+                theme,
+            ))
+        })
+        .child(
+            div()
+                .h(px(32.0))
+                .flex_shrink_0()
                 .flex()
-                .flex_col()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .bg(theme.canvas)
+                .border_t_1()
+                .border_color(theme.line)
                 .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(10.0))
-                        .child(Icon::new(IconName::Code).size(px(36.0)).text_color(theme.primary))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .child("Cloud IDE 编辑器区"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted)
-                                .child("后续基于 GPUI 编辑器接入语法高亮与远端保存。"),
-                        ),
+                    Icon::new(IconName::Terminal)
+                        .size(px(14.0))
+                        .text_color(theme.secondary_text()),
                 )
                 .child(
                     div()
-                        .h(px(250.0))
-                        .bg(theme.surface)
-                        .border_t_1()
-                        .border_color(theme.line)
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .h(px(32.0))
-                                .px(px(12.0))
-                                .border_b_1()
-                                .border_color(theme.line_soft)
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    Icon::new(IconName::Terminal)
-                                        .size(px(14.0))
-                                        .text_color(theme.muted_strong),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .text_color(theme.muted_strong)
-                                        .child("IDE TERMINAL"),
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("终端"),
+                )
+                .when_some(state.profile.as_ref(), |el, profile| {
+                    el.child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().size(px(6.0)).rounded_full().flex_shrink_0().bg(
+                                if connected {
+                                    theme.success
+                                } else {
+                                    theme.muted
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.0))
+                                    .font_family("monospace")
+                                    .text_color(theme.secondary_text())
+                                    .child(profile.host.clone()),
+                            ),
+                    )
+                })
+                .when(state.profile.is_none(), |el| el.child(div().flex_1()))
+                .child(
+                    dispatch_button(
+                        icon_button(
+                            "ide-toggle-terminal",
+                            if connected {
+                                if expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronUp
+                                }
+                            } else {
+                                IconName::Plus
+                            },
+                            if connected {
+                                if expanded {
+                                    "收起终端"
+                                } else {
+                                    "展开终端"
+                                }
+                            } else {
+                                "打开终端"
+                            },
+                        ),
+                        IdeAction::Terminal,
+                        app,
+                    )
+                    .disabled(!connected && (state.busy || state.profile.is_none())),
+                )
+                .when(terminal.is_some(), |el| {
+                    el.child(dispatch_button(
+                        icon_button("ide-close-terminal", IconName::X, "结束 IDE 终端会话"),
+                        IdeAction::CloseTerminal,
+                        app,
+                    ))
+                }),
+        )
+        .children(terminal.filter(|_| expanded).map(|terminal| {
+            div()
+                .h(px(state.layout.terminal_height))
+                .min_h_0()
+                .min_w_0()
+                .border_t_1()
+                .border_color(theme.line_soft)
+                .child(terminal)
+        }))
+}
+
+fn render_folder(
+    path: &RemotePath,
+    state: &IdeState,
+    app: &WeakEntity<KunTerminalApp>,
+    theme: &KunTheme,
+    depth: usize,
+) -> Option<AnyElement> {
+    let folder = state
+        .folders
+        .iter()
+        .find(|folder| folder.directory.path == *path && folder.open)?;
+    if folder.directory.entries.is_empty() && depth == 0 {
+        return Some(
+            div()
+                .p(px(8.0))
+                .text_xs()
+                .text_color(theme.secondary_text())
+                .child("目录为空")
+                .into_any_element(),
+        );
+    }
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .children(folder.directory.entries.iter().map(|entry| {
+                let path = entry.path.clone();
+                let title = entry.name.clone();
+                let is_dir = entry.kind == EntryKind::Directory;
+                let expanded = is_dir
+                    && state
+                        .folders
+                        .iter()
+                        .any(|node| node.directory.path == path && node.open);
+                let selected = state.active.as_ref() == Some(&path);
+                let loading = state.loading.contains(&path);
+                let click = if is_dir {
+                    IdeAction::Toggle(path.clone())
+                } else {
+                    IdeAction::Open(path.clone(), title.clone())
+                };
+                let click_app = app.clone();
+                let menu_app = app.clone();
+                let browse = path.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id(SharedString::from(path.to_string()))
+                            .h(px(26.0))
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .pr(px(6.0))
+                            .pl(px(4.0 + depth.min(12) as f32 * 14.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .when(selected, |el| {
+                                el.bg(theme.primary_soft).text_color(theme.accent_text())
+                            })
+                            .when(!selected, |el| el.hover(|el| el.bg(theme.surface_hover)))
+                            .child(
+                                div()
+                                    .w(px(13.0))
+                                    .flex_shrink_0()
+                                    .children(loading.then(|| Spinner::new().with_size(px(12.0))))
+                                    .when(is_dir && !loading, |el| {
+                                        el.child(
+                                            Icon::new(if expanded {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .size(px(13.0))
+                                            .text_color(theme.secondary_text()),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Icon::new(if is_dir {
+                                    if expanded {
+                                        IconName::FolderOpen
+                                    } else {
+                                        IconName::Folder
+                                    }
+                                } else {
+                                    file_icon(&title)
+                                })
+                                .size(px(14.0))
+                                .flex_shrink_0()
+                                .text_color(
+                                    if is_dir || file_icon(&title) != IconName::FileText {
+                                        theme.accent_text()
+                                    } else {
+                                        theme.secondary_text()
+                                    },
                                 ),
-                        )
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_xs()
+                                    .child(title.clone()),
+                            )
+                            .on_click(move |event, window, cx| {
+                                if is_dir && event.click_count() > 1 {
+                                    dispatch(
+                                        &click_app,
+                                        IdeAction::Browse(browse.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    dispatch(&click_app, click.clone(), window, cx);
+                                }
+                            })
+                            .context_menu({
+                                let path = path.clone();
+                                move |menu, _, _| {
+                                    menu.when(is_dir, |menu| {
+                                        menu.item(menu_item(
+                                            "新建文件",
+                                            IconName::FilePlus,
+                                            IdeAction::Prompt(IdePromptKind::NewFile(path.clone())),
+                                            &menu_app,
+                                        ))
+                                        .item(menu_item(
+                                            "新建目录",
+                                            IconName::FolderPlus,
+                                            IdeAction::Prompt(IdePromptKind::NewFolder(
+                                                path.clone(),
+                                            )),
+                                            &menu_app,
+                                        ))
+                                        .separator()
+                                    })
+                                    .item(menu_item(
+                                        "复制路径",
+                                        IconName::Copy,
+                                        IdeAction::CopyPath(path.clone()),
+                                        &menu_app,
+                                    ))
+                                    .item(menu_item(
+                                        "重命名",
+                                        IconName::Pencil,
+                                        IdeAction::Prompt(IdePromptKind::Rename(
+                                            path.clone(),
+                                            title.clone(),
+                                        )),
+                                        &menu_app,
+                                    ))
+                                    .item(menu_item(
+                                        "删除…",
+                                        IconName::Trash,
+                                        IdeAction::Prompt(IdePromptKind::Delete(
+                                            path.clone(),
+                                            title.clone(),
+                                        )),
+                                        &menu_app,
+                                    ))
+                                }
+                            }),
+                    )
+                    .when(expanded, |el| {
+                        el.children(render_folder(&path, state, app, theme, depth + 1))
+                    })
+            }))
+            .into_any_element(),
+    )
+}
+
+fn render_prompt(
+    prompt: &IdePrompt,
+    theme: &KunTheme,
+    app: &WeakEntity<KunTerminalApp>,
+    cx: &App,
+) -> AnyElement {
+    let deleting = matches!(prompt.kind, IdePromptKind::Delete(..));
+    let (title, icon) = match &prompt.kind {
+        IdePromptKind::NewFile(_) => ("新建文件", IconName::FilePlus),
+        IdePromptKind::NewFolder(_) => ("新建目录", IconName::FolderPlus),
+        IdePromptKind::Rename(..) => ("重命名", IconName::Pencil),
+        IdePromptKind::Delete(..) => ("删除远端文件", IconName::Trash),
+        IdePromptKind::Navigate => ("打开目录", IconName::FolderOpen),
+        IdePromptKind::User => ("切换远端文件用户", IconName::User),
+    };
+    let can_apply = prompt
+        .input
+        .as_ref()
+        .is_none_or(|input| !input.read(cx).value().trim().is_empty());
+    div()
+        .id("ide-dialog-overlay")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(theme.overlay)
+        .p(px(24.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .id("ide-dialog")
+                .role(Role::Dialog)
+                .aria_label(title)
+                .focus_trap("ide-dialog-focus", &prompt.focus)
+                .w(px(404.0))
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .p(px(16.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(theme.line)
+                .bg(theme.surface)
+                .shadow_lg()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .child(Icon::new(icon).size(px(16.0)).text_color(if deleting {
+                            theme.error_text()
+                        } else {
+                            theme.accent_text()
+                        }))
                         .child(
                             div()
                                 .flex_1()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_xs()
-                                .text_color(theme.muted)
-                                .child("IDE 内嵌终端槽位将在 M3/M4 复用 TerminalView 组件。"),
+                                .text_sm()
+                                .font_weight(FontWeight::BOLD)
+                                .child(title),
+                        )
+                        .child(dispatch_button(
+                            icon_button("ide-cancel-close", IconName::X, "关闭"),
+                            IdeAction::Cancel,
+                            app,
+                        )),
+                )
+                .when(matches!(prompt.kind, IdePromptKind::User), |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.secondary_text())
+                            .child("使用服务器授权的用户进行文件操作。"),
+                    )
+                })
+                .when_some(prompt.input.as_ref(), |el, input| {
+                    el.child(Input::new(input).aria_label(title))
+                })
+                .when_some(prompt.password.as_ref(), |el, password| {
+                    el.child(
+                        Input::new(password)
+                            .content_type(InputContentType::Password)
+                            .mask_toggle(),
+                    )
+                })
+                .when_some(
+                    match &prompt.kind {
+                        IdePromptKind::Delete(_, name) => Some(name.clone()),
+                        _ => None,
+                    },
+                    |el, name| {
+                        el.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.error_text())
+                                .child(format!("永久删除「{name}」及其内容？")),
+                        )
+                    },
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(dispatch_button(
+                            compact_button("ide-cancel", "取消"),
+                            IdeAction::Cancel,
+                            app,
+                        ))
+                        .child(
+                            dispatch_button(
+                                compact_button(
+                                    "ide-confirm",
+                                    if deleting { "删除" } else { "确定" },
+                                )
+                                .when(deleting, |el| el.danger())
+                                .when(!deleting, |el| el.primary()),
+                                IdeAction::Apply,
+                                app,
+                            )
+                            .disabled(!can_apply),
                         ),
                 ),
         )
         .into_any_element()
+}
+
+fn divider(id: &'static str, axis: Resize, theme: &KunTheme) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .bg(theme.line_soft)
+        .hover(|el| el.bg(theme.primary))
+        .when(matches!(axis, Resize::Explorer), |el| {
+            el.w(px(4.0)).h_full().cursor(CursorStyle::ResizeLeftRight)
+        })
+        .when(matches!(axis, Resize::Terminal), |el| {
+            el.h(px(4.0)).w_full().cursor(CursorStyle::ResizeUpDown)
+        })
+        .on_drag(axis, |_, _, _, cx| cx.new(|_| DividerPreview))
+}
+
+fn file_icon(name: &str) -> IconName {
+    match name.rsplit('.').next() {
+        Some("json" | "toml" | "yml" | "yaml" | "conf" | "ini" | "xml") => IconName::FileCog,
+        Some("rs" | "go" | "py" | "js" | "jsx" | "ts" | "tsx" | "css" | "html" | "java") => {
+            IconName::FileCode
+        }
+        Some("sh" | "bash" | "zsh") => IconName::FileTerminal,
+        _ => IconName::FileText,
+    }
+}
+
+fn menu_item(
+    label: &'static str,
+    icon: IconName,
+    action: IdeAction,
+    app: &WeakEntity<KunTerminalApp>,
+) -> PopupMenuItem {
+    let app = app.clone();
+    PopupMenuItem::new(label)
+        .icon(Icon::new(icon))
+        .on_click(move |_, window, cx| dispatch(&app, action.clone(), window, cx))
+}
+
+fn dispatch_button(button: Button, action: IdeAction, app: &WeakEntity<KunTerminalApp>) -> Button {
+    let app = app.clone();
+    button.on_click(move |_, window, cx| dispatch(&app, action.clone(), window, cx))
+}
+
+fn dispatch(
+    app: &WeakEntity<KunTerminalApp>,
+    action: IdeAction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let _ = app.update(cx, |app, cx| app.handle_ide_action(action, window, cx));
 }

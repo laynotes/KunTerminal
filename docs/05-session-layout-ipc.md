@@ -1,5 +1,11 @@
 # 05 - 会话、布局与混合帧 IPC 设计
 
+## 当前桌面端实现
+
+桌面端以 `--core-daemon` 启动独立会话服务。服务使用仅绑定本机回环地址的 TCP IPC、单实例文件锁和随机令牌，终端输入与输出使用混合帧。每个会话保留最近 2 MiB 的终端输出供重新附着时回放。
+
+窗口、标签、分屏比例和焦点窗格保存在用户配置目录的 `layout.json` 中。布局变更后延迟 500 ms 写盘，关窗和退出时刷新。会话服务可用时，重新打开窗口会按保存的会话 ID 附着本地或 SSH 终端。服务启动失败时，桌面端使用进程内会话后端并在通信监视控制台显示原因。 [实现清单](07-feature-parity-checklist.md#会话与布局恢复)
+
 本文件定义完全自研的会话、布局与 IPC 规范，不继承任何第三方项目 schema。
 
 ## 1. Session 模型
@@ -95,7 +101,7 @@ pub struct WorkspaceLayout {
 
 ## 4. 混合帧 IPC 协议（`kun-proto`）
 
-### 4.1 传输层
+### 4.1 原生传输层设计
 - macOS / Linux：Unix domain socket（`$XDG_RUNTIME_DIR/kunterminal/kun-core.sock` 或 `~/Library/Application Support/KunTerminal/run/kun-core.sock`）。
 - Windows：Named pipe（`\\.\pipe\kunterminal-<user>-<protocol_version>`）。
 

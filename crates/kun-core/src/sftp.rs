@@ -1,3 +1,6 @@
+mod ftp;
+mod operations;
+mod text;
 mod transfer;
 
 use std::ffi::{OsStr, OsString};
@@ -15,7 +18,10 @@ use crate::session::CoreError;
 use crate::ssh::{SSH_SETUP_TIMEOUT, SshClientHandler, connect_authenticated, ssh_runtime};
 
 pub use russh_sftp::protocol::SftpString as RemotePath;
-pub use transfer::{ConflictPolicy, TransferConflict, TransferOptions, TransferReceipt};
+pub use ftp::FtpConnection;
+pub use operations::{DeletePlan, create_local_dir, delete_local, preview_local_delete, rename_local};
+pub use text::EDITOR_FILE_LIMIT;
+pub use transfer::{ConflictPolicy, FileEndpoint, TransferConflict, TransferOptions, TransferReceipt, copy_between};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -51,6 +57,20 @@ pub fn local_home() -> PathBuf {
     dirs::home_dir()
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn local_drives() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+        // This Win32 call returns a bit mask and does not take any pointers.
+        let drives = unsafe { GetLogicalDrives() };
+        return (0..26).filter(|index| drives & (1 << index) != 0)
+            .map(|index| PathBuf::from(format!("{}:\\", char::from(b'A' + index))))
+            .collect();
+    }
+    #[cfg(not(windows))]
+    Vec::new()
 }
 
 pub fn list_local(path: &Path) -> Result<Directory<PathBuf>, CoreError> {
@@ -117,6 +137,7 @@ pub struct SftpConnection {
     session: SftpSession,
     ssh: client::Handle<SshClientHandler>,
     runtime: &'static Runtime,
+    host: (String, i32),
 }
 
 impl SftpConnection {
@@ -159,6 +180,7 @@ impl SftpConnection {
                 session,
                 ssh,
                 runtime,
+                host: (conn.host.trim().to_ascii_lowercase(), conn.port),
             })
         })
     }

@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_channel::Receiver;
 use kun_proto::{Connection, ConnectionTestResult, SessionInfo};
 use kun_terminal::{LocalPty, PtyError, PtyEvent, TerminalTransport};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -13,13 +14,13 @@ use crate::known_hosts::default_known_hosts_path;
 use crate::sftp::{SftpConnection, TransferConflict};
 use crate::ssh;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostKeyConflictKind {
     Unknown,
     Mismatch,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostKeyConflict {
     pub kind: HostKeyConflictKind,
     pub host: String,
@@ -80,7 +81,15 @@ pub trait SessionBackend: Send + Sync {
     fn close_by_connection_id(&self, connection_id: &str) -> usize;
     fn connected_connection_ids(&self) -> Vec<String>;
     fn list_sessions(&self) -> Vec<SessionInfo>;
+
+    fn attach_terminal(&self, session_id: &str) -> Result<AttachedTerminal, CoreError> {
+        Err(CoreError::NotFound(session_id.to_owned()))
+    }
+
+    fn is_daemon(&self) -> bool { false }
 }
+
+pub type AttachedTerminal = (SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>);
 
 struct SessionRecord {
     info: SessionInfo,

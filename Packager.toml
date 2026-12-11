@@ -9,11 +9,12 @@ icons = [
   "packaging/windows/icon.ico",
   "packaging/appicon.png",
 ]
-beforePackagingCommand = "cargo build --release -p kun-gpui"
+binariesDir = "target/release"
+beforePackagingCommand = "cargo build --release --locked -p kun-gpui"
 outDir = "dist"
 
 [[binaries]]
-path = "target/release/kun-gpui"
+path = "kun-gpui"
 main = true
 
 [macos]

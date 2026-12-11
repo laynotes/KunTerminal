@@ -4387,14 +4387,21 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "dirs 6.0.0",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "kun-proto",
  "kun-terminal",
  "rand 0.8.8",
+ "regex",
  "russh",
  "russh-sftp",
  "rustix",
  "serde",
  "serde_json",
+ "shell-words",
+ "suppaftp",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4407,12 +4414,17 @@ name = "kun-gpui"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "gpui-kit",
  "jiff 1.1.1",
  "kun-core",
  "kun-layout",
  "kun-proto",
  "kun-terminal",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
  "uuid",
 ]
 
@@ -4454,6 +4466,29 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "lazy-regex"
+version = "3.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0a2cce8a22920a29fdcc8c9170aa5d29edd9fbcf8bea856e24c2cb1c2419f67"
+dependencies = [
+ "lazy-regex-proc_macros",
+ "once_cell",
+ "regex",
+]
+
+[[package]]
+name = "lazy-regex-proc_macros"
+version = "3.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f1e4b1f1d8c71edb4ff2b2150ec4606445fd2ddf67ddc097655daf59286baa6"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "regex",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7765,6 +7800,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "suppaftp"
+version = "13.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e378a4b12a2879eb3949d64f529ca1e6039cfe9d965d0015b2f647f18843e24"
+dependencies = [
+ "jiff 1.1.1",
+ "lazy-regex",
+ "log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "svg_fmt"
 version = "0.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8086,6 +8133,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

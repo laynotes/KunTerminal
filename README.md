@@ -2,7 +2,7 @@
 
 目标：用 Rust + GPUI 重构现有 KunTerminal，实现跨平台 SSH/SFTP 客户端、本地终端、AI Copilot 与可持久化的多窗口会话。
 
-当前状态：**M1 骨架与本地终端原型落地中**（文档已修订为 Terminal-First 路线，并搭建 5-crate Rust workspace 与保留原版 UI 框架的 `kun-gpui` 桌面端）。
+当前桌面端支持本地和 SSH 会话常驻，以及窗口、标签和分屏布局恢复。各模块进度见 [原版功能对照清单](docs/07-feature-parity-checklist.md)。
 
 ## 迁移原则
 
@@ -19,7 +19,7 @@
 - `crates/kun-proto`：混合帧编解码（JSON + 二进制终端流）、IPC 协议与兼容旧版 `config.json` 的 serde 模型
 - `crates/kun-layout`：强类型二叉树 Split / Tabs / Pane 布局模型与纯函数操作
 - `crates/kun-terminal`：`TerminalEngine` trait、`AlacrittyEngine`（`alacritty_terminal 0.26.0`）、`LocalPty`（`portable-pty 0.9.0`）、原版双主题调色板与 Shell 环境探测
-- `crates/kun-core`：加密/脱敏（`enc:v1:`）、`ConfigStore`、会话后端抽象（M1 同进程，M3 演进为独立 daemon）
+- `crates/kun-core` 包含加密与脱敏、`ConfigStore`、进程内会话后端和独立会话服务。
 
 ## 文档入口
 
@@ -31,5 +31,6 @@
 - [`docs/05-session-layout-ipc.md`](docs/05-session-layout-ipc.md)：会话生命周期、二叉树布局、混合帧 IPC 与 daemon 运维边界。
 - [`docs/06-tech-decisions.md`](docs/06-tech-decisions.md)：已验证并锁定的技术选型与依赖版本清单。
 - 按优先级追踪功能对齐与交付状态。 [原版功能对照清单](docs/07-feature-parity-checklist.md)
+- 对照原型追踪界面和交互的完善进度。 [原型交互与界面对照清单](docs/08-ui-parity-checklist.md)
 
 旧项目参考位置：`/Users/laycoding/projects/goCode/KunTerminal`。

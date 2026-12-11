@@ -57,17 +57,17 @@ impl ConnectionEditor {
             })
         };
         Self {
-            name: input(&original.name, "例如 生产服务器", false),
-            host: input(&original.host, "域名或 IP 地址", false),
+            name: input(&original.name, crate::i18n::tr("例如 生产服务器"), false),
+            host: input(&original.host, crate::i18n::tr("域名或 IP 地址"), false),
             port: input(&port.to_string(), "22", false),
-            username: input(&original.username, "SSH 用户名", false),
-            group: input(&original.group, "默认", false),
+            username: input(&original.username, crate::i18n::tr("SSH 用户名"), false),
+            group: input(&original.group, crate::i18n::tr("默认"), false),
             password: input(
                 "",
                 if is_new {
-                    "输入密码"
+                    crate::i18n::tr("输入密码")
                 } else {
-                    "留空以保留已保存的密码"
+                    crate::i18n::tr("留空以保留已保存的密码")
                 },
                 true,
             ),
@@ -75,9 +75,9 @@ impl ConnectionEditor {
             passphrase: input(
                 "",
                 if is_new {
-                    "没有口令时可留空"
+                    crate::i18n::tr("没有口令时可留空")
                 } else {
-                    "留空以保留已保存的口令"
+                    crate::i18n::tr("留空以保留已保存的口令")
                 },
                 true,
             ),
@@ -100,21 +100,21 @@ impl ConnectionEditor {
         conn.host = trimmed(&self.host);
         conn.username = trimmed(&self.username);
         if conn.name.is_empty() || conn.host.is_empty() || conn.username.is_empty() {
-            return Err("请填写连接别名、主机和用户名。".to_string());
+            return Err(crate::i18n::tr("请填写连接别名、主机和用户名。").to_string());
         }
         conn.port = trimmed(&self.port)
             .parse::<u16>()
             .ok()
             .filter(|port| *port > 0)
             .map(i32::from)
-            .ok_or_else(|| "端口须为 1 到 65535 之间的整数。".to_string())?;
+            .ok_or_else(|| crate::i18n::tr("端口须为 1 到 65535 之间的整数。").to_string())?;
         conn.group = trimmed(&self.group);
-        conn.protocol = if is_ftp(&self.original) { "ftp" } else { "ssh" }.to_string();
+        conn.protocol = if is_ftp(&self.original) || conn.port == 21 { "ftp" } else { "ssh" }.to_string();
         conn.auth_type = if self.use_key { "key" } else { "password" }.to_string();
         if self.use_key {
             let path = trimmed(&self.key_path);
             if path.is_empty() && !is_ftp(&conn) {
-                return Err("请填写 SSH 私钥文件路径。".to_string());
+                return Err(crate::i18n::tr("请填写 SSH 私钥文件路径。").to_string());
             }
             if path != private_key(&self.original) {
                 conn.private_key_path = path;
@@ -193,7 +193,7 @@ pub(crate) fn render_connections_view(
                                 .enumerate()
                                 .map(|(index, group)| {
                                     let selected = state.group.as_deref() == group;
-                                    let group_name = group.unwrap_or("全部").to_owned();
+                                    let group_name = group.unwrap_or(crate::i18n::tr("全部")).to_owned();
                                     action_button(
                                         SharedString::from(format!("connection-group-{index}")),
                                         ConnectionAction::Filter(group.map(str::to_owned)),
@@ -216,7 +216,7 @@ pub(crate) fn render_connections_view(
                                 Input::new(&state.search)
                                     .small()
                                     .cleanable(true)
-                                    .aria_label("搜索连接")
+                                    .aria_label(crate::i18n::tr("搜索连接"))
                                     .prefix(Icon::new(IconName::Search).size(px(14.0))),
                             ),
                         )
@@ -224,7 +224,7 @@ pub(crate) fn render_connections_view(
                             action_button("connection-add", ConnectionAction::New, cx)
                                 .primary()
                                 .icon(IconName::Plus)
-                                .label("新建连接")
+                                .label(crate::i18n::tr("新建连接"))
                                 .disabled(busy),
                         ),
                 ),
@@ -254,12 +254,12 @@ pub(crate) fn render_connections_view(
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.muted_strong)
-                                .child(div().flex_1().child("别名 / 主机"))
-                                .child(div().w(px(92.0)).child("协议端口"))
-                                .child(div().w(px(98.0)).child("认证方式"))
-                                .child(div().w(px(136.0)).child("最近连接"))
-                                .child(div().w(px(96.0)).child("状态"))
-                                .child(div().w(px(202.0)).text_right().child("操作")),
+                                .child(div().flex_1().child(crate::i18n::tr("别名 / 主机")))
+                                .child(div().w(px(92.0)).child(crate::i18n::tr("协议端口")))
+                                .child(div().w(px(98.0)).child(crate::i18n::tr("认证方式")))
+                                .child(div().w(px(136.0)).child(crate::i18n::tr("最近连接")))
+                                .child(div().w(px(96.0)).child(crate::i18n::tr("状态")))
+                                .child(div().w(px(202.0)).text_right().child(crate::i18n::tr("操作"))),
                         )
                         .child(if filtered.is_empty() {
                             let empty = connections.is_empty();
@@ -274,9 +274,9 @@ pub(crate) fn render_connections_view(
                                 .text_color(theme.secondary_text())
                                 .child(Icon::new(IconName::Server).size(px(34.0)))
                                 .child(if empty {
-                                    "暂无保存的连接"
+                                    crate::i18n::tr("暂无保存的连接")
                                 } else {
-                                    "没有符合筛选条件的连接"
+                                    crate::i18n::tr("没有符合筛选条件的连接")
                                 })
                                 .when(empty, |el| {
                                     el.child(
@@ -285,7 +285,7 @@ pub(crate) fn render_connections_view(
                                             ConnectionAction::OpenLocal,
                                             cx,
                                         )
-                                        .label("打开本地终端"),
+                                        .label(crate::i18n::tr("打开本地终端")),
                                     )
                                 })
                                 .into_any_element()
@@ -333,9 +333,9 @@ fn render_connection_row(
         theme.muted
     };
     let auth = if conn.auth_type.trim().eq_ignore_ascii_case("key") {
-        "私钥"
+        crate::i18n::tr("私钥")
     } else {
-        "密码"
+        crate::i18n::tr("密码")
     };
 
     table_line(theme)
@@ -403,16 +403,16 @@ fn render_connection_row(
                 .items_center()
                 .gap(px(6.0))
                 .child(div().size(px(6.0)).rounded_full().bg(status_color))
-                .child(if connected { "已连接" } else { "未连接" }),
+                .child(if connected { crate::i18n::tr("已连接") } else { crate::i18n::tr("未连接") }),
         )
         .child(
             div()
-                .w(px(202.0))
+                .w(px(226.0))
                 .flex()
                 .justify_end()
                 .items_center()
                 .gap(px(4.0))
-                .when(!ftp, |el| {
+                .when(true, |el| {
                     let connect = if connected {
                         action_button(
                             "disconnect",
@@ -420,7 +420,7 @@ fn render_connection_row(
                             cx,
                         )
                         .danger()
-                        .label("断开")
+                        .label(crate::i18n::tr("断开"))
                     } else {
                         action_button(
                             "connect",
@@ -428,7 +428,7 @@ fn render_connection_row(
                             cx,
                         )
                         .primary()
-                        .label("连接")
+                        .label(crate::i18n::tr("连接"))
                     };
                     el.child(connect.disabled(busy)).child(
                         action_button(
@@ -437,7 +437,7 @@ fn render_connection_row(
                             cx,
                         )
                         .icon(IconName::FlaskConical)
-                        .label("测试")
+                        .label(crate::i18n::tr("测试"))
                         .disabled(busy),
                     )
                 })
@@ -445,16 +445,21 @@ fn render_connection_row(
                     action_button("edit", ConnectionAction::Edit(conn.id.clone()), cx)
                         .ghost()
                         .icon(IconName::Pencil)
-                        .tooltip("编辑连接")
-                        .accessibility_label("编辑连接")
+                        .tooltip(crate::i18n::tr("编辑连接"))
+                        .accessibility_label(crate::i18n::tr("编辑连接"))
                         .disabled(busy),
+                )
+                .child(
+                    action_button("duplicate", ConnectionAction::Duplicate(conn.id.clone()), cx)
+                        .ghost().icon(IconName::Copy).tooltip(crate::i18n::tr("复制连接配置"))
+                        .accessibility_label(crate::i18n::tr("复制连接配置")).disabled(busy),
                 )
                 .child(
                     action_button("delete", ConnectionAction::Delete(conn.id.clone()), cx)
                         .ghost()
                         .icon(IconName::Trash)
-                        .tooltip("删除连接")
-                        .accessibility_label("删除连接")
+                        .tooltip(crate::i18n::tr("删除连接"))
+                        .accessibility_label(crate::i18n::tr("删除连接"))
                         .disabled(busy),
                 ),
         )
@@ -488,26 +493,26 @@ pub(crate) fn render_connection_modal(
                     el.child(
                         div()
                             .text_color(theme.muted)
-                            .child("该配置的活动会话也会断开。"),
+                            .child(crate::i18n::tr("该配置的活动会话也会断开。")),
                     )
                 });
             (
-                "删除连接",
+                crate::i18n::tr("删除连接"),
                 body.into_any_element(),
-                confirmation_footer("删除连接", true, cx),
+                confirmation_footer(crate::i18n::tr("删除连接"), true, cx),
             )
         }
         Some(ConnectionConfirmation::HostKey { conflict, .. }) => {
             let changed = conflict.kind == HostKeyConflictKind::Mismatch;
             let title = if changed {
-                "SSH 主机指纹已变更"
+                crate::i18n::tr("SSH 主机指纹已变更")
             } else {
-                "确认 SSH 主机指纹"
+                crate::i18n::tr("确认 SSH 主机指纹")
             };
             let confirm = if changed {
-                "替换指纹并继续"
+                crate::i18n::tr("替换指纹并继续")
             } else {
-                "信任并继续"
+                crate::i18n::tr("信任并继续")
             };
             (
                 title,
@@ -518,9 +523,9 @@ pub(crate) fn render_connection_modal(
         None => {
             let editor = state.editor.as_ref()?;
             let title = if editor.original.id.is_empty() {
-                "新建 SSH 连接"
+                crate::i18n::tr("新建 SSH 连接")
             } else {
-                "编辑连接"
+                crate::i18n::tr("编辑连接")
             };
             (
                 title,
@@ -585,7 +590,7 @@ pub(crate) fn render_connection_modal(
                                 action_button("connection-close", ConnectionAction::Cancel, cx)
                                     .ghost()
                                     .icon(IconName::X)
-                                    .accessibility_label("关闭")
+                                    .accessibility_label(crate::i18n::tr("关闭"))
                                     .disabled(state.progress.is_some()),
                             ),
                     )
@@ -635,25 +640,25 @@ fn editor_fields(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(field("连接别名", input(&editor.name), theme))
+        .child(field(crate::i18n::tr("连接别名"), input(&editor.name), theme))
         .child(
             div()
                 .flex()
                 .gap(px(12.0))
-                .child(field("主机", input(&editor.host), theme).flex_1().min_w_0())
-                .child(field("端口", input(&editor.port), theme).w(px(96.0))),
+                .child(field(crate::i18n::tr("主机"), input(&editor.host), theme).flex_1().min_w_0())
+                .child(field(crate::i18n::tr("端口"), input(&editor.port), theme).w(px(96.0))),
         )
         .child(
             div()
                 .flex()
                 .gap(px(12.0))
                 .child(
-                    field("用户名", input(&editor.username), theme)
+                    field(crate::i18n::tr("用户名"), input(&editor.username), theme)
                         .flex_1()
                         .min_w_0(),
                 )
                 .child(
-                    field("分组", input(&editor.group), theme)
+                    field(crate::i18n::tr("分组"), input(&editor.group), theme)
                         .flex_1()
                         .min_w_0(),
                 ),
@@ -668,20 +673,20 @@ fn editor_fields(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted_strong)
-                        .child("认证方式"),
+                        .child(crate::i18n::tr("认证方式")),
                 )
                 .child(
                     div()
                         .flex()
                         .gap(px(6.0))
-                        .child(auth(false, "密码", IconName::Lock, "auth-password", cx))
-                        .child(auth(true, "私钥", IconName::KeyRound, "auth-key", cx)),
+                        .child(auth(false, crate::i18n::tr("密码"), IconName::Lock, "auth-password", cx))
+                        .child(auth(true, crate::i18n::tr("私钥"), IconName::KeyRound, "auth-key", cx)),
                 ),
         )
         .when(editor.use_key, |el| {
-            el.child(field("私钥路径", input(&editor.key_path), theme))
+            el.child(field(crate::i18n::tr("私钥路径"), input(&editor.key_path), theme))
                 .child(field(
-                    "私钥口令（可选）",
+                    crate::i18n::tr("私钥口令（可选）"),
                     input(&editor.passphrase)
                         .content_type(InputContentType::Password)
                         .mask_toggle(),
@@ -690,7 +695,7 @@ fn editor_fields(
         })
         .when(!editor.use_key, |el| {
             el.child(field(
-                "密码",
+                crate::i18n::tr("密码"),
                 input(&editor.password)
                     .content_type(InputContentType::Password)
                     .mask_toggle(),
@@ -716,7 +721,7 @@ fn field(label: &'static str, input: Input, theme: &KunTheme) -> gpui_kit::Div {
 }
 
 fn editor_footer(
-    editor: &ConnectionEditor,
+    _editor: &ConnectionEditor,
     progress: Option<&'static str>,
     cx: &mut Context<KunTerminalApp>,
 ) -> AnyElement {
@@ -726,24 +731,24 @@ fn editor_footer(
         .justify_end()
         .items_center()
         .gap(px(8.0))
-        .when(!is_ftp(&editor.original), |el| {
+        .when(true, |el| {
             el.child(
                 action_button("connection-test-draft", ConnectionAction::TestDraft, cx)
                     .icon(IconName::FlaskConical)
-                    .label("测试连接")
+                    .label(crate::i18n::tr("测试连接"))
                     .disabled(busy),
             )
             .child(div().flex_1())
         })
         .child(
             action_button("connection-editor-cancel", ConnectionAction::Cancel, cx)
-                .label("取消")
+                .label(crate::i18n::tr("取消"))
                 .disabled(busy),
         )
         .child(
             action_button("connection-save", ConnectionAction::Save, cx)
                 .primary()
-                .label("保存")
+                .label(crate::i18n::tr("保存"))
                 .disabled(busy),
         )
         .into_any_element()
@@ -760,7 +765,7 @@ fn confirmation_footer(
         .items_center()
         .gap(px(8.0))
         .child(
-            action_button("connection-confirm-cancel", ConnectionAction::Cancel, cx).label("取消"),
+            action_button("connection-confirm-cancel", ConnectionAction::Cancel, cx).label(crate::i18n::tr("取消")),
         )
         .child(
             action_button("connection-confirm", ConnectionAction::Confirm, cx)
@@ -802,9 +807,9 @@ fn host_key_details(conflict: &HostKeyConflict, theme: &KunTheme) -> impl IntoEl
                         .child(Icon::new(IconName::TriangleAlert).size(px(16.0))),
                 )
                 .child(if changed {
-                    "服务器提供的指纹与已保存的指纹不同。仅在通过可信渠道核实新指纹后继续。"
+                    crate::i18n::tr("服务器提供的指纹与已保存的指纹不同。仅在通过可信渠道核实新指纹后继续。")
                 } else {
-                    "这是此主机首次提供的指纹。请通过可信渠道核对后继续。"
+                    crate::i18n::tr("这是此主机首次提供的指纹。请通过可信渠道核对后继续。")
                 }),
         )
         .child(
