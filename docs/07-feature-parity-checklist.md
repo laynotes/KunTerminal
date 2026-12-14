@@ -8,7 +8,7 @@
 
 - [x] 通过本地 PTY 启动交互式 Shell，支持终端键盘输入、中文输入法、选区复制粘贴、滚轮回看和清屏。 [终端视图](../apps/kun-gpui/src/terminal_view.rs)
 - [x] 打开、切换和关闭本地或 SSH 终端标签，切换侧栏页面后可回到原会话。 [终端工作区](../apps/kun-gpui/src/terminal_workspace.rs)
-- [x] 后台标签任一窗格收到新输出时，在标题前显示主题色实心圆点。切回标签后清除。已断开的会话使用空心圆点。 [输出提醒](../apps/kun-gpui/src/terminal_view/output.rs)
+- [x] 后台标签任一窗格收到新输出时，在标题右侧间隔 8px 显示主题色实心圆点。切回标签后清除圆点，保留占位以稳定标签宽度。已断开的会话使用空心圆点。 [输出提醒](../apps/kun-gpui/src/terminal_view/output.rs)
 - [x] 建立和测试 SSH 连接，支持密码、私钥和私钥口令，交互终端支持窗口尺寸同步。 [SSH 实现](../crates/kun-core/src/ssh.rs)
 - [x] 在首次连接或指纹变更时确认主机指纹，并保存到 `known_hosts`。 [连接入口](../apps/kun-gpui/src/app/connections.rs)
 - [x] SSH 终端和 SFTP 会话均启用 SSH 保活，读取 `settings.keepalive`，默认 45 秒。 [SSH 保活](../crates/kun-core/src/ssh.rs) · [SFTP 建连](../crates/kun-core/src/sftp.rs)
@@ -43,7 +43,8 @@
 
 - [x] 复制连接配置，自动探测 SSH 远端操作系统和用户主目录。
 - [x] 切换并保存浅色／深色主题，即时调整终端字号。 [设置入口](../apps/kun-gpui/src/app.rs)
-- [x] 持久化终端字号，提供字体选择、中英文切换和 SSH 保活间隔的设置入口。保活设置应用到之后建立的连接。 [设置实现](../apps/kun-gpui/src/app/preferences.rs)
+- [x] 持久化终端字号和字体。下拉列表支持分组搜索内置和系统等宽字体、预览、自动选择和自定义字体组合。保存后应用到当前窗口的终端窗格和 Cloud IDE 内嵌终端。 [字体选择](../apps/kun-gpui/src/app/preferences/fonts.rs) · [字体解析](../apps/kun-gpui/src/terminal_fonts/mod.rs) · [内置字体与许可](../apps/kun-gpui/assets/fonts/README.md)
+- [x] 提供 SSH 保活间隔的设置入口，应用到之后建立的连接。 [设置实现](../apps/kun-gpui/src/app/preferences.rs)
 - [x] 切换中英文后同步刷新各窗口的界面、输入框占位提示、连接反馈和应用日志。保留用户输入、服务器别名、文件路径、终端原始输出与 AI 回复。 [语言切换](../apps/kun-gpui/src/i18n.rs) · [动态提示](../apps/kun-gpui/src/i18n/message.rs)
 - [x] 读取并保留旧版 FTP 连接配置。 [连接配置](../apps/kun-gpui/src/views/connections.rs)
 - [x] FTP 登录测试、连接、目录浏览和文件操作。 [FTP 实现](../crates/kun-core/src/sftp/ftp.rs)
@@ -84,7 +85,7 @@
 
 ## 核对记录
 
-2026-12-14，工作区 80 项自动化测试通过，调试构建通过。在隔离的 134 列 zsh 中采集了连续 12 次提示符输出。回归测试覆盖隐藏标签首次显示、跨尺寸回放、旧服务兼容、实时输出衔接、后台标签圆点、中英文往返切换及用户数据保留。回环 SSH 测试覆盖空闲自动注销及 EOF 后到达的退出码，网络和心跳错误使用单元测试验证。未进行桌面交互验证。
+2026-12-14，工作区 86 项自动化测试通过，调试构建通过。在隔离的 134 列 zsh 中采集了连续 12 次提示符输出。回归测试覆盖隐藏标签首次显示、跨尺寸回放、旧服务兼容、实时输出衔接、后台标签圆点、中英文往返切换及用户数据保留。回环 SSH 测试覆盖空闲自动注销及 EOF 后到达的退出码，网络和心跳错误使用单元测试验证。macOS 无窗口测试核对了 GPUI 对四款内置字体的加载、等宽筛选和 Maple Mono CN 的中英文宽度比，另用临时配置验证了字体保存和重新加载。未进行桌面交互验证。
 
 已对照两版源码。macOS arm64 上 `cargo test --workspace --locked` 通过 40 项测试，覆盖窗口布局落盘和 SSH 脱离后重新附着。另以临时目录启动独立会话服务，验证单实例、脱离后本地 PTY 继续运行、按序回放输出和显式关闭会话。
 

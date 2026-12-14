@@ -770,10 +770,13 @@ impl Render for KunTerminalApp {
                     &self.ai_settings,
                     cx.weak_entity(),
                     cx,
-                    move |tab, _, cx| {
+                    move |tab, window, cx| {
                         if let Some(app) = app_for_tab.upgrade() {
                             app.update(cx, |this, cx| {
                                 this.settings_tab = tab;
+                                if tab == SettingsTab::Terminal {
+                                    this.load_terminal_fonts(window, cx);
+                                }
                                 cx.notify();
                             });
                         }

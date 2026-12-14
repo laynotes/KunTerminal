@@ -403,20 +403,7 @@ impl TerminalView {
             return cached.clone();
         }
         let available = window.text_system().all_font_names();
-        let candidates = [
-            "JetBrains Mono",
-            "SF Mono",
-            "Menlo",
-            "Monaco",
-            "Cascadia Mono",
-            "Consolas",
-            "DejaVu Sans Mono",
-            "Courier New",
-        ];
-        let chosen = self.preferred_font_family.split(',').map(|font| font.trim().trim_matches(['\'', '"']))
-            .chain(candidates)
-            .find_map(|name| available.iter().find(|font| font.eq_ignore_ascii_case(name)))
-            .map(String::as_str).unwrap_or("monospace");
+        let chosen = crate::terminal_fonts::resolve(&self.preferred_font_family, &available);
         let family: SharedString = chosen.into();
         self.font_family = Some(family.clone());
         family
@@ -951,6 +938,7 @@ impl Element for TerminalElement {
 
         let base_font = Font {
             family: font_family,
+            features: crate::terminal_fonts::grid_features(),
             ..gpui_kit::font("")
         };
         let font_px = px(font_size);

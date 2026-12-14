@@ -1,8 +1,11 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::select::Select;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable, Selectable, Sizable};
 use gpui_kit::{AnyElement, App, SharedString, WeakEntity, Window, div, prelude::*, px};
 use kun_core::ConfigLoadResult;
@@ -206,9 +209,13 @@ pub fn render_settings_view(
                                     theme,
                                     cx,
                                 ),
-                                SettingsTab::About => {
-                                    render_about_panel(theme, config_info, daemon_running)
-                                }
+                                SettingsTab::About => div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.0))
+                                    .child(render_about_panel(theme, config_info, daemon_running))
+                                    .child(font_licenses(theme, preferences.font_license, app))
+                                    .into_any_element(),
                             }),
                         ),
                 ),
@@ -230,7 +237,7 @@ fn render_preferences(
     let edited = if general {
         keepalive != Ok(saved.keepalive) || transfers != Ok(saved.max_transfers)
     } else {
-        inputs.font.read(cx).value().trim() != saved.terminal_font_family
+        inputs.font.as_ref().is_some_and(|font| font.value(cx) != saved.terminal_font_family)
     };
     let form = if general {
         div()
@@ -277,18 +284,66 @@ fn render_preferences(
                     .text_color(theme.secondary_text())
                     .child(tr("心跳间隔在下次连接 SSH 或 SFTP 时生效。")),
             )
-    } else {
+    } else if let Some(font) = &inputs.font {
+        let family = font.preview_family(cx);
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .child(Input::new(&inputs.font).aria_label(tr("终端字体")))
+            .gap(px(10.0))
             .child(
                 div()
-                    .text_xs()
-                    .text_color(theme.secondary_text())
-                    .child(tr("可填写多个字体，按顺序尝试。")),
+                    .w_full()
+                    .h(px(34.0))
+                    .child(
+                        Select::new(&font.select)
+                            .w_full()
+                            .accessibility_label(tr("终端字体"))
+                            .placeholder(tr("选择终端字体"))
+                            .search_placeholder(tr("搜索等宽字体"))
+                            .menu_max_h(px(340.0))
+                            .empty(|_, _| div().p(px(12.0)).text_sm().child(tr("没有匹配的字体"))),
+                    ),
             )
+            .when(font.is_custom(cx), |form| {
+                form.child(Input::new(&font.custom).aria_label(tr("自定义字体组合")))
+                    .child(
+                        div().text_xs().text_color(theme.secondary_text())
+                            .child(tr("可填写多个字体，按顺序尝试。")),
+                    )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.line_soft)
+                    .bg(theme.canvas)
+                    .child(div().text_xs().text_color(theme.secondary_text()).truncate()
+                        .child(format!("{} · {family}", tr("字体预览"))))
+                    .child(
+                        div().font_family(family)
+                            .font_features(crate::terminal_fonts::grid_features())
+                            .text_size(px(saved.terminal_font_size as f32))
+                            .text_color(theme.text)
+                            .truncate()
+                            .child(if crate::i18n::english() {
+                                "AaBb  0O  1lI  0123456789  {} []  =>  ~/src"
+                            } else {
+                                "中文  AaBb  0O  1lI  0123456789  {} []  =>  ~/src"
+                            }),
+                    ),
+            )
+    } else {
+        div().h(px(34.0)).flex().items_center().gap(px(8.0))
+            .text_sm().text_color(theme.secondary_text())
+            .child(Spinner::new().with_size(px(14.0)))
+            .child(tr("正在加载字体库…"))
     };
     setting_card(
         theme,
@@ -538,4 +593,25 @@ fn render_about_panel(
             ))
             .into_any_element(),
     )
+}
+
+
+fn font_licenses(
+    theme: &KunTheme,
+    expanded: Option<usize>,
+    app: WeakEntity<KunTerminalApp>,
+) -> AnyElement {
+    let mut list = Accordion::new("font-licenses").small().on_toggle_click(move |opened, _, cx| {
+        let _ = app.update(cx, |app, cx| {
+            app.show_font_license(opened.first().copied(), cx);
+        });
+    });
+    for (index, font) in crate::terminal_fonts::BUNDLED.iter().enumerate() {
+        list = list.item(|row| {
+            row.title(format!("{}  ·  {}", font.family, font.version))
+                .open(expanded == Some(index))
+                .child(div().w_full().text_xs().text_color(theme.muted_strong).child(font.license))
+        });
+    }
+    setting_card(theme, "内置字体许可", list.into_any_element())
 }

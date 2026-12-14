@@ -241,8 +241,10 @@ fn default_font_size() -> i32 {
     14
 }
 
+pub const DEFAULT_TERMINAL_FONT_FAMILY: &str = "JetBrains Mono, SFMono-Regular, Consolas, monospace";
+
 fn default_font_family() -> String {
-    "JetBrains Mono, SFMono-Regular, Consolas, monospace".to_string()
+    DEFAULT_TERMINAL_FONT_FAMILY.to_owned()
 }
 
 fn default_true() -> bool {

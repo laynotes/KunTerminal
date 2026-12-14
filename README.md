@@ -4,6 +4,10 @@
 
 当前桌面端支持本地和 SSH 会话常驻，以及窗口、标签和分屏布局恢复。各模块进度见 [原版功能对照清单](docs/07-feature-parity-checklist.md)。
 
+## 终端字体
+
+在“系统设置 → 终端设置”中搜索和预览字体。“自动选择”优先使用 JetBrains Mono。应用还内置 Fira Code、Source Code Pro 和适合中英文混排的 Maple Mono CN。也可选择系统等宽字体或自定义字体组合。各字体版本与授权见[内置字体说明](apps/kun-gpui/assets/fonts/README.md)。
+
 ## 迁移原则
 
 1. **全 Rust 自研**：UI、core daemon、AI、SSH/SFTP、配置全部迁移到 Rust 技术栈，不保留 Go sidecar。

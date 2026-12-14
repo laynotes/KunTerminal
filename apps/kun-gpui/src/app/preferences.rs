@@ -1,5 +1,7 @@
+mod fonts;
+
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{AppContext, Context, Entity, Window};
+use gpui_kit::{AppContext, Context, Entity, Task, Window};
 use kun_proto::Settings;
 
 use super::KunTerminalApp;
@@ -7,9 +9,11 @@ use super::KunTerminalApp;
 pub(crate) struct PreferenceInputs {
     pub keepalive: Entity<InputState>,
     pub transfers: Entity<InputState>,
-    pub font: Entity<InputState>,
+    pub font: Option<fonts::FontPicker>,
+    font_scan: Option<Task<()>>,
     pub error: Option<String>,
     pub saved_group: Option<bool>,
+    pub font_license: Option<usize>,
 }
 
 impl PreferenceInputs {
@@ -22,14 +26,13 @@ impl PreferenceInputs {
             |value: String| cx.new(|cx| InputState::new(window, cx).default_value(value));
         let keepalive = input(settings.keepalive.to_string());
         let transfers = input(settings.max_transfers.to_string());
-        let font = input(settings.terminal_font_family.clone());
-        for (field, general) in [(&keepalive, true), (&transfers, true), (&font, false)] {
+        for field in [&keepalive, &transfers] {
             cx.subscribe_in(
                 field,
                 window,
                 move |app, _, event, window, cx| match event {
                     InputEvent::PressEnter { .. } => {
-                        app.save_preference_inputs(general, window, cx)
+                        app.save_preference_inputs(true, window, cx)
                     }
                     InputEvent::Change => cx.notify(),
                     _ => {}
@@ -40,14 +43,21 @@ impl PreferenceInputs {
         Self {
             keepalive,
             transfers,
-            font,
+            font: None,
+            font_scan: None,
             error: None,
             saved_group: None,
+            font_license: None,
         }
     }
 }
 
 impl KunTerminalApp {
+    pub(crate) fn show_font_license(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.preferences.font_license = index;
+        cx.notify();
+    }
+
     pub(crate) fn save_preference_inputs(
         &mut self,
         general: bool,
@@ -79,25 +89,20 @@ impl KunTerminalApp {
             settings.max_transfers = transfers;
             &["keepalive", "maxTransfers"]
         } else {
-            settings.terminal_font_family =
-                self.preferences.font.read(cx).value().trim().to_owned();
+            let Some(font) = &self.preferences.font else { return };
+            settings.terminal_font_family = font.value(cx);
             &["terminalFontFamily"]
         };
         if self.save_preferences(settings, fields, cx) {
-            let saved = &self.config_info.state.settings;
-            let fields = if general {
-                vec![
-                    (&self.preferences.keepalive, saved.keepalive.to_string()),
-                    (&self.preferences.transfers, saved.max_transfers.to_string()),
-                ]
-            } else {
-                vec![(&self.preferences.font, saved.terminal_font_family.clone())]
-            };
-            for (field, value) in fields {
-                field.update(cx, |input, cx| input.set_value(value, window, cx));
-            }
             self.preferences.saved_group = Some(general);
             if general {
+                let saved = &self.config_info.state.settings;
+                for (field, value) in [
+                    (&self.preferences.keepalive, saved.keepalive.to_string()),
+                    (&self.preferences.transfers, saved.max_transfers.to_string()),
+                ] {
+                    field.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
                 self.start_sftp_transfers(window, cx);
             }
         }
@@ -130,6 +135,12 @@ impl KunTerminalApp {
                     ws.set_font_family(&settings.terminal_font_family, cx);
                     ws.set_font_size(settings.terminal_font_size as f32, cx);
                 });
+                if let Some(terminal) = &self.ide.terminal {
+                    terminal.update(cx, |view, cx| {
+                        view.set_font_family(&settings.terminal_font_family, cx);
+                        view.set_font_size(settings.terminal_font_size as f32, cx);
+                    });
+                }
                 self.config_info.state.settings = settings;
                 self.config_info.loaded_from_disk = true;
                 self.preferences.error = None;

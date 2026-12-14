@@ -140,21 +140,21 @@ impl TabIndicator {
     }
 
     fn render(self, theme: &KunTheme) -> AnyElement {
-        let slot = div().flex().flex_shrink_0().items_center().justify_center();
         if self == Self::Connecting {
-            return slot.w(px(28.0)).child(
-                Spinner::new().with_size(px(12.0)).color(theme.warning_text()),
-            ).into_any_element();
+            return div()
+                .size(px(12.0))
+                .flex_shrink_0()
+                .child(Spinner::new().with_size(px(12.0)).color(theme.warning_text()))
+                .into_any_element();
         }
 
-        // Reuse the existing gap so a new batch never moves the click targets.
-        let slot = slot.w(px(8.0));
-        let dot = div().size(px(6.0)).rounded_full();
+        // Keep the trailing space even when the dot is clear so tabs stay put.
+        let dot = div().size(px(6.0)).flex_shrink_0().rounded_full();
         match self {
-            Self::Unread => slot.child(dot.bg(theme.accent_text())),
-            Self::Disconnected => slot.child(dot.border_1().border_color(theme.secondary_text())),
-            Self::Failed => slot.child(dot.bg(theme.error_text())),
-            _ => slot,
+            Self::Unread => dot.bg(theme.accent_text()),
+            Self::Disconnected => dot.border_1().border_color(theme.secondary_text()),
+            Self::Failed => dot.bg(theme.error_text()),
+            _ => dot,
         }.into_any_element()
     }
 }
@@ -968,10 +968,12 @@ impl TerminalWorkspace {
                             .tab_index(0)
                             .focus_visible(|el| el.bg(theme.primary_soft))
                             .h(px(36.0))
-                            .px(px(12.0))
+                            .pl(px(8.0))
+                            .pr(px(12.0))
                             .max_w(px(300.0))
                             .flex()
                             .items_center()
+                            .gap(px(8.0))
                             .flex_shrink_0()
                             .cursor_pointer()
                             .border_r_1()
@@ -1019,6 +1021,7 @@ impl TerminalWorkspace {
                                 .small()
                                 .w(px(24.0))
                                 .h(px(24.0))
+                                .flex_shrink_0()
                                 .text_color(theme.secondary_text())
                                 .opacity(0.60)
                                 .group_hover("terminal-tab", |el| el.opacity(1.0))
@@ -1030,15 +1033,16 @@ impl TerminalWorkspace {
                                     },
                                 )),
                             )
-                            .child(indicator.render(theme))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_xs()
                                     .font_family("monospace")
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                     .truncate()
                                     .child(label),
                             )
+                            .child(indicator.render(theme))
                     }))
                     .child(self.picker.render(theme, window, cx)),
             )

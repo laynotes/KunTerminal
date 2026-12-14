@@ -439,8 +439,7 @@ pub fn normalize_settings(mut settings: Settings) -> Settings {
     }
     settings.terminal_font_size = settings.terminal_font_size.clamp(10, 32);
     if settings.terminal_font_family.trim().is_empty() {
-        settings.terminal_font_family =
-            "JetBrains Mono, SFMono-Regular, Consolas, monospace".to_string();
+        settings.terminal_font_family = kun_proto::DEFAULT_TERMINAL_FONT_FAMILY.to_owned();
     }
     settings
 }

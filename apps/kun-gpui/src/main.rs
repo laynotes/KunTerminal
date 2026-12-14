@@ -3,6 +3,7 @@
 mod app;
 mod i18n;
 mod persistence;
+mod terminal_fonts;
 mod terminal_view;
 mod terminal_workspace;
 mod theme;
@@ -43,6 +44,7 @@ fn main() {
     application.run(move |cx: &mut App| {
         cx.set_global(desktop);
         gpui_kit::init(cx);
+        terminal_fonts::register(cx.text_system());
         cx.bind_keys(terminal_view::key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_app_quit(|cx| {
