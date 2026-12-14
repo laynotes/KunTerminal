@@ -344,6 +344,7 @@ mod tests {
         let mut buf = Vec::new();
         while let Ok(ev) = rx.recv_blocking() {
             match ev {
+                PtyEvent::Replay(_) => panic!("in-process sessions have no daemon history"),
                 PtyEvent::Data(bytes) => buf.extend_from_slice(&bytes),
                 PtyEvent::Exit(_) => break,
             }

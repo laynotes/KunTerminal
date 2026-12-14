@@ -8,6 +8,7 @@
 
 - [x] 通过本地 PTY 启动交互式 Shell，支持终端键盘输入、中文输入法、选区复制粘贴、滚轮回看和清屏。 [终端视图](../apps/kun-gpui/src/terminal_view.rs)
 - [x] 打开、切换和关闭本地或 SSH 终端标签，切换侧栏页面后可回到原会话。 [终端工作区](../apps/kun-gpui/src/terminal_workspace.rs)
+- [x] 后台标签任一窗格收到新输出时，在标题前显示主题色实心圆点。切回标签后清除。已断开的会话使用空心圆点。 [输出提醒](../apps/kun-gpui/src/terminal_view/output.rs)
 - [x] 建立和测试 SSH 连接，支持密码、私钥和私钥口令，交互终端支持窗口尺寸同步。 [SSH 实现](../crates/kun-core/src/ssh.rs)
 - [x] 在首次连接或指纹变更时确认主机指纹，并保存到 `known_hosts`。 [连接入口](../apps/kun-gpui/src/app/connections.rs)
 - [x] SSH 终端和 SFTP 会话均启用 SSH 保活，读取 `settings.keepalive`，默认 45 秒。 [SSH 保活](../crates/kun-core/src/ssh.rs) · [SFTP 建连](../crates/kun-core/src/sftp.rs)
@@ -30,7 +31,7 @@
 
 ### 标签、分屏与快捷命令
 
-- [x] 在同一标签内横向或纵向分屏，新窗格启动本地终端，关闭窗格时合并布局。 [分屏实现](../apps/kun-gpui/src/terminal_workspace.rs)
+- [x] 在同一标签内横向或纵向分屏。SSH 窗格使用当前连接配置新建独立会话，本地窗格新建本地终端。关闭窗格时合并布局。 [分屏实现](../apps/kun-gpui/src/terminal_workspace.rs)
 - [x] 拖动分割线调整窗格比例。
 - [x] 复制终端标签、批量关闭左侧／右侧／全部标签，从当前标签新开独立窗口。
 - [x] 终端滚动条、缓冲区关键字搜索和 URL／OSC 8 链接。按 Cmd 或 Ctrl 点击打开链接。 [终端交互](../apps/kun-gpui/src/terminal_view/interaction.rs)
@@ -42,6 +43,7 @@
 - [x] 复制连接配置，自动探测 SSH 远端操作系统和用户主目录。
 - [x] 切换并保存浅色／深色主题，即时调整终端字号。 [设置入口](../apps/kun-gpui/src/app.rs)
 - [x] 持久化终端字号，提供字体选择、中英文切换和 SSH 保活间隔的设置入口。保活设置应用到之后建立的连接。 [设置实现](../apps/kun-gpui/src/app/preferences.rs)
+- [x] 切换中英文后同步刷新各窗口的界面、输入框占位提示、连接反馈和应用日志。保留用户输入、服务器别名、文件路径、终端原始输出与 AI 回复。 [语言切换](../apps/kun-gpui/src/i18n.rs) · [动态提示](../apps/kun-gpui/src/i18n/message.rs)
 - [x] 读取并保留旧版 FTP 连接配置。 [连接配置](../apps/kun-gpui/src/views/connections.rs)
 - [x] FTP 登录测试、连接、目录浏览和文件操作。 [FTP 实现](../crates/kun-core/src/sftp/ftp.rs)
 - [x] 双栏独立选择本地或远端端点，支持本地到本地和远端到远端复制。涉及 FTP 的某些传输组合使用本地临时目录。
@@ -76,9 +78,12 @@
 
 - [x] 提供可序列化的布局模型和混合帧编解码。 [布局模型](../crates/kun-layout/src/lib.rs) · [帧编解码](../crates/kun-proto/src/frame.rs)
 - [x] 独立会话服务常驻后台，支持通过本机 IPC 附着、分离和回放终端输出。关闭窗口会脱离会话，关闭标签或窗格会结束该会话。 [会话服务](../crates/kun-core/src/daemon.rs)
+- [x] 新建本地和 SSH 终端标签或分屏时，先测量窗格再启动会话。重新附着时按输出时的行列数回放，再适配当前窗格。旧服务没有记录尺寸，使用首次显示时的窗格尺寸回放。 [终端回放](../apps/kun-gpui/src/terminal_view/output.rs)
 - [x] 在 `layout.json` 保存窗口尺寸、标签、分屏比例和焦点窗格，重新打开桌面端时恢复布局并重新附着后台的本地／SSH 会话。 [布局持久化](../apps/kun-gpui/src/persistence.rs)
 
 ## 核对记录
+
+2026-12-14，工作区 75 项自动化测试通过，调试构建通过。在隔离的 134 列 zsh 中采集了连续 12 次提示符输出。回归测试覆盖隐藏标签首次显示、跨尺寸回放、旧服务兼容、实时输出衔接、后台标签圆点、中英文往返切换及用户数据保留。未进行桌面交互验证。
 
 已对照两版源码。macOS arm64 上 `cargo test --workspace --locked` 通过 40 项测试，覆盖窗口布局落盘和 SSH 脱离后重新附着。另以临时目录启动独立会话服务，验证单实例、脱离后本地 PTY 继续运行、按序回放输出和显式关闭会话。
 

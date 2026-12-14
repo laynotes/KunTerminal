@@ -67,7 +67,7 @@ pub(super) fn source<E: StatefulInteractiveElement>(
             let label = if let [file] = drag.files.as_ref() {
                 file.name.clone()
             } else {
-                format!("{} 个项目", drag.files.len())
+                format!("{} {}", drag.files.len(), crate::i18n::tr("个项目"))
             };
             cx.stop_propagation();
             cx.new(|_| Preview {

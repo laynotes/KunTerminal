@@ -5,23 +5,27 @@ pub(crate) mod preferences;
 pub(crate) mod sftp;
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion;
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::notification::NotificationType;
 use gpui_kit::component::{
-    Icon, Theme as ComponentTheme, ThemeMode as ComponentThemeMode, WindowExt,
+    Selectable, Sizable, Theme as ComponentTheme, ThemeMode as ComponentThemeMode, WindowExt,
 };
 use gpui_kit::{
     AnyElement, App, Context, Entity, SharedString, Window, WindowControlArea, div, prelude::*, px,
 };
 use kun_core::{ConfigLoadResult, ConfigStore, SessionBackend};
 
-use self::connections::ConnectionUi;
+use self::connections::{ConnectedProfiles, ConnectionUi};
 use self::sftp::SftpUi;
 use crate::terminal_workspace::TerminalWorkspace;
+use crate::i18n::{Message, tr};
 use crate::theme::{KunTheme, ThemeMode};
 use crate::views::connections::{render_connection_modal, render_connections_view};
+use crate::views::controls::{icon_button, toolbar_icon};
 use crate::persistence::{DesktopRuntime, SavedBounds, SavedWindow};
 use crate::views::ide::render_ide_view;
 use crate::views::settings::{SettingsTab, render_settings_view};
@@ -29,6 +33,45 @@ use self::preferences::PreferenceInputs;
 use crate::views::sftp::{render_file_operation, render_sftp_view, render_transfer_conflict};
 
 pub(crate) const SIDEBAR_WIDTH: f32 = 56.0;
+
+struct Appearance {
+    mode: ThemeMode,
+    saved: ThemeMode,
+    revision: u64,
+    pending: Option<gpui_kit::Task<()>>,
+}
+
+impl gpui_kit::Global for Appearance {}
+
+impl Appearance {
+    fn init(mode: ThemeMode, animate: bool, cx: &mut App) -> ThemeMode {
+        if let Some(appearance) = cx.try_global::<Self>() {
+            return appearance.mode;
+        }
+        if !animate {
+            gpui_kit::base::set_reduce_motion_preference(
+                gpui_kit::base::ReduceMotionPreference::Reduce,
+                cx,
+            );
+        }
+        cx.set_global(Self {
+            mode,
+            saved: mode,
+            revision: 0,
+            pending: None,
+        });
+        cx.on_app_quit(|cx| {
+            let save = cx.global_mut::<Self>().pending.take();
+            async move {
+                if let Some(save) = save {
+                    save.await;
+                }
+            }
+        })
+        .detach();
+        mode
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainTab {
@@ -43,12 +86,12 @@ pub enum MainTab {
 struct ConsoleLog {
     time: String,
     level: String,
-    message: String,
+    message: Message,
 }
 
 pub(crate) struct Feedback {
     pub success: bool,
-    pub message: String,
+    pub message: Message,
 }
 
 pub struct KunTerminalApp {
@@ -76,12 +119,51 @@ pub struct KunTerminalApp {
 impl KunTerminalApp {
     pub fn new(initial_connection: Option<String>, saved: Option<SavedWindow>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let config_store = ConfigStore::default_store();
-        let config_info = config_store.load_readonly();
-        crate::i18n::set_language(&config_info.state.settings.language);
-        let initial_theme = ThemeMode::from_str_or_dark(&config_info.state.settings.theme);
+        let mut config_info = config_store.load_readonly();
+        if let Some(language) = cx.try_global::<crate::i18n::Language>() {
+            config_info.state.settings.language = language.0.into();
+        } else {
+            crate::i18n::set_language(&config_info.state.settings.language, cx);
+        }
+        cx.observe_global::<crate::i18n::Language>(|app, cx| {
+            app.config_info.state.settings.language = cx.global::<crate::i18n::Language>().0.into();
+            cx.notify();
+        }).detach();
+        let initial_theme = Appearance::init(
+            ThemeMode::from_str_or_dark(&config_info.state.settings.theme),
+            config_info.state.settings.enable_animate,
+            cx,
+        );
         let initial_font_size = config_info.state.settings.terminal_font_size as f32;
         let commands_state = config_info.state.commands.clone();
 
+        ai_settings::AiProviders::init(&config_info, cx);
+        if !cx.has_global::<ConnectedProfiles>() {
+            cx.set_global(ConnectedProfiles::default());
+            ConnectedProfiles::refresh(cx);
+        }
+        cx.observe_global::<ConnectedProfiles>(|app, cx| {
+            if app.current_tab == MainTab::Connections {
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe_global_in::<ai_settings::AiProviders>(window, Self::sync_ai_provider)
+            .detach();
+        cx.observe_global::<Appearance>(|app, cx| {
+            let mode = cx.global::<Appearance>().mode;
+            if app.theme_mode != mode {
+                app.theme_mode = mode;
+                app.config_info.state.settings.theme = mode.as_str().into();
+                app.terminal_workspace
+                    .update(cx, |ws, cx| ws.set_theme_mode(mode, cx));
+                if let Some(terminal) = &app.ide.terminal {
+                    terminal.update(cx, |view, cx| view.set_theme_mode(mode, cx));
+                }
+                cx.notify();
+            }
+        })
+        .detach();
         sync_component_theme(initial_theme, Some(window), cx);
 
         let backend = cx.global::<DesktopRuntime>().backend.clone();
@@ -105,18 +187,18 @@ impl KunTerminalApp {
             ws.set_on_log(move |level, msg, cx| {
                 let app_weak = app_weak.clone();
                 let level = level.to_string();
-                let msg = msg.to_string();
                 cx.defer(move |cx| {
                     if let Some(app) = app_weak.upgrade() {
-                        app.update(cx, |this, cx| this.push_log(&level, &msg, cx));
+                        app.update(cx, |this, cx| this.push_log(&level, msg, cx));
                     }
                 });
             });
             ws.set_font_family(&config_info.state.settings.terminal_font_family, cx);
             ws
         });
-        cx.observe(&terminal_workspace, |app, _, cx| {
+        cx.observe_in(&terminal_workspace, window, |app, _, window, cx| {
             app.record_layout(cx);
+            app.present_ssh_confirmation(window, cx);
             cx.notify();
         }).detach();
         cx.observe_window_bounds(window, |app, window, cx| {
@@ -130,23 +212,22 @@ impl KunTerminalApp {
             message: if backend.is_daemon() { "KunTerminal 会话服务已连接" } else { "KunTerminal 核心已启动（同进程模式）" }.into(),
         }];
         if let Some(error) = startup_error {
-            logs.push(ConsoleLog { time: formatted_hms(), level: "warning".into(), message: error });
+            logs.push(ConsoleLog { time: formatted_hms(), level: "warning".into(), message: error.into() });
         }
         if config_info.loaded_from_disk {
             logs.push(ConsoleLog {
                 time: formatted_hms(),
                 level: "success".to_string(),
-                message: format!(
-                    "已加载配置 {}（{} 个连接）",
-                    config_info.path.display(),
-                    config_info.state.connections.len()
+                message: Message::LoadedConfig(
+                    config_info.path.display().to_string(),
+                    config_info.state.connections.len(),
                 ),
             });
         } else if let Some(warn) = &config_info.warning {
             logs.push(ConsoleLog {
                 time: formatted_hms(),
                 level: "warning".to_string(),
-                message: warn.clone(),
+                message: warn.clone().into(),
             });
         }
 
@@ -196,18 +277,18 @@ impl KunTerminalApp {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
                 let _ = this.update(cx, |app, cx| {
                     if let Err(err) = cx.global_mut::<DesktopRuntime>().flush() {
-                        app.push_log("warning", &format!("保存窗口布局失败。{err}"), cx);
+                        app.push_log("warning", Message::Failure("保存窗口布局失败。", err.to_string()), cx);
                     }
                 });
             }));
         }
     }
 
-    fn push_log(&mut self, level: &str, message: &str, cx: &mut Context<Self>) {
+    fn push_log(&mut self, level: &str, message: impl Into<Message>, cx: &mut Context<Self>) {
         self.logs.push(ConsoleLog {
             time: formatted_hms(),
             level: level.to_string(),
-            message: message.to_string(),
+            message: message.into(),
         });
         if self.logs.len() > 200 {
             self.logs.drain(0..50);
@@ -216,28 +297,59 @@ impl KunTerminalApp {
     }
 
     fn set_theme_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
-        if self.theme_mode == mode {
+        let appearance = cx.global_mut::<Appearance>();
+        if appearance.mode == mode {
             return;
         }
-        if let Err(err) = self.config_store.save_theme(mode.as_str()) {
-            let message = format!("保存主题失败。{err}");
-            self.push_log("warning", &message, cx);
-            window.push_notification((NotificationType::Error, message), cx);
-            return;
-        }
-        self.config_info.state.settings.theme = mode.as_str().into();
-        self.config_info.loaded_from_disk = true;
-        self.config_info.warning = None;
-        self.theme_mode = mode;
+        appearance.mode = mode;
+        appearance.revision += 1;
+        let revision = appearance.revision;
+        let previous = appearance.pending.take();
+        let store = self.config_store.clone();
         sync_component_theme(mode, Some(window), cx);
-        self.terminal_workspace.update(cx, |ws, cx| {
-            ws.set_theme_mode(mode, cx);
+        // Serialize writes across windows. Only the latest choice may roll back the UI.
+        let save = cx.spawn_in(window, async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move { store.save_theme(mode.as_str()) })
+                .await;
+            let rollback = gpui_kit::AsyncApp::update_global::<Appearance, _>(cx, |state, _| {
+                if result.is_ok() {
+                    state.saved = mode;
+                } else if state.revision == revision {
+                    state.mode = state.saved;
+                    return Some(state.mode);
+                }
+                None
+            });
+            if let Some(mode) = rollback {
+                gpui_kit::AsyncApp::update(cx, |cx| sync_component_theme(mode, None, cx));
+            }
+            let _ = this.update_in(cx, |app, window, cx| {
+                match result {
+                    Ok(()) => {
+                        app.config_info.loaded_from_disk = true;
+                        app.config_info.warning = None;
+                    }
+                    Err(err) if rollback.is_some() => {
+                        let message = Message::Failure("保存主题失败。", err.to_string());
+                        window.push_notification((NotificationType::Error, message.text()), cx);
+                        app.push_log("warning", message, cx);
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
         });
+        cx.global_mut::<Appearance>().pending = Some(save);
         self.push_log(
             "info",
             match mode {
-                ThemeMode::Dark => "已切换为深色主题 (Dark)",
-                ThemeMode::Light => "已切换为浅色主题 (Light)",
+                ThemeMode::Dark => "已切换为深色主题",
+                ThemeMode::Light => "已切换为浅色主题",
             },
             cx,
         );
@@ -246,11 +358,14 @@ impl KunTerminalApp {
 
     fn switch_tab(&mut self, tab: MainTab, window: &mut Window, cx: &mut Context<Self>) {
         self.current_tab = tab;
+        if tab == MainTab::Connections {
+            ConnectedProfiles::refresh(cx);
+        }
         if tab == MainTab::Terminal {
             self.terminal_workspace.update(cx, |ws, cx| {
-                ws.refresh_ai_controls();
                 ws.focus_active_terminal(window, cx);
             });
+            self.present_ssh_confirmation(window, cx);
         }
         if tab == MainTab::Sftp {
             self.open_sftp_page(window, cx);
@@ -280,35 +395,20 @@ impl KunTerminalApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(theme.muted_strong)
-                                .child("KunTerminal"),
-                        )
-                        .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .bg(theme.primary_soft)
-                                .text_color(theme.primary)
-                                .text_xs()
-                                .font_weight(gpui_kit::FontWeight::BOLD)
-                                .child("Rust · GPUI"),
-                        ),
-                )
+                .text_xs()
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(theme.secondary_text())
+                .child("KunTerminal")
                 .into_any_element(),
         )
     }
 
-    fn render_sidebar(&self, theme: &KunTheme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(
+        &self,
+        theme: &KunTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let active_sessions = self.terminal_workspace.read(cx).tab_count();
         let nav_items = [
             (MainTab::Connections, IconName::Server, crate::i18n::tr("连接管理"), false),
@@ -348,29 +448,41 @@ impl KunTerminalApp {
                     .items_center()
                     .gap(px(16.0))
                     .children(nav_items.into_iter().enumerate().map(
-                        |(idx, (tab, icon, _label, show_badge))| {
+                        |(idx, (tab, icon, label, show_badge))| {
                             let is_active = self.current_tab == tab;
                             div()
-                                .id(SharedString::from(format!("sidebar-nav-{idx}")))
                                 .relative()
-                                .size(px(40.0))
-                                .rounded(px(8.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .when(is_active, |el| {
-                                    el.bg(theme.primary).text_color(theme.text_inverse)
-                                })
-                                .when(!is_active, |el| {
-                                    el.text_color(theme.muted).hover(|h| {
-                                        h.bg(theme.surface_hover).text_color(theme.primary)
+                                .child(
+                                    toolbar_icon(
+                                        icon_button(
+                                            SharedString::from(format!("sidebar-nav-{idx}")),
+                                            icon,
+                                            label,
+                                        ),
+                                        theme,
+                                        theme.accent_text(),
+                                        window,
+                                        cx,
+                                    )
+                                    .with_size(px(26.0))
+                                    .w(px(40.0))
+                                    .h(px(40.0))
+                                    .rounded(px(8.0))
+                                    .tooltip_placement(gpui_kit::component::Placement::Right)
+                                    .tooltip_show_delay(Duration::from_millis(140))
+                                    .selected(is_active)
+                                    .when(is_active, |button| {
+                                        button
+                                            .primary()
+                                            .bg(theme.primary)
+                                            .text_color(theme.text_inverse)
                                     })
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.switch_tab(tab, window, cx);
-                                }))
-                                .child(Icon::new(icon).size(px(20.0)))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.switch_tab(tab, window, cx);
+                                        },
+                                    )),
+                                )
                                 .when(show_badge, |el| {
                                     el.child(
                                         div()
@@ -390,35 +502,53 @@ impl KunTerminalApp {
                     )),
             )
             .child(
-                div()
-                    .id("sidebar-theme-toggle-btn")
-                    .size(px(40.0))
-                    .rounded(px(8.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(theme.muted)
-                    .hover(|h| h.bg(theme.surface_hover).text_color(theme.warning))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let next = this.theme_mode.toggled();
-                        this.set_theme_mode(next, window, cx);
-                    }))
-                    .child(
-                        Icon::new(match self.theme_mode {
+                toolbar_icon(
+                    icon_button(
+                        "sidebar-theme-toggle-btn",
+                        match self.theme_mode {
                             ThemeMode::Dark => IconName::Sun,
                             ThemeMode::Light => IconName::Moon,
-                        })
-                        .size(px(20.0)),
+                        },
+                        crate::i18n::tr(match self.theme_mode {
+                            ThemeMode::Dark => "切换到浅色主题",
+                            ThemeMode::Light => "切换到深色主题",
+                        }),
                     ),
+                    theme,
+                    theme.warning_text(),
+                    window,
+                    cx,
+                )
+                .with_size(px(26.0))
+                .w(px(40.0))
+                .h(px(40.0))
+                .rounded(px(8.0))
+                .tooltip_placement(gpui_kit::component::Placement::Right)
+                .tooltip_show_delay(Duration::from_millis(140))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let next = this.theme_mode.toggled();
+                    this.set_theme_mode(next, window, cx);
+                })),
             )
     }
 
-    fn render_console_footer(&self, theme: &KunTheme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_console_footer(
+        &self,
+        theme: &KunTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let height = motion::transition(
+            "console-height",
+            px(if self.console_expanded { 220.0 } else { 36.0 }),
+            motion::Transition::new(Duration::from_millis(260)),
+            window,
+            cx,
+        );
         div()
             .w_full()
             .flex_shrink_0()
-            .h(px(if self.console_expanded { 220.0 } else { 36.0 }))
+            .h(height)
             .bg(theme.surface)
             .border_t_1()
             .border_color(theme.line)
@@ -454,7 +584,7 @@ impl KunTerminalApp {
                                     .text_xs()
                                     .font_weight(gpui_kit::FontWeight::BOLD)
                                     .text_color(theme.muted)
-                                    .child(format!("通信监视控制台 ({})", self.logs.len())),
+                                    .child(format!("{} ({})", tr("通信监视控制台"), self.logs.len())),
                             ),
                     )
                     .child(
@@ -483,7 +613,7 @@ impl KunTerminalApp {
                             }),
                     ),
             )
-            .when(self.console_expanded, |el| {
+            .when(height > px(36.0), |el| {
                 el.child(
                     div()
                         .flex_1()
@@ -514,14 +644,19 @@ impl KunTerminalApp {
                                     div()
                                         .font_weight(gpui_kit::FontWeight::BOLD)
                                         .text_color(level_color)
-                                        .child(format!("[{}]", log.level.to_ascii_uppercase())),
+                                        .child(match log.level.as_str() {
+                                            "success" => tr("[成功]"),
+                                            "warning" => tr("[警告]"),
+                                            "danger" => tr("[错误]"),
+                                            _ => tr("[信息]"),
+                                        }),
                                 )
                                 .child(
                                     div()
                                         .flex_1()
                                         .truncate()
                                         .text_color(theme.text)
-                                        .child(log.message.clone()),
+                                        .child(log.message.text()),
                                 )
                         })),
                 )
@@ -564,10 +699,10 @@ fn sync_component_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut A
         colors.button_primary = colors.primary;
         colors.button_primary_foreground = colors.primary_foreground;
         colors.button_primary_hover = colors.primary_hover;
-        colors.button_primary_active = colors.primary_active;
+        colors.button_primary_active = palette.primary.blend(gpui_kit::rgba(0x00000026).into());
         colors.button = palette.surface;
         colors.button_foreground = palette.text;
-        colors.button_hover = palette.surface_hover;
+        colors.button_hover = palette.surface.blend(palette.primary.opacity(0.08));
         colors.button_active = palette.primary_soft;
         colors.danger = palette.error_text();
         colors.danger_foreground = palette.danger_foreground();
@@ -576,7 +711,7 @@ fn sync_component_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut A
         colors.button_danger = colors.danger;
         colors.button_danger_foreground = colors.danger_foreground;
         colors.button_danger_hover = colors.danger_hover;
-        colors.button_danger_active = colors.danger_active;
+        colors.button_danger_active = colors.danger.blend(gpui_kit::rgba(0x00000020).into());
     });
 }
 
@@ -602,7 +737,11 @@ impl Render for KunTerminalApp {
             MainTab::Terminal => self.terminal_workspace.clone().into_any_element(),
             MainTab::Connections => render_connections_view(
                 &self.config_info.state.connections,
-                &self.active_connection_ids(),
+                &self.active_connection_ids(cx),
+                &self
+                    .terminal_workspace
+                    .read(cx)
+                    .ssh_profiles(crate::terminal_view::TerminalSessionStatus::Connecting, cx),
                 &self.connection_ui,
                 &theme,
                 cx,
@@ -673,7 +812,7 @@ impl Render for KunTerminalApp {
                     .flex()
                     .flex_row()
                     .overflow_hidden()
-                    .child(self.render_sidebar(&theme, cx))
+                    .child(self.render_sidebar(&theme, window, cx))
                     .child(
                         div()
                             .flex_1()
@@ -690,7 +829,7 @@ impl Render for KunTerminalApp {
                                     .child(main_content),
                             )
                             .when(show_console, |el| {
-                                el.child(self.render_console_footer(&theme, cx))
+                                el.child(self.render_console_footer(&theme, window, cx))
                             }),
                     ),
             )

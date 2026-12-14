@@ -8,8 +8,18 @@ use thiserror::Error;
 
 use crate::env::default_shell_command;
 
+/// Consecutive bytes from a detached session at a single terminal size.
+/// The final chunk may be empty when the last resize produced no output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayChunk {
+    pub cols: u16,
+    pub rows: u16,
+    pub data: Vec<u8>,
+}
+
 #[derive(Debug, Clone)]
 pub enum PtyEvent {
+    Replay(Vec<ReplayChunk>),
     Data(Vec<u8>),
     Exit(String),
 }
@@ -214,6 +224,7 @@ mod tests {
         let mut exited = false;
         while let Ok(ev) = rx.recv_blocking() {
             match ev {
+                PtyEvent::Replay(_) => panic!("a local PTY cannot replay daemon history"),
                 PtyEvent::Data(bytes) => collected.extend_from_slice(&bytes),
                 PtyEvent::Exit(_) => {
                     exited = true;

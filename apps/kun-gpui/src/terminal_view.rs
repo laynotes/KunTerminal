@@ -1,5 +1,7 @@
 mod interaction;
 mod command_capture;
+mod output;
+mod scrollbar;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -10,8 +12,8 @@ use gpui_kit::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, Font, FontStyle,
     FontWeight, GlobalElementId, Hsla, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PaintQuad, Pixels, Point, ScrollDelta,
-    ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PaintQuad, Pixels, Point,
+    ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
     UTF16Selection, UnderlineStyle, Window, div, fill, outline, point, prelude::*, px, relative,
     size,
 };
@@ -24,6 +26,7 @@ use crate::theme::{KunTheme, ThemeMode, hsla_from_terminal_rgb, hsla_from_termin
 use interaction::TerminalSearch;
 use command_capture::CommandCapture;
 pub(crate) use command_capture::CapturedCommand;
+pub(crate) use output::BackgroundOutput;
 
 const TERMINAL_KEY_CONTEXT: &str = "TerminalView";
 
@@ -37,6 +40,7 @@ pub(crate) fn key_bindings() -> [KeyBinding; 2] {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalSessionStatus {
+    Connecting,
     Active,
     Closed,
 }
@@ -63,6 +67,8 @@ impl TerminalSelection {
     }
 }
 
+type FirstLayout = Box<dyn FnOnce(u16, u16, &mut Window, &mut App)>;
+
 pub struct TerminalView {
     pub session_id: String,
     pub pane_id: String,
@@ -71,6 +77,9 @@ pub struct TerminalView {
     pub status: TerminalSessionStatus,
     pub focus_handle: FocusHandle,
     engine: AlacrittyEngine,
+    output: output::TerminalOutput,
+    on_first_layout: Option<FirstLayout>,
+    pending_local_input: Option<Vec<u8>>,
     transport: Arc<dyn TerminalTransport>,
     theme_mode: ThemeMode,
     font_size: f32,
@@ -86,7 +95,7 @@ pub struct TerminalView {
     last_cursor: GridCellPoint,
     on_state_change: Option<Box<dyn Fn(&str, &mut App) + 'static>>,
     search: Option<TerminalSearch>,
-    scrollbar_dragging: bool,
+    scrollbar: scrollbar::TerminalScrollbar,
     hovered_link: bool,
     capture: Option<CommandCapture>,
     pub(crate) shell_os: String,
@@ -98,30 +107,67 @@ impl Focusable for TerminalView {
     }
 }
 
+// Saved layouts use the original generated titles. Only local defaults should
+// follow the UI language. In particular, an SSH alias may be "Local Terminal".
+pub(crate) fn terminal_title(title: &str, local: bool) -> String {
+    if local && !crate::i18n::english() {
+        if title == "Local Terminal" {
+            return "本地终端".into();
+        }
+        if let Some(number) = title.strip_prefix("Local #")
+            && !number.is_empty()
+            && number.bytes().all(|c| c.is_ascii_digit())
+        {
+            return format!("本地终端 #{number}");
+        }
+    }
+    title.to_owned()
+}
+
+fn session_ended(reason: &str) -> String {
+    if let Some(status) = reason.strip_prefix("exited ") {
+        return format!("{} {status}", crate::i18n::tr("会话已退出"));
+    }
+    match reason {
+        "closed" => crate::i18n::tr("会话已关闭").into(),
+        "disconnected" => crate::i18n::tr("会话已断开").into(),
+        _ => crate::i18n::error(reason),
+    }
+}
+
 impl TerminalView {
+    pub(crate) fn display_title(&self) -> String {
+        terminal_title(&self.title, self.connection_id.is_none())
+    }
+
     pub fn new(
         session_id: String,
         pane_id: String,
         title: impl Into<SharedString>,
         connection_id: Option<String>,
         transport: Arc<dyn TerminalTransport>,
-        rx: Receiver<PtyEvent>,
         theme_mode: ThemeMode,
         font_size: f32,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let engine = AlacrittyEngine::new(100, 30);
-        Self::read_output(rx, cx);
+        // Keystrokes immediately after opening a local tab can precede the
+        // first frame. Never queue input across SSH handshakes or reconnects.
+        let pending_local_input =
+            (session_id.is_empty() && connection_id.is_none()).then(Vec::new);
 
         Self {
             session_id,
             pane_id,
             connection_id,
             title: title.into(),
-            status: TerminalSessionStatus::Active,
+            status: TerminalSessionStatus::Connecting,
             focus_handle,
             engine,
+            output: output::TerminalOutput::default(),
+            on_first_layout: None,
+            pending_local_input,
             transport,
             theme_mode,
             font_size: font_size.clamp(10.0, 32.0),
@@ -137,74 +183,62 @@ impl TerminalView {
             last_cursor: GridCellPoint { col: 0, row: 0 },
             on_state_change: None,
             search: None,
-            scrollbar_dragging: false,
+            scrollbar: scrollbar::TerminalScrollbar::default(),
             hovered_link: false,
             capture: None,
             shell_os: String::new(),
         }
     }
 
-    fn read_output(rx: Receiver<PtyEvent>, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let mut batch = Vec::with_capacity(64 * 1024);
-            while let Ok(event) = rx.recv().await {
-                match event {
-                    PtyEvent::Data(bytes) => {
-                        batch.clear();
-                        batch.extend_from_slice(&bytes);
-                        while batch.len() < 64 * 1024 {
-                            match rx.try_recv() {
-                                Ok(PtyEvent::Data(more)) => batch.extend_from_slice(&more),
-                                Ok(PtyEvent::Exit(reason)) => {
-                                    let data = std::mem::take(&mut batch);
-                                    let _ = this.update(cx, |view, cx| {
-                                        view.feed_bytes(&data);
-                                        view.mark_closed(&reason, cx);
-                                    });
-                                    return;
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        let data = std::mem::take(&mut batch);
-                        let updated = this.update(cx, |view, cx| {
-                            view.feed_bytes(&data);
-                            cx.notify();
-                        });
-                        if updated.is_err() {
-                            return;
-                        }
-                    }
-                    PtyEvent::Exit(reason) => {
-                        let _ = this.update(cx, |view, cx| {
-                            view.mark_closed(&reason, cx);
-                        });
-                        return;
-                    }
-                }
-            }
-            let _ = this.update(cx, |view, cx| view.mark_closed("closed", cx));
-        })
-        .detach();
+    pub(crate) fn on_first_layout(
+        &mut self,
+        callback: impl FnOnce(u16, u16, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_first_layout = Some(Box::new(callback));
     }
 
-    pub fn reconnect(
+    pub(crate) fn grid_size(&self) -> Option<(u16, u16)> {
+        self.output.viewport
+    }
+
+    pub fn attach_session(
         &mut self,
         session_id: String,
+        shell_os: String,
         transport: Arc<dyn TerminalTransport>,
         rx: Receiver<PtyEvent>,
         cx: &mut Context<Self>,
     ) {
+        let first_connection = self.session_id.is_empty();
         self.session_id = session_id;
+        self.shell_os = shell_os;
         self.transport = transport;
-        self.status = TerminalSessionStatus::Active;
-        self.ime_marked_text.clear();
+        if self.pending_local_input.is_none() {
+            self.ime_marked_text.clear();
+        }
         self.selection = None;
         self.engine.reset_scroll();
-        self.engine.feed(b"\x1b[?1049l\x1b[0m\r\n");
-        let _ = self.transport.resize(self.engine.cols() as u16, self.engine.rows() as u16);
-        self.notice("SSH 已重新连接", cx);
-        Self::read_output(rx, cx);
+        self.scrollbar = scrollbar::TerminalScrollbar::default();
+        if let Some((cols, rows)) = self.output.viewport {
+            let _ = self.transport.resize(cols, rows);
+        }
+        if first_connection {
+            self.engine.feed(b"\x1b[2J\x1b[H");
+            cx.notify();
+        } else {
+            self.engine.feed(b"\x1b[?1049l\x1b[0m\r\n");
+            self.notice(crate::i18n::tr("SSH 已重新连接"), cx);
+        }
+        self.start_output(rx, false, cx);
+        if let Some(bytes) = self.pending_local_input.take() {
+            self.write_bytes(&bytes, cx);
+        }
+    }
+
+    pub(crate) fn local_start_failed(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.pending_local_input = None;
+        self.status = TerminalSessionStatus::Closed;
+        self.notice(message, cx);
     }
 
     pub fn set_on_state_change(&mut self, cb: impl Fn(&str, &mut App) + 'static) {
@@ -241,7 +275,11 @@ impl TerminalView {
 
 
     pub fn write_bytes(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        if bytes.is_empty() || self.status == TerminalSessionStatus::Closed {
+        if let Some(pending) = &mut self.pending_local_input {
+            pending.extend_from_slice(bytes);
+            return;
+        }
+        if bytes.is_empty() || self.status != TerminalSessionStatus::Active {
             return;
         }
         self.engine.reset_scroll();
@@ -252,6 +290,7 @@ impl TerminalView {
 
     pub fn clear_buffer(&mut self, cx: &mut Context<Self>) {
         self.engine.clear_history();
+        self.scrollbar = scrollbar::TerminalScrollbar::default();
         self.selection = None;
         // Send Ctrl+L so active shell redraws prompt cleanly.
         let _ = self.transport.write(b"\x0c");
@@ -288,7 +327,7 @@ impl TerminalView {
     }
 
     fn send_pasted_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if text.is_empty() || self.status == TerminalSessionStatus::Closed {
+        if text.is_empty() || !self.accepts_input() {
             return;
         }
         let palette = self.palette();
@@ -305,27 +344,21 @@ impl TerminalView {
         }
     }
 
-    fn feed_bytes(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        if let Some(capture) = &mut self.capture && capture.feed(bytes) {
-            self.capture = None;
-        }
-        self.engine.feed(bytes);
-        let responses = self.engine.take_pty_responses();
-        for resp in responses {
-            let _ = self.transport.write(&resp);
-        }
+    fn accepts_input(&self) -> bool {
+        self.status == TerminalSessionStatus::Active || self.pending_local_input.is_some()
     }
 
     fn mark_closed(&mut self, reason: &str, cx: &mut Context<Self>) {
         if let Some(capture) = self.capture.take() {
-            capture.fail("终端连接已关闭。");
+            capture.fail(crate::i18n::tr("终端连接已关闭。"));
         }
         self.status = TerminalSessionStatus::Closed;
-        let hint = if self.connection_id.is_some() { " · 按 Enter 重连" } else { "" };
-        self.notice(&format!("session {reason}{hint}"), cx);
+        let mut message = session_ended(reason);
+        if self.connection_id.is_some() {
+            message.push_str(" · ");
+            message.push_str(crate::i18n::tr("按 Enter 重连"));
+        }
+        self.notice(&message, cx);
         if let Some(cb) = &self.on_state_change {
             cb(&self.session_id, cx);
         }
@@ -333,7 +366,7 @@ impl TerminalView {
 
     pub fn notice(&mut self, message: &str, cx: &mut Context<Self>) {
         let message = message.replace(char::is_control, " ");
-        self.engine.feed(format!("\r\n\x1b[90m[{message}]\x1b[0m\r\n").as_bytes());
+        self.output.feed(&mut self.engine, format!("\r\n\x1b[90m[{message}]\x1b[0m\r\n").as_bytes());
         cx.notify();
     }
 
@@ -462,8 +495,13 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.scrollbar_dragging {
-            self.scroll_from_pointer(event.position.y, cx);
+        if self.scrollbar.grab.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.scroll_from_pointer(event.position.y, cx);
+            } else {
+                self.scrollbar.grab = None;
+                cx.notify();
+            }
             return;
         }
         let hovered_link = self.last_bounds.is_some_and(|bounds| bounds.contains(&event.position))
@@ -486,8 +524,13 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.scrollbar_dragging = false;
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scrollbar.grab.is_some() {
+            self.scroll_from_pointer(event.position.y, cx);
+            self.scrollbar.grab = None;
+            self.reveal_scrollbar(cx);
+            cx.notify();
+        }
         if self.is_selecting {
             self.is_selecting = false;
             if let Some(sel) = self.selection
@@ -496,35 +539,6 @@ impl TerminalView {
                 self.selection = None;
                 cx.notify();
             }
-        }
-    }
-
-    fn on_scroll_wheel(
-        &mut self,
-        event: &ScrollEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let lines = match event.delta {
-            ScrollDelta::Lines(pt) => pt.y.round() as i32,
-            ScrollDelta::Pixels(pt) => {
-                let lh = self.line_height.max(px(1.0));
-                (pt.y / lh).round() as i32
-            }
-        };
-        if lines == 0 {
-            return;
-        }
-        let palette = self.palette();
-        let snap = self.engine.snapshot(&palette);
-        if snap.mode_alt_screen {
-            let seq = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
-            for _ in 0..lines.abs().min(5) {
-                let _ = self.transport.write(seq);
-            }
-        } else {
-            self.engine.scroll_display(lines);
-            cx.notify();
         }
     }
 
@@ -589,7 +603,7 @@ impl TerminalView {
         }
 
         // While IME preedit composition is active, let EntityInputHandler manage keystrokes.
-        if self.status == TerminalSessionStatus::Closed || !self.ime_marked_text.is_empty() {
+        if !self.accepts_input() || !self.ime_marked_text.is_empty() {
             return;
         }
 
@@ -935,16 +949,20 @@ impl Element for TerminalElement {
                 .shape_line("MMMMMMMMMM".into(), font_px, &[measure_run], None);
         let cell_width = (measured.width / 10.0).max(px(6.0));
 
-        let cols = ((bounds.size.width / cell_width).floor() as usize).max(2);
-        let rows = ((bounds.size.height / line_height).floor() as usize).max(1);
+        let cols = (bounds.size.width / cell_width).floor() as u16;
+        let rows = (bounds.size.height / line_height).floor() as u16;
 
-        let snap: TerminalSnapshot = self.view.update(cx, |view, _| {
+        let snap: TerminalSnapshot = self.view.update(cx, |view, cx| {
             view.last_bounds = Some(bounds);
             view.cell_width = cell_width;
             view.line_height = line_height;
-            if view.engine.cols() != cols || view.engine.rows() != rows {
-                view.engine.resize(cols, rows);
-                let _ = view.transport.resize(cols as u16, rows as u16);
+            if view.output.measure(&mut view.engine, cols, rows) {
+                if view.status == TerminalSessionStatus::Active {
+                    let _ = view.transport.resize(cols, rows);
+                }
+                if let Some(start) = view.on_first_layout.take() {
+                    window.defer(cx, move |window, cx| start(cols, rows, window, cx));
+                }
             }
             let snap = view.engine.snapshot(&palette);
             view.last_cursor = GridCellPoint {
@@ -1323,14 +1341,15 @@ impl AppWindowFocusCheck for App {
 }
 
 impl Render for TerminalView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = KunTheme::for_mode(self.theme_mode);
         let term_bg = hsla_from_terminal_rgb(theme.terminal.background);
 
         div()
             .size_full()
             .bg(term_bg)
-            .p(px(6.0))
+            .pl(px(8.0))
+            .py(px(6.0))
             .relative()
             .flex()
             .key_context(TERMINAL_KEY_CONTEXT)
@@ -1351,12 +1370,12 @@ impl Render for TerminalView {
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                 .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
                 .child(TerminalElement { view: cx.entity() }))
-            .child(self.scrollbar(&theme, cx))
+            .child(self.render_scrollbar(&theme, window, cx))
             .children(self.render_search(&theme, cx))
             .when(self.hovered_link, |el| el.child(div().absolute().bottom(px(8.0)).right(px(17.0))
                 .px(px(7.0)).py(px(4.0)).rounded(px(4.0)).bg(theme.surface).border_1().border_color(theme.line)
                 .text_xs().text_color(theme.secondary_text())
-                .child(if cfg!(target_os = "macos") { "⌘ + 单击打开链接" } else { "Ctrl + 单击打开链接" })))
+                .child(crate::i18n::tr(if cfg!(target_os = "macos") { "⌘ + 单击打开链接" } else { "Ctrl + 单击打开链接" }))))
     }
 }
 
@@ -1367,6 +1386,15 @@ mod tests {
     use super::*;
 
     gpui_kit::actions!(terminal_view_tests, [MoveFocus]);
+
+    #[test]
+    fn only_generated_local_titles_follow_the_interface_language() {
+        assert_eq!(terminal_title("Local Terminal", true), "本地终端");
+        assert_eq!(terminal_title("Local #12", true), "本地终端 #12");
+        assert_eq!(terminal_title("Local #team", true), "Local #team");
+        assert_eq!(terminal_title("Local Terminal", false), "Local Terminal");
+        assert_eq!(terminal_title("Local #12", false), "Local #12");
+    }
 
     #[test]
     fn tab_keys_are_routed_to_the_terminal_when_it_has_focus() {

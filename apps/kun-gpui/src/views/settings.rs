@@ -7,7 +7,7 @@ use gpui_kit::component::{Disableable, Selectable, Sizable};
 use gpui_kit::{AnyElement, App, SharedString, WeakEntity, Window, div, prelude::*, px};
 use kun_core::ConfigLoadResult;
 
-use super::controls::{compact_button, icon_button, list_button};
+use super::controls::{action_button, compact_button, icon_button, list_button};
 use crate::app::{KunTerminalApp, preferences::PreferenceInputs};
 use crate::i18n::tr;
 use crate::theme::{KunTheme, ThemeMode};
@@ -38,19 +38,19 @@ pub fn render_settings_view(
         (
             SettingsTab::Basic,
             crate::i18n::tr("基础设置"),
-            crate::i18n::tr("主题外观、语言与本地默认目录"),
+            crate::i18n::tr("主题、语言、连接和传输"),
             IconName::SlidersHorizontal,
         ),
         (
             SettingsTab::Terminal,
             crate::i18n::tr("终端设置"),
-            crate::i18n::tr("字体大小、配色方案与滚动缓冲"),
+            crate::i18n::tr("字号与字体"),
             IconName::Terminal,
         ),
         (
             SettingsTab::Ai,
             crate::i18n::tr("AI 设置"),
-            crate::i18n::tr("Provider、OpenAI 与本地 CLI 配置"),
+            crate::i18n::tr("OpenAI 与本地 CLI 配置"),
             IconName::Bot,
         ),
         (
@@ -275,7 +275,7 @@ fn render_preferences(
                 div()
                     .text_xs()
                     .text_color(theme.secondary_text())
-                    .child("心跳间隔在下次连接 SSH 或 SFTP 时生效。"),
+                    .child(tr("心跳间隔在下次连接 SSH 或 SFTP 时生效。")),
             )
     } else {
         div()
@@ -287,7 +287,7 @@ fn render_preferences(
                 div()
                     .text_xs()
                     .text_color(theme.secondary_text())
-                    .child("可填写多个字体，按顺序尝试。"),
+                    .child(tr("可填写多个字体，按顺序尝试。")),
             )
     };
     setting_card(
@@ -305,7 +305,7 @@ fn render_preferences(
                     .bg(theme.danger_soft)
                     .text_xs()
                     .text_color(theme.error_text())
-                    .child(error),
+                    .child(crate::i18n::error(&error)),
             )
         })
         .child(
@@ -322,7 +322,7 @@ fn render_preferences(
                         div()
                             .text_xs()
                             .text_color(theme.warning_text())
-                            .child("未保存"),
+                            .child(tr("未保存")),
                     )
                 })
                 .when(!edited && inputs.saved_group == Some(general), |el| {
@@ -330,11 +330,11 @@ fn render_preferences(
                         div()
                             .text_xs()
                             .text_color(theme.success_text())
-                            .child("已保存"),
+                            .child(tr("已保存")),
                     )
                 })
                 .child(
-                    compact_button("save-preferences", tr("保存"))
+                    action_button("save-preferences", tr("保存"))
                         .primary()
                         .icon(IconName::Save)
                         .disabled(!edited)
@@ -409,8 +409,8 @@ fn render_basic_panel(
                 .gap(px(8.0))
                 .children(
                     [
-                        (ThemeMode::Light, IconName::Sun, tr("浅色主题 (Light)")),
-                        (ThemeMode::Dark, IconName::Moon, tr("深色主题 (Dark)")),
+                        (ThemeMode::Light, IconName::Sun, tr("浅色主题")),
+                        (ThemeMode::Dark, IconName::Moon, tr("深色主题")),
                     ]
                     .into_iter()
                     .map(|(mode, icon, label)| {
@@ -441,19 +441,21 @@ fn render_basic_panel(
                     div()
                         .text_xs()
                         .text_color(theme.muted_strong)
-                        .child(format!("路径: {}", config_info.path.display())),
+                        .child(format!("{}: {}", tr("路径"), config_info.path.display())),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.secondary_text())
                         .child(format!(
-                            "状态: {}（连接数: {}）",
+                            "{}: {}  ·  {}: {}",
+                            tr("状态"),
                             if config_info.loaded_from_disk {
                                 crate::i18n::tr("已加载本地配置")
                             } else {
                                 crate::i18n::tr("使用默认参数")
                             },
+                            tr("连接数"),
                             config_info.state.connections.len()
                         )),
                 )
@@ -477,7 +479,7 @@ fn render_terminal_panel(
             .items_center()
             .gap(px(6.0))
             .child(
-                icon_button("font-dec-btn", IconName::Minus, "减小字号")
+                icon_button("font-dec-btn", IconName::Minus, tr("减小字号"))
                     .outline()
                     .disabled(font_size <= 10.0)
                     .on_click(move |_, window, cx| dec_cb(font_size - 1.0, window, cx)),
@@ -491,7 +493,7 @@ fn render_terminal_panel(
                     .child(format!("{} px", font_size.round() as i32)),
             )
             .child(
-                icon_button("font-inc-btn", IconName::Plus, "增大字号")
+                icon_button("font-inc-btn", IconName::Plus, tr("增大字号"))
                     .outline()
                     .disabled(font_size >= 32.0)
                     .on_click(move |_, window, cx| inc_cb(font_size + 1.0, window, cx)),
@@ -520,16 +522,18 @@ fn render_about_panel(
             .gap(px(6.0))
             .text_xs()
             .text_color(theme.muted_strong)
-            .child("UI 框架: GPUI (gpui-kit 0.13.0 / gpui-pre 0.3.16)")
-            .child("终端引擎: alacritty_terminal 0.26.0 + portable-pty 0.9.0")
+            .child(format!("{}: GPUI (gpui-kit 0.13.0 / gpui-pre 0.3.16)", tr("UI 框架")))
+            .child(format!("{}: alacritty_terminal 0.26.0 + portable-pty 0.9.0", tr("终端引擎")))
             .child(if daemon_running {
-                "当前运行模式：独立会话服务"
+                tr("当前运行模式：独立会话服务")
             } else {
-                "当前运行模式：进程内会话"
+                tr("当前运行模式：进程内会话")
             })
             .child(format!(
-                "已识别旧配置命令数: {}，连接数: {}",
+                "{}: {}  ·  {}: {}",
+                tr("已识别旧配置命令数"),
                 config_info.state.commands.commands.len(),
+                tr("连接数"),
                 config_info.state.connections.len()
             ))
             .into_any_element(),

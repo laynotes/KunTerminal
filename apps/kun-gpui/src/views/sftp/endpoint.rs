@@ -105,7 +105,10 @@ pub(super) fn picker(
                     option(
                         "empty",
                         crate::i18n::tr("选择端点").into(),
-                        crate::i18n::tr("未选择右侧文件端点").into(),
+                        match side {
+                            Side::Left => crate::i18n::tr("请选择左侧端点"),
+                            Side::Right => crate::i18n::tr("请选择右侧端点"),
+                        }.into(),
                         !is_local && active.is_none(),
                         theme,
                     )
@@ -203,6 +206,7 @@ fn trigger(
 ) -> Button {
     let (title, address) = label;
     Button::new(id)
+        .accessibility_label(title.clone())
         .w(width)
         .h(px(36.0))
         .px(px(12.0))
@@ -211,13 +215,18 @@ fn trigger(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .rounded(px(2.0))
+        .rounded(px(5.0))
         .border_1()
         .border_color(theme.line)
         .bg(theme.surface)
         .text_color(theme.text)
         .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .hover(|el| el.bg(theme.surface_hover))
+                .active(|el| el.bg(theme.primary_soft))
+        })
         .child(
             div()
                 .flex_shrink_0()
@@ -266,6 +275,7 @@ fn option(
     theme: &KunTheme,
 ) -> Button {
     Button::new(id)
+        .accessibility_label(title.clone())
         .w_full()
         .flex_shrink_0()
         .px(px(12.0))
@@ -279,6 +289,7 @@ fn option(
             el.bg(theme.primary_soft).text_color(theme.accent_text())
         })
         .when(!selected, |el| el.hover(|el| el.bg(theme.surface_hover)))
+        .active(|el| el.bg(theme.primary_soft))
         .child(div().size(px(16.0)).flex_shrink_0().when(selected, |el| {
             el.child(Icon::new(IconName::Check).size(px(16.0)))
         }))
@@ -318,10 +329,13 @@ pub(super) fn failure(
         .feedback
         .as_ref()
         .filter(|feedback| !feedback.success)?;
-    let active = pane
-        .remote
-        .as_ref()
-        .map(|conn| format!("右侧仍连接「{}」 · {}", conn.name, conn.address));
+    let active = pane.remote.as_ref().map(|conn| {
+        let label = match side {
+            Side::Left => crate::i18n::tr("左侧仍连接"),
+            Side::Right => crate::i18n::tr("右侧仍连接"),
+        };
+        format!("{label} {} · {}", conn.name, conn.address)
+    });
     Some(
         div()
             .id("sftp-endpoint-error")
@@ -345,7 +359,7 @@ pub(super) fn failure(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().child(feedback.message.clone()))
+                    .child(div().child(feedback.message.text()))
                     .children(active.map(|address| {
                         div()
                             .mt(px(2.0))

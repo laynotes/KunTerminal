@@ -31,6 +31,12 @@ pub(crate) struct SavedWindow {
     pub bounds: Option<SavedBounds>,
     pub tabs: Vec<SavedTab>,
     pub active: Option<String>,
+    #[serde(default = "default_ai_width")]
+    pub ai_width: f32,
+}
+
+pub(crate) fn default_ai_width() -> f32 {
+    380.0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -137,6 +143,13 @@ mod tests {
     use kun_layout::SplitDirection;
 
     #[test]
+    fn existing_layout_uses_the_original_copilot_width() {
+        let existing = r#"{"id":"window","bounds":null,"tabs":[],"active":null}"#;
+        let saved: SavedWindow = serde_json::from_str(existing).unwrap();
+        assert_eq!(saved.ai_width, 380.0);
+    }
+
+    #[test]
     fn closing_the_last_window_flushes_the_latest_layout() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("layout.json");
@@ -174,6 +187,7 @@ mod tests {
                 focused_pane_id: "ssh-pane".into(),
             }],
             active: Some("tab".into()),
+            ai_width: 465.0,
         };
         assert!(runtime.record(window_id, state.clone()));
         assert!(!path.exists());

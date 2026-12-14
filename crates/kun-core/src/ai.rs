@@ -1,4 +1,5 @@
-use std::process::Stdio;
+mod local_cli;
+
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -10,10 +11,14 @@ use kun_proto::AIProviderSettings;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
 
 use crate::CoreError;
+use local_cli::call_cli;
+
+pub use local_cli::{
+    LOCAL_CLI_PRESETS, LocalCliOption, local_cli_supports_images, preferred_local_cli,
+    start_cli_detection, start_cli_discovery,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(90);
 const RESPONSE_LIMIT: usize = 1024 * 1024;
@@ -148,36 +153,6 @@ async fn call_api(provider: AIProviderSettings, request: ChatRequest) -> Result<
     let content = parsed.pointer("/choices/0/message/content").ok_or_else(|| ai_error("AI 服务未返回消息。"))?;
     if let Some(text) = content.as_str() { return Ok(text.to_owned()); }
     Ok(content.as_array().into_iter().flatten().filter_map(|part| part.get("text")?.as_str()).collect::<Vec<_>>().join("\n"))
-}
-
-async fn call_cli(provider: AIProviderSettings, request: ChatRequest) -> Result<String, CoreError> {
-    if !request.attachments.is_empty() { return Err(ai_error("请使用启用图片输入的 OpenAI 模型发送图片。")); }
-    let args = shell_words::split(&provider.local_command).map_err(|_| ai_error("本地 CLI 命令格式无效。"))?;
-    let Some((program, arguments)) = args.split_first() else { return Err(ai_error("请填写读取标准输入的本地 CLI 命令。")); };
-    let content = messages(request).iter().filter_map(|message| Some(format!("{}:\n{}", message.get("role")?.as_str()?, message.get("content")?.as_str()?)))
-        .collect::<Vec<_>>().join("\n\n");
-    let mut child = Command::new(program).args(arguments)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true)
-        .spawn().map_err(|err| ai_error(format!("无法启动本地 CLI：{err}")))?;
-    let mut input = child.stdin.take().expect("piped stdin");
-    let mut output = child.stdout.take().expect("piped stdout").take(RESPONSE_LIMIT as u64 + 1);
-    let mut errors = child.stderr.take().expect("piped stderr").take(16384);
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let (write, read, read_error) = tokio::join!(
-        async move { input.write_all(content.as_bytes()).await },
-        output.read_to_end(&mut stdout),
-        errors.read_to_end(&mut stderr),
-    );
-    if stdout.len() > RESPONSE_LIMIT || stderr.len() >= 16384 {
-        return Err(ai_error("本地 CLI 的输出超限。"));
-    }
-    let status = child.wait().await.map_err(|err| ai_error(err.to_string()))?;
-    if !status.success() {
-        return Err(ai_error(format!("本地 CLI 退出（{status}）。{}", redact(&String::from_utf8_lossy(&stderr)))));
-    }
-    write.and(read).and(read_error).map_err(|err| ai_error(err.to_string()))?;
-    Ok(String::from_utf8_lossy(&stdout).trim().into())
 }
 
 fn parse_reply(body: &str) -> Reply {

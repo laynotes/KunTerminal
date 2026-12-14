@@ -37,13 +37,13 @@ impl CommandCapture {
                 let result = exit_code.map(|exit_code| CapturedCommand {
                     output: String::from_utf8_lossy(&self.buffer[..index]).trim().to_owned(),
                     exit_code,
-                }).map_err(|_| "终端未返回有效退出码。".to_owned());
+                }).map_err(|_| crate::i18n::tr("终端未返回有效退出码。").to_owned());
                 let _ = self.result.try_send(result);
                 return true;
             }
         }
         if self.buffer.len() > 1024 * 1024 {
-            let _ = self.result.try_send(Err("命令输出超过 1 MiB，可在终端查看完整输出。".into()));
+            let _ = self.result.try_send(Err(crate::i18n::tr("命令输出超过 1 MiB，可在终端查看完整输出。").into()));
             return true;
         }
         false
@@ -66,10 +66,10 @@ impl TerminalView {
 
     pub(crate) fn run_confirmed_command(&mut self, command: &str, cx: &mut Context<Self>) -> Result<Receiver<Result<CapturedCommand, String>>, String> {
         if self.capture.is_some() || self.status != TerminalSessionStatus::Active {
-            return Err("终端未连接或仍在等待上一条命令。".into());
+            return Err(crate::i18n::tr("终端未连接或仍在等待上一条命令。").into());
         }
         if command.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
-            return Err("命令包含无法发送到终端的控制字符。".into());
+            return Err(crate::i18n::tr("命令包含无法发送到终端的控制字符。").into());
         }
         let id = Uuid::new_v4().simple().to_string();
         let start = format!("KUN:{id}:start");
@@ -94,7 +94,7 @@ impl TerminalView {
     pub(crate) fn cancel_confirmed_command(&mut self, cx: &mut Context<Self>) {
         if let Some(capture) = self.capture.take() {
             self.write_bytes(b"\x03", cx);
-            capture.fail("已取消命令。");
+            capture.fail(crate::i18n::tr("已取消命令。"));
         }
     }
 }

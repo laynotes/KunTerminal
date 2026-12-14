@@ -14,7 +14,7 @@ use crate::i18n::tr;
 use crate::theme::KunTheme;
 
 use super::{format_bytes, toolbar_action};
-use crate::views::controls::{compact_button, icon_button};
+use crate::views::controls::{action_button, icon_button};
 
 pub(crate) fn render_file_operation(
     state: &SftpUi,
@@ -62,7 +62,12 @@ pub(crate) fn render_file_operation(
                     )
                     .child(match dialog.preview() {
                         Some((count, bytes)) => {
-                            format!("将永久删除 {count} 项 · {}", format_bytes(bytes))
+                            if crate::i18n::english() {
+                                let unit = if count == 1 { "item" } else { "items" };
+                                format!("Permanently delete {count} {unit} · {}", format_bytes(bytes))
+                            } else {
+                                format!("将永久删除 {count} 项 · {}", format_bytes(bytes))
+                            }
                         }
                         None if dialog.preview_loading => tr("正在统计选中的文件和目录…").into(),
                         None => tr("删除预览未完成。").into(),
@@ -222,7 +227,7 @@ pub(crate) fn render_file_operation(
                                         .bg(theme.danger_soft)
                                         .text_xs()
                                         .text_color(theme.error_text())
-                                        .child(error),
+                                        .child(crate::i18n::error(&error)),
                                 )
                             }),
                     )
@@ -237,7 +242,7 @@ pub(crate) fn render_file_operation(
                             .border_color(theme.line_soft)
                             .child(
                                 toolbar_action(
-                                    compact_button("file-operation-cancel", tr("取消")),
+                                    action_button("file-operation-cancel", tr("取消")),
                                     SftpAction::CancelFileOperation,
                                     &app,
                                 )
@@ -245,7 +250,7 @@ pub(crate) fn render_file_operation(
                             )
                             .child(
                                 toolbar_action(
-                                    compact_button(
+                                    action_button(
                                         "file-operation-confirm",
                                         if dialog.busy && !dialog.preview_loading {
                                             tr("处理中…")
@@ -262,7 +267,8 @@ pub(crate) fn render_file_operation(
                                 )
                                 .disabled(!ready),
                             ),
-                    ),
+                    )
+                    .map(|el| crate::views::controls::enter_dialog(el, cx)),
             )
             .into_any_element(),
     )

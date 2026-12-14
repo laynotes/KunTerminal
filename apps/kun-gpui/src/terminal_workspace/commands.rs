@@ -2,8 +2,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{Disableable, Icon, Sizable};
+use gpui_kit::component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, KeyDownEvent, SharedString,
     Window, div, prelude::*, px,
@@ -14,7 +15,7 @@ use uuid::Uuid;
 
 use super::{KunTheme, TerminalWorkspace};
 use crate::terminal_view::TerminalSessionStatus;
-use crate::views::controls::{compact_button, icon_button, icon_tile, list_button};
+use crate::views::controls::{action_button, icon_button, icon_tile, list_button};
 
 const BUILTIN: &[(&str, &str, &str)] = &[
     ("pwd", "当前目录", "pwd"),
@@ -86,8 +87,8 @@ impl CommandPanel {
         window: &mut Window,
         cx: &mut Context<TerminalWorkspace>,
     ) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::tr("搜索命令")));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        crate::i18n::placeholder(&search, "搜索命令", window, cx);
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -208,26 +209,23 @@ impl TerminalWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let title = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(if create_command {
-                crate::i18n::tr("命令名称")
-            } else {
-                crate::i18n::tr("分组名称")
-            })
-        });
+        let title = cx.new(|cx| InputState::new(window, cx));
+        let title_hint = if create_command { "命令名称" } else { "分组名称" };
+        crate::i18n::placeholder(&title, title_hint, window, cx);
         let command = create_command.then(|| {
-            cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .auto_grow(3, 6)
-                    .placeholder(crate::i18n::tr("命令内容"))
-            })
+            let body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 6));
+            crate::i18n::placeholder(&body, "命令内容", window, cx);
+            body
         });
-        let description = create_command
-            .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("说明（可选）")));
+        let description = create_command.then(|| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            crate::i18n::placeholder(&input, "说明（可选）", window, cx);
+            input
+        });
         let group = create_command.then(|| {
-            cx.new(|cx| {
-                InputState::new(window, cx).placeholder(crate::i18n::tr("分组名称（可选）"))
-            })
+            let input = cx.new(|cx| InputState::new(window, cx));
+            crate::i18n::placeholder(&input, "分组名称（可选）", window, cx);
+            input
         });
         cx.subscribe_in(
             &title,
@@ -277,7 +275,7 @@ impl TerminalWorkspace {
             .map(|input| input.read(cx).value().trim().to_owned())
             .unwrap_or_default();
         if title.is_empty() || body.as_ref().is_some_and(|value| value.trim().is_empty()) {
-            self.command_panel.error = Some(crate::i18n::tr("请填写名称和命令内容。").into());
+            self.command_panel.error = Some("请填写名称和命令内容。".into());
             cx.notify();
             return;
         }
@@ -342,13 +340,13 @@ impl TerminalWorkspace {
         let searched = !query.is_empty();
         let workspace = cx.weak_entity();
         let has_hidden = !panel.state.hidden_builtin_commands.is_empty();
-        let add = icon_button("commands-add", IconName::Plus, "新建快捷命令或分组").dropdown_menu(
+        let add = icon_button("commands-add", IconName::Plus, crate::i18n::tr("新建快捷命令或分组")).dropdown_menu(
             move |menu, _, _| {
                 let app = workspace.clone();
                 let group_app = workspace.clone();
                 let restore_app = workspace.clone();
                 menu.item(
-                    PopupMenuItem::new("新建命令")
+                    PopupMenuItem::new(crate::i18n::tr("新建命令"))
                         .icon(Icon::new(IconName::Terminal))
                         .on_click(move |_, window, cx| {
                             let _ = app.update(cx, |workspace, cx| {
@@ -357,7 +355,7 @@ impl TerminalWorkspace {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("新建分组")
+                    PopupMenuItem::new(crate::i18n::tr("新建分组"))
                         .icon(Icon::new(IconName::FolderPlus))
                         .on_click(move |_, window, cx| {
                             let _ = group_app.update(cx, |workspace, cx| {
@@ -367,7 +365,7 @@ impl TerminalWorkspace {
                 )
                 .when(has_hidden, |menu| {
                     menu.separator().item(
-                        PopupMenuItem::new("恢复内置命令")
+                        PopupMenuItem::new(crate::i18n::tr("恢复内置命令"))
                             .icon(Icon::new(IconName::Undo2))
                             .on_click(move |_, _, cx| {
                                 let _ = restore_app.update(cx, |workspace, cx| {
@@ -425,7 +423,7 @@ impl TerminalWorkspace {
                     )
                     .child(add)
                     .child(
-                        icon_button("commands-clear", IconName::Eraser, "清屏")
+                        icon_button("commands-clear", IconName::Eraser, crate::i18n::tr("清屏"))
                             .disabled(!session_active)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(pane) = this.focused_pane_entity() {
@@ -439,7 +437,7 @@ impl TerminalWorkspace {
                 div().px(px(12.0)).py(px(9.0)).flex_shrink_0().child(
                     Input::new(&panel.search)
                         .small()
-                        .aria_label("搜索命令")
+                        .aria_label(crate::i18n::tr("搜索命令"))
                         .prefix(
                             Icon::new(IconName::Search)
                                 .size(px(14.0))
@@ -447,7 +445,7 @@ impl TerminalWorkspace {
                         )
                         .when(searched, |el| {
                             el.suffix(
-                                icon_button("commands-clear-search", IconName::X, "清除搜索")
+                                icon_button("commands-clear-search", IconName::X, crate::i18n::tr("清除搜索"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.command_panel.search.update(cx, |input, cx| {
                                             input.set_value("", window, cx)
@@ -485,7 +483,7 @@ impl TerminalWorkspace {
                                 .bg(theme.danger_soft)
                                 .text_xs()
                                 .text_color(theme.error_text())
-                                .child(err),
+                                .child(crate::i18n::error(&err)),
                         )
                     })
                     .when(groups.is_empty(), |el| {
@@ -568,7 +566,7 @@ impl TerminalWorkspace {
                             })
                     })),
             )
-            .into_any_element()
+            .map(|el| crate::views::controls::enter_panel(el, cx))
     }
 
     fn render_command_draft(
@@ -605,25 +603,25 @@ impl TerminalWorkspace {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if command_form {
-                        "新建命令"
+                        crate::i18n::tr("新建命令")
                     } else {
-                        "新建分组"
+                        crate::i18n::tr("新建分组")
                     }),
             )
             .child(
                 Input::new(&draft.title)
                     .small()
                     .aria_label(if command_form {
-                        "命令名称"
+                        crate::i18n::tr("命令名称")
                     } else {
-                        "分组名称"
+                        crate::i18n::tr("分组名称")
                     }),
             )
             .children(
                 draft
                     .description
                     .as_ref()
-                    .map(|description| Input::new(description).small().aria_label("说明")),
+                    .map(|description| Input::new(description).small().aria_label(crate::i18n::tr("说明"))),
             )
             .children(draft.group.as_ref().map(|group| {
                 let group = group.clone();
@@ -635,14 +633,14 @@ impl TerminalWorkspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&group).small().aria_label("命令分组")),
+                            .child(Input::new(&group).small().aria_label(crate::i18n::tr("命令分组"))),
                     )
                     .when(!groups.is_empty(), |el| {
                         el.child(
                             icon_button(
                                 "commands-draft-groups",
                                 IconName::ChevronDown,
-                                "选择已有分组",
+                                crate::i18n::tr("选择已有分组"),
                             )
                             .dropdown_menu(move |menu, _, _| {
                                 groups.iter().fold(menu, |menu, name| {
@@ -665,7 +663,7 @@ impl TerminalWorkspace {
                     .h(px(66.0))
                     .small()
                     .font_family("monospace")
-                    .aria_label("命令内容")
+                    .aria_label(crate::i18n::tr("命令内容"))
             }))
             .child(
                 div()
@@ -673,17 +671,17 @@ impl TerminalWorkspace {
                     .justify_end()
                     .gap(px(5.0))
                     .child(
-                        compact_button("commands-cancel", crate::i18n::tr("取消"))
-                            .ghost()
-                            .on_click(cx.listener(|workspace, _, window, cx| {
+                        action_button("commands-cancel", crate::i18n::tr("取消")).on_click(
+                            cx.listener(|workspace, _, window, cx| {
                                 workspace.command_panel.draft = None;
                                 workspace.command_panel.error = None;
                                 workspace.focus_command_search(window, cx);
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     )
                     .child(
-                        compact_button("commands-save", crate::i18n::tr("保存"))
+                        action_button("commands-save", crate::i18n::tr("保存"))
                             .primary()
                             .disabled(!has_title || !has_body)
                             .on_click(cx.listener(|workspace, _, window, cx| {
@@ -709,15 +707,21 @@ impl TerminalWorkspace {
         let id = item.id.clone();
         let builtin = item.builtin;
         let workspace = cx.weak_entity();
-        let menu = icon_button("command-actions", IconName::Ellipsis, "命令操作").dropdown_menu(
+        let secondary = |id, icon, label| {
+            icon_button(id, icon, label)
+                .opacity(0.0)
+                .group_hover("command-card", |el| el.opacity(1.0))
+                .focus_visible(|el| el.opacity(1.0))
+        };
+        let menu = secondary("command-actions", IconName::Ellipsis, crate::i18n::tr("命令操作")).dropdown_menu(
             move |menu, _, _| {
                 let app = workspace.clone();
                 let id = id.clone();
                 menu.item(
                     PopupMenuItem::new(if builtin {
-                        "隐藏内置命令"
+                        crate::i18n::tr("隐藏内置命令")
                     } else {
-                        "删除自定义命令"
+                        crate::i18n::tr("删除自定义命令")
                     })
                     .icon(Icon::new(if builtin {
                         IconName::EyeOff
@@ -744,45 +748,46 @@ impl TerminalWorkspace {
                 )
             },
         );
-        div()
-            .id(SharedString::from(format!("command-{}", item.id)))
-            .px(px(7.0))
-            .py(px(6.0))
+        let run = gpui_kit::base::Button::new("command-run")
+            .accessibility_label(format!("{} · {}", crate::i18n::tr("运行命令"), item.title))
+            .disabled(!session_active)
+            .w_full()
+            .p(px(10.0))
             .border_1()
-            .border_color(theme.line_soft)
-            .rounded(px(6.0))
-            .bg(theme.surface)
-            .flex()
+            .border_color(gpui_kit::transparent_black())
+            .rounded(px(8.0))
+            .when(session_active, |el| el.cursor_pointer())
+            .hover(|el| el.bg(theme.surface_hover).border_color(theme.line))
+            .active(|el| el.bg(theme.primary_soft))
+            .focus_visible(|el| el.border_color(theme.primary))
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                if let Some(pane) = workspace.focused_pane_entity()
+                    && pane.read(cx).status == TerminalSessionStatus::Active
+                {
+                    pane.update(cx, |view, cx| view.run_command_snippet(&body, cx));
+                    workspace.focus_active_terminal(window, cx);
+                }
+            }))
             .flex_col()
-            .gap(px(5.0))
+            .items_stretch()
+            .gap(px(7.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
-                    .child(icon_tile(theme, IconName::Terminal))
+                    .gap(px(8.0))
+                    .pr(px(60.0))
+                    .child(icon_tile(theme, IconName::Play))
                     .child(
-                        list_button("command-run", item.title, None)
-                            .ghost()
-                            .min_w_0()
+                        div()
                             .flex_1()
-                            .disabled(!session_active)
-                            .tooltip("运行命令")
-                            .on_click(cx.listener(move |workspace, _, window, cx| {
-                                if let Some(pane) = workspace.focused_pane_entity() {
-                                    pane.update(cx, |view, cx| view.run_command_snippet(&body, cx));
-                                    workspace.focus_active_terminal(window, cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        icon_button("command-copy", IconName::Copy, "复制命令").on_click(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                            },
-                        ),
-                    )
-                    .child(menu),
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(!session_active, |el| el.text_color(theme.secondary_text()))
+                            .child(item.title),
+                    ),
             )
             .when(!item.description.is_empty(), |el| {
                 el.child(
@@ -802,6 +807,33 @@ impl TerminalWorkspace {
                     .text_size(px(11.0))
                     .text_color(theme.muted_strong)
                     .child(item.command),
+            );
+        // Keep secondary actions outside the run target, including while a menu is open.
+        div()
+            .id(SharedString::from(format!("command-{}", item.id)))
+            .group("command-card")
+            .relative()
+            .child(run)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(11.0))
+                    .right(px(10.0))
+                    .occlude()
+                    .flex()
+                    .gap(px(2.0))
+                    .child(
+                        secondary("command-copy", IconName::Copy, crate::i18n::tr("复制命令"))
+                            .on_click(move |_, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                window.push_notification(
+                                    Notification::success(crate::i18n::tr("命令已复制"))
+                                        .id::<CommandItem>(),
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(menu),
             )
             .into_any_element()
     }

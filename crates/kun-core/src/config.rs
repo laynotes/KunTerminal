@@ -220,8 +220,12 @@ impl ConfigStore {
         let state: LegacyConfigState = serde_json::from_value(Value::Object(self.read_raw_state_or_default()?))
             .map_err(|err| CoreError::Internal(format!("读取 AI 配置失败：{err}")))?;
         let mut provider = state.settings.ai;
-        provider.openai_api_key = decrypt_secret(self.config_dir(), &provider.openai_api_key)
-            .map_err(|err| CoreError::Internal(format!("无法读取已保存的 API Key：{err}")))?;
+        if provider.mode.trim().eq_ignore_ascii_case("openai") {
+            provider.openai_api_key = decrypt_secret(self.config_dir(), &provider.openai_api_key)
+                .map_err(|err| CoreError::Internal(format!("无法读取已保存的 API Key：{err}")))?;
+        } else {
+            provider.openai_api_key.clear();
+        }
         Ok(provider)
     }
 
@@ -502,6 +506,29 @@ mod tests {
         assert_eq!(unsealed.password, "my-ssh-pass");
 
         assert_eq!(fs::read_to_string(&config_path).unwrap(), raw_text);
+    }
+
+    #[test]
+    fn switching_to_local_preserves_the_saved_openai_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let openai = AIProviderSettings {
+            mode: "openai".into(),
+            openai_api_key: "example-key".into(),
+            openai_model: "test-model".into(),
+            ..Default::default()
+        };
+        let mut provider = store.save_ai_provider(openai).unwrap();
+        assert!(provider.openai_api_key.is_empty());
+        provider.mode = "local".into();
+        provider.local_command = "claude".into();
+        store.save_ai_provider(provider).unwrap();
+        let mut provider = store.load_ai_provider().unwrap();
+        assert!(provider.openai_api_key.is_empty());
+        assert_eq!(provider.local_command, "claude");
+        provider.mode = "openai".into();
+        store.save_ai_provider(provider).unwrap();
+        assert_eq!(store.load_ai_provider().unwrap().openai_api_key, "example-key");
     }
 
     #[test]

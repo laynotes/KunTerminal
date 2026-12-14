@@ -9,13 +9,13 @@ use base64::Engine;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
     Anchor, AnyElement, AppContext, Context, Entity, FontWeight, ImageSource, PathPromptOptions,
-    ScrollHandle, SharedString, Window, div, prelude::*, px,
+    ScrollHandle, SharedString, WeakEntity, Window, div, prelude::*, px,
 };
 use kun_core::ConfigStore;
 use kun_core::ai::{
@@ -23,9 +23,12 @@ use kun_core::ai::{
 };
 
 use super::TerminalWorkspace;
+use crate::app::KunTerminalApp;
+use crate::app::ai_settings::{AiProviders, ProviderChoice};
+use crate::i18n::tr;
+use crate::terminal_view::TerminalSessionStatus;
 use crate::theme::KunTheme;
 use crate::views::controls::{compact_button, icon_button, icon_tile};
-use kun_proto::AIProviderSettings;
 use tasks::Task;
 
 const IMAGE_LIMIT: usize = 5 * 1024 * 1024;
@@ -34,7 +37,6 @@ pub(super) struct Copilot {
     input: Entity<TextareaState>,
     scroll: ScrollHandle,
     task_mode: bool,
-    provider: AIProviderSettings,
     agent: usize,
     skill: Option<String>,
     playbook: Option<String>,
@@ -43,14 +45,24 @@ pub(super) struct Copilot {
     job: Option<tokio::task::AbortHandle>,
     task: Option<Task>,
     error: Option<String>,
-    custom_skills: Vec<(String, String)>,
 }
 
 impl Copilot {
     pub(super) fn new(window: &mut Window, cx: &mut Context<TerminalWorkspace>) -> Self {
+        cx.observe_global_in::<crate::i18n::Language>(window, |workspace, window, cx| {
+            workspace.refresh_ai_placeholder(window, cx);
+            cx.notify();
+        })
+        .detach();
+        cx.observe_global::<AiProviders>(|workspace, cx| {
+            if workspace.is_ai_open {
+                cx.notify();
+            }
+        })
+        .detach();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("问问 AI…")
+                .placeholder(tr("问问 AI…"))
                 .submit_on_enter(true)
                 .auto_grow(3, 6)
         });
@@ -70,7 +82,6 @@ impl Copilot {
             input,
             scroll: ScrollHandle::new(),
             task_mode: false,
-            provider: AIProviderSettings::default(),
             transcript: Vec::new(),
             attachments: Vec::new(),
             job: None,
@@ -79,7 +90,6 @@ impl Copilot {
             agent: 0,
             skill: None,
             playbook: None,
-            custom_skills: Vec::new(),
         }
     }
 }
@@ -93,19 +103,19 @@ impl Drop for Copilot {
 }
 
 impl TerminalWorkspace {
-    pub(crate) fn refresh_ai_controls(&mut self) {
-        let config = ConfigStore::default_store().load_readonly();
-        self.copilot.provider = config.state.settings.ai;
-        self.copilot.custom_skills = config
-            .state
-            .custom_ai_skills
-            .into_iter()
-            .filter_map(|item| Some((item["id"].as_str()?.into(), item["name"].as_str()?.into())))
-            .collect();
-    }
     fn send_ai_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = self.copilot.input.read(cx).value().trim().to_owned();
-        if prompt.is_empty() || self.copilot.job.is_some() {
+        let providers = cx.global::<AiProviders>();
+        if prompt.is_empty()
+            || self.copilot.job.is_some()
+            || providers.saving
+            || providers.local_unavailable()
+        {
+            return;
+        }
+        if !self.copilot.attachments.is_empty() && !providers.supports_images() {
+            self.copilot.error = Some("请移除图片或选择支持图片的模型".into());
+            cx.notify();
             return;
         }
         let task_mode = self.copilot.task_mode;
@@ -120,7 +130,7 @@ impl TerminalWorkspace {
                 let view = pane.read(cx);
                 (
                     Some(view.pane_id.clone()),
-                    Some(view.session_id.clone()),
+                    (view.status == TerminalSessionStatus::Active).then(|| view.session_id.clone()),
                     view.connection_id.clone(),
                     view.ai_context(),
                 )
@@ -259,7 +269,7 @@ impl TerminalWorkspace {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("选择 PNG、JPEG、GIF 或 WebP 图片".into()),
+            prompt: Some(tr("选择 PNG、JPEG、GIF 或 WebP 图片").into()),
         };
         let selection = cx.prompt_for_paths(options);
         cx.spawn(async move |this, cx| {
@@ -292,54 +302,76 @@ impl TerminalWorkspace {
 
     fn set_task_mode(&mut self, task: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.copilot.task_mode = task;
+        self.refresh_ai_placeholder(window, cx);
+        cx.focus_view(&self.copilot.input, window);
+        cx.notify();
+    }
+
+    fn refresh_ai_placeholder(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = self.copilot.task_mode;
         self.copilot.input.update(cx, |input, cx| {
             input.set_placeholder(
                 if task {
-                    "描述要排查的任务…"
+                    tr("描述要排查的任务…")
                 } else {
-                    "问问 AI…"
+                    tr("问问 AI…")
                 },
                 window,
                 cx,
             );
         });
-        cx.focus_view(&self.copilot.input, window);
-        cx.notify();
     }
 
     pub(super) fn focus_ai_input(&self, window: &mut Window, cx: &mut Context<Self>) {
         cx.focus_view(&self.copilot.input, window);
     }
 
-    pub(super) fn render_ai_panel(&self, theme: &KunTheme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_ai_panel(
+        &self,
+        width: f32,
+        theme: &KunTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let state = &self.copilot;
         let session = self
             .focused_pane_entity()
-            .map(|pane| pane.read(cx).title.clone())
-            .unwrap_or_else(|| "无活跃终端".into());
+            .map(|pane| pane.read(cx).display_title())
+            .unwrap_or_else(|| tr("无活跃终端").into());
         let working = state.job.is_some();
         let task_pending = state.task.as_ref().is_some_and(Task::pending);
         let empty = state.transcript.is_empty() && !working;
-        let task_blocked =
-            state.task_mode && (task_pending || self.focused_pane_entity().is_none());
-        let can_send = !state.input.read(cx).value().trim().is_empty() && !task_blocked;
-        let provider = &state.provider;
-        let model_label = if provider.mode == "openai" {
-            if provider.openai_model.is_empty() {
-                "配置 OpenAI".to_owned()
+        let session_active = self
+            .focused_pane_entity()
+            .is_some_and(|pane| pane.read(cx).status == TerminalSessionStatus::Active);
+        let task_blocked = state.task_mode && (task_pending || !session_active);
+        let providers = cx.global::<AiProviders>();
+        let provider_hint = providers.local_unavailable().then(|| {
+            if providers.scanning {
+                tr("正在检测本地 CLI…")
             } else {
-                provider.openai_model.clone()
+                tr("请重新检测本地 CLI，或在 AI 设置中填写命令")
             }
-        } else if provider.local_command.is_empty() {
-            "配置本地 CLI".to_owned()
-        } else {
-            "本地 CLI".to_owned()
-        };
+        });
+        let can_send = !providers.saving
+            && provider_hint.is_none()
+            && !state.input.read(cx).value().trim().is_empty()
+            && !task_blocked;
+        let images_enabled = providers.supports_images();
         let settings_app = self.app.clone();
+        let provider_menu = compact_button("ai-provider", providers.label())
+            .w_full()
+            .max_w(px(158.0))
+            .dropdown_caret(true)
+            .tooltip(tr("切换模型或本地 CLI"))
+            .disabled(working)
+            .loading(providers.saving)
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
+                provider_options(menu, &settings_app, cx.global::<AiProviders>())
+            });
         let selected_agent = state.agent;
         let agent_menu = compact_button("ai-agent", agent_label(AGENTS[selected_agent]))
             .icon(IconName::Zap)
-            .max_w(px(126.0))
+            .max_w(px(if width < 350.0 { 92.0 } else { 126.0 }))
             .disabled(working)
             .dropdown_menu_with_anchor(Anchor::BottomRight, {
                 let workspace = cx.weak_entity();
@@ -362,20 +394,20 @@ impl TerminalWorkspace {
                 }
             });
         let mut skills = vec![
-            (String::new(), "无技能".to_owned()),
-            ("logs".to_owned(), "日志诊断".to_owned()),
-            ("system".to_owned(), "系统状态".to_owned()),
+            (String::new(), tr("无技能").to_owned()),
+            ("logs".to_owned(), tr("日志诊断").to_owned()),
+            ("system".to_owned(), tr("系统状态").to_owned()),
         ];
-        skills.extend(state.custom_skills.iter().cloned());
+        skills.extend(providers.skills.iter().cloned());
         let skill_id = state.skill.clone().unwrap_or_default();
         let skill_name = skills
             .iter()
             .find(|(id, _)| *id == skill_id)
             .map(|(_, name)| name.as_str())
-            .unwrap_or("技能");
-        let skill_menu = icon_button("ai-skills", IconName::SlidersHorizontal, "选择技能")
+            .unwrap_or(tr("技能"));
+        let skill_menu = icon_button("ai-skills", IconName::SlidersHorizontal, tr("选择技能"))
             .selected(!skill_id.is_empty())
-            .tooltip(format!("技能 · {skill_name}"))
+            .tooltip(format!("{} · {skill_name}", tr("技能")))
             .disabled(working)
             .dropdown_menu_with_anchor(Anchor::BottomRight, {
                 let workspace = cx.weak_entity();
@@ -401,7 +433,7 @@ impl TerminalWorkspace {
             .iter()
             .find(|(id, _)| selected_playbook.as_deref() == Some(*id))
             .map(|(id, _)| playbook_name(id))
-            .unwrap_or("排障模板");
+            .unwrap_or(tr("排障模板"));
         let playbook_menu = compact_button("ai-playbook", label)
             .icon(IconName::BookOpen)
             .disabled(working || task_pending)
@@ -409,15 +441,16 @@ impl TerminalWorkspace {
                 let workspace = cx.weak_entity();
                 move |menu, _, _| {
                     let ws = workspace.clone();
-                    let menu =
-                        menu.item(menu_option("无模板", selected_playbook.is_none()).on_click(
+                    let menu = menu.item(
+                        menu_option(tr("无模板"), selected_playbook.is_none()).on_click(
                             move |_, _, cx| {
                                 let _ = ws.update(cx, |view, cx| {
                                     view.copilot.playbook = None;
                                     cx.notify();
                                 });
                             },
-                        ));
+                        ),
+                    );
                     PLAYBOOKS
                         .iter()
                         .map(|(id, _)| {
@@ -444,15 +477,13 @@ impl TerminalWorkspace {
 
         div()
             .id("ai-copilot")
-            .w(px(380.0))
+            .w(px(width))
             .h_full()
             .min_h_0()
             .flex_shrink_0()
             .flex()
             .flex_col()
             .bg(theme.surface)
-            .border_l_1()
-            .border_color(theme.line)
             .child(
                 div()
                     .h(px(44.0))
@@ -475,7 +506,7 @@ impl TerminalWorkspace {
                                     .text_xs()
                                     .font_weight(FontWeight::BOLD)
                                     .truncate()
-                                    .child("DevOps AI Copilot"),
+                                    .child(tr("运维 AI 助手")),
                             )
                             .child(
                                 div()
@@ -486,7 +517,7 @@ impl TerminalWorkspace {
                             ),
                     )
                     .child(
-                        icon_button("ai-close", IconName::X, "收起 AI Copilot").on_click(
+                        icon_button("ai-close", IconName::X, tr("收起 AI 助手")).on_click(
                             cx.listener(|workspace, _, window, cx| {
                                 workspace.is_ai_open = false;
                                 workspace.focus_active_terminal(window, cx);
@@ -520,14 +551,15 @@ impl TerminalWorkspace {
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("问问 AI Copilot"),
+                                        .child(tr("问问 AI 助手")),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.secondary_text())
-                                        .child("可引用当前终端内容或添加图片"),
-                                ),
+                                .child(div().text_xs().text_color(theme.secondary_text()).child(
+                                    if images_enabled {
+                                        tr("可引用当前终端内容或添加图片")
+                                    } else {
+                                        tr("可引用当前终端内容")
+                                    },
+                                )),
                         )
                     })
                     .children(
@@ -548,7 +580,7 @@ impl TerminalWorkspace {
                                 .text_xs()
                                 .text_color(theme.secondary_text())
                                 .child(Spinner::new().with_size(px(14.0)))
-                                .child("正在生成回复…"),
+                                .child(tr("正在生成回复…")),
                         )
                     }),
             )
@@ -568,10 +600,11 @@ impl TerminalWorkspace {
                             .flex()
                             .items_center()
                             .gap(px(5.0))
+                            .flex_wrap()
                             .children(
                                 [
-                                    (false, "聊天", IconName::MessageSquare),
-                                    (true, "任务", IconName::ListChecks),
+                                    (false, tr("聊天"), IconName::MessageSquare),
+                                    (true, tr("任务"), IconName::ListChecks),
                                 ]
                                 .into_iter()
                                 .map(|(task, label, icon)| {
@@ -595,6 +628,14 @@ impl TerminalWorkspace {
                             )
                             .when(state.task_mode, |el| el.child(playbook_menu)),
                     )
+                    .when_some(provider_hint, |el, hint| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.secondary_text())
+                                .child(hint),
+                        )
+                    })
                     .when_some(state.error.clone(), |el, message| {
                         el.child(
                             div()
@@ -611,9 +652,9 @@ impl TerminalWorkspace {
                                         .size(px(14.0))
                                         .flex_shrink_0(),
                                 )
-                                .child(div().min_w_0().flex_1().child(message))
+                                .child(div().min_w_0().flex_1().child(crate::i18n::error(&message)))
                                 .child(
-                                    icon_button("ai-dismiss-error", IconName::X, "关闭提示")
+                                    icon_button("ai-dismiss-error", IconName::X, tr("关闭提示"))
                                         .on_click(cx.listener(|workspace, _, _, cx| {
                                             workspace.copilot.error = None;
                                             cx.notify();
@@ -665,7 +706,7 @@ impl TerminalWorkspace {
                                                             "ai-remove-{index}"
                                                         )),
                                                         IconName::X,
-                                                        "移除图片",
+                                                        tr("移除图片"),
                                                     )
                                                     .on_click(cx.listener(
                                                         move |workspace, _, _, cx| {
@@ -691,7 +732,7 @@ impl TerminalWorkspace {
                             .child(
                                 Textarea::new(&state.input)
                                     .appearance(false)
-                                    .aria_label("AI 消息")
+                                    .aria_label(tr("AI 消息"))
                                     .text_size(px(13.0)),
                             )
                             .child(
@@ -699,33 +740,26 @@ impl TerminalWorkspace {
                                     .flex()
                                     .items_center()
                                     .gap(px(5.0))
-                                    .child(
-                                        icon_button("ai-attach", IconName::Image, "添加图片")
-                                            .disabled(
-                                                working
-                                                    || provider.mode != "openai"
-                                                    || !provider.openai_multi_modal
-                                                    || state.attachments.len() >= 4,
+                                    .when(images_enabled, |bar| {
+                                        bar.child(
+                                            icon_button(
+                                                "ai-attach",
+                                                IconName::Image,
+                                                tr("添加图片"),
                                             )
-                                            .on_click(cx.listener(|workspace, _, _, cx| {
-                                                workspace.attach_ai_image(cx)
-                                            })),
-                                    )
-                                    .child(
-                                        compact_button("ai-provider", model_label)
-                                            .max_w(px(110.0))
-                                            .tooltip("打开 AI 设置")
-                                            .on_click(move |_, window, cx| {
-                                                let _ = settings_app.update(cx, |app, cx| {
-                                                    app.open_ai_settings(window, cx)
-                                                });
-                                            }),
-                                    )
-                                    .child(div().flex_1())
+                                            .disabled(working || state.attachments.len() >= 4)
+                                            .on_click(
+                                                cx.listener(|workspace, _, _, cx| {
+                                                    workspace.attach_ai_image(cx)
+                                                }),
+                                            ),
+                                        )
+                                    })
+                                    .child(div().min_w_0().flex_1().child(provider_menu))
                                     .child(skill_menu)
                                     .child(agent_menu)
                                     .child(if working {
-                                        icon_button("ai-stop", IconName::Square, "停止生成")
+                                        icon_button("ai-stop", IconName::Square, tr("停止生成"))
                                             .danger()
                                             .on_click(cx.listener(|workspace, _, _, _| {
                                                 if let Some(job) = &workspace.copilot.job {
@@ -737,13 +771,16 @@ impl TerminalWorkspace {
                                             "ai-send",
                                             IconName::Send,
                                             if state.task_mode {
-                                                "创建任务"
+                                                tr("创建任务")
                                             } else {
-                                                "发送 · Enter"
+                                                tr("发送 · Enter")
                                             },
                                         )
                                         .primary()
                                         .disabled(!can_send)
+                                        .when_some(provider_hint, |button, hint| {
+                                            button.tooltip(hint)
+                                        })
                                         .on_click(
                                             cx.listener(|workspace, _, window, cx| {
                                                 workspace.send_ai_message(window, cx)
@@ -753,8 +790,73 @@ impl TerminalWorkspace {
                             ),
                     ),
             )
-            .into_any_element()
+            .map(|el| crate::views::controls::enter_panel(el, cx))
     }
+}
+
+fn provider_options(
+    mut menu: PopupMenu,
+    app: &WeakEntity<KunTerminalApp>,
+    catalog: &AiProviders,
+) -> PopupMenu {
+    let local = !catalog.using_openai();
+    let selected = catalog.selected_local().map(|item| item.command);
+    let local_item = |label: &str, command: &str, active: bool| {
+        let app = app.clone();
+        let command = command.to_owned();
+        menu_option(label, local && active).on_click(move |_, window, cx| {
+            let _ = app.update(cx, |app, cx| {
+                app.select_provider(ProviderChoice::Local(command.clone()), window, cx)
+            });
+        })
+    };
+    menu = menu.scrollable(true).max_h(px(320.0)).label(tr("本地 CLI"));
+    if let Some(command) = catalog.custom_command() {
+        menu = menu.item(local_item(tr("自定义命令"), command, true));
+    }
+    if catalog.scanning {
+        menu = menu.label(tr("检测中"));
+    } else if catalog.scan_error.is_some() {
+        menu = menu.label(tr("检测失败"));
+    } else if catalog.local.iter().all(|item| item.path.is_none()) {
+        menu = menu.label(tr("未检测到本地 CLI"));
+    }
+    for option in catalog.local.iter().filter(|item| item.path.is_some()) {
+        menu = menu.item(local_item(
+            option.label,
+            option.command,
+            selected == Some(option.command),
+        ));
+    }
+    menu = menu.separator().label("OpenAI");
+    let models = catalog.models();
+    if models.is_empty() {
+        menu = menu.label(tr("未配置模型"));
+    }
+    for name in models {
+        let app = app.clone();
+        let active = !local && name == catalog.current.openai_model.trim();
+        menu = menu.item(menu_option(&name, active).on_click(move |_, window, cx| {
+            let _ = app.update(cx, |app, cx| {
+                app.select_provider(ProviderChoice::OpenAi(name.clone()), window, cx)
+            });
+        }));
+    }
+    let app = app.clone();
+    menu.separator()
+        .item(
+            PopupMenuItem::new(tr("重新检测"))
+                .icon(Icon::new(IconName::RefreshCw))
+                .disabled(catalog.scanning)
+                .on_click(|_, _, cx| AiProviders::refresh(cx)),
+        )
+        .item(
+            PopupMenuItem::new(tr("打开 AI 设置"))
+                .icon(Icon::new(IconName::Settings))
+                .on_click(move |_, window, cx| {
+                    let _ = app.update(cx, |app, cx| app.open_ai_settings(window, cx));
+                }),
+        )
 }
 
 fn render_message(index: usize, message: &Message, theme: &KunTheme) -> impl IntoElement {
@@ -817,13 +919,13 @@ fn menu_option(label: &str, selected: bool) -> PopupMenuItem {
 
 fn playbook_name(id: &str) -> &'static str {
     match id {
-        "java-startup-failed" => "Java 启动排查",
-        "disk-full" => "磁盘空间排查",
-        "port-conflict" => "端口冲突排查",
-        "nginx-502" => "Nginx 502 排查",
-        "mysql-connect-failed" => "MySQL 连接排查",
-        "docker-container-abnormal" => "容器状态排查",
-        _ => "排障模板",
+        "java-startup-failed" => tr("Java 启动排查"),
+        "disk-full" => tr("磁盘空间排查"),
+        "port-conflict" => tr("端口冲突排查"),
+        "nginx-502" => tr("Nginx 502 排查"),
+        "mysql-connect-failed" => tr("MySQL 连接排查"),
+        "docker-container-abnormal" => tr("容器状态排查"),
+        _ => tr("排障模板"),
     }
 }
 

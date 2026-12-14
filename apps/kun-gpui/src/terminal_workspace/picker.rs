@@ -22,15 +22,9 @@ const MONO_FONT: &str = if cfg!(target_os = "macos") {
     "DejaVu Sans Mono"
 };
 
-pub(crate) enum PickerStatus {
-    Connecting(&'static str),
-    Failed(String),
-}
-
 pub(super) struct TerminalPicker {
     app: WeakEntity<KunTerminalApp>,
     search: Entity<InputState>,
-    pub status: Option<PickerStatus>,
 }
 
 impl TerminalPicker {
@@ -39,19 +33,15 @@ impl TerminalPicker {
         window: &mut Window,
         cx: &mut Context<TerminalWorkspace>,
     ) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::tr("搜索服务器、IP、用户名...")));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        crate::i18n::placeholder(&search, "搜索服务器、IP、用户名...", window, cx);
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         })
         .detach();
-        Self {
-            app,
-            search,
-            status: None,
-        }
+        Self { app, search }
     }
 
     pub fn render(
@@ -88,6 +78,9 @@ impl TerminalPicker {
             .trigger_with(move |open, _, _| {
                 Button::new("new-terminal-tab-btn")
                     .size(px(36.0))
+                    .cursor_pointer()
+                    .active(|el| el.bg(trigger_theme.primary_soft))
+                    .focus_visible(|el| el.bg(trigger_theme.primary_soft))
                     .border_r_1()
                     .border_color(trigger_theme.line)
                     .text_color(if open {
@@ -115,10 +108,10 @@ impl TerminalPicker {
             })
             .content(move |_, _, cx| {
                 let query = search.read(cx).value().trim().to_lowercase();
-                let (choices, busy) = app
-                    .read_with(cx, |app, _| {
-                        let (profiles, connected, busy) = app.terminal_picker_profiles();
-                        let choices = profiles
+                let choices = app
+                    .read_with(cx, |app, cx| {
+                        let (profiles, connected, connecting) = app.terminal_picker_profiles(cx);
+                        profiles
                             .iter()
                             .filter(|conn| {
                                 !is_ftp(conn)
@@ -149,10 +142,10 @@ impl TerminalPicker {
                                     name,
                                     format!("{}@{host}:{port}", conn.username),
                                     connected.contains(&conn.id),
+                                    connecting.contains(&conn.id),
                                 )
                             })
-                            .collect::<Vec<_>>();
-                        (choices, busy)
+                            .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
 
@@ -210,7 +203,7 @@ impl TerminalPicker {
                                     "terminal-picker-local",
                                     crate::i18n::tr("本地终端").into(),
                                     "localhost".into(),
-                                    "LOCAL",
+                                    crate::i18n::tr("本地"),
                                     &theme,
                                     Icon::new(IconName::Terminal)
                                         .size(px(16.0))
@@ -238,23 +231,44 @@ impl TerminalPicker {
                                 )
                             })
                             .children(choices.into_iter().map(
-                                |(id, title, subtitle, connected)| {
+                                |(id, title, subtitle, connected, connecting)| {
                                     let picker = popover.clone();
                                     let app = app.clone();
-                                    let dot = div().size(px(8.0)).rounded_full().bg(if connected {
-                                        theme.primary
+                                    let (badge, status) = if connecting {
+                                        (
+                                            crate::i18n::tr("连接中..."),
+                                            Spinner::new()
+                                                .with_size(px(12.0))
+                                                .color(theme.warning_text())
+                                                .into_any_element(),
+                                        )
                                     } else {
-                                        theme.muted
-                                    });
+                                        let color = if connected {
+                                            theme.primary
+                                        } else {
+                                            theme.muted
+                                        };
+                                        (
+                                            if connected {
+                                                crate::i18n::tr("已打开")
+                                            } else {
+                                                crate::i18n::tr("连接")
+                                            },
+                                            div()
+                                                .size(px(8.0))
+                                                .rounded_full()
+                                                .bg(color)
+                                                .into_any_element(),
+                                        )
+                                    };
                                     row(
                                         SharedString::from(format!("terminal-picker-profile-{id}")),
                                         title,
                                         subtitle,
-                                        if connected { crate::i18n::tr("已打开") } else { crate::i18n::tr("连接") },
+                                        badge,
                                         &theme,
-                                        dot.into_any_element(),
+                                        status,
                                     )
-                                    .disabled(busy && !connected)
                                     .on_click(
                                         move |_, window, cx| {
                                             let _ = picker.update(cx, |picker, cx| {
@@ -270,56 +284,6 @@ impl TerminalPicker {
                     )
             })
     }
-
-    pub fn render_status(
-        &self,
-        theme: &KunTheme,
-        cx: &Context<TerminalWorkspace>,
-    ) -> Option<AnyElement> {
-        let status = self.status.as_ref()?;
-        let (message, failed) = match status {
-            PickerStatus::Connecting(message) => ((*message).to_owned(), false),
-            PickerStatus::Failed(message) => (message.clone(), true),
-        };
-        Some(
-            div()
-                .px(px(12.0))
-                .py(px(7.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_xs()
-                .border_b_1()
-                .border_color(theme.line)
-                .bg(if failed {
-                    theme.danger_soft
-                } else {
-                    theme.surface
-                })
-                .when(failed, |el| {
-                    el.child(
-                        Icon::new(IconName::CircleAlert)
-                            .size(px(14.0))
-                            .text_color(theme.error_text()),
-                    )
-                })
-                .when(!failed, |el| {
-                    el.child(Spinner::new().small().color(theme.primary))
-                })
-                .child(div().min_w_0().flex_1().child(message))
-                .when(failed, |el| {
-                    el.child(
-                        Button::new("terminal-picker-dismiss-error")
-                            .size(px(20.0))
-                            .accessibility_label(crate::i18n::tr("关闭错误提示"))
-                            .on_click(cx.listener(|ws, _, _, cx| ws.set_picker_status(None, cx)))
-                            .child(Icon::new(IconName::X).size(px(13.0))),
-                    )
-                })
-                .into_any_element(),
-        )
-    }
 }
 
 fn row(
@@ -331,6 +295,8 @@ fn row(
     icon: AnyElement,
 ) -> Button {
     Button::new(id)
+        .accessibility_label(title.clone())
+        .cursor_pointer()
         .w_full()
         .flex_shrink_0()
         .flex()
@@ -339,6 +305,8 @@ fn row(
         .px(px(12.0))
         .py(px(10.0))
         .hover(|style| style.bg(theme.surface_hover))
+        .active(|style| style.bg(theme.primary_soft))
+        .focus_visible(|style| style.bg(theme.primary_soft))
         .child(div().flex_shrink_0().child(icon))
         .child(
             div()

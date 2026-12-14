@@ -1,14 +1,16 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::FocusTrapElement;
-use gpui_kit::component::Icon;
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::{Disableable, Icon};
 use gpui_kit::{AnyElement, Context, FontWeight, KeyDownEvent, Role, div, prelude::*, px};
 use kun_core::sftp::ConflictPolicy;
 
 use crate::app::KunTerminalApp;
 use crate::app::sftp::{SftpAction, SftpUi};
 use crate::theme::KunTheme;
+use crate::views::controls::{action_button, icon_button};
 
-use super::{MONO_FONT, button};
+use super::{MONO_FONT, toolbar_action};
 
 pub(crate) fn render_transfer_conflict(
     state: &SftpUi,
@@ -22,7 +24,8 @@ pub(crate) fn render_transfer_conflict(
     let overwrite = SftpAction::ResolveConflict(Some(ConflictPolicy::Replace));
     let destination = pending.details.destination.clone();
     let suggestion = format!(
-        "保留两者时，新内容将保存为 {}",
+        "{} {}",
+        crate::i18n::tr("保留两者时，新内容将保存为"),
         pending.details.suggested_name
     );
     let message = if pending.details.can_replace {
@@ -100,15 +103,15 @@ pub(crate) fn render_transfer_conflict(
                                             .child(crate::i18n::tr("文件名冲突")),
                                     ),
                             )
-                            .child(
-                                button("sftp-conflict-close", cancel.clone(), &app)
-                                    .size(px(28.0))
-                                    .rounded(px(6.0))
-                                    .accessibility_label(crate::i18n::tr("取消"))
-                                    .text_color(theme.muted)
-                                    .hover(|style| style.bg(theme.surface_hover))
-                                    .child(Icon::new(IconName::X).size(px(15.0))),
-                            ),
+                            .child(toolbar_action(
+                                icon_button(
+                                    "sftp-conflict-close",
+                                    IconName::X,
+                                    crate::i18n::tr("取消"),
+                                ),
+                                cancel.clone(),
+                                &app,
+                            )),
                     )
                     .child(
                         div()
@@ -171,50 +174,33 @@ pub(crate) fn render_transfer_conflict(
                             .bg(theme.surface_strong)
                             .border_t_1()
                             .border_color(theme.line_soft)
-                            .child(
-                                button("sftp-conflict-cancel", cancel, &app)
-                                    .min_w(px(108.0))
-                                    .h(px(32.0))
-                                    .border_1()
-                                    .border_color(theme.line)
-                                    .rounded(px(6.0))
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .hover(|style| style.bg(theme.surface_hover))
-                                    .child(crate::i18n::tr("取消")),
-                            )
-                            .child(
-                                button("sftp-conflict-keep", keep_both, &app)
-                                    .min_w(px(108.0))
-                                    .h(px(32.0))
-                                    .rounded(px(6.0))
-                                    .bg(theme.primary)
-                                    .text_color(theme.text_inverse)
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .hover(|style| style.bg(theme.primary_hover))
-                                    .child(crate::i18n::tr("保留两者")),
-                            )
-                            .child(
-                                button("sftp-conflict-overwrite", overwrite, &app)
-                                    .min_w(px(108.0))
-                                    .h(px(32.0))
-                                    .rounded(px(6.0))
-                                    .bg(theme.error_text())
-                                    .text_color(theme.danger_foreground())
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .disabled(!pending.details.can_replace)
-                                    .opacity(if pending.details.can_replace {
-                                        1.0
-                                    } else {
-                                        0.45
-                                    })
-                                    .hover(|style| style.bg(theme.danger_hover))
-                                    .child(crate::i18n::tr("覆盖原文件")),
-                            ),
+                            .child(toolbar_action(
+                                action_button("sftp-conflict-cancel", crate::i18n::tr("取消"))
+                                    .min_w(px(108.0)),
+                                cancel,
+                                &app,
+                            ))
+                            .child(toolbar_action(
+                                action_button("sftp-conflict-keep", crate::i18n::tr("保留两者"))
+                                    .primary()
+                                    .min_w(px(108.0)),
+                                keep_both,
+                                &app,
+                            ))
+                            .child(toolbar_action(
+                                action_button(
+                                    "sftp-conflict-overwrite",
+                                    crate::i18n::tr("覆盖原文件"),
+                                )
+                                .danger()
+                                .min_w(px(108.0))
+                                .disabled(!pending.details.can_replace),
+                                overwrite,
+                                &app,
+                            )),
                     )
-                    .focus_trap("sftp-conflict-focus", &state.conflict_focus),
+                    .focus_trap("sftp-conflict-focus", &state.conflict_focus)
+                    .map(|el| crate::views::controls::enter_dialog(el, cx)),
             )
             .into_any_element(),
     )

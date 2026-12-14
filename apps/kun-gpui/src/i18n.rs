@@ -1,47 +1,197 @@
+mod ai;
+mod errors;
+mod files;
+mod message;
+mod terminal;
+
+use gpui_kit::base::input::{InputBaseState, InputModeKind};
+use gpui_kit::{App, Entity, Global, Window};
 use std::cell::Cell;
+
+pub(crate) use errors::error;
+pub(crate) use message::Message;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Language(pub &'static str);
+
+impl Global for Language {}
 
 thread_local! {
     static ENGLISH: Cell<bool> = const { Cell::new(false) };
 }
 
-pub fn set_language(language: &str) {
-    ENGLISH.set(language == "en");
+// All native windows share the UI thread. Keep the setting in GPUI so
+// mounted controls can observe it without recreating their input state.
+pub fn set_language(language: &str, cx: &mut App) {
+    let language = Language(if language == "en" { "en" } else { "zh" });
+    if cx.try_global::<Language>() == Some(&language) {
+        return;
+    }
+    ENGLISH.set(language.0 == "en");
+    gpui_kit::component::set_locale(if english() { "en" } else { "zh-CN" });
+    cx.set_global(language);
+    cx.refresh_windows();
+}
+
+pub(crate) fn placeholder<M: InputModeKind>(
+    field: &Entity<InputBaseState<M>>,
+    label: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    field.update(cx, |input, cx| {
+        input.set_placeholder(tr(label), window, cx);
+        cx.observe_global_in::<Language>(window, move |input, window, cx| {
+            input.set_placeholder(tr(label), window, cx);
+        })
+        .detach();
+    });
 }
 
 pub fn english() -> bool {
     ENGLISH.get()
 }
 
-pub fn tr(label: &'static str) -> &'static str {
+pub fn tr(label: &str) -> &str {
     if !english() {
         return label;
     }
     match label {
         "终端" => "Terminal",
+        "本地" => "LOCAL",
+        "[成功]" => "[SUCCESS]",
+        "[警告]" => "[WARNING]",
+        "[错误]" => "[ERROR]",
+        "[信息]" => "[INFO]",
         "连接管理" => "Connections",
         "SFTP 文件管理" => "File Manager",
         "系统设置" => "Settings",
+        "语言与连接" => "Language and connections",
+        "路径" => "Path",
+        "连接数" => "Connections",
+        "已识别旧配置命令数" => "Imported commands",
+        "UI 框架" => "UI framework",
+        "终端引擎" => "Terminal engine",
+        "当前运行模式：独立会话服务" => "Runtime: standalone session service",
+        "当前运行模式：进程内会话" => "Runtime: in-process sessions",
+        "心跳间隔在下次连接 SSH 或 SFTP 时生效。" => {
+            "The keepalive interval applies to new SSH and SFTP connections."
+        }
+        "可填写多个字体，按顺序尝试。" => {
+            "Enter one or more font families in order of preference."
+        }
+        "减小字号" => "Decrease font size",
+        "增大字号" => "Increase font size",
+        "已保存" => "Saved",
+        "已删除" => "Deleted",
+        "保存失败。" => "Could not save.",
+        "删除失败。" => "Could not delete.",
+        " 副本" => " copy",
+        "FTP 登录成功" => "FTP login successful",
+        "SSH 已连接到" => "Connected via SSH to",
+        "切换到" => "Switch to",
+        "连接到" => "Connection to",
+        "建立 SSH 会话失败。" => "SSH connection failed.",
+        "建立文件连接失败。" => "File connection failed.",
+        "建立 IDE 终端失败。" => "Could not open the IDE terminal.",
+        "测试连接失败。" => "Connection test failed.",
+        "正在建立 IDE 终端…" => "Opening IDE terminal…",
+        "正在建立 SSH 会话…" => "Opening SSH session…",
+        "正在建立文件连接…" => "Connecting to file server…",
+        "正在测试连接…" => "Testing connection…",
+        "正在验证主机指纹…" => "Verifying host key…",
+        "已取消主机指纹确认" => "Host key verification canceled",
+        "原连接配置已移除，无法复制终端。" => {
+            "Cannot duplicate this terminal because its connection profile was removed."
+        }
+        "原连接配置已移除，无法重连" => {
+            "Cannot reconnect because the original profile was removed"
+        }
+        "写入最近连接时间失败。" => "Could not save the last connection time.",
+        "KunTerminal 会话服务已连接" => "Connected to the KunTerminal session service",
+        "KunTerminal 核心已启动（同进程模式）" => {
+            "KunTerminal started with in-process sessions"
+        }
+        "已加载配置" => "Loaded configuration",
+        "保存主题失败。" => "Could not save the theme.",
+        "保存窗口布局失败。" => "Could not save the window layout.",
+        "已切换为深色主题" => "Switched to dark mode",
+        "已切换为浅色主题" => "Switched to light mode",
+        "通信监视控制台" => "Activity log",
+        "切换到浅色主题" => "Switch to light theme",
+        "切换到深色主题" => "Switch to dark theme",
+        "左右分屏" => "Split side by side",
+        "上下分屏" => "Split top and bottom",
+        "找不到当前窗格的 SSH 连接配置，无法分屏。" => {
+            "Cannot split this pane because its SSH profile is unavailable."
+        }
+        "关闭标签" => "Close tab",
+        "有新输出" => "New output",
+        "已断开" => "Disconnected",
+        "连接失败" => "Connection failed",
+        "关闭窗格" => "Close pane",
         "基础设置" => "General",
         "终端设置" => "Terminal",
         "AI 设置" => "AI",
+        "检测 CLI" => "Detect CLI",
+        "重新检测" => "Rescan",
+        "快速预设" => "Quick presets",
+        "未检测到本地 CLI" => "No local CLI found",
+        "正在检测本地 CLI…" => "Looking for local tools…",
+        "请重新检测本地 CLI，或在 AI 设置中填写命令" => {
+            "Rescan for local tools or enter a command in AI settings"
+        }
+        "可引用当前终端内容或添加图片" => {
+            "Use the current terminal output or attach images"
+        }
+        "可引用当前终端内容" => "Use the current terminal output",
+        "检测中" => "Detecting",
+        "已检测" => "Detected",
+        "未安装" => "Not installed",
+        "检测失败" => "Detection failed",
+        "当前使用" => "Using",
+        "模型服务已保存" => "Provider saved",
+        "原预设不可用，自动使用" => "Saved preset unavailable, using",
+        "未配置模型" => "No models configured",
+        "请移除图片或选择支持图片的模型" => {
+            "Remove images or select a model that accepts images"
+        }
+        "命令已复制" => "Command copied",
+        "运行命令" => "Run command",
+        "复制命令" => "Copy command",
+        "调节 AI 侧栏宽度" => "Resize AI sidebar",
+        "本地 CLI" => "Local CLI",
+        "打开 AI 设置" => "Open AI settings",
+        "切换模型或本地 CLI" => "Switch model or local CLI",
+        "请先选择文件或目录" => "Select files or folders first",
+        "请选择左侧端点" => "Select the left endpoint",
+        "请选择右侧端点" => "Select the right endpoint",
+        "请刷新左侧目录" => "Refresh the left directory",
+        "请刷新右侧目录" => "Refresh the right directory",
+        "请先处理文件冲突" => "Resolve the file conflict first",
+        "本地 CLI 命令" => "Local CLI command",
+        "留空自动检测，也可填写工具名或命令" => {
+            "Leave blank to auto-detect, or enter a tool name or command"
+        }
+        "已找到本地 CLI" => "Found local CLI",
         "终端助手" => "Terminal",
         "只读诊断" => "Read-only",
         "运维助手" => "Maintenance",
         "关于" => "About",
-        "主题外观、语言与本地默认目录" => "Theme, language, SSH and transfers",
-        "字体大小、配色方案与滚动缓冲" => "Font size and family",
-        "Provider、OpenAI 与本地 CLI 配置" => "OpenAI and local CLI providers",
+        "主题、语言、连接和传输" => "Theme, language, SSH and transfers",
+        "字号与字体" => "Font size and family",
+        "OpenAI 与本地 CLI 配置" => "OpenAI and local CLI providers",
         "架构版本、运行模式与兼容信息" => "Version, runtime and compatibility",
         "本地 config.json" => "Local config.json",
         "默认配置" => "Default settings",
-        "界面主题（沿用原版双色令牌）" => "Appearance",
-        "深色主题 (Dark)" => "Dark",
-        "浅色主题 (Light)" => "Light",
+        "界面主题" => "Appearance",
+        "深色主题" => "Dark",
+        "浅色主题" => "Light",
         "配置文件" => "Configuration file",
         "界面语言" => "Language",
         "SSH 心跳发送间隔（秒）" => "SSH keepalive interval (seconds)",
         "最大并行传输数" => "Maximum parallel transfers",
-        "终端字体大小（快捷键 Cmd + / - / 0）" => "Terminal font size",
+        "终端字号" => "Terminal font size",
         "终端字体" => "Terminal font family",
         "恢复 14px" => "Reset to 14 px",
         "保存" => "Save",
@@ -101,7 +251,9 @@ pub fn tr(label: &'static str) -> &'static str {
         "复制" => "Copy",
         "隐藏" => "Hide",
         "暂无打开的终端会话" => "No terminal sessions",
-        "点击下方按钮新建本地终端，或通过快捷键 Cmd+T 快速创建。" => "Open a local terminal or press Cmd+T.",
+        "点击下方按钮新建本地终端，或通过快捷键 Cmd+T 快速创建。" => {
+            "Open a local terminal or press Cmd+T."
+        }
         "新建本地终端" => "New local terminal",
         "搜索终端缓冲区" => "Search terminal buffer",
         "上一个匹配" => "Previous match",
@@ -140,7 +292,9 @@ pub fn tr(label: &'static str) -> &'static str {
         "暂无保存的连接" => "No saved connections",
         "没有符合筛选条件的连接" => "No matching connections",
         "打开本地终端" => "Open local terminal",
-        "该配置的活动会话也会断开。" => "Active sessions for this profile will disconnect.",
+        "该配置的活动会话也会断开。" => {
+            "Active sessions for this profile will disconnect."
+        }
         "SSH 主机指纹已变更" => "SSH host key changed",
         "确认 SSH 主机指纹" => "Verify SSH host key",
         "替换指纹并继续" => "Replace key and continue",
@@ -148,8 +302,12 @@ pub fn tr(label: &'static str) -> &'static str {
         "新建 SSH 连接" => "New SSH connection",
         "关闭" => "Close",
         "测试连接" => "Test connection",
-        "服务器提供的指纹与已保存的指纹不同。仅在通过可信渠道核实新指纹后继续。" => "The server presented a different fingerprint. Verify it through a trusted channel before continuing.",
-        "这是此主机首次提供的指纹。请通过可信渠道核对后继续。" => "This is the first connection to this host. Verify its fingerprint through a trusted channel.",
+        "服务器提供的指纹与已保存的指纹不同。仅在通过可信渠道核实新指纹后继续。" => {
+            "The server presented a different fingerprint. Verify it through a trusted channel before continuing."
+        }
+        "这是此主机首次提供的指纹。请通过可信渠道核对后继续。" => {
+            "This is the first connection to this host. Verify its fingerprint through a trusted channel."
+        }
         "⇤  左侧端点" => "⇤ Left endpoint",
         "⇥  右侧端点" => "⇥ Right endpoint",
         "◀ 上一级" => "◀ Parent",
@@ -184,13 +342,17 @@ pub fn tr(label: &'static str) -> &'static str {
         "已跳过" => "Skipped",
         "正在取消" => "Canceling",
         "传输中" => "Transferring",
-        "待处理重名" => "Waiting for conflict resolution",
+        "待处理重名" => "Name conflict",
         "等待传输" => "Queued",
         "传输队列" => "Transfer queue",
         "清空已完成" => "Clear completed",
         "取消传输" => "Cancel transfer",
-        "目标已存在同名文件，请选择本次传输的处理方式。" => "A file with this name already exists. Choose how to continue.",
-        "目标已存在同名条目，可换个名字保留两者。" => "An entry already exists. Save under a different name to keep both.",
+        "目标已存在同名文件，请选择本次传输的处理方式。" => {
+            "A file with this name already exists. Choose how to continue."
+        }
+        "目标已存在同名条目，可换个名字保留两者。" => {
+            "An entry already exists. Save under a different name to keep both."
+        }
         "文件名冲突" => "Name conflict",
         "冲突文件" => "Conflicting file",
         "保留两者" => "Keep both",
@@ -218,6 +380,85 @@ pub fn tr(label: &'static str) -> &'static str {
         "正在统计选中的文件和目录…" => "Counting selected files and folders…",
         "删除预览未完成。" => "The deletion preview is unavailable.",
         "处理中…" => "Working…",
-        _ => label,
+        _ => ai::translate(label)
+            .or_else(|| files::translate(label))
+            .or_else(|| terminal::translate(label))
+            .or_else(|| errors::translate(label))
+            .unwrap_or(label),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_languages_updates_common_controls_in_both_directions() {
+        let labels = [
+            ("语言与连接", "Language and connections"),
+            ("界面主题", "Appearance"),
+            ("未保存", "Unsaved"),
+            ("终端字号", "Terminal font size"),
+            ("搜索别名、主机或用户名", "Search name, host or username"),
+            ("正在测试连接…", "Testing connection…"),
+            ("搜索终端缓冲区", "Search terminal buffer"),
+            ("新建快捷命令或分组", "New command or group"),
+            ("有新输出", "New output"),
+            ("问问 AI…", "Ask AI…"),
+            ("等待确认", "Awaiting approval"),
+            ("显示隐藏文件", "Show hidden files"),
+            ("文件资源管理器", "Explorer"),
+            ("保存到远端 · ⌘S / Ctrl+S", "Save to server · ⌘S / Ctrl+S"),
+        ];
+        for en in [false, true, false] {
+            ENGLISH.set(en);
+            for (key, translation) in labels {
+                assert_eq!(tr(key), if en { translation } else { key });
+            }
+            assert_eq!(tr("custom-label"), "custom-label");
+        }
+    }
+
+    #[test]
+    fn retained_feedback_preserves_user_values_across_language_changes() {
+        let saved = Message::Named("已保存", "生产环境 · 保存".into());
+        let test = Message::Test("SSH 连接测试成功 (root@db:22)".into(), "12 ms".into());
+        let failure = Message::Failure(
+            "测试连接失败。",
+            "authentication failed: 用户名或密码不正确".into(),
+        );
+        ENGLISH.set(true);
+        assert_eq!(saved.text(), "Saved “生产环境 · 保存”");
+        assert_eq!(
+            test.text(),
+            "SSH connection successful (root@db:22) · 12 ms"
+        );
+        assert_eq!(
+            failure.text(),
+            "Connection test failed. Incorrect username or password"
+        );
+        ENGLISH.set(false);
+        assert_eq!(saved.text(), "已保存「生产环境 · 保存」");
+        assert_eq!(test.text(), "SSH 连接测试成功 (root@db:22) · 12 ms");
+        assert!(failure.text().contains("用户名或密码不正确"));
+    }
+
+    #[test]
+    fn translate_only_known_error_text_without_rewriting_paths_or_diagnostics() {
+        ENGLISH.set(true);
+        assert_eq!(
+            error("internal error: 读取配置文件失败: /配置/文件"),
+            "Could not read the configuration file: /配置/文件"
+        );
+        assert_eq!(
+            error("读取本地目录「/下载/文件」失败：permission denied"),
+            "Read local folder “/下载/文件” failed. permission denied"
+        );
+        assert_eq!(
+            error("internal error: 无法启动本地 CLI「我的命令」：not found"),
+            "Could not start local CLI “我的命令”. not found"
+        );
+        assert_eq!(error("server: 自定义输出"), "server: 自定义输出");
+        ENGLISH.set(false);
     }
 }

@@ -6,7 +6,8 @@ use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, CursorStyle, DragMoveEvent, FontWeight, KeyDownEvent,
     Role, SharedString, WeakEntity, Window, div, prelude::*, px, relative,
@@ -19,8 +20,9 @@ use crate::app::connections::is_ftp;
 use crate::app::ide::{IdeAction, IdeDocument, IdePrompt, IdePromptKind, IdeState};
 use crate::terminal_view::TerminalSessionStatus;
 use crate::theme::KunTheme;
+use crate::i18n::tr;
 
-use super::controls::{compact_button, icon_button};
+use super::controls::{action_button, compact_button, icon_button};
 
 const TERMINAL_MAX_SHARE: f32 = 0.60;
 
@@ -174,7 +176,7 @@ pub fn render_ide_view(
                                 .size(px(14.0))
                                 .flex_shrink_0(),
                             )
-                            .child(div().min_w_0().flex_1().child(feedback.message.clone())),
+                            .child(div().min_w_0().flex_1().child(feedback.message.text())),
                     )
                 })
                 .child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(
@@ -217,7 +219,7 @@ fn explorer(
             .border_r_1()
             .border_color(theme.line)
             .child(dispatch_button(
-                icon_button("ide-expand-explorer", IconName::PanelLeft, "展开文件树"),
+                icon_button("ide-expand-explorer", IconName::PanelLeft, tr("展开文件树")),
                 IdeAction::ToggleExplorer,
                 app,
             ))
@@ -228,7 +230,7 @@ fn explorer(
         .profile
         .as_ref()
         .map(|profile| profile.name.clone())
-        .unwrap_or_else(|| "选择服务器连接…".into());
+        .unwrap_or_else(|| tr("选择服务器连接…").into());
     let profile_list: Vec<_> = profiles
         .iter()
         .filter(|profile| !is_ftp(profile))
@@ -278,7 +280,7 @@ fn explorer(
                     .children(
                         search
                             .as_ref()
-                            .map(|input| Input::new(input).small().aria_label("搜索服务器")),
+                            .map(|input| Input::new(input).small().aria_label(tr("搜索服务器"))),
                     )
                     .child(
                         div()
@@ -292,9 +294,9 @@ fn explorer(
                                         .text_xs()
                                         .text_color(theme.secondary_text())
                                         .child(if profile_list.is_empty() {
-                                            "暂无 SSH 连接"
+                                            tr("暂无 SSH 连接")
                                         } else {
-                                            "没有匹配的服务器"
+                                            tr("没有匹配的服务器")
                                         }),
                                 )
                             })
@@ -377,7 +379,7 @@ fn explorer(
                 .when_some(state.root.as_ref(), |el, root| {
                     el.child(
                         dispatch_button(
-                            icon_button("ide-refresh", IconName::RefreshCw, "刷新文件树"),
+                            icon_button("ide-refresh", IconName::RefreshCw, tr("刷新文件树")),
                             IdeAction::Refresh(root.clone()),
                             app,
                         )
@@ -385,7 +387,7 @@ fn explorer(
                     )
                 })
                 .child(dispatch_button(
-                    icon_button("ide-collapse-explorer", IconName::PanelLeft, "折叠文件树"),
+                    icon_button("ide-collapse-explorer", IconName::PanelLeft, tr("折叠文件树")),
                     IdeAction::ToggleExplorer,
                     app,
                 )),
@@ -394,17 +396,17 @@ fn explorer(
             let root_menu = {
                 let app = app.clone();
                 let root = root.clone();
-                icon_button("ide-new-entry", IconName::Plus, "新建文件或目录")
+                icon_button("ide-new-entry", IconName::Plus, tr("新建文件或目录"))
                     .disabled(state.busy)
                     .dropdown_menu(move |menu, _, _| {
                         menu.item(menu_item(
-                            "新建文件",
+                            tr("新建文件"),
                             IconName::FilePlus,
                             IdeAction::Prompt(IdePromptKind::NewFile(root.clone())),
                             &app,
                         ))
                         .item(menu_item(
-                            "新建目录",
+                            tr("新建目录"),
                             IconName::FolderPlus,
                             IdeAction::Prompt(IdePromptKind::NewFolder(root.clone())),
                             &app,
@@ -429,7 +431,7 @@ fn explorer(
                     )
                     .child(
                         dispatch_button(
-                            icon_button("ide-edit-path", IconName::Pencil, "输入目录路径"),
+                            icon_button("ide-edit-path", IconName::Pencil, tr("输入目录路径")),
                             IdeAction::Prompt(IdePromptKind::Navigate),
                             app,
                         )
@@ -451,7 +453,7 @@ fn explorer(
                             .text_size(px(10.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme.secondary_text())
-                            .child("EXPLORER"),
+                            .child(tr("文件资源管理器")),
                     )
                     .child(
                         dispatch_button(
@@ -460,7 +462,7 @@ fn explorer(
                                 .icon(IconName::User)
                                 .h(px(24.0))
                                 .max_w(px(135.0))
-                                .tooltip("切换远端文件用户"),
+                                .tooltip(tr("切换远端文件用户")),
                             IdeAction::Prompt(IdePromptKind::User),
                             app,
                         )
@@ -540,33 +542,58 @@ fn tabs(
 ) -> impl IntoElement {
     div()
         .id("ide-tabs")
+        .role(Role::TabList)
+        .tab_group()
         .h(px(36.0))
         .flex_shrink_0()
         .flex()
         .items_stretch()
         .overflow_x_scroll()
+        .track_scroll(&state.tab_scroll)
         .border_b_1()
         .border_color(theme.line)
         .bg(theme.canvas)
-        .children(state.documents.iter().enumerate().map(|(index, doc)| {
+        .children(state.documents.iter().map(|doc| {
             let current = state.active.as_ref() == Some(&doc.path);
             let dirty = doc.dirty(cx);
             let path = doc.path.clone();
+            let path_label = path.to_string();
             let focus = IdeAction::Focus(path.clone());
+            let focus_app = app.clone();
+            let close = IdeAction::Close(path.clone());
+            let close_app = app.clone();
             let menu_app = app.clone();
             div()
-                .id(SharedString::from(format!("ide-tab-{index}")))
+                .id(("ide-tab", doc.editor.entity_id()))
+                .group("ide-tab")
+                .role(Role::Tab)
+                .aria_label(doc.name.clone())
+                .aria_selected(current)
+                .tab_index(0)
+                .cursor_pointer()
                 .relative()
                 .flex_shrink_0()
-                .max_w(px(210.0))
+                .min_w(px(100.0))
+                .max_w(px(200.0))
                 .flex()
                 .items_center()
-                .gap(px(2.0))
-                .pl(px(4.0))
-                .pr(px(3.0))
+                .gap(px(6.0))
+                .pl(px(10.0))
+                .pr(px(5.0))
                 .border_r_1()
                 .border_color(theme.line)
                 .bg(if current { theme.surface } else { theme.canvas })
+                .text_color(if current {
+                    theme.text
+                } else {
+                    theme.secondary_text()
+                })
+                .when(!current, |el| {
+                    el.hover(|el| el.bg(theme.surface_hover).text_color(theme.text))
+                })
+                .active(|el| el.bg(theme.primary_soft))
+                .focus_visible(|el| el.bg(theme.primary_soft).text_color(theme.accent_text()))
+                .on_click(move |_, window, cx| dispatch(&focus_app, focus.clone(), window, cx))
                 .when(current, |el| {
                     el.child(
                         div()
@@ -578,55 +605,73 @@ fn tabs(
                             .bg(theme.primary),
                     )
                 })
-                .child(dispatch_button(
-                    compact_button("ide-tab-select", doc.name.clone())
-                        .ghost()
-                        .icon(file_icon(&doc.name))
-                        .max_w(px(164.0))
-                        .tooltip(path.to_string())
-                        .selected(current),
-                    focus,
-                    app,
-                ))
-                .when(dirty, |el| {
+                .child(
+                    Icon::new(file_icon(&doc.name))
+                        .size(px(14.0))
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .id("ide-tab-name")
+                        .min_w_0()
+                        .flex_grow(1.0)
+                        .text_sm()
+                        .truncate()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(path_label.clone()).build(window, cx)
+                        })
+                        .child(doc.name.clone()),
+                )
+                .when(dirty && !current, |el| {
                     el.child(
                         div()
-                            .size(px(6.0))
+                            .size(px(8.0))
                             .flex_shrink_0()
                             .rounded_full()
                             .bg(theme.warning),
                     )
                 })
                 .child(
-                    dispatch_button(
-                        icon_button("ide-tab-close", IconName::X, "关闭标签"),
-                        IdeAction::Close(path.clone()),
-                        app,
-                    )
-                    .disabled(doc.saving),
+                    icon_button("ide-tab-close", IconName::X, crate::i18n::tr("关闭标签"))
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .when(!doc.saving, |button| {
+                            button.text_color(theme.secondary_text())
+                        })
+                        .when(!current && !dirty, |button| {
+                            button
+                                .opacity(0.0)
+                                .group_hover("ide-tab", |el| el.opacity(1.0))
+                                .focus_visible(|el| el.opacity(1.0))
+                        })
+                        .disabled(doc.saving)
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            dispatch(&close_app, close.clone(), window, cx);
+                        }),
                 )
                 .context_menu(move |menu, _, _| {
                     menu.item(menu_item(
-                        "重新读取",
+                        tr("重新读取"),
                         IconName::RefreshCw,
                         IdeAction::Reload(path.clone()),
                         &menu_app,
                     ))
                     .separator()
                     .item(menu_item(
-                        "关闭",
+                        tr("关闭"),
                         IconName::X,
                         IdeAction::Close(path.clone()),
                         &menu_app,
                     ))
                     .item(menu_item(
-                        "关闭其他",
+                        tr("关闭其他"),
                         IconName::PanelRightClose,
                         IdeAction::CloseOthers(path.clone()),
                         &menu_app,
                     ))
                     .item(menu_item(
-                        "关闭全部",
+                        tr("关闭全部"),
                         IconName::PanelsTopLeft,
                         IdeAction::CloseAll,
                         &menu_app,
@@ -673,15 +718,16 @@ fn editor_toolbar(
                     .text_size(px(11.0))
                     .text_color(theme.warning_text())
                     .child(div().size(px(6.0)).rounded_full().bg(theme.warning))
-                    .child("未保存"),
+                    .child(tr("未保存")),
             )
         })
         .child(
             dispatch_button(
-                compact_button("ide-save", if doc.saving { "保存中" } else { "保存" })
+                compact_button("ide-save", if doc.saving { tr("保存中") } else { tr("保存") })
                     .icon(IconName::Save)
+                    .loading(doc.saving)
                     .h(px(25.0))
-                    .tooltip("保存到远端 · ⌘S / Ctrl+S")
+                    .tooltip(tr("保存到远端 · ⌘S / Ctrl+S"))
                     .when(dirty, |el| el.primary()),
                 IdeAction::Save,
                 app,
@@ -709,16 +755,16 @@ fn empty_editor(state: &IdeState, theme: &KunTheme) -> AnyElement {
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(if state.busy {
-                    "正在读取远端内容…"
+                    tr("正在读取远端内容…")
                 } else {
-                    "打开一个文件开始编辑"
+                    tr("打开一个文件开始编辑")
                 }),
         )
         .child(div().text_xs().text_color(theme.secondary_text()).child(
             if state.profile.is_some() {
-                "从左侧文件树打开文本文件"
+                tr("从左侧文件树打开文本文件")
             } else {
-                "先从左侧选择 SSH 主机"
+                tr("先从左侧选择 SSH 主机")
             },
         ))
         .into_any_element()
@@ -766,7 +812,7 @@ fn terminal_panel(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("终端"),
+                        .child(tr("终端")),
                 )
                 .when_some(state.profile.as_ref(), |el, profile| {
                     el.child(
@@ -809,12 +855,12 @@ fn terminal_panel(
                             },
                             if connected {
                                 if expanded {
-                                    "收起终端"
+                                    tr("收起终端")
                                 } else {
-                                    "展开终端"
+                                    tr("展开终端")
                                 }
                             } else {
-                                "打开终端"
+                                tr("打开终端")
                             },
                         ),
                         IdeAction::Terminal,
@@ -824,7 +870,7 @@ fn terminal_panel(
                 )
                 .when(terminal.is_some(), |el| {
                     el.child(dispatch_button(
-                        icon_button("ide-close-terminal", IconName::X, "结束 IDE 终端会话"),
+                        icon_button("ide-close-terminal", IconName::X, tr("结束 IDE 终端会话")),
                         IdeAction::CloseTerminal,
                         app,
                     ))
@@ -858,7 +904,7 @@ fn render_folder(
                 .p(px(8.0))
                 .text_xs()
                 .text_color(theme.secondary_text())
-                .child("目录为空")
+                .child(tr("目录为空"))
                 .into_any_element(),
         );
     }
@@ -966,13 +1012,13 @@ fn render_folder(
                                 move |menu, _, _| {
                                     menu.when(is_dir, |menu| {
                                         menu.item(menu_item(
-                                            "新建文件",
+                                            tr("新建文件"),
                                             IconName::FilePlus,
                                             IdeAction::Prompt(IdePromptKind::NewFile(path.clone())),
                                             &menu_app,
                                         ))
                                         .item(menu_item(
-                                            "新建目录",
+                                            tr("新建目录"),
                                             IconName::FolderPlus,
                                             IdeAction::Prompt(IdePromptKind::NewFolder(
                                                 path.clone(),
@@ -982,13 +1028,13 @@ fn render_folder(
                                         .separator()
                                     })
                                     .item(menu_item(
-                                        "复制路径",
+                                        tr("复制路径"),
                                         IconName::Copy,
                                         IdeAction::CopyPath(path.clone()),
                                         &menu_app,
                                     ))
                                     .item(menu_item(
-                                        "重命名",
+                                        tr("重命名"),
                                         IconName::Pencil,
                                         IdeAction::Prompt(IdePromptKind::Rename(
                                             path.clone(),
@@ -997,7 +1043,7 @@ fn render_folder(
                                         &menu_app,
                                     ))
                                     .item(menu_item(
-                                        "删除…",
+                                        tr("删除…"),
                                         IconName::Trash,
                                         IdeAction::Prompt(IdePromptKind::Delete(
                                             path.clone(),
@@ -1024,12 +1070,12 @@ fn render_prompt(
 ) -> AnyElement {
     let deleting = matches!(prompt.kind, IdePromptKind::Delete(..));
     let (title, icon) = match &prompt.kind {
-        IdePromptKind::NewFile(_) => ("新建文件", IconName::FilePlus),
-        IdePromptKind::NewFolder(_) => ("新建目录", IconName::FolderPlus),
-        IdePromptKind::Rename(..) => ("重命名", IconName::Pencil),
-        IdePromptKind::Delete(..) => ("删除远端文件", IconName::Trash),
-        IdePromptKind::Navigate => ("打开目录", IconName::FolderOpen),
-        IdePromptKind::User => ("切换远端文件用户", IconName::User),
+        IdePromptKind::NewFile(_) => (tr("新建文件"), IconName::FilePlus),
+        IdePromptKind::NewFolder(_) => (tr("新建目录"), IconName::FolderPlus),
+        IdePromptKind::Rename(..) => (tr("重命名"), IconName::Pencil),
+        IdePromptKind::Delete(..) => (tr("删除远端文件"), IconName::Trash),
+        IdePromptKind::Navigate => (tr("打开目录"), IconName::FolderOpen),
+        IdePromptKind::User => (tr("切换远端文件用户"), IconName::User),
     };
     let can_apply = prompt
         .input
@@ -1080,7 +1126,7 @@ fn render_prompt(
                                 .child(title),
                         )
                         .child(dispatch_button(
-                            icon_button("ide-cancel-close", IconName::X, "关闭"),
+                            icon_button("ide-cancel-close", IconName::X, tr("关闭")),
                             IdeAction::Cancel,
                             app,
                         )),
@@ -1090,7 +1136,7 @@ fn render_prompt(
                         div()
                             .text_xs()
                             .text_color(theme.secondary_text())
-                            .child("使用服务器授权的用户进行文件操作。"),
+                            .child(tr("使用服务器授权的用户进行文件操作。")),
                     )
                 })
                 .when_some(prompt.input.as_ref(), |el, input| {
@@ -1099,6 +1145,7 @@ fn render_prompt(
                 .when_some(prompt.password.as_ref(), |el, password| {
                     el.child(
                         Input::new(password)
+                            .aria_label(tr("sudo 口令（可选）"))
                             .content_type(InputContentType::Password)
                             .mask_toggle(),
                     )
@@ -1113,7 +1160,11 @@ fn render_prompt(
                             div()
                                 .text_sm()
                                 .text_color(theme.error_text())
-                                .child(format!("永久删除「{name}」及其内容？")),
+                                .child(if crate::i18n::english() {
+                                    format!("Permanently delete “{name}” and its contents?")
+                                } else {
+                                    format!("永久删除「{name}」及其内容？")
+                                }),
                         )
                     },
                 )
@@ -1123,15 +1174,15 @@ fn render_prompt(
                         .justify_end()
                         .gap(px(6.0))
                         .child(dispatch_button(
-                            compact_button("ide-cancel", "取消"),
+                            action_button("ide-cancel", tr("取消")),
                             IdeAction::Cancel,
                             app,
                         ))
                         .child(
                             dispatch_button(
-                                compact_button(
+                                action_button(
                                     "ide-confirm",
-                                    if deleting { "删除" } else { "确定" },
+                                    if deleting { tr("删除") } else { tr("确定") },
                                 )
                                 .when(deleting, |el| el.danger())
                                 .when(!deleting, |el| el.primary()),
@@ -1140,7 +1191,8 @@ fn render_prompt(
                             )
                             .disabled(!can_apply),
                         ),
-                ),
+                )
+                .map(|el| super::controls::enter_dialog(el, cx)),
         )
         .into_any_element()
 }

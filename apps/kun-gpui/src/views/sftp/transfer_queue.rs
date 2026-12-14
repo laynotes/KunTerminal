@@ -156,7 +156,7 @@ pub(super) fn render(
         .iter()
         .rev()
         .find_map(|item| match &item.status {
-            TransferStatus::Failed(err) => Some(err.as_str()),
+            TransferStatus::Failed(err) => Some(item.job.failure_message(err).text()),
             _ => None,
         });
 
@@ -216,7 +216,7 @@ pub(super) fn render(
                         .mt(px(8.0))
                         .text_size(px(11.0))
                         .text_color(theme.error_text())
-                        .child(error.to_owned()),
+                        .child(error),
                 )
             })
             .into_any_element(),
@@ -334,7 +334,7 @@ impl Row<'_> {
             )
             .child(
                 div()
-                    .w(px(96.0))
+                    .w(px(if crate::i18n::english() { 124.0 } else { 96.0 }))
                     .flex_shrink_0()
                     .flex()
                     .items_center()

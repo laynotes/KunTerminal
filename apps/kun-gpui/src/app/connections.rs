@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_channel::Receiver;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{AppContext, Context, Entity, FocusHandle, Window};
+use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, Window};
 use kun_core::sftp::{Directory, FtpConnection, RemotePath, SftpConnection};
 use kun_core::{CoreError, HostKeyConflict};
 use kun_proto::{Connection, ConnectionTestResult, SessionInfo};
@@ -10,8 +11,36 @@ use kun_terminal::{PtyEvent, TerminalTransport};
 
 use super::sftp::{RemoteClient, Side, endpoint_name};
 use super::{Feedback, KunTerminalApp, MainTab};
-use crate::terminal_workspace::PickerStatus;
+use crate::i18n::{Message, tr};
+use crate::terminal_view::TerminalSessionStatus;
 use crate::views::connections::ConnectionEditor;
+
+#[derive(Default)]
+pub(crate) struct ConnectedProfiles {
+    ids: Vec<String>,
+    pending: Option<gpui_kit::Task<()>>,
+}
+
+impl gpui_kit::Global for ConnectedProfiles {}
+
+impl ConnectedProfiles {
+    // The daemon's List request opens a socket. Keep it off the render path
+    // and drop obsolete reads when a newer session change supersedes them.
+    pub(crate) fn refresh(cx: &mut App) {
+        let backend = cx
+            .global::<crate::persistence::DesktopRuntime>()
+            .backend
+            .clone();
+        let pending = cx.spawn(async move |cx| {
+            let ids = cx
+                .background_executor()
+                .spawn(async move { backend.connected_connection_ids() })
+                .await;
+            cx.update_global::<Self, _>(|profiles, _| profiles.ids = ids);
+        });
+        cx.global_mut::<Self>().pending = Some(pending);
+    }
+}
 
 #[derive(Clone)]
 pub(crate) enum ConnectionAction {
@@ -39,17 +68,6 @@ pub(crate) enum SshOperation {
     IdeTerminal,
 }
 
-impl SshOperation {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Test => crate::i18n::tr("测试连接"),
-            Self::Connect => "建立 SSH 会话",
-            Self::Sftp(_) | Self::IdeFiles => "建立文件连接",
-            Self::IdeTerminal => "建立 IDE 终端",
-        }
-    }
-}
-
 pub(crate) struct SshRequest {
     conn: Connection,
     operation: SshOperation,
@@ -60,8 +78,7 @@ pub(crate) struct SshRequest {
 enum SshOrigin {
     List,
     Editor,
-    TerminalPicker,
-    Reconnect(String),
+    Terminal(String),
 }
 
 enum SshOutcome {
@@ -90,12 +107,14 @@ pub(crate) struct ConnectionUi {
     pub modal_focus: FocusHandle,
     pub progress: Option<&'static str>,
     pub feedback: Option<Feedback>,
+    pending_host_keys: HashMap<String, ConnectionConfirmation>,
     return_focus: Option<FocusHandle>,
 }
 
 impl ConnectionUi {
     pub(super) fn new(window: &mut Window, cx: &mut Context<KunTerminalApp>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::tr("搜索别名、主机或用户名")));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        crate::i18n::placeholder(&search, "搜索别名、主机或用户名", window, cx);
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -110,6 +129,7 @@ impl ConnectionUi {
             modal_focus: cx.focus_handle(),
             progress: None,
             feedback: None,
+            pending_host_keys: HashMap::new(),
             return_focus: None,
         }
     }
@@ -121,10 +141,8 @@ pub(crate) fn is_ftp(conn: &Connection) -> bool {
 }
 
 pub(crate) fn group_name(conn: &Connection) -> &str {
-    match conn.group.trim() {
-        "" => "默认",
-        group => group,
-    }
+    // Filter by the stored group key even when the display language changes.
+    conn.group.trim()
 }
 
 impl KunTerminalApp {
@@ -167,7 +185,7 @@ impl KunTerminalApp {
             ConnectionAction::Duplicate(id) => {
                 if let Some(mut connection) = self.saved_connection(&id).cloned() {
                     connection.id.clear();
-                    connection.name.push_str(" 副本");
+                    connection.name.push_str(tr(" 副本"));
                     connection.last_connected.clear();
                     connection.status = "disconnected".into();
                     self.open_connection_editor(connection, window, cx);
@@ -175,7 +193,9 @@ impl KunTerminalApp {
             }
             ConnectionAction::Delete(id) => {
                 if let Some(connection) = self.saved_connection(&id).cloned() {
-                    let active = self.active_connection_ids().contains(&id);
+                    let active = self
+                        .with_sftp_profiles(self.backend.connected_connection_ids())
+                        .contains(&id);
                     self.show_connection_confirmation(
                         ConnectionConfirmation::Delete { connection, active },
                         window,
@@ -187,8 +207,9 @@ impl KunTerminalApp {
                 if let Some(connection) = self.saved_connection(&id) {
                     let name = connection.name.clone();
                     self.backend.close_by_connection_id(&id);
+                    ConnectedProfiles::refresh(cx);
                     self.close_sftp_profile(&id, cx);
-                    self.report_connection_result(true, format!("已断开「{name}」"), false, cx);
+                    self.report_connection_result(true, Message::Named("已断开", name), false, cx);
                 }
             }
             ConnectionAction::Run(id, operation) => {
@@ -201,7 +222,20 @@ impl KunTerminalApp {
                     } else {
                         operation
                     };
-                    self.run_ssh(SshRequest { conn, operation, origin: SshOrigin::List }, None, window, cx);
+                    if operation == SshOperation::Connect {
+                        self.connect_in_new_tab(conn, window, cx);
+                    } else {
+                        self.run_ssh(
+                            SshRequest {
+                                conn,
+                                operation,
+                                origin: SshOrigin::List,
+                            },
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
                 }
             }
             ConnectionAction::SetKeyAuth(use_key) => {
@@ -228,7 +262,7 @@ impl KunTerminalApp {
                         window,
                         cx,
                     ),
-                    Err(message) => self.report_connection_result(false, message, true, cx),
+                    Err(message) => self.report_connection_result(false, message.into(), true, cx),
                 }
             }
             ConnectionAction::Confirm => self.confirm_connection_action(window, cx),
@@ -238,7 +272,7 @@ impl KunTerminalApp {
                         self.report_ssh_result(
                             &request,
                             false,
-                            "已取消主机指纹确认".to_string(),
+                            "已取消主机指纹确认".into(),
                             cx,
                         );
                     }
@@ -248,6 +282,7 @@ impl KunTerminalApp {
                 self.restore_connection_focus(window, cx);
             }
         }
+        self.present_ssh_confirmation(window, cx);
         cx.notify();
     }
 
@@ -259,8 +294,17 @@ impl KunTerminalApp {
             .find(|conn| conn.id == id)
     }
 
-    pub(super) fn active_connection_ids(&self) -> Vec<String> {
-        let mut ids = self.backend.connected_connection_ids();
+    pub(crate) fn saved_ssh_connection(&self, id: &str) -> Option<Connection> {
+        self.saved_connection(id)
+            .filter(|conn| !conn.id.is_empty() && !is_ftp(conn))
+            .cloned()
+    }
+
+    pub(super) fn active_connection_ids(&self, cx: &App) -> Vec<String> {
+        self.with_sftp_profiles(cx.global::<ConnectedProfiles>().ids.clone())
+    }
+
+    fn with_sftp_profiles(&self, mut ids: Vec<String>) -> Vec<String> {
         for side in [Side::Left, Side::Right] {
             if let Some(connection) = &self.sftp.pane(side).remote && !ids.contains(&connection.id) {
                 ids.push(connection.id.clone());
@@ -269,11 +313,15 @@ impl KunTerminalApp {
         ids
     }
 
-    pub(crate) fn terminal_picker_profiles(&self) -> (&[Connection], Vec<String>, bool) {
+    pub(crate) fn terminal_picker_profiles(
+        &self,
+        cx: &App,
+    ) -> (&[Connection], Vec<String>, Vec<String>) {
+        let workspace = self.terminal_workspace.read(cx);
         (
             &self.config_info.state.connections,
-            self.backend.connected_connection_ids(),
-            self.connection_ui.progress.is_some(),
+            workspace.ssh_profiles(TerminalSessionStatus::Active, cx),
+            workspace.ssh_profiles(TerminalSessionStatus::Connecting, cx),
         )
     }
 
@@ -290,25 +338,39 @@ impl KunTerminalApp {
             }
             found || connection_id.is_none()
         });
-        if handled || self.connection_ui.progress.is_some() {
-            return;
+        if !handled && let Some(id) = connection_id {
+            self.duplicate_terminal(id, window, cx);
         }
-        if let Some(conn) = connection_id
-            .and_then(|id| self.saved_connection(id))
-            .filter(|conn| !is_ftp(conn))
-            .cloned()
-        {
-            self.run_ssh(
-                SshRequest {
-                    conn,
-                    operation: SshOperation::Connect,
-                    origin: SshOrigin::TerminalPicker,
-                },
-                None,
-                window,
-                cx,
-            );
-        }
+    }
+
+    fn connect_in_new_tab(
+        &mut self,
+        conn: Connection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.current_tab = MainTab::Terminal;
+        self.terminal_workspace
+            .update(cx, |ws, cx| ws.open_connecting_ssh(conn, window, cx));
+    }
+
+    pub(crate) fn connect_ssh_pane(
+        &mut self,
+        pane_id: String,
+        conn: Connection,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_ssh(
+            SshRequest {
+                conn,
+                operation: SshOperation::Connect,
+                origin: SshOrigin::Terminal(pane_id),
+            },
+            None,
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn reconnect_terminal(
@@ -318,31 +380,30 @@ impl KunTerminalApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.connection_ui.progress.is_some() || self.connection_ui.confirmation.is_some() {
+        if self.connection_ui.confirmation.is_some() {
             return;
         }
-        let conn = self.saved_connection(connection_id).filter(|conn| !is_ftp(conn)).cloned();
-        let status = if conn.is_some() { "正在重新连接 SSH…" } else { "原连接配置已移除，无法重连" };
-        self.terminal_workspace.update(cx, |ws, cx| ws.reconnect_notice(&pane_id, status, cx));
-        if let Some(conn) = conn {
-            self.run_ssh(
-                SshRequest { conn, operation: SshOperation::Connect, origin: SshOrigin::Reconnect(pane_id) },
-                None,
-                window,
-                cx,
-            );
+        let started = self
+            .terminal_workspace
+            .update(cx, |ws, cx| ws.start_reconnect(&pane_id, connection_id, cx));
+        if !started {
+            return;
+        }
+        if let Some(conn) = self.saved_ssh_connection(connection_id) {
+            self.connect_ssh_pane(pane_id, conn, window, cx);
+        } else {
+            self.terminal_workspace.update(cx, |ws, cx| {
+                ws.ssh_failed(&pane_id, tr("原连接配置已移除，无法重连"), cx)
+            });
         }
     }
 
     pub(crate) fn duplicate_terminal(&mut self, connection_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.connection_ui.progress.is_some() || self.connection_ui.confirmation.is_some() {
+        if self.connection_ui.confirmation.is_some() {
             return;
         }
-        if let Some(conn) = self.saved_connection(connection_id).filter(|conn| !is_ftp(conn)).cloned() {
-            self.run_ssh(
-                SshRequest { conn, operation: SshOperation::Connect, origin: SshOrigin::TerminalPicker },
-                None, window, cx,
-            );
+        if let Some(conn) = self.saved_ssh_connection(connection_id) {
+            self.connect_in_new_tab(conn, window, cx);
         } else {
             self.push_log("warning", "原连接配置已移除，无法复制终端。", cx);
         }
@@ -381,6 +442,27 @@ impl KunTerminalApp {
         window.focus(&self.connection_ui.modal_focus, cx);
     }
 
+    pub(super) fn present_ssh_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connection_ui.pending_host_keys.is_empty() {
+            return;
+        }
+        // A background handshake must never interrupt another tab or replace
+        // a prompt. Discard queued prompts as soon as their pane is closed.
+        let workspace = self.terminal_workspace.read(cx);
+        self.connection_ui
+            .pending_host_keys
+            .retain(|id, _| workspace.is_connecting(id, cx));
+        if self.current_tab == MainTab::Terminal
+            && self.connection_ui.confirmation.is_none()
+            && self.connection_ui.editor.is_none()
+            && self.connection_ui.progress.is_none()
+            && let Some(id) = workspace.active_pane_id()
+            && let Some(prompt) = self.connection_ui.pending_host_keys.remove(id)
+        {
+            self.show_connection_confirmation(prompt, window, cx);
+        }
+    }
+
     fn restore_connection_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &self.connection_ui.editor {
             editor.focus(window, cx);
@@ -396,11 +478,11 @@ impl KunTerminalApp {
         let saved = match self.config_store.save_connection(conn) {
             Ok(saved) => saved,
             Err(err) => {
-                self.report_connection_result(false, format!("保存失败。{err}"), true, cx);
+                self.report_connection_result(false, Message::Failure("保存失败。", err.to_string()), true, cx);
                 return;
             }
         };
-        let message = format!("已保存「{}」", saved.name);
+        let message = Message::Named("已保存", saved.name.clone());
         let connections = &mut self.config_info.state.connections;
         if let Some(slot) = connections.iter_mut().find(|conn| conn.id == saved.id) {
             *slot = saved;
@@ -446,17 +528,18 @@ impl KunTerminalApp {
                             .connections
                             .retain(|conn| conn.id != id);
                         self.backend.close_by_connection_id(&id);
+                        ConnectedProfiles::refresh(cx);
                         self.close_sftp_profile(&id, cx);
                         self.reset_missing_connection_group();
                         self.report_connection_result(
                             true,
-                            format!("已删除「{}」", connection.name),
+                            Message::Named("已删除", connection.name),
                             false,
                             cx,
                         );
                     }
                     Err(err) => {
-                        self.report_connection_result(false, format!("删除失败。{err}"), false, cx)
+                        self.report_connection_result(false, Message::Failure("删除失败。", err.to_string()), false, cx)
                     }
                 }
             }
@@ -477,7 +560,18 @@ impl KunTerminalApp {
             (false, SshOperation::Sftp(_) | SshOperation::IdeFiles) => "正在建立文件连接…",
             (false, SshOperation::IdeTerminal) => "正在建立 IDE 终端…",
         };
-        self.connection_ui.progress = Some(progress);
+        let (cols, rows) = if let SshOrigin::Terminal(pane_id) = &request.origin {
+            let workspace = self.terminal_workspace.read(cx);
+            if !workspace.is_connecting(pane_id, cx) {
+                return;
+            }
+            let Some(size) = workspace.pane_size(pane_id, cx) else { return };
+            size
+        } else {
+            self.connection_ui.progress = Some(progress);
+            // The embedded IDE terminal is created after its SSH connection.
+            (100, 30)
+        };
         if matches!(request.operation, SshOperation::IdeFiles | SshOperation::IdeTerminal) {
             self.ide.busy = true;
             self.ide.message = None;
@@ -486,10 +580,6 @@ impl KunTerminalApp {
             let pane = self.sftp.pane_mut(side);
             pane.connecting = true;
             pane.feedback = None;
-        } else if request.origin == SshOrigin::TerminalPicker {
-            self.terminal_workspace.update(cx, |ws, cx| {
-                ws.set_picker_status(Some(PickerStatus::Connecting(progress)), cx)
-            });
         } else if request.origin == SshOrigin::Editor
             && let Some(editor) = &mut self.connection_ui.editor
         {
@@ -518,7 +608,7 @@ impl KunTerminalApp {
                         .test_connection(&conn)
                         .map(SshOutcome::Tested),
                     SshOperation::Connect | SshOperation::IdeTerminal => worker_backend
-                        .create_ssh_session(&conn, keepalive, 100, 30)
+                        .create_ssh_session(&conn, keepalive, cols, rows)
                         .map(|(info, transport, rx)| SshOutcome::Connected(info, transport, rx)),
                     SshOperation::IdeFiles => {
                         let client = worker_backend.open_sftp(&conn, keepalive)?;
@@ -569,49 +659,48 @@ impl KunTerminalApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.connection_ui.progress = None;
-        if matches!(request.operation, SshOperation::IdeFiles | SshOperation::IdeTerminal) { self.ide.busy = false; }
-        if request.origin == SshOrigin::TerminalPicker {
-            self.terminal_workspace
-                .update(cx, |ws, cx| ws.set_picker_status(None, cx));
+        if let SshOrigin::Terminal(pane_id) = &request.origin {
+            if !self.terminal_workspace.read(cx).is_connecting(pane_id, cx) {
+                if let Ok(SshOutcome::Connected(info, _, _)) = outcome {
+                    let _ = self.backend.close_session(&info.id);
+                    ConnectedProfiles::refresh(cx);
+                }
+                return;
+            }
+        } else {
+            self.connection_ui.progress = None;
         }
+        if matches!(request.operation, SshOperation::IdeFiles | SshOperation::IdeTerminal) { self.ide.busy = false; }
         if let SshOperation::Sftp(side) = request.operation {
             self.sftp.pane_mut(side).connecting = false;
         }
         match outcome {
             Ok(SshOutcome::Tested(result)) => {
-                let message = if result.latency.is_empty() {
-                    result.message
-                } else {
-                    format!("{} · {}", result.message, result.latency)
-                };
+                let message = Message::Test(result.message, result.latency);
                 self.report_ssh_result(&request, result.ok, message, cx);
             }
             Ok(SshOutcome::Connected(info, transport, rx)) => {
                 if request.operation == SshOperation::IdeTerminal {
                     self.set_ide_terminal(info, transport, rx, window, cx);
-                    return;
-                }
-                if let SshOrigin::Reconnect(pane_id) = &request.origin {
+                } else if let SshOrigin::Terminal(pane_id) = &request.origin {
                     let session_id = info.id.clone();
                     let connected = self.terminal_workspace.update(cx, |ws, cx| {
-                        ws.reconnect_pane(pane_id, info, transport, rx, cx)
+                        ws.attach_pane(pane_id, info, transport, rx, cx)
                     });
                     if connected {
                         self.record_connection_time(&request.conn.id, cx);
+                        self.push_log(
+                            "success",
+                            Message::Named("SSH 已连接到", request.conn.name),
+                            cx,
+                        );
                     } else {
                         let _ = self.backend.close_session(&session_id);
                     }
-                    cx.notify();
-                    return;
+                } else {
+                    let _ = self.backend.close_session(&info.id);
                 }
-                let message = format!("SSH 已连接到「{}」", info.name);
-                self.record_connection_time(&info.connection_id, cx);
-                self.current_tab = MainTab::Terminal;
-                self.terminal_workspace.update(cx, |ws, cx| {
-                    ws.open_ssh_tab(info, transport, rx, window, cx)
-                });
-                self.report_connection_result(true, message, false, cx);
+                ConnectedProfiles::refresh(cx);
             }
             Ok(SshOutcome::IdeFiles(client, directory)) => {
                 self.record_connection_time(&request.conn.id, cx);
@@ -622,29 +711,34 @@ impl KunTerminalApp {
                 self.set_sftp_connection(side, request.conn, client, home, directory, window, cx);
             }
             Err(CoreError::HostKeyConflict(conflict)) => {
-                self.show_connection_confirmation(
-                    ConnectionConfirmation::HostKey {
-                        request: Box::new(request),
-                        conflict,
-                    },
-                    window,
-                    cx,
-                );
+                let origin = request.origin.clone();
+                let prompt = ConnectionConfirmation::HostKey {
+                    request: Box::new(request),
+                    conflict,
+                };
+                if let SshOrigin::Terminal(pane_id) = origin {
+                    self.connection_ui.pending_host_keys.insert(pane_id, prompt);
+                } else {
+                    self.show_connection_confirmation(prompt, window, cx);
+                }
             }
             Err(err) => {
-                let action = if let SshOperation::Sftp(side) = request.operation {
-                    let name = endpoint_name(&request.conn);
-                    if self.sftp.pane(side).remote.is_some() {
-                        format!("切换到「{name}」")
-                    } else {
-                        format!("连接到「{name}」")
-                    }
-                } else {
-                    request.operation.label().into()
+                let detail = err.to_string();
+                let message = match request.operation {
+                    SshOperation::Sftp(side) => Message::EndpointFailure {
+                        switching: self.sftp.pane(side).remote.is_some(),
+                        name: endpoint_name(&request.conn).to_owned(),
+                        detail,
+                    },
+                    SshOperation::Test => Message::Failure("测试连接失败。", detail),
+                    SshOperation::Connect => Message::Failure("建立 SSH 会话失败。", detail),
+                    SshOperation::IdeFiles => Message::Failure("建立文件连接失败。", detail),
+                    SshOperation::IdeTerminal => Message::Failure("建立 IDE 终端失败。", detail),
                 };
-                self.report_ssh_result(&request, false, format!("{action}失败。{err}"), cx);
+                self.report_ssh_result(&request, false, message, cx);
             }
         }
+        self.present_ssh_confirmation(window, cx);
         cx.notify();
     }
 
@@ -653,7 +747,7 @@ impl KunTerminalApp {
             .strftime("%Y-%m-%d %H:%M")
             .to_string();
         if let Err(err) = self.config_store.touch_connection(id, &time) {
-            self.push_log("warning", &format!("写入最近连接时间失败。{err}"), cx);
+            self.push_log("warning", Message::Failure("写入最近连接时间失败。", err.to_string()), cx);
         }
         if let Some(conn) = self
             .config_info
@@ -670,26 +764,20 @@ impl KunTerminalApp {
         &mut self,
         request: &SshRequest,
         success: bool,
-        message: String,
+        message: Message,
         cx: &mut Context<Self>,
     ) {
         if matches!(request.operation, SshOperation::IdeFiles | SshOperation::IdeTerminal) {
-            self.ide.feedback(success, message.clone());
-            self.push_log(if success { "success" } else { "danger" }, &message, cx);
+            self.push_log(if success { "success" } else { "danger" }, message.clone(), cx);
+            self.ide.feedback(success, message);
         } else if let SshOperation::Sftp(side) = request.operation {
             self.report_endpoint_result(side, success, message, cx);
-        } else if let SshOrigin::Reconnect(pane_id) = &request.origin {
+        } else if let SshOrigin::Terminal(pane_id) = &request.origin {
+            let text = message.text();
             self.terminal_workspace.update(cx, |ws, cx| {
-                ws.reconnect_notice(pane_id, &message, cx);
+                ws.ssh_failed(pane_id, &text, cx);
             });
-            self.push_log(if success { "success" } else { "danger" }, &message, cx);
-        } else if request.origin == SshOrigin::TerminalPicker {
-            self.push_log(if success { "success" } else { "danger" }, &message, cx);
-            if !success {
-                self.terminal_workspace.update(cx, |ws, cx| {
-                    ws.set_picker_status(Some(PickerStatus::Failed(message)), cx)
-                });
-            }
+            self.push_log("danger", message, cx);
         } else {
             self.report_connection_result(
                 success,
@@ -703,11 +791,11 @@ impl KunTerminalApp {
     fn report_connection_result(
         &mut self,
         success: bool,
-        message: String,
+        message: Message,
         in_editor: bool,
         cx: &mut Context<Self>,
     ) {
-        self.push_log(if success { "success" } else { "danger" }, &message, cx);
+        self.push_log(if success { "success" } else { "danger" }, message.clone(), cx);
         let feedback = Some(Feedback { success, message });
         if in_editor && let Some(editor) = &mut self.connection_ui.editor {
             editor.feedback = feedback;

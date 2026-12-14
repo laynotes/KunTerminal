@@ -1,0 +1,117 @@
+pub(super) fn translate(label: &str) -> Option<&'static str> {
+    Some(match label {
+        "模型服务" => "Providers",
+        "AI 模型服务" => "AI provider",
+        "自定义技能" => "Custom skills",
+        "知识文档" => "Knowledge",
+        "主机记忆" => "Host memory",
+        "服务地址" => "Base URL",
+        "OpenAI 服务地址" => "OpenAI base URL",
+        "模型" => "Model",
+        "OpenAI 模型" => "OpenAI model",
+        "API 密钥" => "API key",
+        "OpenAI API 密钥" => "OpenAI API key",
+        "API 密钥（留空保留已保存的密钥）" => "Leave blank to keep the saved API key",
+        "名称或连接 ID" => "Name or connection ID",
+        "图片输入" => "Image input",
+        "命令" => "Command",
+        "新建" => "New",
+        "暂无条目" => "No entries yet",
+        "编辑条目" => "Edit entry",
+        "新建条目" => "New entry",
+        "连接名称或 ID" => "Connection name or ID",
+        "名称" => "Name",
+        "内容" => "Content",
+        "删除条目" => "Delete entry",
+        "保存条目" => "Save entry",
+        "删除条目？" => "Delete entry?",
+        "已删除条目" => "Entry deleted",
+        "已保存条目" => "Entry saved",
+        "请填写名称和内容。" => "Enter a name and content.",
+        "问问 AI…" => "Ask AI…",
+        "描述要排查的任务…" => "Describe the problem to investigate…",
+        "请先完成或取消当前任务。" => "Finish or cancel the current task first.",
+        "选择终端会话后才能创建任务。" => {
+            "Select a terminal session to create a task."
+        }
+        "选择 PNG、JPEG、GIF 或 WebP 图片" => "Select PNG, JPEG, GIF or WebP images",
+        "无技能" => "No skill",
+        "日志诊断" => "Log analysis",
+        "系统状态" => "System status",
+        "技能" => "Skill",
+        "选择技能" => "Choose a skill",
+        "排障模板" => "Playbook",
+        "无模板" => "No playbook",
+        "运维 AI 助手" => "DevOps AI Copilot",
+        "收起 AI 助手" => "Collapse AI Copilot",
+        "问问 AI 助手" => "Ask AI Copilot",
+        "正在生成回复…" => "Generating a reply…",
+        "聊天" => "Chat",
+        "任务" => "Task",
+        "关闭提示" => "Dismiss",
+        "移除图片" => "Remove image",
+        "AI 消息" => "AI message",
+        "添加图片" => "Add image",
+        "停止生成" => "Stop generating",
+        "创建任务" => "Create task",
+        "发送 · Enter" => "Send · Enter",
+        "Java 启动排查" => "Java startup",
+        "磁盘空间排查" => "Disk space",
+        "端口冲突排查" => "Port conflicts",
+        "Nginx 502 排查" => "Nginx 502",
+        "MySQL 连接排查" => "MySQL connection",
+        "容器状态排查" => "Container status",
+        "单张图片不能超过 5 MiB。" => "Each image must be 5 MiB or smaller.",
+        "请选择 PNG、JPEG、GIF 或 WebP 图片。" => "Choose a PNG, JPEG, GIF or WebP image.",
+        "等待确认" => "Awaiting approval",
+        "执行中" => "Running",
+        "已暂停" => "Paused",
+        "AI 任务" => "AI task",
+        "未执行" => "Not run",
+        "执行此命令？" => "Run this command?",
+        "执行" => "Run",
+        "原终端会话已关闭或更换。" => {
+            "The original terminal session was closed or replaced."
+        }
+        "已跳过。" => "Skipped.",
+        "任务报告已导出。" => "Task report exported.",
+        "完成" => "Done",
+        "已返回" => "Returned",
+        "待执行" => "Pending",
+        "收起输出" => "Hide output",
+        "查看输出" => "Show output",
+        "步骤" => "Step",
+        "导出 Markdown 报告" => "Export Markdown report",
+        "当前命令结束后暂停" => "Pausing after this command",
+        "继续" => "Resume",
+        "暂停" => "Pause",
+        "跳过" => "Skip",
+        "确认执行" => "Confirm and run",
+        "退出码" => "Exit",
+        "本地 CLI 命令格式无效。" => "Invalid local CLI command.",
+        "未找到 Codex、Claude、Gemini 或 Ollama。请在 AI 设置填写本地 CLI 的可执行文件路径。" => {
+            "No Codex, Claude, Gemini or Ollama installation was found. Enter the executable path in AI settings."
+        }
+        "当前本地 CLI 不支持图片输入。" => "This local CLI does not accept images.",
+        "本地 CLI 的回复超限。" => "The local CLI response was too large.",
+        "本地 CLI 未返回内容，请检查命令参数和模型配置。" => {
+            "The CLI returned no content. Check its arguments and model settings."
+        }
+        "AI 请求超过 90 秒。" => "The AI request timed out after 90 seconds.",
+        "当前 OpenAI 模型的图片输入尚未启用。" => {
+            "Image input is disabled for this OpenAI model."
+        }
+        "请在 AI 设置填写模型和 API Key。" => {
+            "Enter the model and API key in AI settings."
+        }
+        "OpenAI 地址无效。" => "Invalid OpenAI URL.",
+        "请使用 HTTP 或 HTTPS 的 OpenAI 地址。" => "Use an HTTP or HTTPS URL for OpenAI.",
+        "API Key 格式无效。" => "Invalid API key format.",
+        "无法创建 AI 请求。" => "Could not create the AI request.",
+        "读取 AI 回复失败或回复超限。" => {
+            "The AI response was unreadable or too large."
+        }
+        "AI 服务未返回消息。" => "The AI service returned no message.",
+        _ => return None,
+    })
+}

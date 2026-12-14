@@ -9,6 +9,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::TerminalWorkspace;
+use crate::i18n::tr;
 use crate::terminal_view::CapturedCommand;
 use crate::theme::KunTheme;
 use crate::views::controls::{compact_button, icon_button, icon_tile};
@@ -34,11 +35,11 @@ impl Phase {
     }
     fn label(self) -> &'static str {
         match self {
-            Self::Waiting => "等待确认",
-            Self::Running => "执行中",
-            Self::Paused => "已暂停",
-            Self::Cancelled => "已取消",
-            Self::Completed => "已完成",
+            Self::Waiting => tr("等待确认"),
+            Self::Running => tr("执行中"),
+            Self::Paused => tr("已暂停"),
+            Self::Cancelled => tr("已取消"),
+            Self::Completed => tr("已完成"),
         }
     }
 }
@@ -58,6 +59,15 @@ pub(super) struct Task {
 struct Step {
     proposal: SuggestedCommand,
     result: Option<String>,
+}
+
+// The stored result keeps its original exit code and shell output.
+fn display_result(result: &str) -> String {
+    if let Some(rest) = result.strip_prefix("Exit ") {
+        format!("{} {rest}", tr("退出码"))
+    } else {
+        crate::i18n::error(result)
+    }
 }
 
 impl Task {
@@ -104,9 +114,10 @@ impl Task {
 
     fn report(&self) -> String {
         let mut report = format!(
-            "# AI 任务\n\n{}\n\n{}\n",
+            "# {}\n\n{}\n\n{}\n",
+            tr("AI 任务"),
             redact(&self.goal),
-            self.phase.id()
+            self.phase.label()
         );
         for (index, step) in self.steps.iter().enumerate() {
             report.push_str(&format!(
@@ -121,13 +132,14 @@ impl Task {
             }
             report.push('\n');
             if let Some(output) = &step.result {
-                for line in redact(output).lines() {
+                for line in redact(&display_result(output)).lines() {
                     report.push_str("    ");
                     report.push_str(line);
                     report.push('\n');
                 }
             } else {
-                report.push_str("未执行\n");
+                report.push_str(tr("未执行"));
+                report.push('\n');
             }
         }
         report
@@ -174,9 +186,9 @@ impl TerminalWorkspace {
         let (id, index) = (task.id, task.index);
         let response = window.prompt(
             PromptLevel::Warning,
-            "执行此命令？",
+            tr("执行此命令？"),
             Some(&step.proposal.command),
-            &["取消", "执行"],
+            &[tr("取消"), tr("执行")],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -322,7 +334,7 @@ impl TerminalWorkspace {
                 } else {
                     workspace.copilot.transcript.push(kun_core::ai::Message {
                         role: "assistant".into(),
-                        content: "任务报告已导出。".into(),
+                        content: tr("任务报告已导出。").into(),
                     });
                 }
                 cx.notify();
@@ -370,11 +382,11 @@ impl TerminalWorkspace {
                             theme.secondary_text()
                         })
                         .child(if ok {
-                            "完成"
+                            tr("完成")
                         } else if result == "已跳过。" {
-                            "已跳过"
+                            tr("已跳过")
                         } else {
-                            "已返回"
+                            tr("已返回")
                         })
                 } else {
                     div()
@@ -387,7 +399,7 @@ impl TerminalWorkspace {
                         .child(if selected {
                             task.phase.label()
                         } else {
-                            "待执行"
+                            tr("待执行")
                         })
                 };
                 div()
@@ -445,9 +457,9 @@ impl TerminalWorkspace {
                         let toggle = compact_button(
                             SharedString::from(format!("ai-output-{index}")),
                             if expanded {
-                                "收起输出"
+                                tr("收起输出")
                             } else {
-                                "查看输出"
+                                tr("查看输出")
                             },
                         )
                         .h(px(23.0))
@@ -475,7 +487,7 @@ impl TerminalWorkspace {
                                         .bg(theme.canvas)
                                         .font_family("monospace")
                                         .text_size(px(11.0))
-                                        .child(output.clone()),
+                                        .child(display_result(output)),
                                 )
                             })
                     })
@@ -514,7 +526,7 @@ impl TerminalWorkspace {
                                     div()
                                         .text_size(px(10.0))
                                         .text_color(theme.secondary_text())
-                                        .child(format!("步骤 {current} / {step_count}")),
+                                        .child(format!("{} {current} / {step_count}", tr("步骤"))),
                                 ),
                         )
                         .child(
@@ -529,10 +541,14 @@ impl TerminalWorkspace {
                                 .child(task.phase.label()),
                         )
                         .child(
-                            icon_button("ai-task-export", IconName::Download, "导出 Markdown 报告")
-                                .on_click(cx.listener(|workspace, _, _, cx| {
-                                    workspace.export_ai_report(cx)
-                                })),
+                            icon_button(
+                                "ai-task-export",
+                                IconName::Download,
+                                tr("导出 Markdown 报告"),
+                            )
+                            .on_click(
+                                cx.listener(|workspace, _, _, cx| workspace.export_ai_report(cx)),
+                            ),
                         ),
                 )
                 .child(step_list)
@@ -541,7 +557,7 @@ impl TerminalWorkspace {
                         div()
                             .text_xs()
                             .text_color(theme.warning_text())
-                            .child("当前命令结束后暂停"),
+                            .child(tr("当前命令结束后暂停")),
                     )
                 })
                 .when(task.pending(), |el| {
@@ -553,7 +569,7 @@ impl TerminalWorkspace {
                             .gap(px(5.0))
                             .flex_wrap()
                             .child(
-                                compact_button("ai-task-cancel", "取消")
+                                compact_button("ai-task-cancel", tr("取消"))
                                     .ghost()
                                     .text_color(theme.error_text())
                                     .on_click(cx.listener(|workspace, _, _, cx| {
@@ -563,20 +579,22 @@ impl TerminalWorkspace {
                             .child(
                                 compact_button(
                                     "ai-task-pause",
-                                    if resume { "继续" } else { "暂停" },
+                                    if resume { tr("继续") } else { tr("暂停") },
                                 )
                                 .on_click(
                                     cx.listener(|workspace, _, _, cx| workspace.pause_ai_task(cx)),
                                 ),
                             )
                             .when(waiting, |el| {
-                                el.child(compact_button("ai-step-skip", "跳过").ghost().on_click(
-                                    cx.listener(|workspace, _, _, cx| {
-                                        workspace.skip_ai_command(cx)
-                                    }),
-                                ))
+                                el.child(
+                                    compact_button("ai-step-skip", tr("跳过")).ghost().on_click(
+                                        cx.listener(|workspace, _, _, cx| {
+                                            workspace.skip_ai_command(cx)
+                                        }),
+                                    ),
+                                )
                                 .child(
-                                    compact_button("ai-step-run", "确认执行")
+                                    compact_button("ai-step-run", tr("确认执行"))
                                         .primary()
                                         .on_click(cx.listener(|workspace, _, window, cx| {
                                             workspace.confirm_ai_command(window, cx)
@@ -587,5 +605,32 @@ impl TerminalWorkspace {
                 })
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_report_translates_the_interface_but_preserves_shell_output_and_ids() {
+        let mut task = Task::new(
+            "查看日志".into(),
+            None,
+            None,
+            vec![SuggestedCommand {
+                description: "查看日志".into(),
+                command: "printf '已完成'".into(),
+            }],
+        );
+        assert!(task.report().contains(tr("未执行")));
+        task.steps[0].result = Some("Exit 0\n已完成".into());
+        task.advance();
+        let report = task.report();
+        assert_eq!(task.phase.id(), "completed");
+        assert!(report.contains(&format!("# {}\n", tr("AI 任务"))));
+        assert!(report.contains("printf '已完成'"));
+        assert!(report.contains(&format!("{} 0\n    已完成", tr("退出码"))));
+        assert_eq!(task.steps[0].result.as_deref(), Some("Exit 0\n已完成"));
     }
 }

@@ -1,12 +1,16 @@
 use std::sync::Arc;
 
+use crate::i18n::tr;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState};
-use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, FocusHandle, PromptLevel, Window};
+use gpui_kit::{
+    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, PromptLevel, ScrollHandle, Window,
+};
 use kun_core::CoreError;
 use kun_core::sftp::{Directory, RemotePath, SftpConnection};
 use kun_proto::{Connection, SessionInfo};
 use kun_terminal::{PtyEvent, TerminalTransport};
 
+use super::connections::ConnectedProfiles;
 use super::{Feedback, KunTerminalApp};
 use crate::terminal_view::{TerminalSessionStatus, TerminalView};
 
@@ -80,6 +84,7 @@ pub(crate) struct IdeState {
     pub folders: Vec<IdeFolder>,
     pub documents: Vec<IdeDocument>,
     pub active: Option<RemotePath>,
+    pub tab_scroll: ScrollHandle,
     pub terminal: Option<Entity<TerminalView>>,
     pub busy: bool,
     pub loading: Vec<RemotePath>,
@@ -111,7 +116,8 @@ impl Default for IdeLayout {
 
 impl IdeState {
     pub fn new(window: &mut Window, cx: &mut Context<KunTerminalApp>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索服务器…"));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        crate::i18n::placeholder(&search, "搜索服务器…", window, cx);
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -124,11 +130,21 @@ impl IdeState {
         }
     }
 
-    pub(super) fn feedback(&mut self, success: bool, message: impl Into<String>) {
+    pub(super) fn feedback(&mut self, success: bool, message: impl Into<crate::i18n::Message>) {
         self.message = Some(Feedback {
             success,
             message: message.into(),
         });
+    }
+
+    fn reveal_active_tab(&self) {
+        if let Some(index) = self
+            .documents
+            .iter()
+            .position(|doc| Some(&doc.path) == self.active.as_ref())
+        {
+            self.tab_scroll.scroll_to_item(index);
+        }
     }
 }
 
@@ -152,9 +168,9 @@ impl KunTerminalApp {
                 if self.ide.documents.iter().any(|doc| doc.dirty(cx)) {
                     let answer = window.prompt(
                         PromptLevel::Warning,
-                        "切换主机？",
-                        Some("切换后会关闭当前文件，未保存的修改将丢弃。"),
-                        &["取消", "切换"],
+                        tr("切换主机？"),
+                        Some(tr("切换后会关闭当前文件，未保存的修改将丢弃。")),
+                        &[tr("取消"), tr("切换")],
                         cx,
                     );
                     cx.spawn_in(window, async move |this, cx| {
@@ -188,6 +204,7 @@ impl KunTerminalApp {
                 if let Some(doc) = self.ide.documents.iter().find(|doc| doc.path == path) {
                     cx.focus_view(&doc.editor, window);
                     self.ide.active = Some(path);
+                    self.ide.reveal_active_tab();
                 }
             }
             IdeAction::Close(path) => self.close_ide_documents(vec![path], window, cx),
@@ -226,9 +243,13 @@ impl KunTerminalApp {
                 self.save_ide_document(window, cx)
             }
             IdeAction::ToggleExplorer => {
-                self.ide.layout.explorer_collapsed = !self.ide.layout.explorer_collapsed
+                self.ide.layout.explorer_collapsed = !self.ide.layout.explorer_collapsed;
+                self.ide.reveal_active_tab();
             }
-            IdeAction::ResizeExplorer(width) => self.ide.layout.explorer_width = width,
+            IdeAction::ResizeExplorer(width) => {
+                self.ide.layout.explorer_width = width;
+                self.ide.reveal_active_tab();
+            }
             IdeAction::ResizeTerminal(height) => self.ide.layout.terminal_height = height,
             IdeAction::Terminal => {
                 if let Some(terminal) = &self.ide.terminal
@@ -248,6 +269,7 @@ impl KunTerminalApp {
             IdeAction::CloseTerminal => {
                 if let Some(terminal) = self.ide.terminal.take() {
                     let _ = self.backend.close_session(&terminal.read(cx).session_id);
+                    ConnectedProfiles::refresh(cx);
                 }
                 self.ide.layout.terminal_collapsed = true;
             }
@@ -272,6 +294,7 @@ impl KunTerminalApp {
     ) {
         if let Some(terminal) = self.ide.terminal.take() {
             let _ = self.backend.close_session(&terminal.read(cx).session_id);
+            ConnectedProfiles::refresh(cx);
         }
         self.ide = IdeState {
             user: profile.username.clone(),
@@ -311,14 +334,15 @@ impl KunTerminalApp {
                 info.name,
                 None,
                 transport,
-                rx,
                 theme,
                 size,
                 cx,
             );
+            terminal.start_output(rx, false, cx);
             terminal.set_font_family(&font, cx);
-            terminal.set_on_state_change(move |session, _| {
+            terminal.set_on_state_change(move |session, cx| {
                 let _ = backend.close_session(session);
+                ConnectedProfiles::refresh(cx);
             });
             terminal
         });
@@ -426,6 +450,7 @@ impl KunTerminalApp {
                             saved,
                             saving: false,
                         });
+                        app.ide.reveal_active_tab();
                     }
                     Err(err) => app.ide.feedback(false, err.to_string()),
                 }
@@ -458,9 +483,9 @@ impl KunTerminalApp {
         {
             let answer = window.prompt(
                 PromptLevel::Warning,
-                "关闭所选标签？",
-                Some("未保存的修改将丢弃。"),
-                &["取消", "关闭"],
+                tr("关闭所选标签？"),
+                Some(tr("未保存的修改将丢弃。")),
+                &[tr("取消"), tr("关闭")],
                 cx,
             );
             cx.spawn_in(window, async move |this, cx| {
@@ -506,6 +531,7 @@ impl KunTerminalApp {
                 doc.path.clone()
             });
         }
+        self.ide.reveal_active_tab();
         cx.notify();
     }
 
@@ -521,9 +547,9 @@ impl KunTerminalApp {
         if doc.dirty(cx) {
             let answer = window.prompt(
                 PromptLevel::Warning,
-                "重新读取远端文件？",
+                tr("重新读取远端文件？"),
                 Some(&doc.name),
-                &["取消", "重新读取"],
+                &[tr("取消"), tr("重新读取")],
                 cx,
             );
             cx.spawn_in(window, async move |this, cx| {
@@ -653,8 +679,11 @@ impl KunTerminalApp {
             cx.focus_view(&input, window);
             input
         });
-        let password = matches!(kind, IdePromptKind::User)
-            .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("sudo 口令（可选）")));
+        let password = matches!(kind, IdePromptKind::User).then(|| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            crate::i18n::placeholder(&input, "sudo 口令（可选）", window, cx);
+            input
+        });
         for field in input.iter().chain(password.iter()) {
             cx.subscribe_in(
                 field,

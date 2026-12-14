@@ -106,8 +106,8 @@ impl KunTerminalApp {
             FileOperation::Delete(_) => None,
         }
         .map(|value| {
-            let input = cx
-                .new(|cx| InputState::new(window, cx).placeholder(crate::i18n::tr("文件或目录名")));
+            let input = cx.new(|cx| InputState::new(window, cx));
+            crate::i18n::placeholder(&input, "文件或目录名", window, cx);
             input.update(cx, |input, cx| {
                 input.set_value(value, window, cx);
                 input.select_all(window, cx);
@@ -231,6 +231,11 @@ impl KunTerminalApp {
         let preview = dialog.preview.take();
         dialog.busy = true;
         dialog.error = None;
+        enum Completed {
+            Created,
+            Renamed,
+            Deleted(usize),
+        }
         let work = cx.background_spawn(async move {
             let remote = || remote.as_deref().ok_or_else(super::no_remote);
             match operation {
@@ -241,7 +246,7 @@ impl KunTerminalApp {
                         RemoteClient::Ftp(client) => client.create_dir(&path, &name),
                     },
                 }
-                .map(|()| "已创建目录".into()),
+                .map(|()| Completed::Created),
                 FileOperation::Rename(file) => match file.source.path {
                     BrowsePath::Local(path) => rename_local(&path, &name),
                     BrowsePath::Remote(path) => match remote()? {
@@ -249,7 +254,7 @@ impl KunTerminalApp {
                         RemoteClient::Ftp(client) => client.rename(&path, &name),
                     },
                 }
-                .map(|()| "已重命名".into()),
+                .map(|()| Completed::Renamed),
                 FileOperation::Delete(_) => match preview {
                     Some(DeletePreview::Local(plan)) => delete_local(plan),
                     Some(DeletePreview::Remote(plan)) => match remote()? {
@@ -258,7 +263,7 @@ impl KunTerminalApp {
                     },
                     None => return Err(CoreError::Internal("删除预览已失效".into())),
                 }
-                .map(|count| format!("已删除 {count} 项")),
+                .map(Completed::Deleted),
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -269,7 +274,12 @@ impl KunTerminalApp {
                 };
                 dialog.busy = false;
                 match result {
-                    Ok(message) => {
+                    Ok(result) => {
+                        let message = match result {
+                            Completed::Created => "已创建目录".into(),
+                            Completed::Renamed => "已重命名".into(),
+                            Completed::Deleted(count) => crate::i18n::Message::Deleted(count),
+                        };
                         app.cancel_file_operation(window, cx);
                         app.report_sftp_result(true, message, cx);
                     }

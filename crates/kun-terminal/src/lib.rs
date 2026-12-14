@@ -9,4 +9,4 @@ pub use engine::{
 };
 pub use env::default_shell_command;
 pub use palette::{TerminalPalette, TerminalRgb};
-pub use pty::{LocalPty, PtyError, PtyEvent, TerminalTransport};
+pub use pty::{LocalPty, PtyError, PtyEvent, ReplayChunk, TerminalTransport};

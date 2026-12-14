@@ -62,7 +62,8 @@ pub(crate) enum SortColumn { Size, Modified }
 pub(crate) enum SftpAction {
     Connect(Side, String), Disconnect(Side), DismissEndpointFeedback(Side), LocalHome(Side),
     Address(Side), EditAddress(Side), CancelAddress(Side), Parent(Side), Refresh(Side), Open(Side, BrowsePath),
-    ToggleHidden, Sort(Side, SortColumn), Select(TransferSource, bool), SelectVisible(Side, bool), TransferSelected(Side),
+    ToggleHidden, Sort(Side, SortColumn), Select(TransferSource, bool), SelectForMenu(TransferSource),
+    SelectVisible(Side, bool), TransferSelected(Side),
     TransferFiles(Side, Arc<[TransferFile]>), FileOperation(FileOperation), DeleteSelected(Side),
     ConfirmFileOperation, CancelFileOperation, ResolveConflict(Option<ConflictPolicy>),
     RetryTransfer(Uuid), CancelTransfer(Uuid), CancelQueued(Uuid), ClearTransfers,
@@ -290,6 +291,10 @@ pub(crate) struct TransferJob {
 }
 
 impl TransferJob {
+    pub(crate) fn failure_message(&self, reason: &str) -> crate::i18n::Message {
+        crate::i18n::Message::TransferFailed(self.file.name.clone(), reason.to_owned())
+    }
+
     pub fn can_retry(&self) -> bool {
         self.source_remote.iter().chain(&self.target_remote).all(|remote| !remote.client.is_closed())
     }
@@ -326,6 +331,7 @@ impl SftpUi {
         let left = cx.new(|cx| InputState::new(window, cx));
         let right = cx.new(|cx| InputState::new(window, cx));
         let search = cx.new(|cx| InputState::new(window, cx));
+        crate::i18n::placeholder(&search, "搜索文件端点", window, cx);
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) { cx.notify(); }
         }).detach();
@@ -472,6 +478,13 @@ impl KunTerminalApp {
                 self.sftp.pane_mut(side).files.toggle_sort(column, show);
             }
             SftpAction::Select(source, checked) if self.sftp.can_browse(source.side) => self.sftp.pane_mut(source.side).files.select(source.path, checked),
+            SftpAction::SelectForMenu(source) if self.sftp.can_browse(source.side) => {
+                let files = &mut self.sftp.pane_mut(source.side).files;
+                if !files.selected.contains(&source.path) {
+                    files.selected.clear();
+                    files.select(source.path, true);
+                }
+            }
             SftpAction::SelectVisible(side, checked) if self.sftp.can_browse(side) => self.sftp.pane_mut(side).files.select_visible(checked),
             SftpAction::TransferSelected(side) if self.sftp.can_transfer() => {
                 let files = self.sftp.pane(side).files.selected_files(|path| TransferSource::new(side, path.clone()));
@@ -508,7 +521,7 @@ impl KunTerminalApp {
         let pane = self.sftp.pane_mut(side);
         pane.reset(false, Some(Arc::new(remote)));
         pane.files.finish(directory.map(|d| map_dir(d, BrowsePath::Remote)), show, BrowsePath::label, window, cx);
-        self.report_sftp_result(true, format!("已连接到「{name}」"), cx);
+        self.report_sftp_result(true, crate::i18n::Message::Named("已连接到", name), cx);
     }
 
     pub(super) fn close_sftp_profile(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -546,7 +559,7 @@ impl KunTerminalApp {
                 if pane.remote.as_ref().is_some_and(|remote| remote.client.is_closed()) {
                     let error = result.err().unwrap_or_else(no_remote);
                     pane.reset(false, None);
-                    pane.feedback = Some(Feedback { success: false, message: error.to_string() });
+                    pane.feedback = Some(Feedback { success: false, message: error.to_string().into() });
                 } else {
                     pane.files.finish(result, show, BrowsePath::label, window, cx);
                     if std::mem::take(&mut pane.refresh_pending) {
@@ -560,11 +573,11 @@ impl KunTerminalApp {
         cx.notify();
     }
 
-    pub(super) fn report_sftp_result(&mut self, success: bool, message: String, cx: &mut Context<Self>) {
-        self.push_log(if success { "success" } else { "danger" }, &message, cx);
+    pub(super) fn report_sftp_result(&mut self, success: bool, message: crate::i18n::Message, cx: &mut Context<Self>) {
+        self.push_log(if success { "success" } else { "danger" }, message, cx);
     }
 
-    pub(super) fn report_endpoint_result(&mut self, side: Side, success: bool, message: String, cx: &mut Context<Self>) {
+    pub(super) fn report_endpoint_result(&mut self, side: Side, success: bool, message: crate::i18n::Message, cx: &mut Context<Self>) {
         self.report_sftp_result(success, message.clone(), cx);
         self.sftp.pane_mut(side).feedback = Some(Feedback { success, message });
     }

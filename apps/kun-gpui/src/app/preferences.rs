@@ -71,7 +71,7 @@ impl KunTerminalApp {
                 .trim()
                 .parse::<i32>();
             let (Ok(keepalive), Ok(transfers)) = (keepalive, transfers) else {
-                self.preferences.error = Some(crate::i18n::tr("请输入整数。").to_owned());
+                self.preferences.error = Some("请输入整数。".to_owned());
                 cx.notify();
                 return;
             };
@@ -125,7 +125,7 @@ impl KunTerminalApp {
     ) -> bool {
         match self.config_store.save_preferences(&settings, fields) {
             Ok(settings) => {
-                crate::i18n::set_language(&settings.language);
+                crate::i18n::set_language(&settings.language, cx);
                 self.terminal_workspace.update(cx, |ws, cx| {
                     ws.set_font_family(&settings.terminal_font_family, cx);
                     ws.set_font_size(settings.terminal_font_size as f32, cx);
@@ -137,8 +137,8 @@ impl KunTerminalApp {
                 true
             }
             Err(err) => {
+                self.push_log("danger", err.to_string(), cx);
                 self.preferences.error = Some(err.to_string());
-                self.push_log("danger", &err.to_string(), cx);
                 false
             }
         }

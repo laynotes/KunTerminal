@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use kun_proto::frame::{Frame, MAX_FRAME_LEN, decode_frame, encode_frame};
 use kun_proto::{Connection, ConnectionTestResult, SessionInfo};
-use kun_terminal::{PtyError, PtyEvent, TerminalTransport};
+use kun_terminal::{PtyError, PtyEvent, ReplayChunk, TerminalTransport};
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,8 @@ use crate::{
 
 const PROTOCOL_VERSION: u16 = 1;
 const HISTORY_LIMIT: usize = 2 * 1024 * 1024;
+// Small interactive writes can otherwise retain millions of allocations.
+const HISTORY_CHUNK_LIMIT: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(55);
 
@@ -58,6 +60,10 @@ enum Request {
 enum Reply {
     Ok,
     Session(SessionInfo),
+    // V1 readers ignore non-Exit JSON on the output stream. Keep the bytes
+    // themselves in the same TerminalBytes frames, including their sequence.
+    ReplaySize(u16, u16),
+    ReplayEnd,
     Sessions(Vec<SessionInfo>),
     Test(ConnectionTestResult),
     Count(usize),
@@ -337,55 +343,108 @@ impl Drop for DaemonTransport {
 
 fn read_output(mut stream: TcpStream, output: async_channel::Sender<PtyEvent>) {
     loop {
-        match read_frame(&mut stream) {
-            Ok(Frame::TerminalBytes { data, .. }) => {
-                if output.send_blocking(PtyEvent::Data(data)).is_err() {
-                    return;
-                }
-            }
-            Ok(Frame::Json(bytes)) => {
-                if let Ok(Reply::Exit(reason)) = serde_json::from_slice(&bytes) {
-                    let _ = output.send_blocking(PtyEvent::Exit(reason));
-                    return;
-                }
-            }
-            Err(err) => {
-                let _ = output.send_blocking(PtyEvent::Exit(err.to_string()));
-                return;
-            }
+        let event = read_event(&mut stream).unwrap_or_else(|err| PtyEvent::Exit(err.to_string()));
+        let exit = matches!(event, PtyEvent::Exit(_));
+        if output.send_blocking(event).is_err() || exit {
+            return;
         }
     }
 }
 
+fn read_event(stream: &mut impl Read) -> Result<PtyEvent, CoreError> {
+    let mut replay = Vec::<ReplayChunk>::new();
+    let mut bytes = 0;
+    loop {
+        match read_frame(stream)? {
+            Frame::TerminalBytes { data, .. } => {
+                let Some(chunk) = replay.last_mut() else {
+                    // Live output and older daemons both use plain byte frames.
+                    return Ok(PtyEvent::Data(data));
+                };
+                bytes += data.len();
+                if bytes > HISTORY_LIMIT {
+                    return Err(unexpected());
+                }
+                chunk.data.extend_from_slice(&data);
+            }
+            Frame::Json(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(Reply::ReplaySize(cols, rows)) => {
+                    // One trailing size marker is possible after the final byte.
+                    if cols < 2 || rows == 0 || replay.len() > HISTORY_CHUNK_LIMIT {
+                        return Err(unexpected());
+                    }
+                    replay.push(ReplayChunk {
+                        cols,
+                        rows,
+                        data: Vec::new(),
+                    });
+                }
+                Ok(Reply::ReplayEnd) => return Ok(PtyEvent::Replay(replay)),
+                Ok(Reply::Exit(reason)) => return Ok(PtyEvent::Exit(reason)),
+                _ => {}
+            },
+        }
+    }
+}
+
+#[derive(Clone)]
+struct OutputChunk {
+    seq: u64,
+    size: (u16, u16),
+    data: Arc<[u8]>,
+}
+
 #[derive(Default)]
 struct History {
-    chunks: VecDeque<(u64, Arc<[u8]>)>,
+    chunks: VecDeque<OutputChunk>,
+    size: (u16, u16),
     bytes: usize,
     seq: u64,
     exit: Option<String>,
 }
 
-#[derive(Default)]
+impl History {
+    fn push(&mut self, data: &[u8]) {
+        for part in data.chunks(64 * 1024) {
+            self.seq += 1;
+            self.bytes += part.len();
+            self.chunks.push_back(OutputChunk {
+                seq: self.seq,
+                size: self.size,
+                data: Arc::from(part),
+            });
+            while self.bytes > HISTORY_LIMIT || self.chunks.len() > HISTORY_CHUNK_LIMIT {
+                let dropped = self.chunks.pop_front().expect("history exceeds its limit");
+                self.bytes -= dropped.data.len();
+            }
+        }
+    }
+}
+
 struct OutputHub {
     history: Mutex<History>,
     changed: Condvar,
 }
 
 impl OutputHub {
+    fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            history: Mutex::new(History {
+                size: (cols.max(2), rows.max(1)),
+                ..History::default()
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
     fn publish(&self, event: PtyEvent) {
         if let Ok(mut history) = self.history.lock() {
             match event {
-                PtyEvent::Data(data) => {
-                    for part in data.chunks(64 * 1024) {
-                        history.seq += 1;
-                        let seq = history.seq;
-                        history.bytes += part.len();
-                        history.chunks.push_back((seq, Arc::from(part)));
-                        while history.bytes > HISTORY_LIMIT {
-                            if let Some((_, dropped)) = history.chunks.pop_front() {
-                                history.bytes -= dropped.len();
-                            }
-                        }
+                PtyEvent::Data(data) => history.push(&data),
+                PtyEvent::Replay(chunks) => {
+                    for chunk in chunks {
+                        history.size = (chunk.cols, chunk.rows);
+                        history.push(&chunk.data);
                     }
                 }
                 PtyEvent::Exit(reason) => history.exit = Some(reason),
@@ -396,40 +455,51 @@ impl OutputHub {
 
     fn stream(
         &self,
-        stream: &mut TcpStream,
+        stream: &mut impl Write,
         session_id: &str,
         mut seq: u64,
     ) -> Result<(), CoreError> {
+        let mut initial = true;
         loop {
-            let (chunks, exit) = {
+            // Snapshot references, final size and exit atomically. Bytes arriving
+            // during replay have larger sequence numbers and follow ReplayEnd.
+            let (chunks, size, exit) = {
                 let history = self.history.lock().map_err(ipc_error)?;
                 let (history, _) = self
                     .changed
                     .wait_timeout_while(history, Duration::from_secs(10), |history| {
-                        history.seq <= seq && history.exit.is_none()
+                        !initial && history.seq <= seq && history.exit.is_none()
                     })
                     .map_err(ipc_error)?;
-                let chunks = history
-                    .chunks
-                    .iter()
-                    .filter(|(index, _)| *index > seq)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                (chunks, history.exit.clone())
+                let first = history.chunks.partition_point(|chunk| chunk.seq <= seq);
+                let chunks = history.chunks.range(first..).cloned().collect::<Vec<_>>();
+                (chunks, history.size, history.exit.clone())
             };
-            if chunks.is_empty() && exit.is_none() {
+            if !initial && chunks.is_empty() && exit.is_none() {
                 write_json(stream, &Reply::Ok)?;
             }
-            for (index, data) in chunks {
+            let mut previous_size = None;
+            for chunk in chunks {
+                if initial && previous_size != Some(chunk.size) {
+                    write_json(stream, &Reply::ReplaySize(chunk.size.0, chunk.size.1))?;
+                    previous_size = Some(chunk.size);
+                }
                 write_frame(
                     stream,
                     &Frame::TerminalBytes {
                         session_id: session_id.into(),
-                        seq: index,
-                        data: data.to_vec(),
+                        seq: chunk.seq,
+                        data: chunk.data.to_vec(),
                     },
                 )?;
-                seq = index;
+                seq = chunk.seq;
+            }
+            if initial {
+                if previous_size != Some(size) {
+                    write_json(stream, &Reply::ReplaySize(size.0, size.1))?;
+                }
+                write_json(stream, &Reply::ReplayEnd)?;
+                initial = false;
             }
             if let Some(reason) = exit {
                 return write_json(stream, &Reply::Exit(reason));
@@ -445,8 +515,13 @@ struct Server {
 }
 
 impl Server {
-    fn track(&self, (info, _, events): AttachedTerminal) -> Result<Reply, CoreError> {
-        let output = Arc::new(OutputHub::default());
+    fn track(
+        &self,
+        (info, _, events): AttachedTerminal,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Reply, CoreError> {
+        let output = Arc::new(OutputHub::new(cols, rows));
         self.hubs
             .lock()
             .map_err(ipc_error)?
@@ -474,11 +549,13 @@ impl Server {
             Request::Hello(version) if version == PROTOCOL_VERSION => Ok(Reply::Ok),
             Request::Hello(_) => Err(unexpected()),
             Request::Local(cols, rows) => {
-                self.track(self.backend.create_local_session(cols, rows)?)
+                self.track(self.backend.create_local_session(cols, rows)?, cols, rows)
             }
             Request::Ssh(profile, keepalive, cols, rows) => self.track(
                 self.backend
                     .create_ssh_session(&profile, keepalive, cols, rows)?,
+                cols,
+                rows,
             ),
             Request::Test(profile) => self.backend.test_connection(&profile).map(Reply::Test),
             Request::AcceptHost(profile, fingerprint) => self
@@ -497,10 +574,21 @@ impl Server {
                 }
                 self.backend.write_terminal(&id, &data).map(|()| Reply::Ok)
             }
-            Request::Resize(id, cols, rows) => self
-                .backend
-                .resize_terminal(&id, cols, rows)
-                .map(|()| Reply::Ok),
+            Request::Resize(id, cols, rows) => {
+                let hub = self
+                    .hubs
+                    .lock()
+                    .map_err(ipc_error)?
+                    .get(&id)
+                    .map(|(_, hub)| hub.clone())
+                    .ok_or_else(|| CoreError::NotFound(id.clone()))?;
+                // Serialize the PTY ioctl / SSH queue insertion with publication
+                // so an immediate redraw cannot be tagged with the old width.
+                let mut history = hub.history.lock().map_err(ipc_error)?;
+                self.backend.resize_terminal(&id, cols, rows)?;
+                history.size = (cols.max(2), rows.max(1));
+                Ok(Reply::Ok)
+            }
             Request::Close(id) => self.close(&id).map(|()| Reply::Ok),
             Request::CloseProfile(profile) => {
                 let sessions = self.backend.list_sessions();
@@ -605,20 +693,20 @@ pub fn serve(dir: &Path) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn write_json<T: Serialize>(stream: &mut TcpStream, value: &T) -> Result<(), CoreError> {
+fn write_json<T: Serialize>(stream: &mut impl Write, value: &T) -> Result<(), CoreError> {
     write_frame(
         stream,
         &Frame::Json(serde_json::to_vec(value).map_err(ipc_error)?),
     )
 }
 
-fn write_frame(stream: &mut TcpStream, frame: &Frame) -> Result<(), CoreError> {
+fn write_frame(stream: &mut impl Write, frame: &Frame) -> Result<(), CoreError> {
     stream
         .write_all(&encode_frame(frame).map_err(ipc_error)?)
         .map_err(ipc_error)
 }
 
-fn read_frame(stream: &mut TcpStream) -> Result<Frame, CoreError> {
+fn read_frame(stream: &mut impl Read) -> Result<Frame, CoreError> {
     let mut header = [0u8; 5];
     stream.read_exact(&mut header).map_err(ipc_error)?;
     let len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
@@ -711,4 +799,111 @@ pub(crate) fn with_test_backend(backend: InProcessBackend, test: impl FnOnce(Dae
             endpoint: Arc::new(endpoint),
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_preserves_grid_changes_and_hands_off_to_live_output_once() {
+        // Inject live output during the first write, after the snapshot has
+        // been taken but before the reader receives any of its contents.
+        struct Sink<'a> {
+            hub: &'a OutputHub,
+            bytes: Vec<u8>,
+        }
+        impl Write for Sink<'_> {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.bytes.is_empty() {
+                    self.hub.publish(PtyEvent::Data(b"live".to_vec()));
+                    self.hub.publish(PtyEvent::Exit("done".into()));
+                }
+                self.bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let hub = OutputHub::new(100, 30);
+        hub.publish(PtyEvent::Data(b"one".to_vec()));
+        hub.publish(PtyEvent::Data(b"two".to_vec()));
+        hub.history.lock().unwrap().size = (150, 40);
+        hub.publish(PtyEvent::Data(b"wide".to_vec()));
+        hub.history.lock().unwrap().size = (80, 24);
+        let mut sink = Sink {
+            hub: &hub,
+            bytes: Vec::new(),
+        };
+        hub.stream(&mut sink, "s", 0).unwrap();
+
+        let mut input = sink.bytes.as_slice();
+        let PtyEvent::Replay(chunks) = read_event(&mut input).unwrap() else {
+            panic!("missing initial replay");
+        };
+        assert_eq!(
+            chunks,
+            [
+                ReplayChunk {
+                    cols: 100,
+                    rows: 30,
+                    data: b"onetwo".to_vec(),
+                },
+                ReplayChunk {
+                    cols: 150,
+                    rows: 40,
+                    data: b"wide".to_vec(),
+                },
+                ReplayChunk {
+                    cols: 80,
+                    rows: 24,
+                    data: Vec::new(),
+                },
+            ]
+        );
+        assert!(matches!(read_event(&mut input).unwrap(), PtyEvent::Data(data) if data == b"live"));
+        assert!(
+            matches!(read_event(&mut input).unwrap(), PtyEvent::Exit(reason) if reason == "done")
+        );
+        assert!(input.is_empty());
+
+        // A V1 reader ignoring the new JSON still sees the original frames.
+        let mut legacy = sink.bytes.as_slice();
+        let mut frames = Vec::new();
+        while !legacy.is_empty() {
+            if let Frame::TerminalBytes { seq, data, .. } = read_frame(&mut legacy).unwrap() {
+                frames.push((seq, data));
+            }
+        }
+        assert_eq!(
+            frames,
+            [
+                (1, b"one".to_vec()),
+                (2, b"two".to_vec()),
+                (3, b"wide".to_vec()),
+                (4, b"live".to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn older_daemons_stream_bytes_without_replay_markers() {
+        let mut bytes = Vec::new();
+        write_json(&mut bytes, &Reply::Ok).unwrap();
+        write_frame(
+            &mut bytes,
+            &Frame::TerminalBytes {
+                session_id: "s".into(),
+                seq: 1,
+                data: b"raw".to_vec(),
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(read_event(&mut bytes.as_slice()).unwrap(), PtyEvent::Data(data) if data == b"raw")
+        );
+    }
 }

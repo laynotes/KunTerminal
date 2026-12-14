@@ -26,6 +26,7 @@ use crate::app::sftp::{
     BrowsePath, FileOperation, FilePane, SftpAction, SftpUi, Side, SortColumn, TransferFile, TransferSource,
     display_local_path,
 };
+use crate::i18n::tr;
 use crate::theme::{KunTheme, ThemeMode};
 use super::controls::{compact_button, icon_button};
 
@@ -128,8 +129,11 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
         let local = side == Side::Left;
         let can_browse = state.can_browse(side);
         let picked = files.selected.len();
-        let transfer_enabled = state.can_transfer() && picked != 0;
+        let transfer_hint = transfer_disabled_reason(state, side, picked);
+        let transfer_label = if local { tr("传到右侧") } else { tr("传到左侧") };
+        let transfer_icon = if local { IconName::ArrowRight } else { IconName::ArrowLeft };
         let can_manage = state.can_manage_files(side);
+        let can_delete = can_manage && picked != 0;
         let parent = TransferSource::new(side, state.pane(side).path());
         // The drive switcher takes the place of the drive-root crumb, so it follows
         // the pane's own endpoint rather than its position: either side may browse
@@ -224,7 +228,7 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
             )
             .child(div().min_h(px(28.0)).mb(px(8.0)).flex_shrink_0().flex().items_center()
                 .flex_wrap().gap(px(5.0))
-                .child(toolbar_action(icon_button("parent", IconName::ArrowUp, "返回上级"),
+                .child(toolbar_action(icon_button("parent", IconName::ArrowUp, tr("返回上级")),
                     SftpAction::Parent(side), app).disabled(!can_browse || !state.has_parent(side)))
                 .child(checkbox("show-hidden", state.show_hidden, false, theme)
                     .h(px(26.0)).px(px(3.0)).gap(px(5.0)).text_size(px(11.0)).text_color(theme.secondary_text())
@@ -232,20 +236,68 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
                         let app = app.clone();
                         move |_, _, window, cx| dispatch(&app, SftpAction::ToggleHidden, window, cx)
                     }).child(crate::i18n::tr("显示隐藏文件")))
-                .child(div().flex_1())
-                .child(toolbar_action(icon_button("new-folder", IconName::FolderPlus, "新建目录"),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.0))
+                        .text_color(theme.secondary_text())
+                        .when(picked != 0, |el| el.children(transfer_hint)),
+                )
+                .child(toolbar_action(icon_button("new-folder", IconName::FolderPlus, tr("新建目录")),
                     SftpAction::FileOperation(FileOperation::Create(parent)), app).disabled(!can_manage))
-                .child(toolbar_action(icon_button("delete-selected", IconName::Trash, "删除所选条目")
-                    .text_color(theme.error_text()), SftpAction::DeleteSelected(side), app).disabled(!can_manage || picked == 0))
-                .child(toolbar_action(compact_button("transfer-selected", format!("{} ({picked})",
-                    if local { crate::i18n::tr("传到右侧") } else { crate::i18n::tr("传到左侧") }))
-                    .icon(if local { IconName::ArrowRight } else { IconName::ArrowLeft })
-                    .when(transfer_enabled, |el| el.primary()), SftpAction::TransferSelected(side), app)
-                    .disabled(!transfer_enabled)))
+                .child(toolbar_action(icon_button("delete-selected", IconName::Trash, tr("删除所选条目"))
+                    .when(can_delete, |el| el.text_color(theme.error_text())),
+                    SftpAction::DeleteSelected(side), app).disabled(!can_delete))
+                .child(
+                    toolbar_action(
+                        compact_button("transfer-selected", format!("{transfer_label} ({picked})"))
+                            .icon(transfer_icon)
+                            .when(transfer_hint.is_none(), |el| el.primary())
+                            .when_some(transfer_hint, |el, hint| el.tooltip(hint)),
+                        SftpAction::TransferSelected(side),
+                        app,
+                    )
+                    .disabled(transfer_hint.is_some()),
+                ))
             .children(endpoint::failure(side, state, theme, app))
             .child(file_table(files, side, state, theme, app, to_source));
         drag::target(pane, side, state.can_send_to(side), theme, app).into_any_element()
     }
+}
+
+fn transfer_disabled_reason(state: &SftpUi, source: Side, picked: usize) -> Option<&'static str> {
+    if picked == 0 {
+        return Some(tr("请先选择文件或目录"));
+    }
+    if state.can_transfer() {
+        return None;
+    }
+    if state.conflict().is_some() {
+        return Some(tr("请先处理文件冲突"));
+    }
+    let side = if state.can_send_to(source) {
+        source.other()
+    } else {
+        source
+    };
+    let pane = state.pane(side);
+    Some(tr(if pane.connecting {
+        "连接中..."
+    } else if pane.files.loading {
+        "正在读取目录…"
+    } else if !pane.is_local && pane.remote.is_none() {
+        match side {
+            Side::Left => "请选择左侧端点",
+            Side::Right => "请选择右侧端点",
+        }
+    } else {
+        match side {
+            Side::Left => "请刷新左侧目录",
+            Side::Right => "请刷新右侧目录",
+        }
+    }))
 }
 
 fn file_table<P: Clone + PartialEq + 'static>(
@@ -295,13 +347,16 @@ fn file_table<P: Clone + PartialEq + 'static>(
             .into_any_element()
         }
         _ => {
-            let failure = files.error.as_deref();
-            let message = if let Some(err) = failure {
+            let failure = files.error.as_deref().map(crate::i18n::error);
+            let message = if let Some(err) = failure.as_deref() {
                 err
             } else if files.loading || state.pane(side).connecting {
                 crate::i18n::tr("正在读取目录…")
             } else if !state.pane(side).is_local && state.pane(side).remote.is_none() {
-                crate::i18n::tr("未选择右侧文件端点")
+                match side {
+                    Side::Left => tr("请选择左侧端点"),
+                    Side::Right => tr("未选择右侧文件端点"),
+                }
             } else if files
                 .directory
                 .as_ref()
@@ -365,7 +420,7 @@ fn file_table<P: Clone + PartialEq + 'static>(
                 .text_color(theme.muted_strong)
                 .child(fixed_cell(40.0).flex().items_center().justify_center()
                     .child(styled_checkbox("select-visible", selection, !can_browse || visible_selectable == 0, theme)
-                        .accessibility_label("选择当前列表中的所有条目")
+                        .accessibility_label(tr("选择当前列表中的所有条目"))
                         .on_change(move |value, _, window, cx| {
                             dispatch(&select_app, SftpAction::SelectVisible(side, value == CheckboxState::Checked), window, cx);
                         })))
@@ -406,7 +461,7 @@ fn file_table<P: Clone + PartialEq + 'static>(
                         .flex_shrink_0()
                         .text_size(px(11.0))
                         .text_color(theme.error_text())
-                        .child(message.clone()),
+                        .child(crate::i18n::error(message)),
                 )
             })
         })
@@ -414,7 +469,7 @@ fn file_table<P: Clone + PartialEq + 'static>(
         .context_menu({
             let app = app.clone();
             move |menu, _, _| {
-                menu.item(menu_item("新建目录", SftpAction::FileOperation(FileOperation::Create(new_parent.clone())), can_manage, &app))
+                menu.item(menu_item(tr("新建目录"), SftpAction::FileOperation(FileOperation::Create(new_parent.clone())), can_manage, &app))
                 .separator()
                 .item(menu_item(
                     crate::i18n::tr("刷新列表"),
@@ -552,7 +607,7 @@ fn file_row<P>(
                 .justify_center()
                 .child(
                     checkbox("select", selected, !is_transferable || !can_browse, theme)
-                        .accessibility_label(format!("选择 {}", entry.name))
+                        .accessibility_label(format!("{} {}", tr("选择"), entry.name))
                         .on_change({
                             let app = app.clone();
                             move |value, event, window, cx| {
@@ -618,7 +673,15 @@ fn file_row<P>(
         })
         .context_menu({
             let app = app.clone();
-            move |menu, _, _| {
+            move |menu, window, cx| {
+                if can_browse && !selected {
+                    dispatch(&app, SftpAction::SelectForMenu(file.source.clone()), window, cx);
+                }
+                let delete = if transfer_files.len() > 1 {
+                    format!("{} ({})", tr("删除…"), transfer_files.len())
+                } else {
+                    tr("删除…").to_owned()
+                };
                 menu.when(
                     matches!(kind, EntryKind::Directory | EntryKind::Symlink),
                     |menu| menu.item(menu_item(crate::i18n::tr("打开目录"), open.clone(), can_open, &app)),
@@ -637,7 +700,12 @@ fn file_row<P>(
                     ))
                 })
                 .item(menu_item(crate::i18n::tr("重命名"), SftpAction::FileOperation(FileOperation::Rename(file.clone())), can_browse, &app))
-                .item(menu_item(crate::i18n::tr("删除…"), SftpAction::FileOperation(FileOperation::Delete(transfer_files.clone())), can_browse, &app))
+                .item(menu_item(
+                    &delete,
+                    SftpAction::FileOperation(FileOperation::Delete(transfer_files.clone())),
+                    can_browse,
+                    &app,
+                ))
                 .item(menu_item(
                     crate::i18n::tr("刷新列表"),
                     SftpAction::Refresh(side),
@@ -763,7 +831,7 @@ fn drive_picker(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .rounded(px(2.0))
+                .rounded(px(5.0))
                 .border_1()
                 .border_color(theme.line)
                 .bg(theme.surface)
@@ -771,6 +839,9 @@ fn drive_picker(
                 .text_size(px(11.0))
                 .font_family(MONO_FONT)
                 .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.surface_hover))
+                .active(|el| el.bg(theme.primary_soft))
                 .child(current)
                 .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(theme.text)),
         )
@@ -792,11 +863,13 @@ fn drive_picker(
                         .w_full()
                         .h(px(26.0))
                         .px(px(8.0))
-                        .rounded(px(2.0))
+                        .rounded(px(5.0))
                         .text_color(theme.text)
                         .text_size(px(11.0))
                         .font_family(MONO_FONT)
-                        .hover(|el| el.bg(theme.primary_soft).text_color(theme.accent_text()))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(theme.surface_hover))
+                        .active(|el| el.bg(theme.primary_soft).text_color(theme.accent_text()))
                         .on_click(move |_, window, cx| {
                             let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
                             dispatch(

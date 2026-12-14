@@ -821,8 +821,17 @@ sJWR7W+cGvJ/vLsw==
         use crate::{InProcessBackend, SessionBackend};
         crate::daemon::with_test_backend(InProcessBackend::with_known_hosts_path(kh_path.clone()), |daemon| {
             let (session, original_transport, original_events) = daemon.create_ssh_session(&conn, 30, 80, 24).unwrap();
+            // Splitting the same profile must create an independently closable shell.
+            let (split, _split_transport, _split_events) =
+                daemon.create_ssh_session(&conn, 30, 40, 24).unwrap();
+            assert_eq!(split.connection_id, session.connection_id);
+            assert_ne!(split.id, session.id);
+            daemon.close_session(&split.id).unwrap();
+            assert_eq!(daemon.list_sessions(), vec![session.clone()]);
+
             drop(original_transport);
             drop(original_events);
+            daemon.resize_terminal(&session.id, 136, 39).unwrap();
             daemon.write_terminal(&session.id, b"while-detached-ssh").unwrap();
             let (restored, _transport, events) = daemon.attach_terminal(&session.id).unwrap();
             assert_eq!(restored, session);
@@ -831,6 +840,12 @@ sJWR7W+cGvJ/vLsw==
                     let mut replay = String::new();
                     loop {
                         match events.recv().await.unwrap() {
+                            PtyEvent::Replay(chunks) => {
+                                assert_eq!(chunks.last().map(|c| (c.cols, c.rows)), Some((136, 39)));
+                                for chunk in chunks {
+                                    replay.push_str(&String::from_utf8_lossy(&chunk.data));
+                                }
+                            }
                             PtyEvent::Data(bytes) => replay.push_str(&String::from_utf8_lossy(&bytes)),
                             PtyEvent::Exit(reason) => panic!("detached SSH exited: {reason}"),
                         }

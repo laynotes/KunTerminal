@@ -110,8 +110,8 @@ impl KunTerminalApp {
         let job = transfer.job;
         let status = match result {
             Ok(receipt) => {
-                self.push_log("success", &format!("已传输「{}」", receipt.name), cx);
-                if let Some(warning) = receipt.cleanup_warning { self.push_log("warning", &warning, cx); }
+                self.push_log("success", crate::i18n::Message::Named("已传输", receipt.name.clone()), cx);
+                if let Some(warning) = receipt.cleanup_warning { self.push_log("warning", warning, cx); }
                 let pane = self.sftp.pane(job.target.side);
                 let expected_id = job.target_remote.as_ref().map(|remote| remote.id.as_str());
                 if pane.path() == job.target.path && pane.remote.as_ref().map(|remote| remote.id.as_str()) == expected_id {
@@ -127,9 +127,9 @@ impl KunTerminalApp {
             }
             Err(_) if transfer.progress.is_cancelled() => TransferStatus::Cancelled,
             Err(err) => {
-                let message = format!("传输「{}」失败。{err}", job.file.name);
-                self.push_log("danger", &message, cx);
-                TransferStatus::Failed(message)
+                let reason = err.to_string();
+                self.push_log("danger", job.failure_message(&reason), cx);
+                TransferStatus::Failed(reason)
             }
         };
         self.sftp.finished.push_back(FinishedTransfer {

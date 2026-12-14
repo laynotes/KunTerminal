@@ -133,6 +133,10 @@ pub struct AlacrittyEngine {
 }
 
 impl AlacrittyEngine {
+    pub fn is_alt_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
     pub fn scroll_position(&self) -> (usize, usize) {
         let grid = self.term.grid();
         (grid.display_offset(), grid.history_size())
@@ -341,7 +345,7 @@ impl TerminalEngine for AlacrittyEngine {
             cursor,
             mode_app_cursor: content.mode.contains(TermMode::APP_CURSOR),
             mode_bracketed_paste: content.mode.contains(TermMode::BRACKETED_PASTE),
-            mode_alt_screen: content.mode.contains(TermMode::ALT_SCREEN),
+            mode_alt_screen: self.is_alt_screen(),
             title,
             cells,
         }
@@ -373,6 +377,16 @@ impl TerminalEngine for AlacrittyEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_mode_tracks_alternate_screen_switches() {
+        let mut engine = AlacrittyEngine::new(80, 24);
+        assert!(!engine.is_alt_screen());
+        engine.feed(b"\x1b[?1049h");
+        assert!(engine.is_alt_screen());
+        engine.feed(b"\x1b[?1049l");
+        assert!(!engine.is_alt_screen());
+    }
 
     #[test]
     fn parses_ansi_colors_and_cjk_wide_cells() {
