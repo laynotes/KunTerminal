@@ -1,6 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::FocusTrapElement;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Editor, Input, InputContentType};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
@@ -22,7 +22,7 @@ use crate::terminal_view::TerminalSessionStatus;
 use crate::theme::KunTheme;
 use crate::i18n::tr;
 
-use super::controls::{action_button, compact_button, icon_button};
+use super::controls::{Button, action_button, compact_button, icon_button};
 
 const TERMINAL_MAX_SHARE: f32 = 0.60;
 

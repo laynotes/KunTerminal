@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::FocusTrapElement;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputContentType, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
@@ -14,7 +14,7 @@ use gpui_kit::{
 use kun_core::{HostKeyConflict, HostKeyConflictKind};
 use kun_proto::Connection;
 
-use super::controls::{action_button, compact_button, icon_button};
+use super::controls::{Button, action_button, compact_button, icon_button};
 use crate::app::connections::{
     ConnectionAction, ConnectionConfirmation, ConnectionUi, SshOperation, group_name, is_ftp,
 };
@@ -499,13 +499,9 @@ fn render_connection_row(
                 )
                 .child(
                     dispatch_button(
-                        icon_button("delete", IconName::Trash, tr("删除连接")).custom(
-                            ButtonCustomVariant::new(cx)
-                                .foreground(theme.secondary_text())
-                                .hover(theme.danger_soft)
-                                .hover_foreground(theme.error_text())
-                                .active(theme.danger_soft),
-                        ),
+                        icon_button("delete", IconName::Trash, tr("删除连接"))
+                            .text_color(theme.secondary_text())
+                            .tint(theme.danger_soft, theme.error_text()),
                         ConnectionAction::Delete(conn.id.clone()),
                         cx,
                     )

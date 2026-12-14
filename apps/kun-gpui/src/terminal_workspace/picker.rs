@@ -2,7 +2,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, Popover};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::{Icon, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, Bounds, Context, ElementId, Entity, Focusable, FontWeight, SharedString,
     WeakEntity, Window, div, point, prelude::*, px, size,
@@ -11,6 +11,7 @@ use gpui_kit::{
 use crate::app::connections::is_ftp;
 use crate::app::{KunTerminalApp, SIDEBAR_WIDTH};
 use crate::theme::KunTheme;
+use crate::views::controls::icon_button;
 
 use super::TerminalWorkspace;
 
@@ -76,10 +77,13 @@ impl TerminalPicker {
             .offset(px(8.0))
             .track_focus(&focus)
             .trigger_with(move |open, _, _| {
-                Button::new("new-terminal-tab-btn")
+                icon_button("new-terminal-tab-btn", IconName::Plus, crate::i18n::tr("连接服务器"))
+                    .with_size(px(21.0))
                     .size(px(36.0))
+                    .rounded(px(0.0))
                     .cursor_pointer()
-                    .active(|el| el.bg(trigger_theme.primary_soft))
+                    .tint(trigger_theme.surface_hover, trigger_theme.primary)
+                    .selected(open)
                     .focus_visible(|el| el.bg(trigger_theme.primary_soft))
                     .border_r_1()
                     .border_color(trigger_theme.line)
@@ -89,16 +93,6 @@ impl TerminalPicker {
                         trigger_theme.muted
                     })
                     .when(open, |button| button.bg(trigger_theme.primary_soft))
-                    .hover(|style| {
-                        let background = if open {
-                            trigger_theme.primary_soft
-                        } else {
-                            trigger_theme.surface_hover
-                        };
-                        style.bg(background).text_color(trigger_theme.primary)
-                    })
-                    .accessibility_label(crate::i18n::tr("连接服务器"))
-                    .child(Icon::new(IconName::Plus).size(px(16.0)))
                     .into_any_element()
             })
             .on_open_change(move |open, window, cx| {

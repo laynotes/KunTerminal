@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use async_channel::Receiver;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
@@ -28,7 +28,7 @@ use crate::app::{KunTerminalApp, SIDEBAR_WIDTH};
 use crate::persistence::{SavedBounds, SavedTab, SavedWindow, default_ai_width};
 use crate::terminal_view::{BackgroundOutput, TerminalSessionStatus, TerminalView, terminal_title};
 use crate::theme::{KunTheme, ThemeMode, hsla_from_terminal_rgb};
-use crate::views::controls::{action_button, icon_button, toolbar_icon};
+use crate::views::controls::{Button, action_button, icon_button, toolbar_icon};
 use ai::Copilot;
 use commands::CommandPanel;
 use picker::TerminalPicker;
@@ -1062,8 +1062,6 @@ impl TerminalWorkspace {
                                 crate::i18n::tr("左右分屏"),
                                 false,
                                 theme,
-                                window,
-                                cx,
                             )
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
@@ -1078,8 +1076,6 @@ impl TerminalWorkspace {
                                 crate::i18n::tr("上下分屏"),
                                 false,
                                 theme,
-                                window,
-                                cx,
                             )
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
@@ -1095,8 +1091,6 @@ impl TerminalWorkspace {
                             crate::i18n::tr("快捷命令"),
                             self.is_commands_open,
                             theme,
-                            window,
-                            cx,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.is_commands_open = !this.is_commands_open;
@@ -1117,8 +1111,6 @@ impl TerminalWorkspace {
                             crate::i18n::tr("AI 助手"),
                             self.is_ai_open,
                             theme,
-                            window,
-                            cx,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.is_ai_open = !this.is_ai_open;
@@ -1334,10 +1326,8 @@ fn header_icon_btn(
     label: &'static str,
     active: bool,
     theme: &KunTheme,
-    window: &mut Window,
-    cx: &mut App,
 ) -> Button {
-    toolbar_icon(icon_button(id, icon, label), theme, theme.text, window, cx)
+    toolbar_icon(icon_button(id, icon, label), theme, theme.text)
         .border_1()
         .selected(active)
         .when(active, |el| {

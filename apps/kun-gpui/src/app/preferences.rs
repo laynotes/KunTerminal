@@ -4,7 +4,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{AppContext, Context, Entity, Task, Window};
 use kun_proto::Settings;
 
-use super::KunTerminalApp;
+use super::{Appearance, KunTerminalApp};
 
 pub(crate) struct PreferenceInputs {
     pub keepalive: Entity<InputState>,
@@ -122,6 +122,12 @@ impl KunTerminalApp {
         self.save_preferences(settings, &["language"], cx);
     }
 
+    pub(crate) fn set_animations(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let mut settings = self.config_info.state.settings.clone();
+        settings.enable_animate = enabled;
+        self.save_preferences(settings, &["enableAnimate"], cx);
+    }
+
     fn save_preferences(
         &mut self,
         settings: Settings,
@@ -131,6 +137,11 @@ impl KunTerminalApp {
         match self.config_store.save_preferences(&settings, fields) {
             Ok(settings) => {
                 crate::i18n::set_language(&settings.language, cx);
+                if cx.global::<Appearance>().animate != settings.enable_animate {
+                    cx.global_mut::<Appearance>().animate = settings.enable_animate;
+                    Appearance::apply_motion(settings.enable_animate, cx);
+                    cx.refresh_windows();
+                }
                 self.terminal_workspace.update(cx, |ws, cx| {
                     ws.set_font_family(&settings.terminal_font_family, cx);
                     ws.set_font_size(settings.terminal_font_size as f32, cx);

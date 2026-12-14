@@ -12,7 +12,7 @@ use gpui_kit::base::{Button, Checkbox, CheckboxState};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::button::{Button as ToolbarButton, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, FontWeight, Hsla, KeyDownEvent, PathBuilder, Pixels,
@@ -28,7 +28,7 @@ use crate::app::sftp::{
 };
 use crate::i18n::tr;
 use crate::theme::{KunTheme, ThemeMode};
-use super::controls::{compact_button, icon_button};
+use super::controls::{Button as ToolbarButton, compact_button, icon_button};
 
 pub(crate) use conflict::render_transfer_conflict;
 pub(crate) use operations::render_file_operation;
@@ -248,6 +248,7 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
                 .child(toolbar_action(icon_button("new-folder", IconName::FolderPlus, tr("新建目录")),
                     SftpAction::FileOperation(FileOperation::Create(parent)), app).disabled(!can_manage))
                 .child(toolbar_action(icon_button("delete-selected", IconName::Trash, tr("删除所选条目"))
+                    .tint(theme.danger_soft, theme.error_text())
                     .when(can_delete, |el| el.text_color(theme.error_text())),
                     SftpAction::DeleteSelected(side), app).disabled(!can_delete))
                 .child(

@@ -36,6 +36,7 @@ pub(crate) const SIDEBAR_WIDTH: f32 = 56.0;
 
 struct Appearance {
     mode: ThemeMode,
+    animate: bool,
     saved: ThemeMode,
     revision: u64,
     pending: Option<gpui_kit::Task<()>>,
@@ -44,18 +45,24 @@ struct Appearance {
 impl gpui_kit::Global for Appearance {}
 
 impl Appearance {
+    fn apply_motion(enabled: bool, cx: &mut App) {
+        use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
+        let preference = if enabled {
+            ReduceMotionPreference::System
+        } else {
+            ReduceMotionPreference::Reduce
+        };
+        set_reduce_motion_preference(preference, cx);
+    }
+
     fn init(mode: ThemeMode, animate: bool, cx: &mut App) -> ThemeMode {
         if let Some(appearance) = cx.try_global::<Self>() {
             return appearance.mode;
         }
-        if !animate {
-            gpui_kit::base::set_reduce_motion_preference(
-                gpui_kit::base::ReduceMotionPreference::Reduce,
-                cx,
-            );
-        }
+        Self::apply_motion(animate, cx);
         cx.set_global(Self {
             mode,
+            animate,
             saved: mode,
             revision: 0,
             pending: None,
@@ -152,6 +159,11 @@ impl KunTerminalApp {
             .detach();
         cx.observe_global::<Appearance>(|app, cx| {
             let mode = cx.global::<Appearance>().mode;
+            let animate = cx.global::<Appearance>().animate;
+            if app.config_info.state.settings.enable_animate != animate {
+                app.config_info.state.settings.enable_animate = animate;
+                cx.notify();
+            }
             if app.theme_mode != mode {
                 app.theme_mode = mode;
                 app.config_info.state.settings.theme = mode.as_str().into();
@@ -406,7 +418,6 @@ impl KunTerminalApp {
     fn render_sidebar(
         &self,
         theme: &KunTheme,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_sessions = self.terminal_workspace.read(cx).tab_count();
@@ -461,8 +472,6 @@ impl KunTerminalApp {
                                         ),
                                         theme,
                                         theme.accent_text(),
-                                        window,
-                                        cx,
                                     )
                                     .with_size(px(26.0))
                                     .w(px(40.0))
@@ -516,8 +525,6 @@ impl KunTerminalApp {
                     ),
                     theme,
                     theme.warning_text(),
-                    window,
-                    cx,
                 )
                 .with_size(px(26.0))
                 .w(px(40.0))
@@ -815,7 +822,7 @@ impl Render for KunTerminalApp {
                     .flex()
                     .flex_row()
                     .overflow_hidden()
-                    .child(self.render_sidebar(&theme, window, cx))
+                    .child(self.render_sidebar(&theme, cx))
                     .child(
                         div()
                             .flex_1()

@@ -6,6 +6,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Selectable, Sizable};
 use gpui_kit::{AnyElement, App, SharedString, WeakEntity, Window, div, prelude::*, px};
 use kun_core::ConfigLoadResult;
@@ -174,7 +175,7 @@ pub fn render_settings_view(
                                     .flex()
                                     .flex_col()
                                     .gap(px(12.0))
-                                    .child(render_basic_panel(theme, config_info, on_set_theme))
+                                    .child(render_basic_panel(theme, config_info, app.clone(), on_set_theme))
                                     .child(render_preferences(
                                         theme,
                                         config_info,
@@ -449,6 +450,7 @@ fn setting_card(theme: &KunTheme, title: &'static str, content: AnyElement) -> A
 fn render_basic_panel(
     theme: &KunTheme,
     config_info: &ConfigLoadResult,
+    app: WeakEntity<KunTerminalApp>,
     on_set_theme: impl Fn(ThemeMode, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
     div()
@@ -461,8 +463,10 @@ fn render_basic_panel(
             div()
                 .flex()
                 .flex_wrap()
+                .items_center()
+                .justify_between()
                 .gap(px(8.0))
-                .children(
+                .child(div().flex().gap(px(8.0)).flex_wrap().children(
                     [
                         (ThemeMode::Light, IconName::Sun, tr("浅色主题")),
                         (ThemeMode::Dark, IconName::Moon, tr("深色主题")),
@@ -471,7 +475,7 @@ fn render_basic_panel(
                     .map(|(mode, icon, label)| {
                         let cb = on_set_theme.clone();
                         let active = mode == theme.mode;
-                        compact_button(label, label)
+                        compact_button(mode.as_str(), label)
                             .icon(icon)
                             .h(px(34.0))
                             .selected(active)
@@ -482,6 +486,16 @@ fn render_basic_panel(
                             })
                             .on_click(move |_, window, cx| cb(mode, window, cx))
                     }),
+                ))
+                .child(
+                    Switch::new("interface-animations")
+                        .small()
+                        .label(tr("界面动效"))
+                        .checked(config_info.state.settings.enable_animate)
+                        .tooltip(tr("开启后遵循系统的减少动态效果设置"))
+                        .on_change(move |enabled, _, cx| {
+                            let _ = app.update(cx, |app, cx| app.set_animations(*enabled, cx));
+                        }),
                 )
                 .into_any_element(),
         ))

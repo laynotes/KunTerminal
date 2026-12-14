@@ -3,7 +3,7 @@ mod providers;
 pub(crate) use providers::{AiProviders, ProviderChoice};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{
     Editor, EditorState, Input, InputContentType, InputEvent, InputState,
 };
@@ -22,7 +22,7 @@ use uuid::Uuid;
 use super::KunTerminalApp;
 use crate::i18n::tr;
 use crate::theme::KunTheme;
-use crate::views::controls::{self, compact_button, icon_button, icon_tile, list_button};
+use crate::views::controls::{self, Button, compact_button, icon_button, icon_tile, list_button};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Asset {
@@ -811,6 +811,7 @@ fn render_assets(
                             .when(form.entry_id.is_some(), |el| {
                                 el.child(action_button(
                                     icon_button("delete-asset", IconName::Trash, tr("删除条目"))
+                                        .tint(theme.danger_soft, theme.error_text())
                                         .text_color(theme.error_text()),
                                     app,
                                     |app, window, cx| app.confirm_delete_ai_asset(window, cx),

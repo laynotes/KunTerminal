@@ -185,6 +185,8 @@ pub fn tr(label: &str) -> &str {
         "本地 config.json" => "Local config.json",
         "默认配置" => "Default settings",
         "界面主题" => "Appearance",
+        "界面动效" => "Interface animations",
+        "开启后遵循系统的减少动态效果设置" => "When enabled, animations follow the system’s reduced motion setting",
         "深色主题" => "Dark",
         "浅色主题" => "Light",
         "配置文件" => "Configuration file",
