@@ -5,7 +5,6 @@ mod scrollbar;
 
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use gpui_kit::{
@@ -87,8 +86,7 @@ pub struct TerminalView {
     font_family: Option<SharedString>,
     preferred_font_family: String,
     selection: Option<TerminalSelection>,
-    is_selecting: bool,
-    last_click: Option<(Instant, GridCellPoint)>,
+    drag_anchor: Option<GridCellPoint>,
     ime_marked_text: String,
     last_bounds: Option<Bounds<Pixels>>,
     cell_width: Pixels,
@@ -198,8 +196,7 @@ impl TerminalView {
             font_family: None,
             preferred_font_family: String::new(),
             selection: None,
-            is_selecting: false,
-            last_click: None,
+            drag_anchor: None,
             ime_marked_text: String::new(),
             last_bounds: None,
             cell_width: px(8.4),
@@ -240,6 +237,7 @@ impl TerminalView {
         if self.pending_local_input.is_none() {
             self.ime_marked_text.clear();
         }
+        self.drag_anchor = None;
         self.selection = None;
         self.engine.reset_scroll();
         self.scrollbar = scrollbar::TerminalScrollbar::default();
@@ -307,6 +305,7 @@ impl TerminalView {
             return;
         }
         self.engine.reset_scroll();
+        self.drag_anchor = None;
         self.selection = None;
         let _ = self.transport.write(bytes);
         cx.notify();
@@ -315,6 +314,7 @@ impl TerminalView {
     pub fn clear_buffer(&mut self, cx: &mut Context<Self>) {
         self.engine.clear_history();
         self.scrollbar = scrollbar::TerminalScrollbar::default();
+        self.drag_anchor = None;
         self.selection = None;
         // Send Ctrl+L so active shell redraws prompt cleanly.
         let _ = self.transport.write(b"\x0c");
@@ -329,7 +329,7 @@ impl TerminalView {
             (sel.anchor.col, sel.anchor.row),
             (sel.head.col, sel.head.row),
         );
-        if text.is_empty() {
+        if text.trim().is_empty() {
             return false;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -337,6 +337,9 @@ impl TerminalView {
     }
 
     pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if !self.accepts_input() {
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.send_pasted_text(&text, cx);
         }
@@ -354,10 +357,8 @@ impl TerminalView {
         if text.is_empty() || !self.accepts_input() {
             return;
         }
-        let palette = self.palette();
-        let snap = self.engine.snapshot(&palette);
         let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
-        if snap.mode_bracketed_paste {
+        if self.engine.bracketed_paste() {
             let mut buf = Vec::with_capacity(normalized.len() + 12);
             buf.extend_from_slice(b"\x1b[200~");
             buf.extend_from_slice(normalized.as_bytes());
@@ -427,74 +428,46 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        window.prevent_default();
+        self.drag_anchor = None;
+
+        // Selection already copied on release. Never overwrite a newer clipboard
+        // value with the cells currently underneath an old highlight.
+        if event.button == MouseButton::Right {
+            self.paste_clipboard(cx);
+            return;
+        }
+
         let Some(cell) = self.point_to_cell(event.position) else {
             return;
         };
-
-        if event.button == MouseButton::Right {
-            if !self.copy_selection(cx) {
-                self.paste_clipboard(cx);
-            }
+        if (event.modifiers.platform || event.modifiers.control)
+            && let Some(link) = self.engine.link_at(cell.col, cell.row)
+        {
+            cx.open_url(&link);
+            cx.stop_propagation();
             return;
         }
 
-        if event.button == MouseButton::Left {
-            if (event.modifiers.platform || event.modifiers.control)
-                && let Some(link) = self.engine.link_at(cell.col, cell.row)
-            {
-                cx.open_url(&link);
-                cx.stop_propagation();
-                return;
-            }
-            let now = Instant::now();
-            if let Some((prev_time, prev_cell)) = self.last_click
-                && now.duration_since(prev_time) < Duration::from_millis(380)
-                && prev_cell == cell
-            {
-                // Double click selects whole row's trimmed word around click or row.
-                let palette = self.palette();
-                let snap = self.engine.snapshot(&palette);
-                let row_start = cell.row * snap.cols;
-                let mut start_col = cell.col;
-                let mut end_col = cell.col;
-                while start_col > 0 {
-                    let ch = snap.cells[row_start + start_col - 1].c;
-                    if ch.is_whitespace() {
-                        break;
-                    }
-                    start_col -= 1;
+        if event.click_count == 2 {
+            self.selection = self.engine.word_at(cell.col, cell.row).map(|(start, end)| {
+                TerminalSelection {
+                    anchor: GridCellPoint { col: start, ..cell },
+                    head: GridCellPoint { col: end, ..cell },
                 }
-                while end_col + 1 < snap.cols {
-                    let ch = snap.cells[row_start + end_col + 1].c;
-                    if ch.is_whitespace() {
-                        break;
-                    }
-                    end_col += 1;
-                }
-                self.selection = Some(TerminalSelection {
-                    anchor: GridCellPoint {
-                        col: start_col,
-                        row: cell.row,
-                    },
-                    head: GridCellPoint {
-                        col: end_col,
-                        row: cell.row,
-                    },
-                });
-                self.is_selecting = false;
-                self.last_click = None;
-                cx.notify();
-                return;
-            }
-            self.last_click = Some((now, cell));
-            self.selection = None;
-            self.is_selecting = true;
-            self.selection = Some(TerminalSelection {
-                anchor: cell,
-                head: cell,
             });
-            cx.notify();
+            self.copy_selection(cx);
+        } else {
+            self.selection = None;
+            self.drag_anchor = Some(cell);
         }
+        cx.notify();
+    }
+
+    fn drag_selection(&self, pos: Point<Pixels>) -> Option<TerminalSelection> {
+        let anchor = self.drag_anchor?;
+        let head = self.point_to_cell(pos)?;
+        (anchor != head).then_some(TerminalSelection { anchor, head })
     }
 
     fn on_mouse_move(
@@ -512,22 +485,26 @@ impl TerminalView {
             }
             return;
         }
-        let hovered_link = self.last_bounds.is_some_and(|bounds| bounds.contains(&event.position))
+        let hovered_link = self.drag_anchor.is_none()
+            && self.last_bounds.is_some_and(|bounds| bounds.contains(&event.position))
             && self.point_to_cell(event.position).is_some_and(|cell| self.engine.link_at(cell.col, cell.row).is_some());
         if self.hovered_link != hovered_link {
             self.hovered_link = hovered_link;
             cx.notify();
         }
-        if !self.is_selecting {
+        if self.drag_anchor.is_none() {
             return;
         }
-        let Some(cell) = self.point_to_cell(event.position) else {
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The window can lose the button-up event while focus changes.
+            self.drag_anchor = None;
+            self.selection = None;
+            cx.notify();
             return;
-        };
-        if let Some(sel) = &mut self.selection
-            && sel.head != cell
-        {
-            sel.head = cell;
+        }
+        let selection = self.drag_selection(event.position);
+        if self.selection != selection {
+            self.selection = selection;
             cx.notify();
         }
     }
@@ -538,15 +515,15 @@ impl TerminalView {
             self.scrollbar.grab = None;
             self.reveal_scrollbar(cx);
             cx.notify();
+            return;
         }
-        if self.is_selecting {
-            self.is_selecting = false;
-            if let Some(sel) = self.selection
-                && sel.anchor == sel.head
-            {
-                self.selection = None;
-                cx.notify();
-            }
+        if self.drag_anchor.is_some() {
+            // Use the release point even if the last move was coalesced or
+            // was outside the pane. Only commit a non-empty drag once.
+            self.selection = self.drag_selection(event.position);
+            self.drag_anchor = None;
+            self.copy_selection(cx);
+            cx.notify();
         }
     }
 
@@ -1371,13 +1348,15 @@ impl Render for TerminalView {
                 }
             }))
             .on_key_down(cx.listener(Self::on_key_down))
+            // Include the padding around the grid. The search overlay and
+            // scrollbar handle their own mouse events.
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll_wheel))
             .child(div().flex_1().min_w_0().min_h_0().size_full()
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
                 .child(TerminalElement { view: cx.entity() }))
             .child(self.render_scrollbar(&theme, window, cx))
             .children(self.render_search(&theme, cx))
@@ -1433,3 +1412,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod mouse_tests;

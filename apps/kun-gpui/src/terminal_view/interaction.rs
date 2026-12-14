@@ -65,6 +65,7 @@ impl TerminalView {
             let top = -(offset as i32);
             let row = hit.start().line.0;
             search.current = Some(hit.clone());
+            self.drag_anchor = None;
             self.selection = None;
             if row < top || row >= top + self.engine.rows() as i32 {
                 self.engine.scroll_display(top - row);

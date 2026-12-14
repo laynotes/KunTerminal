@@ -137,6 +137,35 @@ impl AlacrittyEngine {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
+    pub fn bracketed_paste(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    /// Inclusive grid columns for the non-whitespace token at a viewport cell.
+    pub fn word_at(&self, col: usize, row: usize) -> Option<(usize, usize)> {
+        if col >= self.cols || row >= self.rows {
+            return None;
+        }
+        let grid = self.term.grid();
+        let point = viewport_to_point(grid.display_offset(), Point::new(row, Column(col)));
+        let line = &grid[point.line];
+        let in_word = |index| {
+            let cell = &line[Column(index)];
+            cell.flags.contains(Flags::WIDE_CHAR_SPACER) || !cell.c.is_whitespace()
+        };
+        if !in_word(col) {
+            return None;
+        }
+        let (mut start, mut end) = (col, col);
+        while start > 0 && in_word(start - 1) {
+            start -= 1;
+        }
+        while end + 1 < self.cols && in_word(end + 1) {
+            end += 1;
+        }
+        Some((start, end))
+    }
+
     pub fn scroll_position(&self) -> (usize, usize) {
         let grid = self.term.grid();
         (grid.display_offset(), grid.history_size())
@@ -344,7 +373,7 @@ impl TerminalEngine for AlacrittyEngine {
             history_size,
             cursor,
             mode_app_cursor: content.mode.contains(TermMode::APP_CURSOR),
-            mode_bracketed_paste: content.mode.contains(TermMode::BRACKETED_PASTE),
+            mode_bracketed_paste: self.bracketed_paste(),
             mode_alt_screen: self.is_alt_screen(),
             title,
             cells,
@@ -423,6 +452,18 @@ mod tests {
         engine.feed(b"abc\x1b[6n");
         let responses = engine.take_pty_responses();
         assert_eq!(responses, vec![b"\x1b[1;4R".to_vec()]);
+    }
+
+    #[test]
+    fn word_selection_handles_wide_cells_whitespace_and_scrollback() {
+        let mut engine = AlacrittyEngine::new(24, 2);
+        engine.feed("中文 path/file\r\nnext\r\nlast".as_bytes());
+        engine.scroll_display(1);
+        assert_eq!(engine.word_at(1, 0), Some((0, 3)));
+        assert_eq!(engine.word_at(4, 0), None);
+        assert_eq!(engine.word_at(8, 0), Some((5, 13)));
+        assert_eq!(engine.text_in_selection((3, 0), (0, 0)), "中文");
+        assert_eq!(engine.word_at(24, 0), None);
     }
 
     #[test]

@@ -147,7 +147,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let hover = window.use_state(cx, |_, _| false);
-        let hovered = *hover.read(cx) && !self.is_selecting;
+        let hovered = *hover.read(cx) && self.drag_anchor.is_none();
         // Keep the hit area fixed so showing the thumb never changes the PTY column count.
         let track = div()
             .id("terminal-scrollbar")
@@ -156,6 +156,7 @@ impl TerminalView {
             .cursor_default()
             .w(TRACK_WIDTH)
             .h_full()
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_hover(move |over, _, cx| {
                 hover.update(cx, |hovered, cx| {
                     *hovered = *over;
@@ -185,6 +186,7 @@ impl TerminalView {
                 cx.listener(|view, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
+                    view.drag_anchor = None;
                     view.scrollbar.pending_lines = 0.0;
                     view.scroll_from_pointer(event.position.y, cx);
                     cx.notify();
