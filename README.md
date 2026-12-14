@@ -4,6 +4,12 @@
 
 当前桌面端支持本地和 SSH 会话常驻，以及窗口、标签和分屏布局恢复。各模块进度见 [原版功能对照清单](docs/07-feature-parity-checklist.md)。
 
+## SSH 空闲自动注销
+
+如果终端显示 `timed out waiting for input: auto-logout`，说明远端 Shell 等待输入超时。按 Enter 可在原窗格重连，保留已有输出。若远端使用 Bash，重连后可运行 `declare -p TMOUT` 查看等待时限。正数表示 Bash 显示提示符后等待一整行输入的秒数。如需延长，请联系服务器管理员调整。
+
+“系统设置 → 基础设置”中的 SSH 心跳间隔默认是 45 秒。心跳用于保持网络连接，无法重置 Shell 的输入计时。
+
 ## 终端字体
 
 在“系统设置 → 终端设置”中搜索和预览字体。“自动选择”优先使用 JetBrains Mono。应用还内置 Fira Code、Source Code Pro 和适合中英文混排的 Maple Mono CN。也可选择系统等宽字体或自定义字体组合。各字体版本与授权见[内置字体说明](apps/kun-gpui/assets/fonts/README.md)。
@@ -36,5 +42,6 @@
 - [`docs/06-tech-decisions.md`](docs/06-tech-decisions.md)：已验证并锁定的技术选型与依赖版本清单。
 - 按优先级追踪功能对齐与交付状态。 [原版功能对照清单](docs/07-feature-parity-checklist.md)
 - 对照原型追踪界面和交互的完善进度。 [原型交互与界面对照清单](docs/08-ui-parity-checklist.md)
+- 跟踪 SSH 连接、认证、重连和终端体验的后续开发。 [SSH 与终端功能待办清单](docs/09-ssh-terminal-todo.md)
 
 旧项目参考位置：`/Users/laycoding/projects/goCode/KunTerminal`。

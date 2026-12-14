@@ -128,7 +128,7 @@ pub(crate) fn session_ended(reason: &str, reconnect: bool) -> String {
     use kun_terminal::exit;
 
     let mut message = match reason {
-        exit::IDLE_LOGOUT => tr("服务器空闲超时，已自动注销").to_owned(),
+        exit::IDLE_LOGOUT => tr("远端 Shell 等待输入超时，已自动注销（SSH 心跳不算输入）").to_owned(),
         exit::NETWORK_LOST => tr("SSH 网络连接中断").to_owned(),
         exit::KEEPALIVE_TIMEOUT => tr("SSH 心跳超时，服务器未响应").to_owned(),
         exit::REMOTE_CLOSED => tr("服务器已关闭 SSH 会话，未提供退出状态").to_owned(),

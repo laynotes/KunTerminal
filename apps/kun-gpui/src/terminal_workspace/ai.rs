@@ -1,4 +1,6 @@
+mod code;
 mod tasks;
+mod waiting;
 
 use std::fs::File;
 use std::io::Read;
@@ -10,9 +12,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
+use gpui_kit::component::text::{MarkdownExtensions, TextView};
+use gpui_kit::component::{Disableable, Icon, Selectable};
 use gpui_kit::{
     Anchor, AnyElement, AppContext, Context, Entity, FontWeight, ImageSource, PathPromptOptions,
     ScrollHandle, SharedString, WeakEntity, Window, div, prelude::*, px,
@@ -41,6 +42,7 @@ pub(super) struct Copilot {
     skill: Option<String>,
     playbook: Option<String>,
     transcript: Vec<Message>,
+    extensions: MarkdownExtensions,
     attachments: Vec<Attachment>,
     job: Option<tokio::task::AbortHandle>,
     task: Option<Task>,
@@ -83,6 +85,7 @@ impl Copilot {
             scroll: ScrollHandle::new(),
             task_mode: false,
             transcript: Vec::new(),
+            extensions: code::extensions(cx.weak_entity()),
             attachments: Vec::new(),
             job: None,
             task: None,
@@ -230,11 +233,7 @@ impl TerminalWorkspace {
                             Ok(Ok(Reply { mut text, commands })) => {
                                 if !task_mode {
                                     for command in &commands {
-                                        text.push_str(&format!(
-                                            "\n\n{}\n\n```sh\n{}\n```",
-                                            command.description,
-                                            redact(&command.command)
-                                        ));
+                                        code::append_suggestion(&mut text, command);
                                     }
                                 }
                                 workspace.copilot.transcript.push(Message {
@@ -562,27 +561,11 @@ impl TerminalWorkspace {
                                 )),
                         )
                     })
-                    .children(
-                        state
-                            .transcript
-                            .iter()
-                            .enumerate()
-                            .map(|(index, message)| render_message(index, message, theme)),
-                    )
+                    .children(state.transcript.iter().enumerate().map(|(index, message)| {
+                        render_message(index, message, theme, &state.extensions)
+                    }))
                     .children(self.render_ai_task(theme, cx))
-                    .when(working, |el| {
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(7.0))
-                                .text_xs()
-                                .text_color(theme.secondary_text())
-                                .child(Spinner::new().with_size(px(14.0)))
-                                .child(tr("正在生成回复…")),
-                        )
-                    }),
+                    .when(working, |el| el.child(waiting::indicator(theme))),
             )
             .child(
                 div()
@@ -859,13 +842,19 @@ fn provider_options(
         )
 }
 
-fn render_message(index: usize, message: &Message, theme: &KunTheme) -> impl IntoElement {
+fn render_message(
+    index: usize,
+    message: &Message,
+    theme: &KunTheme,
+    extensions: &MarkdownExtensions,
+) -> impl IntoElement + use<> {
     let user = message.role == "user";
     let content = TextView::markdown(
         SharedString::from(format!("ai-message-{index}")),
         message.content.clone(),
     )
     .selectable(true)
+    .when(!user, |view| view.markdown_extensions(extensions.clone()))
     .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
     .on_link_click(|url, _, _, cx| {
         if url.starts_with("https://") || url.starts_with("http://") {

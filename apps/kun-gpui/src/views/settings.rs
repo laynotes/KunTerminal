@@ -271,6 +271,12 @@ fn render_preferences(
                     .w(px(110.0))
                     .aria_label(tr("SSH 心跳发送间隔（秒）")),
             ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.secondary_text())
+                    .child(tr("心跳维持网络连接，无法延长 Shell 的输入时限。新间隔对新建的 SSH 和 SFTP 连接生效。")),
+            )
             .child(setting_row(
                 theme,
                 tr("最大并行传输数"),
@@ -279,12 +285,6 @@ fn render_preferences(
                     .w(px(110.0))
                     .aria_label(tr("最大并行传输数")),
             ))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.secondary_text())
-                    .child(tr("心跳间隔在下次连接 SSH 或 SFTP 时生效。")),
-            )
     } else if let Some(font) = &inputs.font {
         let family = font.preview_family(cx);
         div()

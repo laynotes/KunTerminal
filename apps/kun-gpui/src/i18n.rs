@@ -74,8 +74,8 @@ pub fn tr(label: &str) -> &str {
         "终端引擎" => "Terminal engine",
         "当前运行模式：独立会话服务" => "Runtime: standalone session service",
         "当前运行模式：进程内会话" => "Runtime: in-process sessions",
-        "心跳间隔在下次连接 SSH 或 SFTP 时生效。" => {
-            "The keepalive interval applies to new SSH and SFTP connections."
+        "心跳维持网络连接，无法延长 Shell 的输入时限。新间隔对新建的 SSH 和 SFTP 连接生效。" => {
+            "Keepalives maintain the connection without resetting the shell's idle timer. Changes apply to new SSH and SFTP connections."
         }
         "可填写多个字体，按顺序尝试。" => {
             "Enter one or more font families in order of preference."
@@ -439,7 +439,11 @@ mod tests {
         use kun_terminal::exit;
 
         for (reason, zh, en) in [
-            (exit::IDLE_LOGOUT, "服务器空闲超时", "inactivity"),
+            (
+                exit::IDLE_LOGOUT,
+                "等待输入超时，已自动注销（SSH 心跳不算输入）",
+                "Shell logged out. Keepalives don't count as input",
+            ),
             (
                 exit::NETWORK_LOST,
                 "网络连接中断",

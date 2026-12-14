@@ -769,6 +769,16 @@ sJWR7W+cGvJ/vLsw==
             Ok(())
         }
 
+        async fn exec_request(
+            &mut self,
+            channel: ChannelId,
+            _command: &[u8],
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            // Reject environment probes so they don't consume the idle timeout.
+            session.channel_failure(channel)
+        }
+
         async fn shell_request(
             &mut self,
             channel: ChannelId,
@@ -791,7 +801,7 @@ sJWR7W+cGvJ/vLsw==
         ) -> Result<(), Self::Error> {
             if matches!(data, b"test-idle" | b"test-exit" | b"test-failure") {
                 if data == b"test-idle" {
-                    session.data(channel, "[user@host ~]$timed out waiting for ")?;
+                    session.data(channel, "[user@host ~]$\x07timed out waiting for ")?;
                     session.data(channel, "input: auto-logout\r\n")?;
                 }
                 // OpenSSH can report the exit code after the last data and EOF.
@@ -816,38 +826,48 @@ sJWR7W+cGvJ/vLsw==
         assert_eq!(transport_exit(&russh::Error::Disconnect), "disconnected");
     }
 
-    async fn read_exit(rx: &Receiver<PtyEvent>) -> String {
+    async fn read_until_exit(rx: &Receiver<PtyEvent>) -> (Vec<u8>, String) {
         tokio::time::timeout(Duration::from_secs(5), async {
+            let mut output = Vec::new();
             loop {
-                if let PtyEvent::Exit(reason) = rx.recv().await.unwrap() {
-                    break reason;
+                match rx.recv().await.unwrap() {
+                    PtyEvent::Data(bytes) => output.extend(bytes),
+                    PtyEvent::Exit(reason) => break (output, reason),
+                    PtyEvent::Replay(_) => {}
                 }
             }
-        }).await.expect("missing SSH exit event")
+        })
+        .await
+        .expect("missing SSH exit event")
     }
 
-    #[test]
-    fn loopback_ssh_handles_unknown_host_accept_test_and_shell_io() {
+    async fn read_exit(rx: &Receiver<PtyEvent>) -> String {
+        read_until_exit(rx).await.1
+    }
+
+    fn start_loopback_ssh(
+        kh_path: &Path,
+        inactivity_timeout: Duration,
+    ) -> (Connection, tokio::task::JoinHandle<()>) {
         let _ = TEST_HOST_ED25519_PEM;
         let host_key = decode_secret_key(TEST_ED25519_ENC_PEM, Some("test")).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let kh_path = dir.path().join("known_hosts");
 
         let rt = ssh_runtime().unwrap();
-        let port = rt.block_on(async {
+        let (port, server) = rt.block_on(async {
             let mut srv_cfg = server::Config::default();
             srv_cfg.auth_rejection_time = Duration::from_millis(50);
+            srv_cfg.inactivity_timeout = Some(inactivity_timeout);
             srv_cfg.keys.push(host_key);
             let srv_cfg = Arc::new(srv_cfg);
 
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
-            tokio::spawn(async move {
+            let server = tokio::spawn(async move {
                 let mut srv = TestServer;
                 let running = srv.run_on_socket(srv_cfg, &listener);
                 let _ = running.await;
             });
-            port
+            (port, server)
         });
 
         let conn = Connection {
@@ -862,8 +882,8 @@ sJWR7W+cGvJ/vLsw==
             ..Default::default()
         };
 
-        // 1. Unknown host must fail with structured HostKeyConflict.
-        let err = test_ssh_connection(&conn, &kh_path).unwrap_err();
+        // Unknown hosts must fail with a structured HostKeyConflict.
+        let err = test_ssh_connection(&conn, kh_path).unwrap_err();
         let fp = match err {
             CoreError::HostKeyConflict(c) => {
                 assert_eq!(c.kind, HostKeyConflictKind::Unknown);
@@ -872,10 +892,44 @@ sJWR7W+cGvJ/vLsw==
             other => panic!("expected HostKeyConflict, got {other:?}"),
         };
 
-        // 2. Accept host key into known_hosts.
-        accept_known_host(&conn, &fp, &kh_path).unwrap();
+        accept_known_host(&conn, &fp, kh_path).unwrap();
+        (conn, server)
+    }
 
-        // 3. Test connection now succeeds.
+    #[test]
+    fn keepalive_keeps_ssh_connected_without_typing_into_the_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let kh_path = dir.path().join("known_hosts");
+        let (conn, server) = start_loopback_ssh(&kh_path, Duration::from_secs(3));
+        let rt = ssh_runtime().unwrap();
+
+        let (_, transport, rx) = connect_ssh_session(&conn, 1, 80, 24, &kh_path).unwrap();
+        // Let the server close an otherwise identical idle connection without
+        // keepalives. The first shell must still be usable and echo no input.
+        let (_, _control, control_rx) = connect_ssh_session(&conn, 0, 80, 24, &kh_path).unwrap();
+        let (control_output, control_reason) = rt.block_on(read_until_exit(&control_rx));
+        assert_eq!(control_output, b"welcome-kun-ssh\r\n");
+        assert_ne!(control_reason, exit::IDLE_LOGOUT);
+
+        // A healthy transport can still carry a shell's auto-logout diagnostic.
+        transport.write(b"test-idle").unwrap();
+        let (output, reason) = rt.block_on(read_until_exit(&rx));
+        assert_eq!(reason, exit::IDLE_LOGOUT);
+        assert_eq!(
+            output,
+            b"welcome-kun-ssh\r\n[user@host ~]$\x07timed out waiting for input: auto-logout\r\n"
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn loopback_ssh_handles_unknown_host_accept_test_and_shell_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let kh_path = dir.path().join("known_hosts");
+        let (conn, server) = start_loopback_ssh(&kh_path, Duration::from_secs(60));
+        let rt = ssh_runtime().unwrap();
+
+        // The host key is now trusted.
         let test_res = test_ssh_connection(&conn, &kh_path).unwrap();
         assert!(test_res.ok);
 
@@ -889,7 +943,7 @@ sJWR7W+cGvJ/vLsw==
             Err(CoreError::Ssh(message)) if message.contains("服务器拒绝启动远程 Shell")
         ));
 
-        // 4. Open interactive SSH shell session and verify echo IO.
+        // Open an interactive SSH shell session and verify echo IO.
         let (info, transport, rx) = connect_ssh_session(&conn, 30, 80, 24, &kh_path).unwrap();
         assert_eq!(info.mode, "ssh");
         assert_eq!(info.connection_id, "test-1");
@@ -954,5 +1008,6 @@ sJWR7W+cGvJ/vLsw==
             assert_eq!(rt.block_on(read_exit(&events)), "exited (7)");
             daemon.close_session(&session.id).unwrap();
         });
+        server.abort();
     }
 }

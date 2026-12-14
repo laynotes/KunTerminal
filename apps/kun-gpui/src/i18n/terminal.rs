@@ -34,7 +34,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "会话已退出" => "Session exited",
         "会话正常退出" => "Session exited normally",
         "会话被信号终止" => "Session terminated by signal",
-        "服务器空闲超时，已自动注销" => "Server logged you out due to inactivity",
+        "远端 Shell 等待输入超时，已自动注销（SSH 心跳不算输入）" => {
+            "Shell logged out. Keepalives don't count as input"
+        }
         "SSH 网络连接中断" => "SSH network connection lost",
         "SSH 心跳超时，服务器未响应" => {
             "SSH keepalive timed out. The server did not respond"
