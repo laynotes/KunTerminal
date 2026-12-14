@@ -11,6 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Selectable, Sizable, WindowExt};
 use gpui_kit::{
     AnyElement, App, Context, CursorStyle, DragMoveEvent, Entity, KeyDownEvent, ScrollHandle,
@@ -440,6 +441,7 @@ impl TerminalWorkspace {
         }
         pane.update(cx, |view, cx| {
             view.status = TerminalSessionStatus::Connecting;
+            view.exit_reason = None;
             view.notice(crate::i18n::tr("正在重新连接 SSH…"), cx);
         });
         cx.notify();
@@ -925,6 +927,26 @@ impl TerminalWorkspace {
                         } else {
                             format!("{title}{split_suffix}")
                         };
+                        let mut accessible = indicator.accessible_label(&label);
+                        let exit_summary = if indicator == TabIndicator::Disconnected {
+                            let reasons = pane_ids.iter().enumerate().filter_map(|(index, id)| {
+                                let view = self.panes.get(id)?.read(cx);
+                                let reason = view.exit_reason.as_deref()?;
+                                let text = crate::terminal_view::session_ended(reason, false);
+                                Some(if pane_ids.len() > 1 {
+                                    format!("#{} · {text}", index + 1)
+                                } else {
+                                    text
+                                })
+                            }).collect::<Vec<_>>().join("\n");
+                            (!reasons.is_empty()).then_some(reasons)
+                        } else {
+                            None
+                        };
+                        if let Some(summary) = &exit_summary {
+                            accessible.push_str(" · ");
+                            accessible.push_str(summary);
+                        }
                         let tab_id_click = tab.id.clone();
                         let tab_id_close = tab.id.clone();
                         let tab_id_menu = tab.id.clone();
@@ -936,7 +958,12 @@ impl TerminalWorkspace {
                             .group("terminal-tab")
                             .relative()
                             .role(gpui_kit::Role::Tab)
-                            .aria_label(indicator.accessible_label(&label))
+                            .aria_label(accessible)
+                            .when_some(exit_summary, |el, reason| {
+                                el.tooltip(move |window, cx| {
+                                    Tooltip::new(reason.clone()).build(window, cx)
+                                })
+                            })
                             .aria_selected(is_active)
                             .tab_index(0)
                             .focus_visible(|el| el.bg(theme.primary_soft))

@@ -32,6 +32,17 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "会话已关闭" => "Session closed",
         "会话已断开" => "Session disconnected",
         "会话已退出" => "Session exited",
+        "会话正常退出" => "Session exited normally",
+        "会话被信号终止" => "Session terminated by signal",
+        "服务器空闲超时，已自动注销" => "Server logged you out due to inactivity",
+        "SSH 网络连接中断" => "SSH network connection lost",
+        "SSH 心跳超时，服务器未响应" => {
+            "SSH keepalive timed out. The server did not respond"
+        }
+        "服务器已关闭 SSH 会话，未提供退出状态" => {
+            "The server closed the SSH session without an exit status"
+        }
+        "SSH 会话已断开，原因未知" => "SSH session disconnected for an unknown reason",
         "按 Enter 重连" => "Press Enter to reconnect",
         "正在重新连接 SSH…" => "Reconnecting to SSH…",
         "SSH 已重新连接" => "SSH reconnected",

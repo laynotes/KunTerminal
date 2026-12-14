@@ -1,5 +1,6 @@
 pub mod engine;
 pub mod env;
+pub mod exit;
 pub mod palette;
 pub mod pty;
 

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_channel::{Receiver, Sender};
 use kun_proto::{Connection, ConnectionTestResult, SessionInfo};
+use kun_terminal::exit::{self, SshOutputTail};
 use kun_terminal::{PtyError, PtyEvent, TerminalTransport};
 use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
@@ -513,6 +514,29 @@ pub fn test_ssh_connection(
     })
 }
 
+fn transport_exit(err: &russh::Error) -> &'static str {
+    use std::io::ErrorKind;
+
+    match err {
+        russh::Error::KeepaliveTimeout => exit::KEEPALIVE_TIMEOUT,
+        russh::Error::ConnectionTimeout => exit::NETWORK_LOST,
+        russh::Error::IO(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::TimedOut
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::NetworkDown
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::NotConnected
+            ) => exit::NETWORK_LOST,
+        russh::Error::HUP => exit::REMOTE_CLOSED,
+        _ => "disconnected",
+    }
+}
+
 pub fn connect_ssh_session(
     conn: &Connection,
     keepalive_secs: i32,
@@ -557,45 +581,83 @@ pub fn connect_ssh_session(
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SshCommand>();
 
     rt.spawn(async move {
-        let mut exit_reason = "closed".to_string();
-        loop {
+        let mut status = None;
+        let mut tail = SshOutputTail::default();
+        // SSH EOF ends the data stream. The server can send the process
+        // status afterwards. Drain the channel before checking the transport.
+        let mut draining = false;
+        let finish = tokio::time::sleep(Duration::ZERO);
+        tokio::pin!(finish);
+        let channel_end = loop {
             tokio::select! {
-                maybe_cmd = cmd_rx.recv() => {
-                    match maybe_cmd {
-                        Some(SshCommand::Data(bytes)) => {
-                            if channel.data_bytes(bytes).await.is_err() {
-                                break;
-                            }
-                        }
+                _ = &mut finish, if draining => break None,
+                maybe_cmd = cmd_rx.recv(), if !draining => {
+                    let result = match maybe_cmd {
+                        Some(SshCommand::Data(bytes)) => channel.data_bytes(bytes).await,
                         Some(SshCommand::Resize { cols, rows }) => {
-                            let _ = channel.window_change(cols as u32, rows as u32, 0, 0).await;
+                            channel.window_change(cols as u32, rows as u32, 0, 0).await
                         }
                         Some(SshCommand::Close) | None => {
                             let _ = channel.eof().await;
                             let _ = handle.disconnect(Disconnect::ByApplication, "closed", "en").await;
-                            break;
+                            break Some("closed");
                         }
+                    };
+                    if result.is_ok() {
+                        continue;
                     }
+                    // A failed write alone does not distinguish network loss
+                    // from a remote shell that has just exited.
                 }
-                maybe_msg = channel.wait() => {
-                    match maybe_msg {
-                        Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                            if event_tx.send(PtyEvent::Data(data.to_vec())).await.is_err() {
-                                break;
-                            }
+                msg = channel.wait() => match msg {
+                    Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                        tail.record(&data);
+                        if event_tx.send(PtyEvent::Data(data.to_vec())).await.is_err() {
+                            return;
                         }
-                        Some(ChannelMsg::ExitStatus { exit_status }) => {
-                            exit_reason = format!("exited ({exit_status})");
+                        if draining {
+                            // Apply the grace period to silence, not to the total
+                            // time spent delivering a large final output burst.
+                            finish.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(1));
                         }
-                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
-                            break;
-                        }
-                        _ => {}
+                        continue;
                     }
+                    Some(ChannelMsg::ExitStatus { exit_status }) => {
+                        status = Some(format!("exited ({exit_status})"));
+                    }
+                    Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
+                        let signal = match signal_name {
+                            russh::Sig::Custom(name) => name.chars().take(32).collect(),
+                            signal => format!("{signal:?}"),
+                        };
+                        status = Some(format!("{}{signal}", exit::SIGNAL_PREFIX));
+                    }
+                    Some(ChannelMsg::Eof) => {}
+                    Some(ChannelMsg::Close) => break Some(exit::REMOTE_CLOSED),
+                    None => break None,
+                    _ => continue,
                 }
             }
-        }
-        let _ = event_tx.send(PtyEvent::Exit(exit_reason)).await;
+            if !draining {
+                draining = true;
+                finish.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(1));
+            }
+        };
+
+        let reason = match (status, channel_end) {
+            (Some(reason), _) => reason,
+            (None, Some(reason)) => reason.into(),
+            (None, None) => {
+                // The channel sender can disappear just before the SSH task
+                // completes. The handle carries the underlying keepalive/I/O error.
+                match tokio::time::timeout(Duration::from_millis(250), handle).await {
+                    Ok(Err(err)) => transport_exit(&err).into(),
+                    Ok(Ok(())) => exit::REMOTE_CLOSED.into(),
+                    Err(_) => "closed".into(),
+                }
+            }
+        };
+        let _ = event_tx.send(PtyEvent::Exit(tail.finish(reason))).await;
     });
 
     let id = format!("ssh-{}", Uuid::new_v4());
@@ -727,9 +789,41 @@ sJWR7W+cGvJ/vLsw==
             data: &[u8],
             session: &mut Session,
         ) -> Result<(), Self::Error> {
+            if matches!(data, b"test-idle" | b"test-exit" | b"test-failure") {
+                if data == b"test-idle" {
+                    session.data(channel, "[user@host ~]$timed out waiting for ")?;
+                    session.data(channel, "input: auto-logout\r\n")?;
+                }
+                // OpenSSH can report the exit code after the last data and EOF.
+                session.eof(channel)?;
+                session.exit_status_request(channel, if data == b"test-failure" { 7 } else { 0 })?;
+                session.close(channel)?;
+                return Ok(());
+            }
             let _ = session.data(channel, data.to_vec());
             Ok(())
         }
+    }
+
+    #[test]
+    fn transport_errors_require_evidence_before_reporting_network_loss() {
+        let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert_eq!(transport_exit(&russh::Error::IO(reset)), exit::NETWORK_LOST);
+        assert_eq!(transport_exit(&russh::Error::KeepaliveTimeout), exit::KEEPALIVE_TIMEOUT);
+        assert_eq!(transport_exit(&russh::Error::ConnectionTimeout), exit::NETWORK_LOST);
+        assert_eq!(transport_exit(&russh::Error::HUP), exit::REMOTE_CLOSED);
+        assert_eq!(transport_exit(&russh::Error::SendError), "disconnected");
+        assert_eq!(transport_exit(&russh::Error::Disconnect), "disconnected");
+    }
+
+    async fn read_exit(rx: &Receiver<PtyEvent>) -> String {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let PtyEvent::Exit(reason) = rx.recv().await.unwrap() {
+                    break reason;
+                }
+            }
+        }).await.expect("missing SSH exit event")
     }
 
     #[test]
@@ -816,16 +910,19 @@ sJWR7W+cGvJ/vLsw==
             received.contains("welcome-kun-ssh") && received.contains("ping-ssh"),
             "received: {received:?}"
         );
-        transport.close();
+        transport.write(b"test-idle").unwrap();
+        assert_eq!(rt.block_on(read_exit(&rx)), exit::IDLE_LOGOUT);
 
         use crate::{InProcessBackend, SessionBackend};
         crate::daemon::with_test_backend(InProcessBackend::with_known_hosts_path(kh_path.clone()), |daemon| {
             let (session, original_transport, original_events) = daemon.create_ssh_session(&conn, 30, 80, 24).unwrap();
             // Splitting the same profile must create an independently closable shell.
-            let (split, _split_transport, _split_events) =
+            let (split, _split_transport, split_events) =
                 daemon.create_ssh_session(&conn, 30, 40, 24).unwrap();
             assert_eq!(split.connection_id, session.connection_id);
             assert_ne!(split.id, session.id);
+            daemon.write_terminal(&split.id, b"test-exit").unwrap();
+            assert_eq!(rt.block_on(read_exit(&split_events)), "exited (0)");
             daemon.close_session(&split.id).unwrap();
             assert_eq!(daemon.list_sessions(), vec![session.clone()]);
 
@@ -853,6 +950,8 @@ sJWR7W+cGvJ/vLsw==
                     }
                 }).await.unwrap();
             });
+            daemon.write_terminal(&session.id, b"test-failure").unwrap();
+            assert_eq!(rt.block_on(read_exit(&events)), "exited (7)");
             daemon.close_session(&session.id).unwrap();
         });
     }

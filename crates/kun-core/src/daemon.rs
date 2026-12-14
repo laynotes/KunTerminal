@@ -299,9 +299,10 @@ impl SessionBackend for DaemonBackend {
                 }
             })
             .map_err(ipc_error)?;
+        let ssh = info.mode == "ssh";
         thread::Builder::new()
             .name("kun-terminal-output".into())
-            .spawn(move || read_output(reader, output))
+            .spawn(move || read_output(reader, output, ssh))
             .map_err(ipc_error)?;
         let transport: Arc<dyn TerminalTransport> = Arc::new(DaemonTransport { stream, input });
         Ok((info, transport, events))
@@ -341,9 +342,26 @@ impl Drop for DaemonTransport {
     }
 }
 
-fn read_output(mut stream: TcpStream, output: async_channel::Sender<PtyEvent>) {
+fn read_output(mut stream: impl Read, output: async_channel::Sender<PtyEvent>, ssh: bool) {
+    // Already-running v1 daemons can report an idle logout as "exited (0)".
+    // Only use live SSH output as evidence, never a local shell or replay.
+    let mut tail = ssh.then(kun_terminal::exit::SshOutputTail::default);
     loop {
-        let event = read_event(&mut stream).unwrap_or_else(|err| PtyEvent::Exit(err.to_string()));
+        let mut event =
+            read_event(&mut stream).unwrap_or_else(|err| PtyEvent::Exit(err.to_string()));
+        match &mut event {
+            PtyEvent::Data(bytes) => {
+                if let Some(tail) = &mut tail {
+                    tail.record(bytes);
+                }
+            }
+            PtyEvent::Exit(reason) => {
+                if let Some(tail) = tail.take() {
+                    *reason = tail.finish(std::mem::take(reason));
+                }
+            }
+            PtyEvent::Replay(_) => {}
+        }
         let exit = matches!(event, PtyEvent::Exit(_));
         if output.send_blocking(event).is_err() || exit {
             return;
@@ -887,6 +905,40 @@ mod tests {
                 (4, b"live".to_vec()),
             ]
         );
+    }
+
+    #[test]
+    fn legacy_idle_detection_only_applies_to_live_ssh_bytes() {
+        for (ssh, replay, expected) in [
+            (true, false, kun_terminal::exit::IDLE_LOGOUT),
+            (false, false, "exited (0)"),
+            (true, true, "exited (0)"),
+        ] {
+            let mut bytes = Vec::new();
+            if replay {
+                write_json(&mut bytes, &Reply::ReplaySize(80, 24)).unwrap();
+            }
+            write_frame(
+                &mut bytes,
+                &Frame::TerminalBytes {
+                    session_id: "test".into(),
+                    seq: 1,
+                    data: b"$timed out waiting for input: auto-logout\r\n".to_vec(),
+                },
+            )
+            .unwrap();
+            if replay {
+                write_json(&mut bytes, &Reply::ReplayEnd).unwrap();
+            }
+            write_json(&mut bytes, &Reply::Exit("exited (0)".into())).unwrap();
+            let (tx, rx) = async_channel::unbounded();
+            read_output(bytes.as_slice(), tx, ssh);
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                PtyEvent::Replay(_) | PtyEvent::Data(_)
+            ));
+            assert!(matches!(rx.try_recv().unwrap(), PtyEvent::Exit(reason) if reason == expected));
+        }
     }
 
     #[test]

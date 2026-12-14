@@ -420,6 +420,36 @@ mod tests {
     }
 
     #[test]
+    fn exit_messages_explain_the_cause_and_only_offer_available_reconnects() {
+        use crate::terminal_view::session_ended;
+        use kun_terminal::exit;
+
+        for (reason, zh, en) in [
+            (exit::IDLE_LOGOUT, "服务器空闲超时", "inactivity"),
+            (
+                exit::NETWORK_LOST,
+                "网络连接中断",
+                "network connection lost",
+            ),
+            (exit::KEEPALIVE_TIMEOUT, "心跳超时", "keepalive timed out"),
+            ("exited (0)", "会话正常退出", "exited normally"),
+            ("exited (7)", "退出码 7", "Exit 7"),
+            ("terminated by signal TERM", "信号终止 TERM", "signal TERM"),
+            ("closed", "原因未知", "unknown reason"),
+        ] {
+            ENGLISH.set(true);
+            let message = session_ended(reason, true);
+            assert!(message.contains(en) && message.ends_with("Press Enter to reconnect"));
+            ENGLISH.set(false);
+            let message = session_ended(reason, true);
+            assert!(message.contains(zh) && message.ends_with("按 Enter 重连"));
+            assert!(!session_ended(reason, false).contains("按 Enter"));
+        }
+        assert!(!session_ended("exited (7)", true).contains("正常退出"));
+        assert!(!session_ended("closed", true).contains("网络"));
+    }
+
+    #[test]
     fn retained_feedback_preserves_user_values_across_language_changes() {
         let saved = Message::Named("已保存", "生产环境 · 保存".into());
         let test = Message::Test("SSH 连接测试成功 (root@db:22)".into(), "12 ms".into());

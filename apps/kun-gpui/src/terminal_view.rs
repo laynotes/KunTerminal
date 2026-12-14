@@ -75,6 +75,7 @@ pub struct TerminalView {
     pub connection_id: Option<String>,
     pub title: SharedString,
     pub status: TerminalSessionStatus,
+    pub(crate) exit_reason: Option<String>,
     pub focus_handle: FocusHandle,
     engine: AlacrittyEngine,
     output: output::TerminalOutput,
@@ -124,15 +125,37 @@ pub(crate) fn terminal_title(title: &str, local: bool) -> String {
     title.to_owned()
 }
 
-fn session_ended(reason: &str) -> String {
-    if let Some(status) = reason.strip_prefix("exited ") {
-        return format!("{} {status}", crate::i18n::tr("会话已退出"));
+pub(crate) fn session_ended(reason: &str, reconnect: bool) -> String {
+    use crate::i18n::tr;
+    use kun_terminal::exit;
+
+    let mut message = match reason {
+        exit::IDLE_LOGOUT => tr("服务器空闲超时，已自动注销").to_owned(),
+        exit::NETWORK_LOST => tr("SSH 网络连接中断").to_owned(),
+        exit::KEEPALIVE_TIMEOUT => tr("SSH 心跳超时，服务器未响应").to_owned(),
+        exit::REMOTE_CLOSED => tr("服务器已关闭 SSH 会话，未提供退出状态").to_owned(),
+        "exited (0)" => format!("{} · {} 0", tr("会话正常退出"), tr("退出码")),
+        "closed" | "disconnected" if reconnect => tr("SSH 会话已断开，原因未知").to_owned(),
+        "closed" => tr("会话已关闭").to_owned(),
+        "disconnected" => tr("会话已断开").to_owned(),
+        _ => {
+            if let Some(code) = reason.strip_prefix("exited (")
+                .and_then(|s| s.strip_suffix(')'))
+                .and_then(|s| s.parse::<u32>().ok())
+            {
+                format!("{} · {} {code}", tr("会话已退出"), tr("退出码"))
+            } else if let Some(signal) = reason.strip_prefix(exit::SIGNAL_PREFIX) {
+                format!("{} {signal}", tr("会话被信号终止"))
+            } else {
+                crate::i18n::error(reason)
+            }
+        }
+    };
+    if reconnect {
+        message.push_str(" · ");
+        message.push_str(tr("按 Enter 重连"));
     }
-    match reason {
-        "closed" => crate::i18n::tr("会话已关闭").into(),
-        "disconnected" => crate::i18n::tr("会话已断开").into(),
-        _ => crate::i18n::error(reason),
-    }
+    message
 }
 
 impl TerminalView {
@@ -163,6 +186,7 @@ impl TerminalView {
             connection_id,
             title: title.into(),
             status: TerminalSessionStatus::Connecting,
+            exit_reason: None,
             focus_handle,
             engine,
             output: output::TerminalOutput::default(),
@@ -353,11 +377,8 @@ impl TerminalView {
             capture.fail(crate::i18n::tr("终端连接已关闭。"));
         }
         self.status = TerminalSessionStatus::Closed;
-        let mut message = session_ended(reason);
-        if self.connection_id.is_some() {
-            message.push_str(" · ");
-            message.push_str(crate::i18n::tr("按 Enter 重连"));
-        }
+        let message = session_ended(reason, self.connection_id.is_some());
+        self.exit_reason = Some(reason.replace(char::is_control, " "));
         self.notice(&message, cx);
         if let Some(cb) = &self.on_state_change {
             cb(&self.session_id, cx);
