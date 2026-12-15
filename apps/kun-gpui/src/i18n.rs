@@ -181,6 +181,7 @@ pub fn tr(label: &str) -> &str {
         "主题、语言、连接和传输" => "Theme, language, SSH and transfers",
         "字号与字体" => "Font size and family",
         "OpenAI 与本地 CLI 配置" => "OpenAI and local CLI providers",
+        "API 提供商与本地 CLI 配置" => "API providers and local CLI",
         "架构版本、运行模式与兼容信息" => "Version, runtime and compatibility",
         "本地 config.json" => "Local config.json",
         "默认配置" => "Default settings",
@@ -425,6 +426,13 @@ mod tests {
             ("显示隐藏文件", "Show hidden files"),
             ("文件资源管理器", "Explorer"),
             ("保存到远端 · ⌘S / Ctrl+S", "Save to server · ⌘S / Ctrl+S"),
+            ("API 提供商", "API providers"),
+            ("新增提供商", "Add provider"),
+            ("拉取模型", "Fetch models"),
+            ("推理强度", "Reasoning effort"),
+            ("默认模型", "Default model"),
+            ("搜索模型或提供商", "Search models or providers"),
+            ("该 CLI 不支持推理强度", "This CLI does not support reasoning effort"),
         ];
         for en in [false, true, false] {
             ENGLISH.set(en);

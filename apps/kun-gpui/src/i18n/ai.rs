@@ -2,6 +2,44 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
     Some(match label {
         "模型服务" => "Providers",
         "AI 模型服务" => "AI provider",
+        "API 提供商" => "API providers",
+        "新增提供商" => "Add provider",
+        "提供商设置" => "Provider settings",
+        "提供商类型" => "Provider type",
+        "提供商名称" => "Provider name",
+        "默认模型" => "Default model",
+        "默认服务地址" => "Default endpoint",
+        "默认模型（沿用 CLI 配置）" => "Default (use CLI configuration)",
+        "拉取模型" => "Fetch models",
+        "刷新模型" => "Refresh models",
+        "删除提供商" => "Delete provider",
+        "删除提供商？" => "Delete provider?",
+        "保存提供商" => "Save provider",
+        "设为当前" => "Set as active",
+        "未选择模型" => "No model selected",
+        "暂无可用模型" => "No models available",
+        "请在 AI 设置中配置提供商并拉取模型" => {
+            "Configure a provider and fetch its models in AI settings"
+        }
+        "点击“拉取模型”获取可用模型，或手动输入模型名称" => {
+            "Fetch available models or enter a model name manually"
+        }
+        "搜索模型或提供商…" => "Search models or providers…",
+        "搜索模型或提供商" => "Search models or providers",
+        "搜索结果" => "Search results",
+        "没有匹配的模型" => "No matching models",
+        "个模型" => "models",
+        "推理强度" => "Reasoning effort",
+        "低" => "Low",
+        "中" => "Medium",
+        "高" => "High",
+        "该 CLI 不支持推理强度" => "This CLI does not support reasoning effort",
+        "该 CLI 使用默认模型" => "This CLI uses its default model",
+        "未发现可切换的模型，可沿用 CLI 配置" => {
+            "No switchable models found. Keep using the CLI configuration."
+        }
+        "自定义命令使用其默认模型" => "Custom commands use their default model",
+        "自定义" => "Custom",
         "自定义技能" => "Custom skills",
         "知识文档" => "Knowledge",
         "主机记忆" => "Host memory",

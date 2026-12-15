@@ -1,4 +1,5 @@
 mod code;
+mod model_picker;
 mod tasks;
 mod waiting;
 
@@ -11,12 +12,12 @@ use base64::Engine;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::{Disableable, Icon, Selectable};
 use gpui_kit::{
     Anchor, AnyElement, AppContext, Context, Entity, FontWeight, ImageSource, PathPromptOptions,
-    ScrollHandle, SharedString, WeakEntity, Window, div, prelude::*, px,
+    ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use kun_core::ConfigStore;
 use kun_core::ai::{
@@ -24,8 +25,7 @@ use kun_core::ai::{
 };
 
 use super::TerminalWorkspace;
-use crate::app::KunTerminalApp;
-use crate::app::ai_settings::{AiProviders, ProviderChoice};
+use crate::app::ai_settings::AiProviders;
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
 use crate::theme::KunTheme;
@@ -40,6 +40,7 @@ const IMAGE_LIMIT: usize = 5 * 1024 * 1024;
 pub(super) struct Copilot {
     input: Entity<TextareaState>,
     scroll: ScrollHandle,
+    model_picker: model_picker::ModelPicker,
     task_mode: bool,
     agent: usize,
     skill: Option<String>,
@@ -71,6 +72,7 @@ impl Copilot {
                 .submit_on_enter(true)
                 .auto_grow(3, 6)
         });
+        let workspace = cx.weak_entity();
         cx.subscribe_in(
             &input,
             window,
@@ -86,6 +88,7 @@ impl Copilot {
         Self {
             input,
             scroll: ScrollHandle::new(),
+            model_picker: model_picker::ModelPicker::new(workspace, window, cx),
             task_mode: false,
             transcript: Vec::new(),
             extensions: code::extensions(cx.weak_entity()),
@@ -347,30 +350,29 @@ impl TerminalWorkspace {
             .focused_pane_entity()
             .is_some_and(|pane| pane.read(cx).status == TerminalSessionStatus::Active);
         let task_blocked = state.task_mode && (task_pending || !session_active);
-        let providers = cx.global::<AiProviders>();
-        let provider_hint = providers.local_unavailable().then(|| {
-            if providers.scanning {
-                tr("正在检测本地 CLI…")
-            } else {
-                tr("请重新检测本地 CLI，或在 AI 设置中填写命令")
-            }
-        });
-        let can_send = !providers.saving
+        let (provider_hint, saving, images_enabled, provider_skills) = {
+            let providers = cx.global::<AiProviders>();
+            let hint = providers.local_unavailable().then(|| {
+                if providers.scanning {
+                    tr("正在检测本地 CLI…")
+                } else {
+                    tr("请重新检测本地 CLI，或在 AI 设置中填写命令")
+                }
+            });
+            (
+                hint,
+                providers.saving,
+                providers.supports_images(),
+                providers.skills.clone(),
+            )
+        };
+        let can_send = !saving
             && provider_hint.is_none()
             && !state.input.read(cx).value().trim().is_empty()
             && !task_blocked;
-        let images_enabled = providers.supports_images();
-        let settings_app = self.app.clone();
-        let provider_menu = compact_button("ai-provider", providers.label())
-            .w_full()
-            .max_w(px(158.0))
-            .dropdown_caret(true)
-            .tooltip(tr("切换模型或本地 CLI"))
-            .disabled(working)
-            .loading(providers.saving)
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
-                provider_options(menu, &settings_app, cx.global::<AiProviders>())
-            });
+        let provider_menu = state
+            .model_picker
+            .render(&self.app, theme, working, cx);
         let selected_agent = state.agent;
         let agent_menu = compact_button("ai-agent", agent_label(AGENTS[selected_agent]))
             .icon(IconName::Zap)
@@ -402,7 +404,7 @@ impl TerminalWorkspace {
             ("logs".to_owned(), tr("日志诊断").to_owned()),
             ("system".to_owned(), tr("系统状态").to_owned()),
         ];
-        skills.extend(providers.skills.iter().cloned());
+        skills.extend(provider_skills);
         let skill_id = state.skill.clone().unwrap_or_default();
         let skill_name = skills
             .iter()
@@ -792,71 +794,6 @@ impl TerminalWorkspace {
             panel.into_any_element()
         }
     }
-}
-
-fn provider_options(
-    mut menu: PopupMenu,
-    app: &WeakEntity<KunTerminalApp>,
-    catalog: &AiProviders,
-) -> PopupMenu {
-    let local = !catalog.using_openai();
-    let selected = catalog.selected_local().map(|item| item.command);
-    let local_item = |label: &str, command: &str, active: bool| {
-        let app = app.clone();
-        let command = command.to_owned();
-        menu_option(label, local && active).on_click(move |_, window, cx| {
-            let _ = app.update(cx, |app, cx| {
-                app.select_provider(ProviderChoice::Local(command.clone()), window, cx)
-            });
-        })
-    };
-    menu = menu.scrollable(true).max_h(px(320.0)).label(tr("本地 CLI"));
-    if let Some(command) = catalog.custom_command() {
-        menu = menu.item(local_item(tr("自定义命令"), command, true));
-    }
-    if catalog.scanning {
-        menu = menu.label(tr("检测中"));
-    } else if catalog.scan_error.is_some() {
-        menu = menu.label(tr("检测失败"));
-    } else if catalog.local.iter().all(|item| item.path.is_none()) {
-        menu = menu.label(tr("未检测到本地 CLI"));
-    }
-    for option in catalog.local.iter().filter(|item| item.path.is_some()) {
-        menu = menu.item(local_item(
-            option.label,
-            option.command,
-            selected == Some(option.command),
-        ));
-    }
-    menu = menu.separator().label("OpenAI");
-    let models = catalog.models();
-    if models.is_empty() {
-        menu = menu.label(tr("未配置模型"));
-    }
-    for name in models {
-        let app = app.clone();
-        let active = !local && name == catalog.current.openai_model.trim();
-        menu = menu.item(menu_option(&name, active).on_click(move |_, window, cx| {
-            let _ = app.update(cx, |app, cx| {
-                app.select_provider(ProviderChoice::OpenAi(name.clone()), window, cx)
-            });
-        }));
-    }
-    let app = app.clone();
-    menu.separator()
-        .item(
-            PopupMenuItem::new(tr("重新检测"))
-                .icon(Icon::new(IconName::RefreshCw))
-                .disabled(catalog.scanning)
-                .on_click(|_, _, cx| AiProviders::refresh(cx)),
-        )
-        .item(
-            PopupMenuItem::new(tr("打开 AI 设置"))
-                .icon(Icon::new(IconName::Settings))
-                .on_click(move |_, window, cx| {
-                    let _ = app.update(cx, |app, cx| app.open_ai_settings(window, cx));
-                }),
-        )
 }
 
 fn render_message(

@@ -389,6 +389,7 @@ impl KunTerminalApp {
     pub(crate) fn open_ai_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_tab = SettingsTab::Ai;
         self.ai_settings.show_provider = true;
+        self.reload_ai_provider_form(window, cx);
         self.switch_tab(MainTab::Settings, window, cx);
     }
 

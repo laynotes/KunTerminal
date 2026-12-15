@@ -73,7 +73,7 @@ pub fn render_settings_view(
         (
             SettingsTab::Ai,
             crate::i18n::tr("AI 设置"),
-            crate::i18n::tr("OpenAI 与本地 CLI 配置"),
+            crate::i18n::tr("API 提供商与本地 CLI 配置"),
             IconName::Bot,
         ),
         (

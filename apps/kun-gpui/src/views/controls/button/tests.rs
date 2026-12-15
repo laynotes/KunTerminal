@@ -1,5 +1,6 @@
 use super::*;
 use crate::views::controls::action_button;
+use gpui_kit::assets::IconName;
 use gpui_kit::test::{TestEventExt, TestWindowExt};
 use gpui_kit::{Context, Render, TestAppContext, VisualTestContext, div, point, px};
 

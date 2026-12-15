@@ -2,14 +2,13 @@
 //! the sole hit target and still owns clicks, keyboard activation and focus.
 use std::time::Duration;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::{Interpolate, Transition, TransitionState};
 use gpui_kit::component::button::{
     Button as NativeButton, ButtonCustomVariant, ButtonVariant, ButtonVariants,
 };
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::{
-    ActiveTheme, Colorize as _, Disableable, Icon, Placement, Selectable, Sizable, Size,
+    ActiveTheme, Colorize as _, Disableable, Placement, Selectable, Sizable, Size,
 };
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, DispatchPhase, Element, ElementId, Entity, GlobalElementId,
@@ -17,6 +16,8 @@ use gpui_kit::{
     IntoElement, LayoutId, MouseButton, MouseExitEvent, MouseMoveEvent, Pixels, RenderOnce,
     SharedString, StyleRefinement, Styled, Transformation, Window, prelude::*, size,
 };
+
+use super::UiIcon;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
@@ -178,7 +179,7 @@ impl Element for HoverObserver {
 #[derive(IntoElement)]
 pub(crate) struct Button {
     inner: NativeButton,
-    icon: Option<IconName>,
+    icon: Option<UiIcon>,
     variant: ButtonVariant,
     disabled: bool,
     loading: bool,
@@ -187,7 +188,7 @@ pub(crate) struct Button {
 }
 
 impl Button {
-    pub(super) fn new(inner: NativeButton) -> Self {
+    pub(crate) fn new(inner: NativeButton) -> Self {
         Self {
             inner,
             icon: None,
@@ -204,8 +205,13 @@ impl Button {
         self
     }
 
-    pub(crate) fn icon(mut self, icon: IconName) -> Self {
-        self.icon = Some(icon);
+    pub(crate) fn icon(mut self, icon: impl Into<UiIcon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub(crate) fn child(mut self, child: impl IntoElement) -> Self {
+        self.inner = self.inner.child(child);
         self
     }
 
@@ -213,7 +219,7 @@ impl Button {
         // Transform only the painted SVG. Text, layout, focus ring and hit
         // testing keep their original bounds for the entire interaction.
         self.inner.when_some(self.icon, |button, icon| {
-            button.icon(Icon::new(icon).when(scale != 1.0, |icon| {
+            button.icon(icon.into_icon().when(scale != 1.0, |icon| {
                 icon.transform(Transformation::scale(size(scale, scale)))
             }))
         })

@@ -159,11 +159,34 @@ pub struct CommandState {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AiApiProvider {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub api_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub multi_modal: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AIProviderSettings {
     #[serde(default)]
     pub mode: String,
     #[serde(default)]
     pub local_command: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub local_model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning_effort: String,
     #[serde(default, rename = "openAIBaseURL", alias = "openaiBaseUrl")]
     pub openai_base_url: String,
     #[serde(
@@ -188,6 +211,10 @@ pub struct AIProviderSettings {
         alias = "openaiMultiModal"
     )]
     pub openai_multi_modal: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<AiApiProvider>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub active_provider_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -401,6 +428,34 @@ mod tests {
         assert!(roundtrip.get("openAIModel").is_some());
         assert!(roundtrip.get("openAIModels").is_some());
         assert!(roundtrip.get("openAIMultiModal").is_some());
+    }
+
+    #[test]
+    fn roundtrips_multi_provider_and_reasoning_effort_fields() {
+        let ai = AIProviderSettings {
+            mode: "openai".into(),
+            local_command: "codex".into(),
+            local_model: "gpt-5.4".into(),
+            reasoning_effort: "medium".into(),
+            openai_base_url: "https://api.deepseek.com".into(),
+            openai_api_key: "secret".into(),
+            openai_model: "deepseek-chat".into(),
+            openai_models: vec!["deepseek-chat".into()],
+            openai_multi_modal: false,
+            providers: vec![AiApiProvider {
+                id: "p-deepseek".into(),
+                name: "DeepSeek".into(),
+                kind: "deepseek".into(),
+                base_url: "https://api.deepseek.com".into(),
+                api_key: "secret".into(),
+                models: vec!["deepseek-chat".into(), "deepseek-reasoner".into()],
+                multi_modal: false,
+            }],
+            active_provider_id: "p-deepseek".into(),
+        };
+        let encoded = serde_json::to_string(&ai).unwrap();
+        let decoded: AIProviderSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, ai);
     }
 
     #[test]

@@ -78,6 +78,7 @@ fn translated_message(message: &str) -> Option<String> {
         ("本地 CLI 退出（", "Local CLI exited"),
         ("AI 请求失败（", "AI request failed"),
         ("AI 服务返回无效数据（", "Invalid AI service response"),
+        ("拉取模型失败（", "Could not fetch models"),
     ] {
         if let Some((status, detail)) = message
             .strip_prefix(prefix)
@@ -136,6 +137,11 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "处理本地图片失败" => "Could not process the local image",
         "无法加载系统证书" => "Could not load system certificates",
         "连接 AI 服务失败" => "Could not connect to the AI service",
+        "拉取模型列表超时。" => "Fetching models timed out.",
+        "模型列表返回无效 JSON。" => "The model list response is not valid JSON.",
+        "模型列表格式不受支持。" => "Unsupported model list format.",
+        "读取模型列表超时。" => "Reading the model list timed out.",
+        "读取模型列表失败或数据超限。" => "Could not read the model list or it was too large.",
         "会话不存在" => "Session not found",
         "会话服务连接失败" => "Could not connect to the session service",
         "会话服务连接已关闭" => "Session service connection closed",

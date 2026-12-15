@@ -3,13 +3,16 @@ use gpui_kit::component::notification::NotificationType;
 use gpui_kit::{App, AppContext, AsyncApp, Context, Global, Window};
 use kun_core::ConfigLoadResult;
 use kun_core::ai::{
-    LOCAL_CLI_PRESETS, LocalCliOption, local_cli_supports_images, preferred_local_cli,
-    start_cli_discovery,
+    LOCAL_CLI_PRESETS, LocalCliOption, local_cli_supports_images, normalize_reasoning_effort,
+    preferred_local_cli, start_cli_discovery, start_fetch_models,
 };
-use kun_proto::AIProviderSettings;
+use kun_proto::{AIProviderSettings, AiApiProvider};
 
 use super::{AiFeedback, KunTerminalApp};
+use crate::brand::Brand;
 use crate::i18n::tr;
+
+pub(crate) const DEFAULT_PROVIDER_ID: &str = "default-openai";
 
 /// All windows share the same discovery result and saved, redacted provider.
 /// Unsubmitted form fields stay local to their window.
@@ -20,14 +23,53 @@ pub(crate) struct AiProviders {
     pub scanning: bool,
     pub scan_error: Option<String>,
     pub saving: bool,
+    pub fetching_models: bool,
+    pub fetch_error: Option<String>,
     pub skills: Vec<(String, String)>,
 }
 
 impl Global for AiProviders {}
 
 pub(crate) enum ProviderChoice {
-    Local(String),
-    OpenAi(String),
+    Local {
+        command: String,
+        model: Option<String>,
+    },
+    Api {
+        provider_id: String,
+        model: String,
+    },
+}
+
+impl ProviderChoice {
+    pub(crate) fn local(command: impl Into<String>) -> Self {
+        Self::Local {
+            command: command.into(),
+            model: None,
+        }
+    }
+
+    pub(crate) fn local_model(command: impl Into<String>, model: impl Into<String>) -> Self {
+        Self::Local {
+            command: command.into(),
+            model: Some(model.into()),
+        }
+    }
+
+    pub(crate) fn api(provider_id: impl Into<String>, model: impl Into<String>) -> Self {
+        Self::Api {
+            provider_id: provider_id.into(),
+            model: model.into(),
+        }
+    }
+}
+
+fn push_model(models: &mut Vec<String>, raw: &str) {
+    for model in raw.split([',', '\n']).map(str::trim) {
+        if !model.is_empty() && !models.iter().any(|existing| existing == model) {
+            models.push(model.to_owned());
+        }
+    }
 }
 
 impl AiProviders {
@@ -50,13 +92,16 @@ impl AiProviders {
         let job = match start_cli_discovery() {
             Ok(job) => job,
             Err(err) => {
-                cx.global_mut::<Self>().scan_error = Some(err.to_string());
+                let providers = cx.global_mut::<Self>();
+                providers.scan_error = Some(err.to_string());
+                providers.fetch_error = None;
                 return;
             }
         };
         let providers = cx.global_mut::<Self>();
         providers.scanning = true;
         providers.scan_error = None;
+        providers.fetch_error = None;
         cx.spawn(async move |cx| {
             let result = job.await;
             cx.update_global::<Self, _>(|providers, _| {
@@ -86,17 +131,111 @@ impl AiProviders {
         Some(command)
     }
 
+    fn legacy_provider(&self) -> AiApiProvider {
+        let mut models = Vec::new();
+        push_model(&mut models, &self.current.openai_model);
+        for name in &self.current.openai_models {
+            push_model(&mut models, name);
+        }
+        AiApiProvider {
+            id: DEFAULT_PROVIDER_ID.into(),
+            name: "OpenAI".into(),
+            kind: "openai".into(),
+            base_url: self.current.openai_base_url.clone(),
+            api_key: String::new(),
+            models,
+            multi_modal: self.current.openai_multi_modal,
+        }
+    }
+
+    /// API providers shown in settings and the model picker. An untouched
+    /// legacy configuration is presented as one editable `default-openai`
+    /// provider so users can migrate without re-entering their key.
+    pub(crate) fn api_providers(&self) -> Vec<AiApiProvider> {
+        if self.current.providers.is_empty() {
+            vec![self.legacy_provider()]
+        } else {
+            self.current.providers.clone()
+        }
+    }
+
+    pub(crate) fn provider_by_id(&self, id: &str) -> Option<AiApiProvider> {
+        self.api_providers()
+            .into_iter()
+            .find(|entry| entry.id == id)
+    }
+
+    pub(crate) fn active_api_id(&self) -> Option<String> {
+        let active = self.current.active_provider_id.trim();
+        if !active.is_empty() {
+            let providers = self.api_providers();
+            if providers.iter().any(|entry| entry.id == active) {
+                return Some(active.to_owned());
+            }
+        }
+        if self.current.providers.is_empty() {
+            return Some(DEFAULT_PROVIDER_ID.to_owned());
+        }
+        None
+    }
+
+    pub(crate) fn active_api(&self) -> Option<AiApiProvider> {
+        let id = self.active_api_id()?;
+        self.provider_by_id(&id)
+    }
+
+    /// Models known for one API provider, keeping the current selection at the
+    /// top even if a remote refresh no longer returns it.
+    pub(crate) fn provider_models(&self, provider: &AiApiProvider) -> Vec<String> {
+        let mut models = Vec::new();
+        if self.active_api_id().as_deref() == Some(provider.id.as_str()) {
+            push_model(&mut models, &self.current.openai_model);
+        }
+        for entry in &provider.models {
+            push_model(&mut models, entry);
+        }
+        models
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn models(&self) -> Vec<String> {
+        if let Some(provider) = self.active_api() {
+            return self.provider_models(&provider);
+        }
+        let mut models = Vec::new();
+        push_model(&mut models, &self.current.openai_model);
+        for entry in &self.current.openai_models {
+            push_model(&mut models, entry);
+        }
+        models
+    }
+
     pub(crate) fn label(&self) -> String {
         if self.using_openai() {
-            return match self.current.openai_model.trim() {
-                "" => "OpenAI".into(),
-                name => name.into(),
-            };
+            let model = self.current.openai_model.trim();
+            if !model.is_empty() {
+                return model.into();
+            }
+            if let Some(provider) = self.active_api() {
+                let name = provider.name.trim();
+                if !name.is_empty() {
+                    return name.into();
+                }
+                return tr(Brand::from_provider(&provider.kind, name).label()).into();
+            }
+            return tr("未选择模型").into();
         }
+        let model = self.current.local_model.trim();
         if let Some(option) = self.selected_local() {
+            if !model.is_empty() {
+                return model.into();
+            }
             return option.label.into();
         }
         if self.custom_command().is_some() {
+            if !model.is_empty() {
+                return model.into();
+            }
             return tr("自定义命令").into();
         }
         if self.scanning {
@@ -108,28 +247,42 @@ impl AiProviders {
         tr("未检测到本地 CLI").into()
     }
 
+    pub(crate) fn active_brand(&self) -> Brand {
+        if self.using_openai() {
+            return self
+                .active_api()
+                .map(|provider| Brand::from_provider(&provider.kind, &provider.name))
+                .unwrap_or(Brand::OpenAi);
+        }
+        if self.custom_command().is_some() {
+            return Brand::from_command(self.current.local_command.trim());
+        }
+        self.selected_local()
+            .map(|option| Brand::from_command(option.command))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn supports_images(&self) -> bool {
         if self.using_openai() {
-            return self.current.openai_multi_modal;
+            return self
+                .active_api()
+                .map(|provider| provider.multi_modal)
+                .unwrap_or(self.current.openai_multi_modal);
         }
         self.selected_local().is_some()
             || self.custom_command().is_some_and(local_cli_supports_images)
     }
 
-    pub(crate) fn local_unavailable(&self) -> bool {
-        !self.using_openai() && self.custom_command().is_none() && self.selected_local().is_none()
+    pub(crate) fn supports_effort(&self) -> bool {
+        if self.using_openai() {
+            return true;
+        }
+        self.selected_local()
+            .is_some_and(|option| option.supports_effort)
     }
 
-    pub(crate) fn models(&self) -> Vec<String> {
-        let mut models = Vec::new();
-        for name in std::iter::once(&self.current.openai_model).chain(&self.current.openai_models) {
-            for model in name.split([',', '\n']).map(str::trim) {
-                if !model.is_empty() && !models.iter().any(|existing| existing == model) {
-                    models.push(model.to_owned());
-                }
-            }
-        }
-        models
+    pub(crate) fn local_unavailable(&self) -> bool {
+        !self.using_openai() && self.custom_command().is_none() && self.selected_local().is_none()
     }
 }
 
@@ -153,27 +306,47 @@ impl KunTerminalApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let providers = cx.global::<AiProviders>();
-        if providers.saving {
+        if cx.global::<AiProviders>().saving {
             return;
         }
-        let mut next = providers.current.clone();
-        next.openai_models = providers.models();
+        let mut next = cx.global::<AiProviders>().current.clone();
         let form = &mut self.ai_settings;
         match choice {
-            ProviderChoice::Local(command) => {
+            ProviderChoice::Local { command, model } => {
                 form.mode_openai = false;
                 form.command
                     .update(cx, |input, cx| input.set_value(command.clone(), window, cx));
                 next.mode = "local".into();
                 next.local_command = command;
+                next.local_model = model.unwrap_or_default();
             }
-            ProviderChoice::OpenAi(model) => {
+            ProviderChoice::Api { provider_id, model } => {
+                let provider = cx.global::<AiProviders>().provider_by_id(&provider_id);
                 form.mode_openai = true;
                 form.model
                     .update(cx, |input, cx| input.set_value(model.clone(), window, cx));
                 next.mode = "openai".into();
-                next.openai_model = model;
+                next.openai_model = model.clone();
+                next.active_provider_id = provider_id.clone();
+                if let Some(provider) = provider {
+                    next.openai_base_url = provider.base_url.clone();
+                    next.openai_multi_modal = provider.multi_modal;
+                    let mut models = Vec::new();
+                    push_model(&mut models, &model);
+                    for entry in &provider.models {
+                        push_model(&mut models, entry);
+                    }
+                    next.openai_models = models;
+                }
+                if let Some(entry) = next
+                    .providers
+                    .iter_mut()
+                    .find(|entry| entry.id == provider_id)
+                    && !model.is_empty()
+                    && !entry.models.iter().any(|existing| existing == &model)
+                {
+                    entry.models.insert(0, model);
+                }
             }
         }
         self.persist_provider(next, false, window, cx);
@@ -228,10 +401,157 @@ impl KunTerminalApp {
         .detach();
     }
 
+    /// Persist the reasoning effort without requiring a window handle. Used by
+    /// the model picker slider release and settings shortcuts.
+    pub(crate) fn set_reasoning_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
+        if cx.global::<AiProviders>().saving {
+            return;
+        }
+        let normalized = normalize_reasoning_effort(effort).unwrap_or_default();
+        let mut next = cx.global::<AiProviders>().current.clone();
+        if next.reasoning_effort == normalized {
+            return;
+        }
+        next.reasoning_effort = normalized.to_owned();
+        cx.global_mut::<AiProviders>().saving = true;
+        let store = self.config_store.clone();
+        let save = cx.background_spawn(async move { store.save_ai_provider(next) });
+        cx.spawn(async move |app, cx| {
+            let result = save.await;
+            AsyncApp::update_global::<AiProviders, _>(cx, |providers, _| {
+                providers.saving = false;
+                if let Ok(saved) = &result {
+                    providers.current = saved.clone();
+                }
+            });
+            let _ = app.update(cx, |app, cx| {
+                match result {
+                    Ok(_) => app.config_info.loaded_from_disk = true,
+                    Err(err) => app.ai_settings.message = Some(AiFeedback::Error(err.to_string())),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Refresh models either for one API provider or for local CLI discovery
+    /// (`None`). Used by the model picker refresh button.
+    pub(crate) fn refresh_models(
+        &mut self,
+        provider_id: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(provider_id) = provider_id else {
+            AiProviders::refresh(cx);
+            return;
+        };
+        if cx.global::<AiProviders>().fetching_models {
+            return;
+        }
+        let Some(provider) = cx.global::<AiProviders>().provider_by_id(&provider_id) else {
+            return;
+        };
+        let stored = self
+            .config_store
+            .load_api_provider_by_id(&provider_id)
+            .ok()
+            .flatten();
+        let api_key = stored
+            .as_ref()
+            .map(|entry| entry.api_key.clone())
+            .unwrap_or_default();
+        let base_url = provider.base_url.clone();
+        let job = match start_fetch_models(base_url, api_key) {
+            Ok(job) => job,
+            Err(err) => {
+                let catalog = cx.global_mut::<AiProviders>();
+                catalog.fetch_error = Some(err.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        cx.global_mut::<AiProviders>().fetching_models = true;
+        cx.global_mut::<AiProviders>().fetch_error = None;
+        cx.notify();
+        let target_id = provider_id.clone();
+        let store = self.config_store.clone();
+        cx.spawn_in(window, async move |app, cx| {
+            let result = job
+                .await
+                .map_err(|err| err.to_string())
+                .and_then(|result| result.map_err(|err| err.to_string()));
+            let mut next = None;
+            AsyncApp::update_global::<AiProviders, _>(cx, |providers, _| {
+                providers.fetching_models = false;
+                match &result {
+                    Ok(models) => {
+                        providers.fetch_error = None;
+                        let mut current = providers.current.clone();
+                        if let Some(entry) = current
+                            .providers
+                            .iter_mut()
+                            .find(|entry| entry.id == provider_id)
+                        {
+                            entry.models = models.clone();
+                        } else if provider_id == DEFAULT_PROVIDER_ID {
+                            current.openai_models = models.clone();
+                        }
+                        providers.current = current.clone();
+                        next = Some(current);
+                    }
+                    Err(message) => providers.fetch_error = Some(message.clone()),
+                }
+            });
+            if let Some(next) = next {
+                let saved = cx
+                    .background_executor()
+                    .spawn(async move { store.save_ai_provider(next) })
+                    .await;
+                AsyncApp::update_global::<AiProviders, _>(cx, |providers, _| {
+                    if let Ok(saved) = saved {
+                        providers.current = saved;
+                    }
+                });
+            }
+            let _ = app.update_in(cx, |app, window, cx| {
+                let form = &mut app.ai_settings;
+                match result {
+                    Ok(models) => {
+                        form.fetching_models = false;
+                        form.fetch_error = None;
+                        if form.provider_id == target_id {
+                            form.provider_models = models.clone();
+                            if let Some(model) = form.provider_models.first() {
+                                if form.model.read(cx).value().trim().is_empty() {
+                                    form.model.update(cx, |input, cx| {
+                                        input.set_value(model.clone(), window, cx)
+                                    });
+                                }
+                            }
+                        }
+                        if form.show_provider {
+                            form.message = Some(AiFeedback::Fetched(models.len()));
+                        }
+                        app.config_info.loaded_from_disk = true;
+                    }
+                    Err(message) => {
+                        form.fetching_models = false;
+                        form.fetch_error = Some(message.clone());
+                        form.message = Some(AiFeedback::Error(message));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(in crate::app) fn sync_ai_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let saved = cx.global::<AiProviders>().current.clone();
-        let old = &self.config_info.state.settings.ai;
-        if *old != saved {
+        let old = self.config_info.state.settings.ai.clone();
+        if old != saved {
             let form = &mut self.ai_settings;
             for (input, previous, value) in [
                 (&form.command, &old.local_command, &saved.local_command),
@@ -245,8 +565,22 @@ impl KunTerminalApp {
             if old.mode != saved.mode {
                 form.mode_openai = saved.mode.trim().eq_ignore_ascii_case("openai");
             }
-            if old.openai_multi_modal != saved.openai_multi_modal {
+            if old.openai_multi_modal != saved.openai_multi_modal
+                && form.images == old.openai_multi_modal
+            {
                 form.images = saved.openai_multi_modal;
+            }
+            if old.active_provider_id != saved.active_provider_id {
+                let catalog = AiProviders {
+                    current: saved.clone(),
+                    ..Default::default()
+                };
+                if let Some(provider) = catalog.active_api() {
+                    let active = catalog.active_api_id().as_deref() == Some(provider.id.as_str());
+                    form.load_provider_fields(&provider, active, &saved.openai_model, window, cx);
+                }
+            } else if old.providers != saved.providers {
+                form.sync_provider_editor(false, window, cx);
             }
             self.config_info.state.settings.ai = saved;
         }
@@ -257,6 +591,20 @@ impl KunTerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kun_core::ai::LocalCliModel;
+
+    fn local_option(command: &'static str, label: &'static str) -> LocalCliOption {
+        LocalCliOption {
+            label,
+            command,
+            path: Some("bin/tool".into()),
+            models: vec![LocalCliModel {
+                id: "model-a".into(),
+                label: "Model A".into(),
+            }],
+            supports_effort: command == "codex" || command == "claude",
+        }
+    }
 
     #[test]
     fn sidebar_follows_discovery_without_overwriting_the_saved_command() {
@@ -264,23 +612,18 @@ mod tests {
         providers.current.local_command = "codex".into();
         assert!(providers.local_unavailable());
         providers.local = vec![
-            LocalCliOption {
-                label: "Codex",
-                command: "codex",
-                path: None,
-            },
-            LocalCliOption {
-                label: "Claude",
-                command: "claude",
-                path: Some("bin/claude".into()),
-            },
+            local_option("codex", "Codex"),
+            local_option("claude", "Claude"),
         ];
+        providers.local[0].path = None;
         assert_eq!(providers.label(), "Claude");
         assert!(!providers.local_unavailable());
         assert!(providers.supports_images());
         assert_eq!(providers.current.local_command, "codex");
         providers.local[0].path = Some("bin/codex".into());
         assert_eq!(providers.label(), "Codex");
+        providers.current.local_model = "gpt-5.4".into();
+        assert_eq!(providers.label(), "gpt-5.4");
         providers.current.local_command = "my-tool --model personal".into();
         assert_eq!(providers.custom_command(), Some("my-tool --model personal"));
         assert!(providers.selected_local().is_none());
@@ -289,12 +632,72 @@ mod tests {
     }
 
     #[test]
-    fn menu_keeps_the_current_model_and_merges_legacy_lists() {
+    fn legacy_configuration_is_presented_as_one_virtual_provider() {
         let mut providers = AiProviders::default();
         providers.current.mode = " OpenAI ".into();
         providers.current.openai_model = "selected".into();
         providers.current.openai_models = vec!["other, selected".into(), " \nthird\nother".into()];
         assert_eq!(providers.label(), "selected");
         assert_eq!(providers.models(), ["selected", "other", "third"]);
+        assert_eq!(
+            providers.active_api_id().as_deref(),
+            Some(DEFAULT_PROVIDER_ID)
+        );
+        let entries = providers.api_providers();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].models, ["selected", "other", "third"]);
+    }
+
+    #[test]
+    fn api_providers_select_the_active_models_and_brand() {
+        let mut providers = AiProviders::default();
+        providers.current.mode = "openai".into();
+        providers.current.openai_model = "deepseek-reasoner".into();
+        providers.current.providers = vec![
+            AiApiProvider {
+                id: "p-ds".into(),
+                name: "Work".into(),
+                kind: "deepseek".into(),
+                base_url: "https://api.deepseek.com".into(),
+                api_key: String::new(),
+                models: vec!["deepseek-chat".into()],
+                multi_modal: false,
+            },
+            AiApiProvider {
+                id: "p-openai".into(),
+                name: "OpenAI".into(),
+                kind: "openai".into(),
+                base_url: "https://api.openai.com".into(),
+                api_key: String::new(),
+                models: vec!["gpt-4o".into()],
+                multi_modal: true,
+            },
+        ];
+        providers.current.active_provider_id = "p-ds".into();
+        assert_eq!(providers.active_api_id().as_deref(), Some("p-ds"));
+        assert_eq!(providers.models(), ["deepseek-reasoner", "deepseek-chat"]);
+        assert_eq!(providers.active_brand(), Brand::DeepSeek);
+        assert!(!providers.supports_images());
+        providers.current.active_provider_id = "p-openai".into();
+        providers.current.openai_model = "gpt-4o".into();
+        assert_eq!(providers.active_brand(), Brand::OpenAi);
+        assert!(providers.supports_images());
+        assert_eq!(providers.models(), ["gpt-4o"]);
+    }
+
+    #[test]
+    fn local_effort_support_depends_on_the_selected_cli() {
+        let mut providers = AiProviders::default();
+        providers.current.mode = "local".into();
+        providers.current.local_command = "codex".into();
+        providers.local = vec![
+            local_option("codex", "Codex"),
+            local_option("gemini", "Gemini"),
+        ];
+        assert!(providers.supports_effort());
+        providers.current.local_command = "gemini".into();
+        assert!(!providers.supports_effort());
+        providers.current.mode = "openai".into();
+        assert!(providers.supports_effort());
     }
 }

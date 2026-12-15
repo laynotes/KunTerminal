@@ -22,11 +22,19 @@ pub const LOCAL_CLI_PRESETS: &[(&str, &str)] = &[
     ("Ollama", "ollama run qwen2.5-coder:7b"),
 ];
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalCliModel {
+    pub id: String,
+    pub label: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct LocalCliOption {
     pub label: &'static str,
     pub command: &'static str,
     pub path: Option<PathBuf>,
+    pub models: Vec<LocalCliModel>,
+    pub supports_effort: bool,
 }
 
 struct LocalCli {
@@ -36,7 +44,7 @@ struct LocalCli {
 }
 
 pub fn start_cli_discovery() -> Result<JoinHandle<Vec<LocalCliOption>>, CoreError> {
-    Ok(crate::ssh::ssh_runtime()?.spawn(async { discover_in(&local_cli_path(true).await) }))
+    Ok(crate::ssh::ssh_runtime()?.spawn(async { discover_with_models(&local_cli_path(true).await).await }))
 }
 
 pub fn start_cli_detection(
@@ -46,15 +54,133 @@ pub fn start_cli_detection(
         .spawn(async move { Ok(resolve_cli(&command, true).await?.executable) }))
 }
 
+fn cli_model(id: impl Into<String>, label: impl Into<String>) -> LocalCliModel {
+    LocalCliModel {
+        id: id.into(),
+        label: label.into(),
+    }
+}
+
+fn read_codex_configured_model() -> Option<String> {
+    let home = dirs::home_dir()?;
+    let contents = std::fs::read_to_string(home.join(".codex").join("config.toml")).ok()?;
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("model") {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix('=') {
+                let raw = val.split('#').next().unwrap_or_default().trim();
+                let unquoted = raw.trim_matches(|c| c == '"' || c == '\'').trim();
+                if !unquoted.is_empty() {
+                    return Some(unquoted.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn preset_models(command: &str) -> (Vec<LocalCliModel>, bool) {
+    let program = command.split_ascii_whitespace().next().unwrap_or_default();
+    match program {
+        "codex" => {
+            let mut models = Vec::new();
+            if let Some(configured) = read_codex_configured_model() {
+                models.push(cli_model(configured.clone(), configured));
+            }
+            for id in ["gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3", "o4-mini"] {
+                if !models.iter().any(|existing| existing.id == id) {
+                    models.push(cli_model(id, id));
+                }
+            }
+            (models, true)
+        }
+        "claude" => (
+            vec![
+                cli_model("sonnet", "Claude Sonnet"),
+                cli_model("opus", "Claude Opus"),
+                cli_model("haiku", "Claude Haiku"),
+            ],
+            true,
+        ),
+        "gemini" => (
+            ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+                .into_iter()
+                .map(|id| cli_model(id, id))
+                .collect(),
+            false,
+        ),
+        "ollama" => (vec![cli_model("qwen2.5-coder:7b", "qwen2.5-coder:7b")], false),
+        _ => (Vec::new(), false),
+    }
+}
+
+fn parse_ollama_list(output: &str) -> Vec<LocalCliModel> {
+    let mut models = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let name = trimmed.split_whitespace().next().unwrap_or_default();
+        if name.is_empty() || name.eq_ignore_ascii_case("NAME") {
+            continue;
+        }
+        if !models.iter().any(|existing: &LocalCliModel| existing.id == name) {
+            models.push(cli_model(name, name));
+        }
+    }
+    models
+}
+
+async fn discover_ollama_models(executable: &Path) -> Vec<LocalCliModel> {
+    use std::time::Duration;
+
+    let mut command = Command::new(executable);
+    command
+        .arg("list")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(2), command.output()).await else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_ollama_list(&String::from_utf8_lossy(&output.stdout))
+}
+
+async fn discover_with_models(path: &OsStr) -> Vec<LocalCliOption> {
+    let mut options = discover_in(path);
+    for option in &mut options {
+        if option.command.starts_with("ollama")
+            && let Some(executable) = &option.path
+        {
+            let discovered = discover_ollama_models(executable).await;
+            if !discovered.is_empty() {
+                option.models = discovered;
+            }
+        }
+    }
+    options
+}
+
 fn discover_in(path: &OsStr) -> Vec<LocalCliOption> {
     LOCAL_CLI_PRESETS
         .iter()
         .map(|&(label, command)| {
             let program = command.split_ascii_whitespace().next().expect("CLI preset");
+            let (models, supports_effort) = preset_models(command);
             LocalCliOption {
                 label,
                 command,
                 path: which::which_in(program, Some(path), ".").ok(),
+                models,
+                supports_effort,
             }
         })
         .collect()
@@ -263,10 +389,21 @@ pub(super) async fn call_cli(
         return Err(ai_error("当前本地 CLI 不支持图片输入。"));
     }
     let cli = resolve_cli(&provider.local_command, false).await?;
-    complete_local(cli, request).await
+    complete_local(
+        cli,
+        &provider.local_model,
+        &provider.reasoning_effort,
+        request,
+    )
+    .await
 }
 
-async fn complete_local(mut cli: LocalCli, mut request: ChatRequest) -> Result<String, CoreError> {
+async fn complete_local(
+    mut cli: LocalCli,
+    model: &str,
+    effort: &str,
+    mut request: ChatRequest,
+) -> Result<String, CoreError> {
     let attachments = std::mem::take(&mut request.attachments);
     let mut content = messages(request)
         .iter()
@@ -296,7 +433,7 @@ async fn complete_local(mut cli: LocalCli, mut request: ChatRequest) -> Result<S
         .as_ref()
         .map(|files| files.paths.as_slice())
         .unwrap_or_default();
-    prepare_arguments(&cli.executable, &mut cli.arguments, paths);
+    prepare_arguments_with_options(&cli.executable, &mut cli.arguments, paths, model, effort);
     run_cli(cli, content).await
 }
 
@@ -307,7 +444,20 @@ fn has_flag(args: &[String], names: &[&str]) -> bool {
     })
 }
 
+#[cfg(test)]
 fn prepare_arguments(executable: &Path, args: &mut Vec<String>, images: &[PathBuf]) {
+    prepare_arguments_with_options(executable, args, images, "", "");
+}
+
+fn prepare_arguments_with_options(
+    executable: &Path,
+    args: &mut Vec<String>,
+    images: &[PathBuf],
+    model: &str,
+    effort: &str,
+) {
+    let model = model.trim();
+    let effort = super::normalize_reasoning_effort(effort).unwrap_or_default();
     let image_dir = images.first().and_then(|path| path.parent());
     match tool_name(executable).to_ascii_lowercase().as_str() {
         "codex" => {
@@ -319,6 +469,18 @@ fn prepare_arguments(executable: &Path, args: &mut Vec<String>, images: &[PathBu
             }
             if !explicit_exec {
                 args.insert(0, "exec".into());
+            }
+            if !effort.is_empty() && !args.iter().any(|a| a.contains("model_reasoning_effort")) {
+                args.splice(
+                    1..1,
+                    [
+                        "-c".into(),
+                        format!("model_reasoning_effort=\"{effort}\""),
+                    ],
+                );
+            }
+            if !model.is_empty() && !has_flag(args, &["-m", "--model"]) {
+                args.splice(1..1, ["-m".into(), model.to_owned()]);
             }
             if !explicit_exec || simple_exec {
                 if !has_flag(args, &["--sandbox", "-s"]) {
@@ -346,6 +508,12 @@ fn prepare_arguments(executable: &Path, args: &mut Vec<String>, images: &[PathBu
                     args.push("--strict-mcp-config".into());
                 }
             }
+            if !model.is_empty() && !has_flag(args, &["--model"]) {
+                args.extend(["--model".into(), model.to_owned()]);
+            }
+            if !effort.is_empty() && !has_flag(args, &["--effort"]) {
+                args.extend(["--effort".into(), effort.to_owned()]);
+            }
             if let Some(dir) = image_dir {
                 args.extend(["--add-dir".into(), dir.to_string_lossy().into_owned()]);
             }
@@ -357,6 +525,9 @@ fn prepare_arguments(executable: &Path, args: &mut Vec<String>, images: &[PathBu
                 }
                 args.extend(["-p".into(), "Respond to the input on stdin.".into()]);
             }
+            if !model.is_empty() && !has_flag(args, &["-m", "--model"]) {
+                args.extend(["-m".into(), model.to_owned()]);
+            }
             if let Some(dir) = image_dir {
                 args.extend([
                     "--include-directories".into(),
@@ -364,8 +535,16 @@ fn prepare_arguments(executable: &Path, args: &mut Vec<String>, images: &[PathBu
                 ]);
             }
         }
-        "ollama" if args.is_empty() => {
-            args.extend(["run".into(), "qwen2.5-coder:7b".into()]);
+        "ollama" => {
+            if !model.is_empty() {
+                if args.first().map(String::as_str) == Some("run") && args.len() >= 2 {
+                    args[1] = model.to_owned();
+                } else if args.is_empty() {
+                    args.extend(["run".into(), model.to_owned()]);
+                }
+            } else if args.is_empty() {
+                args.extend(["run".into(), "qwen2.5-coder:7b".into()]);
+            }
         }
         _ => {}
     }
@@ -556,7 +735,7 @@ printf '%s\n' "$2"
             instructions: String::new(),
             attachments: vec![attachment],
         };
-        let reply = complete_local(cli, request).await.unwrap();
+        let reply = complete_local(cli, "", "", request).await.unwrap();
         let (path, content) = reply.split_once('\n').unwrap();
         assert!(content.starts_with("imagesystem:"));
         assert!(content.contains("examine this image"));
@@ -604,5 +783,76 @@ printf '%s\n' "$2"
         .await
         .unwrap();
         assert_eq!(reply, "an argument with spaces\na prompt on stdin");
+    }
+
+    #[test]
+    fn injects_local_model_and_reasoning_effort_without_overwriting_explicit_flags() {
+        let mut codex = Vec::new();
+        prepare_arguments_with_options(Path::new("codex"), &mut codex, &[], "gpt-5.4", "high");
+        assert_eq!(
+            codex,
+            shell_words::split(
+                "exec -m gpt-5.4 -c 'model_reasoning_effort=\"high\"' --sandbox read-only --skip-git-repo-check -"
+            )
+            .unwrap()
+        );
+
+        let mut codex_explicit = shell_words::split("codex --model custom -").unwrap();
+        codex_explicit.remove(0);
+        prepare_arguments_with_options(
+            Path::new("codex"),
+            &mut codex_explicit,
+            &[],
+            "gpt-5.4",
+            "low",
+        );
+        assert_eq!(
+            codex_explicit,
+            shell_words::split(
+                "exec -c 'model_reasoning_effort=\"low\"' --model custom --sandbox read-only --skip-git-repo-check -"
+            )
+            .unwrap()
+        );
+
+        let mut claude = Vec::new();
+        prepare_arguments_with_options(Path::new("claude"), &mut claude, &[], "opus", "medium");
+        assert_eq!(
+            claude,
+            shell_words::split("-p --tools '' --strict-mcp-config --model opus --effort medium")
+                .unwrap()
+        );
+
+        let mut gemini = Vec::new();
+        prepare_arguments_with_options(
+            Path::new("gemini"),
+            &mut gemini,
+            &[],
+            "gemini-2.5-pro",
+            "high",
+        );
+        assert_eq!(
+            gemini,
+            shell_words::split(
+                "--approval-mode default -p 'Respond to the input on stdin.' -m gemini-2.5-pro"
+            )
+            .unwrap()
+        );
+
+        let mut ollama = vec!["run".into(), "qwen2.5-coder:7b".into()];
+        prepare_arguments_with_options(Path::new("ollama"), &mut ollama, &[], "llama3.2", "high");
+        assert_eq!(ollama, vec!["run", "llama3.2"]);
+    }
+
+    #[test]
+    fn parses_ollama_list_output() {
+        let sample = "NAME ID SIZE MODIFIED\nqwen2.5-coder:7b abc 4.7 GB 2 days ago\nllama3.2:latest def 2.0 GB 1 week ago\n";
+        let models = parse_ollama_list(sample);
+        assert_eq!(
+            models,
+            vec![
+                cli_model("qwen2.5-coder:7b", "qwen2.5-coder:7b"),
+                cli_model("llama3.2:latest", "llama3.2:latest"),
+            ]
+        );
     }
 }

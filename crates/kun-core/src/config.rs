@@ -1,9 +1,12 @@
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use kun_proto::{AIProviderSettings, CommandState, Connection, LegacyConfigState, Settings};
+use kun_proto::{
+    AIProviderSettings, AiApiProvider, CommandState, Connection, LegacyConfigState, Settings,
+};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -217,38 +220,140 @@ impl ConfigStore {
     }
 
     pub fn load_ai_provider(&self) -> Result<AIProviderSettings, CoreError> {
-        let state: LegacyConfigState = serde_json::from_value(Value::Object(self.read_raw_state_or_default()?))
-            .map_err(|err| CoreError::Internal(format!("读取 AI 配置失败：{err}")))?;
+        let state: LegacyConfigState =
+            serde_json::from_value(Value::Object(self.read_raw_state_or_default()?))
+                .map_err(|err| CoreError::Internal(format!("读取 AI 配置失败：{err}")))?;
         let mut provider = state.settings.ai;
         if provider.mode.trim().eq_ignore_ascii_case("openai") {
             provider.openai_api_key = decrypt_secret(self.config_dir(), &provider.openai_api_key)
                 .map_err(|err| CoreError::Internal(format!("无法读取已保存的 API Key：{err}")))?;
+            for entry in &mut provider.providers {
+                entry.api_key = decrypt_secret(self.config_dir(), &entry.api_key)
+                    .map_err(|err| CoreError::Internal(format!("无法读取已保存的 API Key：{err}")))?;
+                if entry.id == "default-openai"
+                    && entry.api_key.trim().is_empty()
+                    && !provider.openai_api_key.trim().is_empty()
+                {
+                    entry.api_key = provider.openai_api_key.clone();
+                }
+            }
         } else {
             provider.openai_api_key.clear();
+            for entry in &mut provider.providers {
+                entry.api_key.clear();
+            }
         }
         Ok(provider)
+    }
+
+    pub fn load_api_provider_by_id(&self, id: &str) -> Result<Option<AiApiProvider>, CoreError> {
+        let state: LegacyConfigState =
+            serde_json::from_value(Value::Object(self.read_raw_state_or_default()?))
+                .map_err(|err| CoreError::Internal(format!("读取 AI 配置失败：{err}")))?;
+        let provider = state.settings.ai;
+        let legacy_key = decrypt_secret(self.config_dir(), &provider.openai_api_key)
+            .map_err(|err| CoreError::Internal(format!("无法读取已保存的 API Key：{err}")))?;
+        if let Some(mut entry) = provider.providers.into_iter().find(|item| item.id == id) {
+            entry.api_key = decrypt_secret(self.config_dir(), &entry.api_key)
+                .map_err(|err| CoreError::Internal(format!("无法读取已保存的 API Key：{err}")))?;
+            if entry.id == "default-openai"
+                && entry.api_key.trim().is_empty()
+                && !legacy_key.trim().is_empty()
+            {
+                entry.api_key = legacy_key;
+            }
+            return Ok(Some(entry));
+        }
+        if id == "default-openai"
+            && (!provider.openai_base_url.trim().is_empty()
+                || !legacy_key.trim().is_empty()
+                || !provider.openai_model.trim().is_empty()
+                || !provider.openai_models.is_empty())
+        {
+            return Ok(Some(AiApiProvider {
+                id: "default-openai".to_owned(),
+                name: "OpenAI".to_owned(),
+                kind: "openai".to_owned(),
+                base_url: provider.openai_base_url,
+                api_key: legacy_key,
+                models: provider.openai_models,
+                multi_modal: provider.openai_multi_modal,
+            }));
+        }
+        Ok(None)
     }
 
     pub fn save_ai_provider(&self, mut provider: AIProviderSettings) -> Result<AIProviderSettings, CoreError> {
         let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
-        let settings = state.entry("settings").or_insert_with(|| Value::Object(Map::new()))
-            .as_object_mut().ok_or_else(|| CoreError::Internal("配置中的 settings 必须为对象".into()))?;
-        let ai = settings.entry("ai").or_insert_with(|| Value::Object(Map::new()));
+        let settings = state
+            .entry("settings")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| CoreError::Internal("配置中的 settings 必须为对象".into()))?;
+        let ai = settings
+            .entry("ai")
+            .or_insert_with(|| Value::Object(Map::new()));
         let mut fields = ai.as_object().cloned().unwrap_or_default();
+        let legacy_key = fields
+            .get("openAIAPIKey")
+            .or_else(|| fields.get("openaiApiKey"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         if provider.openai_api_key.trim().is_empty() {
-            provider.openai_api_key = fields.get("openAIAPIKey").or_else(|| fields.get("openaiApiKey"))
-                .and_then(Value::as_str).unwrap_or_default().to_owned();
+            provider.openai_api_key = legacy_key.clone();
         }
         provider.openai_api_key = encrypt_secret(self.config_dir(), provider.openai_api_key.trim())
             .map_err(|err| CoreError::Internal(format!("无法加密 API Key：{err}")))?;
-        for alias in ["openaiApiKey", "openaiBaseUrl", "openaiModel", "openaiModels", "openaiMultiModal"] {
+
+        let existing_keys: HashMap<String, String> = fields
+            .get("providers")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<Vec<AiApiProvider>>(value).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| !entry.id.trim().is_empty() && !entry.api_key.trim().is_empty())
+            .map(|entry| (entry.id, entry.api_key))
+            .collect();
+
+        for entry in &mut provider.providers {
+            if entry.id.trim().is_empty() {
+                entry.id = Uuid::new_v4().to_string();
+            }
+            if entry.api_key.trim().is_empty() {
+                if let Some(saved) = existing_keys.get(&entry.id) {
+                    entry.api_key = saved.clone();
+                } else if entry.id == "default-openai" && !legacy_key.trim().is_empty() {
+                    entry.api_key = legacy_key.clone();
+                }
+            }
+            entry.api_key = encrypt_secret(self.config_dir(), entry.api_key.trim())
+                .map_err(|err| CoreError::Internal(format!("无法加密 API Key：{err}")))?;
+        }
+
+        for alias in [
+            "openaiApiKey",
+            "openaiBaseUrl",
+            "openaiModel",
+            "openaiModels",
+            "openaiMultiModal",
+            "openAIAPIKey",
+            "openAIModels",
+            "localModel",
+            "reasoningEffort",
+            "providers",
+            "activeProviderId",
+        ] {
             fields.remove(alias);
         }
         fields.extend(encode_object(&provider)?);
         *ai = Value::Object(fields);
         self.write_raw_state(&state)?;
         provider.openai_api_key.clear();
+        for entry in &mut provider.providers {
+            entry.api_key.clear();
+        }
         Ok(provider)
     }
 
@@ -528,6 +633,77 @@ mod tests {
         provider.mode = "openai".into();
         store.save_ai_provider(provider).unwrap();
         assert_eq!(store.load_ai_provider().unwrap().openai_api_key, "example-key");
+    }
+
+    #[test]
+    fn preserves_multi_provider_secrets_and_clears_optional_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let settings = AIProviderSettings {
+            mode: "openai".into(),
+            local_command: "codex".into(),
+            local_model: "gpt-5.4".into(),
+            reasoning_effort: "high".into(),
+            active_provider_id: "p-ds".into(),
+            providers: vec![AiApiProvider {
+                id: "p-ds".into(),
+                name: "DeepSeek".into(),
+                kind: "deepseek".into(),
+                base_url: "https://api.deepseek.com".into(),
+                api_key: "sk-ds-secret".into(),
+                models: vec!["deepseek-chat".into()],
+                multi_modal: false,
+            }],
+            ..Default::default()
+        };
+        let saved = store.save_ai_provider(settings).unwrap();
+        assert!(saved.providers[0].api_key.is_empty());
+        assert!(store.load_readonly().state.settings.ai.providers[0]
+            .api_key
+            .is_empty());
+
+        let disk_raw = fs::read_to_string(store.path()).unwrap();
+        assert!(disk_raw.contains(ENCRYPTED_SECRET_PREFIX));
+        assert!(!disk_raw.contains("sk-ds-secret"));
+
+        // Switching to local and clearing optional fields preserves the provider secret while
+        // removing cleared optional fields from disk.
+        let mut next = saved;
+        next.mode = "local".into();
+        next.local_model.clear();
+        next.reasoning_effort.clear();
+        let saved = store.save_ai_provider(next).unwrap();
+        assert!(saved.local_model.is_empty());
+        assert!(saved.reasoning_effort.is_empty());
+        assert_eq!(
+            store
+                .load_api_provider_by_id("p-ds")
+                .unwrap()
+                .unwrap()
+                .api_key,
+            "sk-ds-secret"
+        );
+        let on_disk: Value = serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+        assert!(on_disk["settings"]["ai"].get("localModel").is_none());
+        assert!(on_disk["settings"]["ai"].get("reasoningEffort").is_none());
+
+        // Returning to openai mode decrypts provider key again, and migrates default-openai.
+        let mut back = saved;
+        back.mode = "openai".into();
+        back.openai_api_key = "sk-legacy-key".into();
+        back.providers.push(AiApiProvider {
+            id: "default-openai".into(),
+            name: "OpenAI".into(),
+            kind: "openai".into(),
+            base_url: "https://api.openai.com".into(),
+            api_key: String::new(),
+            models: vec!["gpt-4o".into()],
+            multi_modal: true,
+        });
+        store.save_ai_provider(back).unwrap();
+        let loaded = store.load_ai_provider().unwrap();
+        assert_eq!(loaded.providers[0].api_key, "sk-ds-secret");
+        assert_eq!(loaded.providers[1].api_key, "sk-legacy-key");
     }
 
     #[test]

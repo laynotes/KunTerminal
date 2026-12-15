@@ -9,10 +9,56 @@ use gpui_kit::component::button::{Button as NativeButton, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, FontWeight, Hsla,
-    SharedString, Styled, div, hsla, prelude::*, px,
+    Pixels, SharedString, Styled, div, hsla, prelude::*, px,
 };
 
+use crate::brand::Brand;
 use crate::theme::KunTheme;
+
+/// An icon a control can paint: either a bundled Lucide icon or a brand mark.
+#[derive(Clone, Copy)]
+pub(crate) enum UiIcon {
+    Named(IconName),
+    Brand(Brand),
+}
+
+impl From<IconName> for UiIcon {
+    fn from(icon: IconName) -> Self {
+        Self::Named(icon)
+    }
+}
+
+impl From<Brand> for UiIcon {
+    fn from(brand: Brand) -> Self {
+        Self::Brand(brand)
+    }
+}
+
+impl UiIcon {
+    /// Build the icon for use inside controls, preserving the caller's
+    /// foreground for single-color marks while keeping brand accents.
+    pub(crate) fn into_icon(self) -> Icon {
+        match self {
+            Self::Named(icon) => Icon::new(icon),
+            Self::Brand(brand) => {
+                let icon = Icon::default().data(brand.svg());
+                match brand.tint() {
+                    Some(color) => icon.text_color(color),
+                    None => icon,
+                }
+            }
+        }
+    }
+
+    pub(crate) fn with_color(self, color: Hsla) -> Icon {
+        match self {
+            Self::Named(icon) => Icon::new(icon).text_color(color),
+            Self::Brand(brand) => Icon::default()
+                .data(brand.svg())
+                .text_color(brand.tint().unwrap_or(color)),
+        }
+    }
+}
 
 fn enter_animation(duration: Duration, cx: &App) -> Animation {
     let easing = cx.theme().motion_tokens().easing_enter.clone();
@@ -117,7 +163,7 @@ pub(crate) fn toolbar_icon(button: Button, theme: &KunTheme, highlight: Hsla) ->
 
 pub(crate) fn small_icon_button(
     id: impl Into<ElementId>,
-    icon: IconName,
+    icon: impl Into<UiIcon>,
     label: &'static str,
 ) -> Button {
     Button::new(
@@ -134,7 +180,11 @@ pub(crate) fn small_icon_button(
     .ghost()
 }
 
-pub(crate) fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
+pub(crate) fn icon_button(
+    id: impl Into<ElementId>,
+    icon: impl Into<UiIcon>,
+    label: &'static str,
+) -> Button {
     Button::new(
         NativeButton::new(id)
             .small()
@@ -192,7 +242,7 @@ pub(crate) fn action_button(id: impl Into<ElementId>, label: impl Into<SharedStr
 pub(crate) fn list_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    icon: Option<IconName>,
+    icon: Option<impl Into<UiIcon>>,
 ) -> Button {
     let label = label.into();
     Button::new(
@@ -209,7 +259,7 @@ pub(crate) fn list_button(
                     .min_w_0()
                     .gap(px(5.0))
                     .when_some(icon, |el, icon| {
-                        el.child(Icon::new(icon).size(px(14.0)).flex_shrink_0())
+                        el.child(icon.into().into_icon().size(px(14.0)).flex_shrink_0())
                     })
                     .child(div().min_w_0().truncate().child(label)),
             ),
@@ -252,7 +302,7 @@ pub(crate) fn ghost_toggle_button(
         })
 }
 
-pub(crate) fn icon_tile(theme: &KunTheme, icon: IconName) -> Div {
+pub(crate) fn icon_tile(theme: &KunTheme, icon: impl Into<UiIcon>) -> Div {
     div()
         .size(px(28.0))
         .flex_shrink_0()
@@ -262,8 +312,22 @@ pub(crate) fn icon_tile(theme: &KunTheme, icon: IconName) -> Div {
         .rounded(px(6.0))
         .bg(theme.primary_soft)
         .child(
-            Icon::new(icon)
+            icon.into()
+                .with_color(theme.accent_text())
                 .size(px(15.0))
-                .text_color(theme.accent_text()),
+                .into_any_element(),
         )
+}
+
+/// A flexible icon-only button used by composite toolbars and popovers.
+pub(crate) fn brand_icon(
+    brand: Brand,
+    size: Pixels,
+    theme: &KunTheme,
+) -> Icon {
+    let icon = UiIcon::Brand(brand).into_icon().size(size);
+    match brand.tint() {
+        Some(_) => icon,
+        None => icon.text_color(theme.text),
+    }
 }

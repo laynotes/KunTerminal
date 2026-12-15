@@ -128,6 +128,9 @@ pub fn redact_connection(mut conn: Connection) -> Connection {
 
 pub fn redact_settings(mut settings: Settings) -> Settings {
     settings.ai.openai_api_key.clear();
+    for entry in &mut settings.ai.providers {
+        entry.api_key.clear();
+    }
     settings
 }
 
