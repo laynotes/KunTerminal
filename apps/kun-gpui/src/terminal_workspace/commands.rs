@@ -15,7 +15,9 @@ use uuid::Uuid;
 
 use super::{KunTheme, TerminalWorkspace};
 use crate::terminal_view::TerminalSessionStatus;
-use crate::views::controls::{action_button, icon_button, icon_tile, list_button};
+use crate::views::controls::{
+    action_button, enter_panel, icon_button, icon_tile, list_button, small_icon_button,
+};
 
 const BUILTIN: &[(&str, &str, &str)] = &[
     ("pwd", "当前目录", "pwd"),
@@ -332,6 +334,7 @@ impl TerminalWorkspace {
     pub(super) fn render_commands_panel(
         &self,
         theme: &KunTheme,
+        animate_enter: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let panel = &self.command_panel;
@@ -383,7 +386,7 @@ impl TerminalWorkspace {
             .focused_pane_entity()
             .is_some_and(|pane| pane.read(cx).status == TerminalSessionStatus::Active);
 
-        div()
+        let panel = div()
             .id("command-workspace")
             .w(px(360.0))
             .h_full()
@@ -445,7 +448,11 @@ impl TerminalWorkspace {
                         )
                         .when(searched, |el| {
                             el.suffix(
-                                icon_button("commands-clear-search", IconName::X, crate::i18n::tr("清除搜索"))
+                                small_icon_button(
+                                    "commands-clear-search",
+                                    IconName::X,
+                                    crate::i18n::tr("清除搜索"),
+                                )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.command_panel.search.update(cx, |input, cx| {
                                             input.set_value("", window, cx)
@@ -532,7 +539,7 @@ impl TerminalWorkspace {
                                         .ghost()
                                         .min_w_0()
                                         .flex_1()
-                                        .h(px(25.0))
+                                        .h(px(24.0))
                                         .disabled(searched)
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
@@ -565,8 +572,12 @@ impl TerminalWorkspace {
                                 }))
                             })
                     })),
-            )
-            .map(|el| crate::views::controls::enter_panel(el, cx))
+            );
+        if animate_enter {
+            enter_panel(panel, "commands-panel-enter", cx)
+        } else {
+            panel.into_any_element()
+        }
     }
 
     fn render_command_draft(
@@ -637,7 +648,7 @@ impl TerminalWorkspace {
                     )
                     .when(!groups.is_empty(), |el| {
                         el.child(
-                            icon_button(
+                            small_icon_button(
                                 "commands-draft-groups",
                                 IconName::ChevronDown,
                                 crate::i18n::tr("选择已有分组"),

@@ -7,12 +7,13 @@ use std::sync::Arc;
 
 use async_channel::Receiver;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion::{Presence, Transition};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Selectable, Sizable, WindowExt};
+use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable, WindowExt};
 use gpui_kit::{
     AnyElement, App, Context, CursorStyle, DragMoveEvent, Entity, KeyDownEvent, ScrollHandle,
     SharedString, WeakEntity, Window, div, prelude::*, px,
@@ -28,7 +29,7 @@ use crate::app::{KunTerminalApp, SIDEBAR_WIDTH};
 use crate::persistence::{SavedBounds, SavedTab, SavedWindow, default_ai_width};
 use crate::terminal_view::{BackgroundOutput, TerminalSessionStatus, TerminalView, terminal_title};
 use crate::theme::{KunTheme, ThemeMode, hsla_from_terminal_rgb};
-use crate::views::controls::{Button, action_button, icon_button, toolbar_icon};
+use crate::views::controls::{Button, action_button, icon_button, small_icon_button, toolbar_icon};
 use ai::Copilot;
 use commands::CommandPanel;
 use picker::TerminalPicker;
@@ -1013,14 +1014,11 @@ impl TerminalWorkspace {
                                     .item(item(crate::i18n::tr("关闭所有标签"), TabAction::CloseAll, true))
                             })
                             .child(
-                                icon_button(
+                                small_icon_button(
                                     SharedString::from(format!("term-tab-close-{}", tab.id)),
                                     IconName::X,
                                     crate::i18n::tr("关闭标签"),
                                 )
-                                .small()
-                                .w(px(24.0))
-                                .h(px(24.0))
                                 .flex_shrink_0()
                                 .text_color(theme.secondary_text())
                                 .opacity(0.60)
@@ -1210,14 +1208,11 @@ impl TerminalWorkspace {
                                         .child(pane_title),
                                 )
                                 .child(
-                                    icon_button(
+                                    small_icon_button(
                                         SharedString::from(format!("close-pane-{id}")),
                                         IconName::X,
                                         crate::i18n::tr("关闭窗格"),
                                     )
-                                    .small()
-                                    .w(px(24.0))
-                                    .h(px(24.0))
                                     .text_color(theme.secondary_text())
                                     .opacity(if is_focused { 0.65 } else { 0.0 })
                                     .group_hover("terminal-pane", |el| el.opacity(1.0))
@@ -1330,6 +1325,7 @@ fn header_icon_btn(
     toolbar_icon(icon_button(id, icon, label), theme, theme.text)
         .border_1()
         .selected(active)
+        .when(!active, |el| el.border_color(gpui_kit::transparent_black()))
         .when(active, |el| {
             el.border_color(theme.primary)
                 .bg(theme.primary_soft)
@@ -1393,13 +1389,49 @@ impl Render for TerminalWorkspace {
                     )
                     .primary()
                     .px(px(16.0))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_new_local_tab(window, cx);
                     })),
                 )
                 .into_any_element(),
         };
+
+        let (enter_easing, exit_duration, exit_easing) = {
+            let motion = cx.theme().motion_tokens();
+            (
+                motion.easing_enter.clone(),
+                motion.duration_fast,
+                motion.easing_exit.clone(),
+            )
+        };
+        let commands_presence = Presence::new("commands-panel-presence", self.is_commands_open)
+            .transition(
+                Transition::new(if self.is_commands_open {
+                    std::time::Duration::from_millis(160)
+                } else {
+                    exit_duration
+                })
+                .easing(if self.is_commands_open {
+                    enter_easing.clone()
+                } else {
+                    exit_easing.clone()
+                }),
+            )
+            .sample(window, cx);
+        let ai_presence = Presence::new("ai-panel-presence", self.is_ai_open)
+            .transition(
+                Transition::new(if self.is_ai_open {
+                    std::time::Duration::from_millis(160)
+                } else {
+                    exit_duration
+                })
+                .easing(if self.is_ai_open {
+                    enter_easing
+                } else {
+                    exit_easing
+                }),
+            )
+            .sample(window, cx);
 
         div()
             .size_full()
@@ -1412,14 +1444,32 @@ impl Render for TerminalWorkspace {
             .child(self.render_header(&theme, window, cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .overflow_hidden()
                     .child(div().flex_1().min_w_0().min_h_0().flex().child(content))
                     .when(self.is_commands_open, |el| {
-                        el.child(self.render_commands_panel(&theme, cx))
+                        el.child(self.render_commands_panel(&theme, true, cx))
                     })
+                    .when(
+                        !self.is_commands_open
+                            && !self.is_ai_open
+                            && commands_presence.should_render(),
+                        |el| {
+                            let p = commands_presence.progress;
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right(px(-12.0 * (1.0 - p)))
+                                    .opacity(p)
+                                    .child(self.render_commands_panel(&theme, false, cx)),
+                            )
+                        },
+                    )
                     .when(self.is_ai_open, |el| {
                         el.on_drag_move(cx.listener(
                             |this, event: &DragMoveEvent<AiResize>, _, cx| {
@@ -1444,9 +1494,30 @@ impl Render for TerminalWorkspace {
                         .child(self.render_ai_panel(
                             ai_width(self.ai_width, available),
                             &theme,
+                            true,
                             cx,
                         ))
-                    }),
+                    })
+                    .when(
+                        !self.is_ai_open
+                            && !self.is_commands_open
+                            && ai_presence.should_render(),
+                        |el| {
+                            let p = ai_presence.progress;
+                            let width = ai_width(self.ai_width, available);
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right(px(-12.0 * (1.0 - p)))
+                                    .opacity(p)
+                                    .border_l_1()
+                                    .border_color(theme.line_soft)
+                                    .child(self.render_ai_panel(width, &theme, false, cx)),
+                            )
+                        },
+                    ),
             )
     }
 }

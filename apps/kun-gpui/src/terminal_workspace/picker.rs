@@ -11,7 +11,7 @@ use gpui_kit::{
 use crate::app::connections::is_ftp;
 use crate::app::{KunTerminalApp, SIDEBAR_WIDTH};
 use crate::theme::KunTheme;
-use crate::views::controls::icon_button;
+use crate::views::controls::{enter_popover, icon_button};
 
 use super::TerminalWorkspace;
 
@@ -77,22 +77,28 @@ impl TerminalPicker {
             .offset(px(8.0))
             .track_focus(&focus)
             .trigger_with(move |open, _, _| {
-                icon_button("new-terminal-tab-btn", IconName::Plus, crate::i18n::tr("连接服务器"))
-                    .with_size(px(21.0))
-                    .size(px(36.0))
-                    .rounded(px(0.0))
-                    .cursor_pointer()
-                    .tint(trigger_theme.surface_hover, trigger_theme.primary)
-                    .selected(open)
-                    .focus_visible(|el| el.bg(trigger_theme.primary_soft))
+                div()
+                    .h(px(36.0))
+                    .px(px(4.0))
+                    .flex()
+                    .items_center()
                     .border_r_1()
                     .border_color(trigger_theme.line)
-                    .text_color(if open {
-                        trigger_theme.primary
-                    } else {
-                        trigger_theme.muted
-                    })
-                    .when(open, |button| button.bg(trigger_theme.primary_soft))
+                    .child(
+                        icon_button(
+                            "new-terminal-tab-btn",
+                            IconName::Plus,
+                            crate::i18n::tr("连接服务器"),
+                        )
+                        .selected(open)
+                        .tint(trigger_theme.surface_hover, trigger_theme.primary)
+                        .text_color(if open {
+                            trigger_theme.accent_text()
+                        } else {
+                            trigger_theme.secondary_text()
+                        })
+                        .when(open, |button| button.bg(trigger_theme.primary_soft)),
+                    )
                     .into_any_element()
             })
             .on_open_change(move |open, window, cx| {
@@ -146,44 +152,47 @@ impl TerminalPicker {
                 let popover = cx.weak_entity();
                 let local_picker = popover.clone();
                 let local_app = app.clone();
-                div()
-                    .id("terminal-picker-panel")
-                    .w(width)
-                    .max_h(max_height)
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .bg(theme.surface)
-                    .text_color(theme.text)
-                    .border_1()
-                    .border_color(theme.line)
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .p(px(8.0))
-                            .flex_shrink_0()
-                            .border_b_1()
-                            .border_color(theme.line)
-                            .child(
-                                div()
-                                    .h(px(36.0))
-                                    .flex()
-                                    .items_center()
-                                    .border_1()
-                                    .border_color(theme.primary.opacity(0.4))
-                                    .bg(theme.canvas)
-                                    .px(px(5.0))
-                                    .child(
-                                        Input::new(&search)
-                                            .small()
-                                            .appearance(false)
-                                            .aria_label(crate::i18n::tr("搜索服务器"))
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.text),
-                                    ),
-                            ),
-                    )
+                enter_popover(
+                    div()
+                        .id("terminal-picker-panel")
+                        .w(width)
+                        .max_h(max_height)
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .rounded(px(8.0))
+                        .bg(theme.surface)
+                        .text_color(theme.text)
+                        .border_1()
+                        .border_color(theme.line)
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .p(px(8.0))
+                                .flex_shrink_0()
+                                .border_b_1()
+                                .border_color(theme.line)
+                                .child(
+                                    div()
+                                        .h(px(30.0))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(theme.primary.opacity(0.4))
+                                        .bg(theme.canvas)
+                                        .px(px(6.0))
+                                        .child(
+                                            Input::new(&search)
+                                                .small()
+                                                .appearance(false)
+                                                .aria_label(crate::i18n::tr("搜索服务器"))
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text),
+                                        ),
+                                ),
+                        )
                     .child(
                         div()
                             .id("terminal-picker-options")
@@ -275,7 +284,10 @@ impl TerminalPicker {
                                     )
                                 },
                             )),
-                    )
+                    ),
+                    "terminal-picker-enter",
+                    cx,
+                )
             })
     }
 }
@@ -298,6 +310,7 @@ fn row(
         .gap(px(12.0))
         .px(px(12.0))
         .py(px(10.0))
+        .rounded(px(6.0))
         .hover(|style| style.bg(theme.surface_hover))
         .active(|style| style.bg(theme.primary_soft))
         .focus_visible(|style| style.bg(theme.primary_soft))

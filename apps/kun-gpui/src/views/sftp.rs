@@ -28,7 +28,7 @@ use crate::app::sftp::{
 };
 use crate::i18n::tr;
 use crate::theme::{KunTheme, ThemeMode};
-use super::controls::{Button as ToolbarButton, compact_button, icon_button};
+use super::controls::{Button as ToolbarButton, compact_button, enter_popover, icon_button};
 
 pub(crate) use conflict::render_transfer_conflict;
 pub(crate) use operations::render_file_operation;
@@ -94,8 +94,8 @@ pub(crate) fn render_sftp_view(
                 .flex()
                 .overflow_hidden()
                 .when(!split, |el| el.flex_col())
-                .child(local.render(state, theme, &app, split, wide_heading, false))
-                .child(remote.render(state, theme, &app, split, wide_heading, width >= px(1536.0))),
+                .child(local.render(state, theme, &app, split, wide_heading, false, cx))
+                .child(remote.render(state, theme, &app, split, wide_heading, width >= px(1536.0), cx)),
         )
         .children(transfer_queue::render(state, theme, &app))
         .into_any_element()
@@ -118,6 +118,7 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
         split: bool,
         wide_heading: bool,
         show_status: bool,
+        cx: &App,
     ) -> AnyElement {
         let Self {
             side,
@@ -195,13 +196,24 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
                             .when(!wide_heading, |el| el.flex_col())
                             .child(
                                 div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
                                     .text_size(px(10.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(theme.secondary_text())
+                                    .child(
+                                        Icon::new(if local {
+                                            IconName::PanelLeft
+                                        } else {
+                                            IconName::PanelRight
+                                        })
+                                        .size(px(12.0)),
+                                    )
                                     .child(if local {
-                                        crate::i18n::tr("⇤  左侧端点")
+                                        crate::i18n::tr("左侧端点")
                                     } else {
-                                        crate::i18n::tr("⇥  右侧端点")
+                                        crate::i18n::tr("右侧端点")
                                     }),
                             )
                             .child(
@@ -262,7 +274,7 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
                     )
                     .disabled(transfer_hint.is_some()),
                 ))
-            .children(endpoint::failure(side, state, theme, app))
+            .children(endpoint::failure(side, state, theme, app, cx))
             .child(file_table(files, side, state, theme, app, to_source));
         drag::target(pane, side, state.can_send_to(side), theme, app).into_any_element()
     }
@@ -770,7 +782,7 @@ fn editable_path(
         .h(px(32.0))
         .w_full()
         .px(px(8.0))
-        .rounded(px(2.0))
+        .rounded(px(6.0))
         .border_1()
         .border_color(theme.primary)
         .bg(theme.canvas)
@@ -819,7 +831,7 @@ fn drive_picker(
         .offset(px(6.0))
         .w(px(150.0))
         .p(px(4.0))
-        .rounded(px(2.0))
+        .rounded(px(8.0))
         .border_1()
         .border_color(theme.line)
         .bg(theme.surface)
@@ -832,7 +844,7 @@ fn drive_picker(
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .rounded(px(5.0))
+                .rounded(px(6.0))
                 .border_1()
                 .border_color(theme.line)
                 .bg(theme.surface)
@@ -864,7 +876,7 @@ fn drive_picker(
                         .w_full()
                         .h(px(26.0))
                         .px(px(8.0))
-                        .rounded(px(5.0))
+                        .rounded(px(6.0))
                         .text_color(theme.text)
                         .text_size(px(11.0))
                         .font_family(MONO_FONT)
@@ -883,7 +895,7 @@ fn drive_picker(
                         .child(title),
                 );
             }
-            items
+            enter_popover(items, SharedString::from(format!("{popover_id}-enter")), cx)
         })
         .into_any_element()
 }
@@ -936,9 +948,9 @@ fn render_crumbs(
                         })
                         .child(
                             button(SharedString::from(format!("crumb-{index}")), action, app)
-                                .px(px(4.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
+                                .h(px(24.0))
+                                .px(px(6.0))
+                                .rounded(px(5.0))
                                 .flex_shrink_0()
                                 .gap(px(4.0))
                                 .text_size(px(12.0))

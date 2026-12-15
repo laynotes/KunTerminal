@@ -8,10 +8,14 @@ use gpui_kit::component::button::{
     Button as NativeButton, ButtonCustomVariant, ButtonVariant, ButtonVariants,
 };
 use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Placement, Selectable, Sizable, Size};
+use gpui_kit::component::{
+    ActiveTheme, Colorize as _, Disableable, Icon, Placement, Selectable, Sizable, Size,
+};
 use gpui_kit::{
-    App, ClickEvent, Entity, Hsla, InteractiveElement, Interactivity, IntoElement, MouseButton,
-    RenderOnce, SharedString, StyleRefinement, Styled, Transformation, Window, prelude::*, size,
+    AnyElement, App, Bounds, ClickEvent, DispatchPhase, Element, ElementId, Entity, GlobalElementId,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, Interactivity,
+    IntoElement, LayoutId, MouseButton, MouseExitEvent, MouseMoveEvent, Pixels, RenderOnce,
+    SharedString, StyleRefinement, Styled, Transformation, Window, prelude::*, size,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,7 +37,7 @@ impl Feedback {
         if reduced {
             1.0
         } else {
-            1.0 - self.press * 0.10
+            1.0 - self.press * 0.05
         }
     }
 }
@@ -54,13 +58,18 @@ impl Phase {
             press: if self == Self::Press { 1.0 } else { 0.0 },
         }
     }
+}
 
-    fn duration(self) -> Duration {
-        Duration::from_millis(match self {
-            Self::Press => 60,
-            Self::Hover => 120,
-            Self::Rest => 150,
-        })
+fn lerp_color(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    if from == to || t <= 0.0 {
+        from
+    } else if t >= 1.0 {
+        to
+    } else if from.a == 0.0 {
+        to.opacity(to.a * t)
+    } else {
+        to.mix_oklab(from, t)
     }
 }
 
@@ -75,6 +84,93 @@ fn set_phase(state: &Entity<Interaction>, next: Phase, cx: &mut App) {
         state.update(cx, |state, cx| {
             state.phase = next;
             cx.notify();
+        });
+    }
+}
+
+struct HoverObserver {
+    child: AnyElement,
+    state: Entity<Interaction>,
+}
+
+impl Element for HoverObserver {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.child.prepaint(window, cx);
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+
+        if self.state.read(cx).phase != Phase::Press {
+            let hovered = !cx.has_active_drag() && hitbox.is_hovered(window);
+            let next = if hovered { Phase::Hover } else { Phase::Rest };
+            if self.state.read(cx).phase != next {
+                let state = self.state.clone();
+                window.defer(cx, move |_, cx| {
+                    if state.read(cx).phase != Phase::Press {
+                        set_phase(&state, next, cx);
+                    }
+                });
+            }
+        }
+
+        let move_hitbox = hitbox.clone();
+        let move_state = self.state.clone();
+        window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && move_state.read(cx).phase != Phase::Press {
+                let hovered = !cx.has_active_drag() && move_hitbox.is_hovered(window);
+                set_phase(
+                    &move_state,
+                    if hovered { Phase::Hover } else { Phase::Rest },
+                    cx,
+                );
+            }
+        });
+
+        let exit_state = self.state.clone();
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble && exit_state.read(cx).phase != Phase::Press {
+                set_phase(&exit_state, Phase::Rest, cx);
+            }
         });
     }
 }
@@ -233,35 +329,33 @@ impl Selectable for Button {
 
 impl RenderOnce for Button {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        if self.disabled
-            || self.loading
-            || self.is_selected()
-            || self.is_open()
-            || !window.is_window_active()
-        {
-            return self.into_native(1.0);
+        if self.disabled || self.loading || !window.is_window_active() {
+            return self.into_native(1.0).into_any_element();
+        }
+        if self.is_selected() || self.is_open() {
+            return self.into_native(1.0).cursor_pointer().into_any_element();
         }
         let Some(id) = self.inner.interactivity().element_id.clone() else {
-            return self.into_native(1.0);
+            return self.into_native(1.0).into_any_element();
         };
 
         let theme = cx.theme();
-        let (rest, hover, pressed, foreground, border) = match self.variant {
-            ButtonVariant::Primary => (
+        let (rest, hover, pressed, foreground, border) = match (self.variant, self.outline) {
+            (ButtonVariant::Primary, _) => (
                 theme.button_primary,
                 theme.button_primary_hover,
                 theme.button_primary_active,
                 theme.button_primary_foreground,
                 theme.primary,
             ),
-            ButtonVariant::Danger => (
+            (ButtonVariant::Danger, _) => (
                 theme.button_danger,
                 theme.button_danger_hover,
                 theme.button_danger_active,
                 theme.button_danger_foreground,
                 theme.button_danger,
             ),
-            ButtonVariant::Default => (
+            (ButtonVariant::Default, _) => (
                 if self.outline {
                     theme.input_background()
                 } else {
@@ -272,14 +366,21 @@ impl RenderOnce for Button {
                 theme.button_foreground,
                 theme.input,
             ),
-            ButtonVariant::Ghost => (
+            (ButtonVariant::Ghost, true) => (
+                theme.input_background(),
+                theme.button_hover,
+                theme.button_active,
+                theme.button_foreground,
+                theme.input,
+            ),
+            (ButtonVariant::Ghost, false) => (
                 theme.transparent,
                 theme.button_hover,
                 theme.button_active,
                 theme.secondary_foreground,
                 theme.transparent,
             ),
-            _ => return self.into_native(1.0),
+            _ => return self.into_native(1.0).into_any_element(),
         };
         let foreground = self.inner.style().text.color.unwrap_or(foreground);
         let border = self.inner.style().border_color.unwrap_or(border);
@@ -291,24 +392,27 @@ impl RenderOnce for Button {
             window.use_keyed_state("button-feedback", cx, |_, _| Interaction::default())
         });
         let phase = state.read(cx).phase;
+        let (duration, easing) = {
+            let motion = cx.theme().motion_tokens();
+            match phase {
+                Phase::Press => (Duration::from_millis(60), motion.easing_enter.clone()),
+                Phase::Hover | Phase::Rest => (motion.duration_fast, motion.easing_move.clone()),
+            }
+        };
         let feedback = state
             .read(cx)
             .transition
             .clone()
             .sample(
                 phase.target(),
-                Transition::new(phase.duration()),
+                Transition::new(duration).easing(easing),
                 window,
                 cx,
             )
             .value;
-        let fg = foreground.blend(highlight.opacity(feedback.hover));
-        let surface = if self.variant.is_ghost() {
-            hover.opacity(feedback.hover)
-        } else {
-            rest.blend(hover.opacity(feedback.hover))
-        };
-        let bg = surface.blend(pressed.opacity(feedback.press));
+        let fg = lerp_color(foreground, highlight, feedback.hover);
+        let surface = lerp_color(rest, hover, feedback.hover);
+        let bg = lerp_color(surface, pressed, feedback.press);
         // Give GPUI the same sampled colors for all pointer states. Otherwise
         // its immediate hover/active layer would cover the transition.
         let style = ButtonCustomVariant::new(cx)
@@ -319,18 +423,14 @@ impl RenderOnce for Button {
         let over = state.clone();
         let down = state.clone();
         let up = state.clone();
-        let default_border = self.variant == ButtonVariant::Default;
-        self.into_native(feedback.icon_scale(cx.reduce_motion()))
+        let bordered = self.variant == ButtonVariant::Default || self.outline;
+        let child = self
+            .into_native(feedback.icon_scale(cx.reduce_motion()))
             .custom(style)
-            .when(default_border, |el| el.border_1())
+            .when(bordered, |el| el.border_1().border_color(border))
             .bg(bg)
             .text_color(fg)
             .cursor_pointer()
-            .on_hover(move |hovered, _, cx| {
-                if over.read(cx).phase != Phase::Press {
-                    set_phase(&over, if *hovered { Phase::Hover } else { Phase::Rest }, cx);
-                }
-            })
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 set_phase(&down, Phase::Press, cx);
             })
@@ -344,6 +444,8 @@ impl RenderOnce for Button {
                     set_phase(&state, Phase::Rest, cx);
                 }
             })
+            .into_any_element();
+        HoverObserver { child, state: over }.into_any_element()
     }
 }
 

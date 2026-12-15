@@ -12,7 +12,7 @@ use super::TerminalWorkspace;
 use crate::i18n::tr;
 use crate::terminal_view::CapturedCommand;
 use crate::theme::KunTheme;
-use crate::views::controls::{compact_button, icon_button, icon_tile};
+use crate::views::controls::{compact_button, icon_button, icon_tile, micro_button};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -454,7 +454,7 @@ impl TerminalWorkspace {
                     })
                     .when_some(step.result.as_ref(), |el, output| {
                         let expanded = task.expanded_result == Some(index);
-                        let toggle = compact_button(
+                        let toggle = micro_button(
                             SharedString::from(format!("ai-output-{index}")),
                             if expanded {
                                 tr("收起输出")
@@ -462,7 +462,6 @@ impl TerminalWorkspace {
                                 tr("查看输出")
                             },
                         )
-                        .h(px(23.0))
                         .on_click(cx.listener(
                             move |workspace, _, _, cx| {
                                 if let Some(task) = &mut workspace.copilot.task {
@@ -571,6 +570,7 @@ impl TerminalWorkspace {
                             .child(
                                 compact_button("ai-task-cancel", tr("取消"))
                                     .ghost()
+                                    .tint(theme.danger_soft, theme.error_text())
                                     .text_color(theme.error_text())
                                     .on_click(cx.listener(|workspace, _, _, cx| {
                                         workspace.cancel_ai_task(cx)

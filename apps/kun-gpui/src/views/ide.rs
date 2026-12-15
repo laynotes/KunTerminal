@@ -22,7 +22,10 @@ use crate::terminal_view::TerminalSessionStatus;
 use crate::theme::KunTheme;
 use crate::i18n::tr;
 
-use super::controls::{Button, action_button, compact_button, icon_button};
+use super::controls::{
+    Button, action_button, compact_button, enter_backdrop, enter_feedback, enter_popover,
+    icon_button, micro_button, small_icon_button,
+};
 
 const TERMINAL_MAX_SHARE: f32 = 0.60;
 
@@ -116,7 +119,7 @@ pub fn render_ide_view(
                 }
             }),
         )
-        .child(explorer(state, profiles, theme, &app))
+        .child(explorer(state, profiles, theme, &app, cx))
         .when(!state.layout.explorer_collapsed, |el| {
             el.child(divider("ide-explorer-divider", Resize::Explorer, theme))
         })
@@ -148,7 +151,7 @@ pub fn render_ide_view(
                 .children((!state.documents.is_empty()).then(|| tabs(state, theme, &app, cx)))
                 .children(active.map(|doc| editor_toolbar(doc, state.busy, theme, &app, cx)))
                 .when_some(state.message.as_ref(), |el, feedback| {
-                    el.child(
+                    el.child(enter_feedback(
                         div()
                             .flex_shrink_0()
                             .flex()
@@ -177,7 +180,9 @@ pub fn render_ide_view(
                                 .flex_shrink_0(),
                             )
                             .child(div().min_w_0().flex_1().child(feedback.message.text())),
-                    )
+                        "ide-feedback-enter",
+                        cx,
+                    ))
                 })
                 .child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(
                     if let Some(doc) = active {
@@ -205,6 +210,7 @@ fn explorer(
     profiles: &[Connection],
     theme: &KunTheme,
     app: &WeakEntity<KunTerminalApp>,
+    _cx: &App,
 ) -> AnyElement {
     if state.layout.explorer_collapsed {
         return div()
@@ -250,6 +256,7 @@ fn explorer(
             compact_button("ide-profile", profile_label)
                 .ghost()
                 .w_full()
+                .dropdown_caret(true)
                 .icon(IconName::Server)
                 .disabled(state.busy),
         )
@@ -271,88 +278,92 @@ fn explorer(
                                 .any(|value| value.to_lowercase().contains(&query))
                     })
                     .collect::<Vec<_>>();
-                div()
-                    .w(px(240.0))
-                    .p(px(6.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .children(
-                        search
-                            .as_ref()
-                            .map(|input| Input::new(input).small().aria_label(tr("搜索服务器"))),
-                    )
-                    .child(
-                        div()
-                            .id("ide-profile-list")
-                            .max_h(px(250.0))
-                            .overflow_y_scrollbar()
-                            .when(matching.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .p(px(8.0))
-                                        .text_xs()
-                                        .text_color(theme.secondary_text())
-                                        .child(if profile_list.is_empty() {
-                                            tr("暂无 SSH 连接")
-                                        } else {
-                                            tr("没有匹配的服务器")
-                                        }),
-                                )
-                            })
-                            .children(matching.into_iter().map(|(id, label, address, _)| {
-                                let action = IdeAction::Connect(id.clone());
-                                let is_selected = selected.as_ref() == Some(id);
-                                let app = app.clone();
-                                let pop = pop.clone();
-                                let hover = theme.surface_hover;
-                                let foreground = theme.secondary_text();
-                                div()
-                                    .id(SharedString::from(id.clone()))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .px(px(8.0))
-                                    .py(px(6.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .when(is_selected, |el| el.bg(theme.primary_soft))
-                                    .hover(move |el| el.bg(hover))
-                                    .child(div().size(px(6.0)).rounded_full().flex_shrink_0().bg(
-                                        if is_selected {
-                                            theme.primary
-                                        } else {
-                                            theme.muted
-                                        },
-                                    ))
-                                    .child(
+                enter_popover(
+                    div()
+                        .w(px(240.0))
+                        .p(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .children(
+                            search
+                                .as_ref()
+                                .map(|input| Input::new(input).small().aria_label(tr("搜索服务器"))),
+                        )
+                        .child(
+                            div()
+                                .id("ide-profile-list")
+                                .max_h(px(250.0))
+                                .overflow_y_scrollbar()
+                                .when(matching.is_empty(), |el| {
+                                    el.child(
                                         div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .flex()
-                                            .flex_col()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .truncate()
-                                                    .child(label.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(10.0))
-                                                    .font_family("monospace")
-                                                    .text_color(foreground)
-                                                    .truncate()
-                                                    .child(address.clone()),
-                                            ),
+                                            .p(px(8.0))
+                                            .text_xs()
+                                            .text_color(theme.secondary_text())
+                                            .child(if profile_list.is_empty() {
+                                                tr("暂无 SSH 连接")
+                                            } else {
+                                                tr("没有匹配的服务器")
+                                            }),
                                     )
-                                    .on_click(move |_, window, cx| {
-                                        let _ = pop.update(cx, |pop, cx| pop.dismiss(window, cx));
-                                        dispatch(&app, action.clone(), window, cx);
-                                    })
-                            })),
-                    )
+                                })
+                                .children(matching.into_iter().map(|(id, label, address, _)| {
+                                    let action = IdeAction::Connect(id.clone());
+                                    let is_selected = selected.as_ref() == Some(id);
+                                    let app = app.clone();
+                                    let pop = pop.clone();
+                                    let hover = theme.surface_hover;
+                                    let foreground = theme.secondary_text();
+                                    div()
+                                        .id(SharedString::from(id.clone()))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .px(px(8.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .cursor_pointer()
+                                        .when(is_selected, |el| el.bg(theme.primary_soft))
+                                        .hover(move |el| el.bg(hover))
+                                        .child(div().size(px(6.0)).rounded_full().flex_shrink_0().bg(
+                                            if is_selected {
+                                                theme.primary
+                                            } else {
+                                                theme.muted
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .flex()
+                                                .flex_col()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .truncate()
+                                                        .child(label.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.0))
+                                                        .font_family("monospace")
+                                                        .text_color(foreground)
+                                                        .truncate()
+                                                        .child(address.clone()),
+                                                ),
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            let _ = pop.update(cx, |pop, cx| pop.dismiss(window, cx));
+                                            dispatch(&app, action.clone(), window, cx);
+                                        })
+                                })),
+                        ),
+                    "ide-profile-popover-enter",
+                    cx,
+                )
             }
         });
 
@@ -457,10 +468,9 @@ fn explorer(
                     )
                     .child(
                         dispatch_button(
-                            compact_button("ide-user", state.user.clone())
+                            micro_button("ide-user", state.user.clone())
                                 .ghost()
                                 .icon(IconName::User)
-                                .h(px(24.0))
                                 .max_w(px(135.0))
                                 .tooltip(tr("切换远端文件用户")),
                             IdeAction::Prompt(IdePromptKind::User),
@@ -523,9 +533,8 @@ fn breadcrumbs(
                 })
                 .child(
                     dispatch_button(
-                        compact_button(SharedString::from(format!("ide-crumb-{index}")), label)
-                            .ghost()
-                            .h(px(24.0)),
+                        micro_button(SharedString::from(format!("ide-crumb-{index}")), label)
+                            .ghost(),
                         IdeAction::Browse(path),
                         app,
                     )
@@ -632,9 +641,7 @@ fn tabs(
                     )
                 })
                 .child(
-                    icon_button("ide-tab-close", IconName::X, crate::i18n::tr("关闭标签"))
-                        .w(px(24.0))
-                        .h(px(24.0))
+                    small_icon_button("ide-tab-close", IconName::X, crate::i18n::tr("关闭标签"))
                         .when(!doc.saving, |button| {
                             button.text_color(theme.secondary_text())
                         })
@@ -723,10 +730,9 @@ fn editor_toolbar(
         })
         .child(
             dispatch_button(
-                compact_button("ide-save", if doc.saving { tr("保存中") } else { tr("保存") })
+                micro_button("ide-save", if doc.saving { tr("保存中") } else { tr("保存") })
                     .icon(IconName::Save)
                     .loading(doc.saving)
-                    .h(px(25.0))
                     .tooltip(tr("保存到远端 · ⌘S / Ctrl+S"))
                     .when(dirty, |el| el.primary()),
                 IdeAction::Save,
@@ -877,13 +883,17 @@ fn terminal_panel(
                 }),
         )
         .children(terminal.filter(|_| expanded).map(|terminal| {
-            div()
-                .h(px(state.layout.terminal_height))
-                .min_h_0()
-                .min_w_0()
-                .border_t_1()
-                .border_color(theme.line_soft)
-                .child(terminal)
+            enter_feedback(
+                div()
+                    .h(px(state.layout.terminal_height))
+                    .min_h_0()
+                    .min_w_0()
+                    .border_t_1()
+                    .border_color(theme.line_soft)
+                    .child(terminal),
+                "ide-terminal-enter",
+                cx,
+            )
         }))
 }
 
@@ -1097,22 +1107,25 @@ fn render_prompt(
                 .role(Role::Dialog)
                 .aria_label(title)
                 .focus_trap("ide-dialog-focus", &prompt.focus)
-                .w(px(404.0))
+                .w(px(420.0))
                 .max_w_full()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
-                .p(px(16.0))
-                .rounded(px(8.0))
+                .overflow_hidden()
+                .rounded(px(10.0))
                 .border_1()
                 .border_color(theme.line)
                 .bg(theme.surface)
-                .shadow_lg()
                 .child(
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap(px(7.0))
+                        .gap(px(8.0))
+                        .px(px(18.0))
+                        .py(px(12.0))
+                        .border_b_1()
+                        .border_color(theme.line_soft)
                         .child(Icon::new(icon).size(px(16.0)).text_color(if deleting {
                             theme.error_text()
                         } else {
@@ -1131,48 +1144,60 @@ fn render_prompt(
                             app,
                         )),
                 )
-                .when(matches!(prompt.kind, IdePromptKind::User), |el| {
-                    el.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.secondary_text())
-                            .child(tr("使用服务器授权的用户进行文件操作。")),
-                    )
-                })
-                .when_some(prompt.input.as_ref(), |el, input| {
-                    el.child(Input::new(input).aria_label(title))
-                })
-                .when_some(prompt.password.as_ref(), |el, password| {
-                    el.child(
-                        Input::new(password)
-                            .aria_label(tr("sudo 口令（可选）"))
-                            .content_type(InputContentType::Password)
-                            .mask_toggle(),
-                    )
-                })
-                .when_some(
-                    match &prompt.kind {
-                        IdePromptKind::Delete(_, name) => Some(name.clone()),
-                        _ => None,
-                    },
-                    |el, name| {
-                        el.child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.error_text())
-                                .child(if crate::i18n::english() {
-                                    format!("Permanently delete “{name}” and its contents?")
-                                } else {
-                                    format!("永久删除「{name}」及其内容？")
-                                }),
-                        )
-                    },
+                .child(
+                    div()
+                        .p(px(18.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .when(matches!(prompt.kind, IdePromptKind::User), |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.secondary_text())
+                                    .child(tr("使用服务器授权的用户进行文件操作。")),
+                            )
+                        })
+                        .when_some(prompt.input.as_ref(), |el, input| {
+                            el.child(Input::new(input).aria_label(title))
+                        })
+                        .when_some(prompt.password.as_ref(), |el, password| {
+                            el.child(
+                                Input::new(password)
+                                    .aria_label(tr("sudo 口令（可选）"))
+                                    .content_type(InputContentType::Password)
+                                    .mask_toggle(),
+                            )
+                        })
+                        .when_some(
+                            match &prompt.kind {
+                                IdePromptKind::Delete(_, name) => Some(name.clone()),
+                                _ => None,
+                            },
+                            |el, name| {
+                                el.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.error_text())
+                                        .child(if crate::i18n::english() {
+                                            format!("Permanently delete “{name}” and its contents?")
+                                        } else {
+                                            format!("永久删除「{name}」及其内容？")
+                                        }),
+                                )
+                            },
+                        ),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .px(px(18.0))
+                        .py(px(12.0))
+                        .border_t_1()
+                        .border_color(theme.line_soft)
                         .flex()
                         .justify_end()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(dispatch_button(
                             action_button("ide-cancel", tr("取消")),
                             IdeAction::Cancel,
@@ -1194,7 +1219,7 @@ fn render_prompt(
                 )
                 .map(|el| super::controls::enter_dialog(el, cx)),
         )
-        .into_any_element()
+        .map(|el| enter_backdrop(el, "ide-dialog-overlay-enter", cx))
 }
 
 fn divider(id: &'static str, axis: Resize, theme: &KunTheme) -> impl IntoElement {

@@ -14,7 +14,7 @@ use crate::i18n::tr;
 use crate::theme::KunTheme;
 
 use super::{format_bytes, toolbar_action};
-use crate::views::controls::{action_button, icon_button};
+use crate::views::controls::{action_button, enter_backdrop, icon_button};
 
 pub(crate) fn render_file_operation(
     state: &SftpUi,
@@ -169,9 +169,8 @@ pub(crate) fn render_file_operation(
                     .flex_col()
                     .border_1()
                     .border_color(theme.line)
-                    .rounded(px(8.0))
+                    .rounded(px(10.0))
                     .bg(theme.surface)
-                    .shadow_lg()
                     .overflow_hidden()
                     .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" {
@@ -181,12 +180,12 @@ pub(crate) fn render_file_operation(
                     }))
                     .child(
                         div()
-                            .h(px(45.0))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(7.0))
-                            .px(px(12.0))
+                            .gap(px(8.0))
+                            .px(px(18.0))
+                            .py(px(12.0))
                             .bg(theme.surface_strong)
                             .border_b_1()
                             .border_color(theme.line_soft)
@@ -216,8 +215,8 @@ pub(crate) fn render_file_operation(
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .gap(px(8.0))
-                            .p(px(12.0))
+                            .gap(px(10.0))
+                            .p(px(18.0))
                             .child(summary)
                             .when_some(dialog.error.clone(), |el, error| {
                                 el.child(
@@ -236,8 +235,9 @@ pub(crate) fn render_file_operation(
                             .flex_shrink_0()
                             .flex()
                             .justify_end()
-                            .gap(px(6.0))
-                            .p(px(10.0))
+                            .gap(px(8.0))
+                            .px(px(18.0))
+                            .py(px(12.0))
                             .border_t_1()
                             .border_color(theme.line_soft)
                             .child(
@@ -270,6 +270,6 @@ pub(crate) fn render_file_operation(
                     )
                     .map(|el| crate::views::controls::enter_dialog(el, cx)),
             )
-            .into_any_element(),
+            .map(|el| enter_backdrop(el, "file-operation-overlay-enter", cx)),
     )
 }

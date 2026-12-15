@@ -29,7 +29,10 @@ use crate::app::ai_settings::{AiProviders, ProviderChoice};
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
 use crate::theme::KunTheme;
-use crate::views::controls::{compact_button, icon_button, icon_tile};
+use crate::views::controls::{
+    compact_button, enter_feedback, enter_panel, icon_button, icon_tile, small_icon_button,
+    toggle_button,
+};
 use tasks::Task;
 
 const IMAGE_LIMIT: usize = 5 * 1024 * 1024;
@@ -329,6 +332,7 @@ impl TerminalWorkspace {
         &self,
         width: f32,
         theme: &KunTheme,
+        animate_enter: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = &self.copilot;
@@ -370,7 +374,8 @@ impl TerminalWorkspace {
         let selected_agent = state.agent;
         let agent_menu = compact_button("ai-agent", agent_label(AGENTS[selected_agent]))
             .icon(IconName::Zap)
-            .max_w(px(if width < 350.0 { 92.0 } else { 126.0 }))
+            .dropdown_caret(true)
+            .max_w(px(if width < 350.0 { 108.0 } else { 140.0 }))
             .disabled(working)
             .dropdown_menu_with_anchor(Anchor::BottomRight, {
                 let workspace = cx.weak_entity();
@@ -405,7 +410,16 @@ impl TerminalWorkspace {
             .map(|(_, name)| name.as_str())
             .unwrap_or(tr("技能"));
         let skill_menu = icon_button("ai-skills", IconName::SlidersHorizontal, tr("选择技能"))
+            .border_1()
             .selected(!skill_id.is_empty())
+            .when(skill_id.is_empty(), |el| {
+                el.border_color(gpui_kit::transparent_black())
+            })
+            .when(!skill_id.is_empty(), |el| {
+                el.bg(theme.primary_soft)
+                    .text_color(theme.accent_text())
+                    .border_color(theme.primary)
+            })
             .tooltip(format!("{} · {skill_name}", tr("技能")))
             .disabled(working)
             .dropdown_menu_with_anchor(Anchor::BottomRight, {
@@ -435,6 +449,7 @@ impl TerminalWorkspace {
             .unwrap_or(tr("排障模板"));
         let playbook_menu = compact_button("ai-playbook", label)
             .icon(IconName::BookOpen)
+            .dropdown_caret(true)
             .disabled(working || task_pending)
             .dropdown_menu_with_anchor(Anchor::BottomLeft, {
                 let workspace = cx.weak_entity();
@@ -474,7 +489,7 @@ impl TerminalWorkspace {
                 }
             });
 
-        div()
+        let panel = div()
             .id("ai-copilot")
             .w(px(width))
             .h_full()
@@ -591,17 +606,13 @@ impl TerminalWorkspace {
                                 ]
                                 .into_iter()
                                 .map(|(task, label, icon)| {
-                                    compact_button(
+                                    toggle_button(
                                         if task { "ai-task-mode" } else { "ai-chat-mode" },
                                         label,
+                                        state.task_mode == task,
+                                        theme,
                                     )
                                     .icon(icon)
-                                    .selected(state.task_mode == task)
-                                    .when(state.task_mode == task, |el| {
-                                        el.bg(theme.primary_soft)
-                                            .text_color(theme.accent_text())
-                                            .border_color(theme.primary)
-                                    })
                                     .on_click(cx.listener(
                                         move |workspace, _, window, cx| {
                                             workspace.set_task_mode(task, window, cx)
@@ -620,7 +631,7 @@ impl TerminalWorkspace {
                         )
                     })
                     .when_some(state.error.clone(), |el, message| {
-                        el.child(
+                        el.child(enter_feedback(
                             div()
                                 .flex()
                                 .items_start()
@@ -637,13 +648,15 @@ impl TerminalWorkspace {
                                 )
                                 .child(div().min_w_0().flex_1().child(crate::i18n::error(&message)))
                                 .child(
-                                    icon_button("ai-dismiss-error", IconName::X, tr("关闭提示"))
+                                    small_icon_button("ai-dismiss-error", IconName::X, tr("关闭提示"))
                                         .on_click(cx.listener(|workspace, _, _, cx| {
                                             workspace.copilot.error = None;
                                             cx.notify();
                                         })),
                                 ),
-                        )
+                            "ai-error-enter",
+                            cx,
+                        ))
                     })
                     .child(
                         div()
@@ -684,7 +697,7 @@ impl TerminalWorkspace {
                                                         .child(attachment.name.clone()),
                                                 )
                                                 .child(
-                                                    icon_button(
+                                                    small_icon_button(
                                                         SharedString::from(format!(
                                                             "ai-remove-{index}"
                                                         )),
@@ -772,8 +785,12 @@ impl TerminalWorkspace {
                                     }),
                             ),
                     ),
-            )
-            .map(|el| crate::views::controls::enter_panel(el, cx))
+            );
+        if animate_enter {
+            enter_panel(panel, "ai-panel-enter", cx)
+        } else {
+            panel.into_any_element()
+        }
     }
 }
 

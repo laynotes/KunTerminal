@@ -5,7 +5,7 @@ use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::text::{MarkdownExtensions, MarkdownNode, markdown_ast};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt};
+use gpui_kit::component::{ActiveTheme, Disableable, WindowExt};
 use gpui_kit::{
     App, ClipboardItem, Context, IntoElement, PromptLevel, SharedString, WeakEntity, Window, div,
     prelude::*, px,
@@ -15,7 +15,7 @@ use kun_core::ai::{SuggestedCommand, redact};
 use super::{Task, TerminalWorkspace};
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
-use crate::views::controls::compact_button;
+use crate::views::controls::micro_button;
 
 const BLOCK: &str = "kun-ai-code";
 
@@ -132,10 +132,8 @@ fn card(
                         .child(snippet.language.clone()),
                 )
                 .child(
-                    compact_button("ai-code-copy", tr("复制"))
+                    micro_button("ai-code-copy", tr("复制"))
                         .icon(IconName::Copy)
-                        .xsmall()
-                        .h(px(24.0))
                         .tooltip(tr("复制代码"))
                         .disabled(copy.is_empty())
                         .on_click(move |_, window, cx| {
@@ -158,10 +156,8 @@ fn card(
                         tr("确认后在当前终端执行")
                     };
                     bar.child(
-                        compact_button("ai-code-send", tr("发送"))
+                        micro_button("ai-code-send", tr("发送"))
                             .icon(IconName::Play)
-                            .xsmall()
-                            .h(px(24.0))
                             .primary()
                             .tooltip(hint)
                             .disabled(!allowed || target.is_none())

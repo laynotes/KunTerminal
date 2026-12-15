@@ -1,5 +1,6 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
+use gpui_kit::component::Disableable;
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::{
     AnyElement, FontWeight, Hsla, SharedString, WeakEntity, div, prelude::*, px, relative,
 };
@@ -7,8 +8,9 @@ use gpui_kit::{
 use crate::app::KunTerminalApp;
 use crate::app::sftp::{SftpAction, SftpUi, Side, TransferFile, TransferStatus};
 use crate::theme::KunTheme;
+use crate::views::controls::{micro_button, small_icon_button};
 
-use super::{MONO_FONT, button, format_bytes};
+use super::{MONO_FONT, format_bytes, toolbar_action};
 
 pub(super) fn render(
     state: &SftpUi,
@@ -39,19 +41,17 @@ pub(super) fn render(
                     None,
                 ),
                 TransferStatus::Failed(_) => {
-                    let retry = button(
-                        SharedString::from(format!("retry-transfer-{index}")),
+                    let retry = toolbar_action(
+                        micro_button(
+                            SharedString::from(format!("retry-transfer-{index}")),
+                            crate::i18n::tr("重试"),
+                        )
+                        .ghost()
+                        .tint(theme.danger_soft, theme.error_text())
+                        .text_color(theme.error_text()),
                         SftpAction::RetryTransfer(item.job.id),
                         app,
                     )
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(2.0))
-                    .bg(theme.danger_soft)
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(10.0))
-                    .text_color(theme.error_text())
-                    .child(crate::i18n::tr("重试"))
                     .into_any_element();
                     (
                         file.name.as_str(),
@@ -184,13 +184,14 @@ pub(super) fn render(
                             .child(crate::i18n::tr("传输队列")),
                     )
                     .child(
-                        button("clear-finished", SftpAction::ClearTransfers, app)
-                            .disabled(state.finished.is_empty())
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.secondary_text())
-                            .hover(|el| el.text_color(theme.error_text()))
-                            .child(crate::i18n::tr("清空已完成")),
+                        toolbar_action(
+                            micro_button("clear-finished", crate::i18n::tr("清空已完成"))
+                                .ghost()
+                                .tint(theme.danger_soft, theme.error_text()),
+                            SftpAction::ClearTransfers,
+                            app,
+                        )
+                        .disabled(state.finished.is_empty()),
                     ),
             )
             .child(
@@ -235,14 +236,13 @@ fn cancel(
     theme: &KunTheme,
     app: &WeakEntity<KunTerminalApp>,
 ) -> AnyElement {
-    button(id, action, app)
-        .size(px(16.0))
-        .rounded(px(2.0))
-        .text_color(theme.secondary_text())
-        .hover(|el| el.bg(theme.danger_soft).text_color(theme.error_text()))
-        .accessibility_label(crate::i18n::tr("取消传输"))
-        .child(Icon::new(IconName::X).size(px(12.0)))
-        .into_any_element()
+    toolbar_action(
+        small_icon_button(id, IconName::X, crate::i18n::tr("取消传输"))
+            .tint(theme.danger_soft, theme.error_text()),
+        action,
+        app,
+    )
+    .into_any_element()
 }
 
 struct Row<'a> {

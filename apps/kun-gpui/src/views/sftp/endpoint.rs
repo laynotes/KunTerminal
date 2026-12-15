@@ -5,8 +5,8 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
-    AnyElement, Context, Focusable, FontWeight, Pixels, SharedString, WeakEntity, div, prelude::*,
-    px,
+    AnyElement, App, Context, Focusable, FontWeight, Pixels, SharedString, WeakEntity, div,
+    prelude::*, px,
 };
 use kun_proto::Connection;
 
@@ -15,7 +15,8 @@ use kun_core::sftp::local_drives;
 use crate::app::sftp::{BrowsePath, SftpAction, SftpUi, Side, display_local_path, endpoint_address, endpoint_name};
 use crate::theme::KunTheme;
 
-use super::{MONO_FONT, button, dispatch};
+use super::{MONO_FONT, dispatch, toolbar_action};
+use crate::views::controls::{enter_feedback, enter_popover, small_icon_button};
 
 pub(super) fn picker(
     side: Side,
@@ -151,32 +152,36 @@ pub(super) fn picker(
                 })
             }));
 
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .border_1()
-                        .border_color(theme.line)
-                        .rounded(px(2.0))
-                        .bg(theme.canvas)
-                        .child(
-                            Input::new(&search)
-                                .appearance(false)
-                                .small()
-                                .aria_label(crate::i18n::tr("搜索文件端点"))
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .prefix(
-                                    Icon::new(IconName::Search)
-                                        .size(px(14.0))
-                                        .text_color(theme.muted),
-                                ),
-                        ),
-                )
-                .child(options)
+            enter_popover(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .border_1()
+                            .border_color(theme.line)
+                            .rounded(px(6.0))
+                            .bg(theme.canvas)
+                            .child(
+                                Input::new(&search)
+                                    .appearance(false)
+                                    .small()
+                                    .aria_label(crate::i18n::tr("搜索文件端点"))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .size(px(14.0))
+                                            .text_color(theme.muted),
+                                    ),
+                            ),
+                    )
+                    .child(options),
+                SharedString::from(format!("sftp-endpoint-enter-{}", side.id())),
+                cx,
+            )
         })
         .into_any_element()
 }
@@ -187,7 +192,7 @@ fn surface(id: &'static str, width: Pixels, theme: &KunTheme) -> Popover {
         .offset(px(8.0))
         .w(width)
         .p(px(4.0))
-        .rounded(px(2.0))
+        .rounded(px(8.0))
         .border_1()
         .border_color(theme.line)
         .bg(theme.surface)
@@ -215,7 +220,7 @@ fn trigger(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .border_1()
         .border_color(theme.line)
         .bg(theme.surface)
@@ -280,7 +285,7 @@ fn option(
         .flex_shrink_0()
         .px(px(12.0))
         .py(px(10.0))
-        .rounded(px(8.0))
+        .rounded(px(6.0))
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -323,7 +328,8 @@ pub(super) fn failure(
     state: &SftpUi,
     theme: &KunTheme,
     app: &WeakEntity<KunTerminalApp>,
-) -> Option<impl IntoElement> {
+    cx: &App,
+) -> Option<AnyElement> {
     let pane = state.pane(side);
     let feedback = pane
         .feedback
@@ -336,7 +342,7 @@ pub(super) fn failure(
         };
         format!("{label} {} · {}", conn.name, conn.address)
     });
-    Some(
+    Some(enter_feedback(
         div()
             .id("sftp-endpoint-error")
             .mb(px(12.0))
@@ -346,7 +352,7 @@ pub(super) fn failure(
             .items_start()
             .gap(px(8.0))
             .flex_shrink_0()
-            .rounded(px(4.0))
+            .rounded(px(6.0))
             .bg(theme.danger_soft)
             .text_color(theme.error_text())
             .text_size(px(12.0))
@@ -368,20 +374,19 @@ pub(super) fn failure(
                             .child(address)
                     })),
             )
-            .child(
-                button(
+            .child(toolbar_action(
+                small_icon_button(
                     "dismiss-sftp-endpoint-error",
-                    SftpAction::DismissEndpointFeedback(side),
-                    app,
+                    IconName::X,
+                    crate::i18n::tr("关闭端点提示"),
                 )
-                .size(px(18.0))
-                .flex_shrink_0()
-                .rounded(px(4.0))
-                .hover(|el| el.bg(theme.surface_hover))
-                .accessibility_label(crate::i18n::tr("关闭端点提示"))
-                .child(Icon::new(IconName::X).size(px(12.0))),
-            ),
-    )
+                .flex_shrink_0(),
+                SftpAction::DismissEndpointFeedback(side),
+                app,
+            )),
+        SharedString::from(format!("sftp-endpoint-error-{}", side.id())),
+        cx,
+    ))
 }
 
 pub(super) fn status(side: Side, state: &SftpUi, theme: &KunTheme) -> impl IntoElement {

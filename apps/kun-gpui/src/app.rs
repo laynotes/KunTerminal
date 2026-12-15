@@ -12,7 +12,8 @@ use gpui_kit::base::motion;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::notification::NotificationType;
 use gpui_kit::component::{
-    Selectable, Sizable, Theme as ComponentTheme, ThemeMode as ComponentThemeMode, WindowExt,
+    ActiveTheme, Icon, Selectable, Sizable, Theme as ComponentTheme,
+    ThemeMode as ComponentThemeMode, WindowExt,
 };
 use gpui_kit::{
     AnyElement, App, Context, Entity, SharedString, Window, WindowControlArea, div, prelude::*, px,
@@ -25,7 +26,7 @@ use crate::terminal_workspace::TerminalWorkspace;
 use crate::i18n::{Message, tr};
 use crate::theme::{KunTheme, ThemeMode};
 use crate::views::connections::{render_connection_modal, render_connections_view};
-use crate::views::controls::{icon_button, toolbar_icon};
+use crate::views::controls::{icon_button, micro_button, toolbar_icon};
 use crate::persistence::{DesktopRuntime, SavedBounds, SavedWindow};
 use crate::views::ide::render_ide_view;
 use crate::views::settings::{SettingsTab, render_settings_view};
@@ -418,9 +419,28 @@ impl KunTerminalApp {
     fn render_sidebar(
         &self,
         theme: &KunTheme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_sessions = self.terminal_workspace.read(cx).tab_count();
+        let active_idx = match self.current_tab {
+            MainTab::Connections => 0,
+            MainTab::Terminal => 1,
+            MainTab::Sftp => 2,
+            MainTab::Ide => 3,
+            MainTab::Settings => 4,
+        };
+        let (indicator_duration, indicator_easing) = {
+            let motion = cx.theme().motion_tokens();
+            (motion.duration_normal, motion.easing_move.clone())
+        };
+        let indicator_y = motion::transition(
+            "sidebar-nav-indicator",
+            px(active_idx as f32 * 56.0 + 10.0),
+            motion::Transition::new(indicator_duration).easing(indicator_easing),
+            window,
+            cx,
+        );
         let nav_items = [
             (MainTab::Connections, IconName::Server, crate::i18n::tr("连接管理"), false),
             (
@@ -453,11 +473,22 @@ impl KunTerminalApp {
             .justify_between()
             .child(
                 div()
+                    .relative()
                     .w_full()
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap(px(16.0))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(indicator_y)
+                            .w(px(3.0))
+                            .h(px(20.0))
+                            .rounded_r(px(3.0))
+                            .bg(theme.primary),
+                    )
                     .children(nav_items.into_iter().enumerate().map(
                         |(idx, (tab, icon, label, show_badge))| {
                             let is_active = self.current_tab == tab;
@@ -473,7 +504,7 @@ impl KunTerminalApp {
                                         theme,
                                         theme.accent_text(),
                                     )
-                                    .with_size(px(26.0))
+                                    .with_size(px(24.0))
                                     .w(px(40.0))
                                     .h(px(40.0))
                                     .rounded(px(8.0))
@@ -482,9 +513,8 @@ impl KunTerminalApp {
                                     .selected(is_active)
                                     .when(is_active, |button| {
                                         button
-                                            .primary()
-                                            .bg(theme.primary)
-                                            .text_color(theme.text_inverse)
+                                            .bg(theme.primary_soft)
+                                            .text_color(theme.accent_text())
                                     })
                                     .on_click(cx.listener(
                                         move |this, _, window, cx| {
@@ -500,11 +530,7 @@ impl KunTerminalApp {
                                             .right(px(6.0))
                                             .size(px(7.0))
                                             .rounded_full()
-                                            .bg(if is_active {
-                                                theme.text_inverse
-                                            } else {
-                                                theme.primary
-                                            }),
+                                            .bg(theme.primary),
                                     )
                                 })
                         },
@@ -526,7 +552,7 @@ impl KunTerminalApp {
                     theme,
                     theme.warning_text(),
                 )
-                .with_size(px(26.0))
+                .with_size(px(24.0))
                 .w(px(40.0))
                 .h(px(40.0))
                 .rounded(px(8.0))
@@ -545,10 +571,24 @@ impl KunTerminalApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let (height_transition, rot_transition) = {
+            let motion = cx.theme().motion_tokens();
+            (
+                motion::Transition::new(motion.duration_slow).easing(motion.easing_move.clone()),
+                motion::Transition::new(motion.duration_normal).easing(motion.easing_move.clone()),
+            )
+        };
         let height = motion::transition(
             "console-height",
             px(if self.console_expanded { 220.0 } else { 36.0 }),
-            motion::Transition::new(Duration::from_millis(260)),
+            height_transition,
+            window,
+            cx,
+        );
+        let chevron_rot = motion::transition(
+            "console-chevron-rot",
+            if self.console_expanded { 0.5_f32 } else { 0.0_f32 },
+            rot_transition,
             window,
             cx,
         );
@@ -602,22 +642,31 @@ impl KunTerminalApp {
                             .text_xs()
                             .text_color(theme.muted)
                             .child(
-                                div()
-                                    .id("console-clear-btn")
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .hover(|h| h.text_color(theme.danger))
+                                micro_button("console-clear-btn", tr("清空"))
+                                    .ghost()
+                                    .tint(theme.danger_soft, theme.error_text())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.logs.clear();
                                         cx.notify();
-                                    }))
-                                    .child(crate::i18n::tr("清空")),
+                                    })),
                             )
-                            .child(if self.console_expanded {
-                                crate::i18n::tr("▼ 收起")
-                            } else {
-                                crate::i18n::tr("▲ 展开")
-                            }),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        Icon::new(IconName::ChevronUp)
+                                            .size(px(13.0))
+                                            .rotate(gpui_kit::percentage(chevron_rot)),
+                                    )
+                                    .child(if self.console_expanded {
+                                        tr("收起")
+                                    } else {
+                                        tr("展开")
+                                    }),
+                            ),
                     ),
             )
             .when(height > px(36.0), |el| {
@@ -679,6 +728,8 @@ fn sync_component_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut A
     ComponentTheme::change(comp_mode, window, cx);
     let palette = KunTheme::for_mode(mode);
     ComponentTheme::update(cx, |theme| {
+        theme.radius = px(6.0);
+        theme.radius_lg = px(10.0);
         let colors = &mut theme.colors;
         colors.background = palette.surface;
         colors.foreground = palette.text;
@@ -698,6 +749,15 @@ fn sync_component_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut A
         colors.selection = palette.primary_soft;
         colors.scrollbar_thumb = palette.muted.opacity(0.65);
         colors.scrollbar_thumb_hover = palette.secondary_text();
+
+        colors.secondary = palette.surface;
+        colors.secondary_hover = palette.surface_hover;
+        colors.secondary_active = palette.primary_soft;
+        colors.secondary_foreground = palette.secondary_text();
+        colors.button_secondary = palette.surface;
+        colors.button_secondary_hover = palette.surface_hover;
+        colors.button_secondary_active = palette.primary_soft;
+        colors.button_secondary_foreground = palette.text;
 
         colors.primary = palette.primary;
         colors.primary_foreground = palette.text_inverse;
@@ -776,6 +836,7 @@ impl Render for KunTerminalApp {
                     &self.preferences,
                     &self.ai_settings,
                     cx.weak_entity(),
+                    window,
                     cx,
                     move |tab, window, cx| {
                         if let Some(app) = app_for_tab.upgrade() {
@@ -822,7 +883,7 @@ impl Render for KunTerminalApp {
                     .flex()
                     .flex_row()
                     .overflow_hidden()
-                    .child(self.render_sidebar(&theme, cx))
+                    .child(self.render_sidebar(&theme, window, cx))
                     .child(
                         div()
                             .flex_1()

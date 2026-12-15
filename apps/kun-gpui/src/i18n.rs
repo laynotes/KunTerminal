@@ -280,6 +280,8 @@ pub fn tr(label: &str) -> &str {
         "关闭所有标签" => "Close all tabs",
         "终端工作台" => "Terminal workspace",
         "清空" => "Clear",
+        "收起" => "Collapse",
+        "展开" => "Expand",
         "▼ 收起" => "▼ Collapse",
         "▲ 展开" => "▲ Expand",
         "已加载本地配置" => "Loaded local configuration",

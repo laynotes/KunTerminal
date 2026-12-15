@@ -180,6 +180,13 @@ impl TerminalView {
             window,
             cx,
         );
+        let width = motion::transition(
+            "terminal-thumb-width",
+            px(if expanded { 5.0 } else { 3.0 }),
+            motion::Transition::new(Duration::from_millis(120)),
+            window,
+            cx,
+        );
         track
             .on_mouse_down(
                 MouseButton::Left,
@@ -197,7 +204,7 @@ impl TerminalView {
                     div()
                         .absolute()
                         .right(px(3.0))
-                        .w(px(if expanded { 5.0 } else { 3.0 }))
+                        .w(width)
                         .top(relative(thumb.top))
                         .h(relative(thumb.length))
                         .rounded_full()

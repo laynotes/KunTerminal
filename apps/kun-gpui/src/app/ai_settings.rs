@@ -22,7 +22,10 @@ use uuid::Uuid;
 use super::KunTerminalApp;
 use crate::i18n::tr;
 use crate::theme::KunTheme;
-use crate::views::controls::{self, Button, compact_button, icon_button, icon_tile, list_button};
+use crate::views::controls::{
+    self, Button, compact_button, enter_feedback, icon_button, icon_tile, list_button,
+    toggle_button,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Asset {
@@ -424,37 +427,41 @@ pub(crate) fn render_ai_settings(
         .children(form.message.as_ref().map(|message| {
             let text = message.text();
             let success = !matches!(message, AiFeedback::Error(_));
-            div()
-                .id("ai-settings-feedback")
-                .role(Role::Status)
-                .aria_label(text.clone())
-                .flex()
-                .items_start()
-                .gap(px(6.0))
-                .px(px(10.0))
-                .py(px(7.0))
-                .text_xs()
-                .rounded(px(5.0))
-                .bg(if success {
-                    theme.success_soft
-                } else {
-                    theme.danger_soft
-                })
-                .text_color(if success {
-                    theme.success_text()
-                } else {
-                    theme.error_text()
-                })
-                .child(
-                    Icon::new(if success {
-                        IconName::CircleCheck
+            enter_feedback(
+                div()
+                    .id("ai-settings-feedback")
+                    .role(Role::Status)
+                    .aria_label(text.clone())
+                    .flex()
+                    .items_start()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .text_xs()
+                    .rounded(px(5.0))
+                    .bg(if success {
+                        theme.success_soft
                     } else {
-                        IconName::CircleAlert
+                        theme.danger_soft
                     })
-                    .size(px(14.0))
-                    .flex_shrink_0(),
-                )
-                .child(div().min_w_0().flex_1().child(text))
+                    .text_color(if success {
+                        theme.success_text()
+                    } else {
+                        theme.error_text()
+                    })
+                    .child(
+                        Icon::new(if success {
+                            IconName::CircleCheck
+                        } else {
+                            IconName::CircleAlert
+                        })
+                        .size(px(14.0))
+                        .flex_shrink_0(),
+                    )
+                    .child(div().min_w_0().flex_1().child(text)),
+                "ai-settings-feedback-enter",
+                cx,
+            )
         }))
         .into_any_element()
 }
@@ -574,6 +581,7 @@ fn render_provider(
                     .when(custom, |row| {
                         row.child(action_button(
                             compact_button("detect-cli", tr("检测 CLI"))
+                                .h(px(32.0))
                                 .icon(IconName::Search)
                                 .loading(form.detecting_cli)
                                 .disabled(catalog.scanning || catalog.saving),
@@ -677,16 +685,9 @@ fn local_presets(
                         .map(|path| path.display().to_string())
                         .unwrap_or_else(|| command.to_owned());
                     action_button(
-                        compact_button(label, format!("{label}  ·  {status}"))
-                            .h(px(32.0))
+                        toggle_button(label, format!("{label}  ·  {status}"), selected, theme)
                             .tooltip(tooltip)
-                            .selected(selected)
                             .toggled(selected)
-                            .when(selected, |el| {
-                                el.bg(theme.primary_soft)
-                                    .border_color(theme.primary)
-                                    .text_color(theme.accent_text())
-                            })
                             .disabled(catalog.scanning || catalog.saving || path.is_none()),
                         app,
                         move |app, window, cx| {
@@ -807,10 +808,12 @@ fn render_assets(
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap(px(5.0))
+                            .gap(px(8.0))
                             .when(form.entry_id.is_some(), |el| {
                                 el.child(action_button(
                                     icon_button("delete-asset", IconName::Trash, tr("删除条目"))
+                                        .w(px(32.0))
+                                        .h(px(32.0))
                                         .tint(theme.danger_soft, theme.error_text())
                                         .text_color(theme.error_text()),
                                     app,
@@ -893,14 +896,7 @@ fn tab(
     act: impl Fn(&mut KunTerminalApp, &mut Window, &mut Context<KunTerminalApp>) + 'static,
 ) -> Button {
     action_button(
-        compact_button(id, label)
-            .icon(icon)
-            .selected(selected)
-            .when(selected, |el| {
-                el.bg(theme.primary_soft)
-                    .text_color(theme.accent_text())
-                    .border_color(theme.primary)
-            }),
+        toggle_button(id, label, selected, theme).icon(icon),
         app,
         act,
     )

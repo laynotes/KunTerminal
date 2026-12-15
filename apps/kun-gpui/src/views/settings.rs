@@ -1,4 +1,5 @@
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion;
 use gpui_kit::component::Icon;
 use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::button::ButtonVariants;
@@ -7,11 +8,11 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Selectable, Sizable};
+use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable};
 use gpui_kit::{AnyElement, App, SharedString, WeakEntity, Window, div, prelude::*, px};
 use kun_core::ConfigLoadResult;
 
-use super::controls::{action_button, compact_button, icon_button, list_button};
+use super::controls::{action_button, compact_button, icon_button, list_button, toggle_button};
 use crate::app::{KunTerminalApp, preferences::PreferenceInputs};
 use crate::i18n::tr;
 use crate::theme::{KunTheme, ThemeMode};
@@ -33,11 +34,29 @@ pub fn render_settings_view(
     preferences: &PreferenceInputs,
     ai_settings: &crate::app::ai_settings::AiSettingsUi,
     app: WeakEntity<KunTerminalApp>,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
     on_select_tab: impl Fn(SettingsTab, &mut Window, &mut App) + Clone + 'static,
     on_set_theme: impl Fn(ThemeMode, &mut Window, &mut App) + Clone + 'static,
     on_set_font_size: impl Fn(f32, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
+    let active_idx = match active_tab {
+        SettingsTab::Basic => 0,
+        SettingsTab::Terminal => 1,
+        SettingsTab::Ai => 2,
+        SettingsTab::About => 3,
+    };
+    let (indicator_duration, indicator_easing) = {
+        let motion = cx.theme().motion_tokens();
+        (motion.duration_normal, motion.easing_move.clone())
+    };
+    let indicator_y = motion::transition(
+        "settings-tab-indicator",
+        px(active_idx as f32 * 42.0 + 9.0),
+        motion::Transition::new(indicator_duration).easing(indicator_easing),
+        window,
+        cx,
+    );
     let tabs = [
         (
             SettingsTab::Basic,
@@ -132,32 +151,50 @@ pub fn render_settings_view(
                         .border_r_1()
                         .border_color(theme.line)
                         .p(px(12.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .children(tabs.into_iter().enumerate().map(
-                            |(idx, (tab, label, desc, icon))| {
-                                let selected = tab == active_tab;
-                                let cb = on_select_tab.clone();
-                                list_button(
-                                    SharedString::from(format!("settings-tab-{idx}")),
-                                    label,
-                                    Some(icon),
-                                )
-                                .ghost()
-                                .w_full()
-                                .h(px(36.0))
-                                .selected(selected)
-                                .tooltip(desc)
-                                .when(selected, |el| {
-                                    el.bg(theme.primary_soft)
-                                        .text_color(theme.accent_text())
+                        .child(
+                            div()
+                                .relative()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .children(tabs.into_iter().enumerate().map(
+                                    |(idx, (tab, label, desc, icon))| {
+                                        let selected = tab == active_tab;
+                                        let cb = on_select_tab.clone();
+                                        list_button(
+                                            SharedString::from(format!("settings-tab-{idx}")),
+                                            label,
+                                            Some(icon),
+                                        )
+                                        .small()
+                                        .ghost()
                                         .border_1()
-                                        .border_color(theme.primary)
-                                })
-                                .on_click(move |_, window, cx| cb(tab, window, cx))
-                            },
-                        )),
+                                        .w_full()
+                                        .h(px(36.0))
+                                        .selected(selected)
+                                        .tooltip(desc)
+                                        .when(!selected, |el| {
+                                            el.border_color(gpui_kit::transparent_black())
+                                        })
+                                        .when(selected, |el| {
+                                            el.bg(theme.primary_soft)
+                                                .text_color(theme.accent_text())
+                                                .border_color(theme.primary)
+                                        })
+                                        .on_click(move |_, window, cx| cb(tab, window, cx))
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(0.0))
+                                        .top(indicator_y)
+                                        .w(px(3.0))
+                                        .h(px(18.0))
+                                        .rounded_r(px(3.0))
+                                        .bg(theme.primary),
+                                ),
+                        ),
                 )
                 .child(
                     div()
@@ -250,17 +287,14 @@ fn render_preferences(
                 tr("界面语言"),
                 div()
                     .flex()
-                    .gap(px(5.0))
+                    .gap(px(6.0))
                     .children([("zh", "中文"), ("en", "English")].map(|(value, title)| {
                         let app = app.clone();
-                        compact_button(value, title)
-                            .selected(saved.language == value)
-                            .when(saved.language == value, |el| {
-                                el.bg(theme.primary_soft).text_color(theme.accent_text())
-                            })
-                            .on_click(move |_, _, cx| {
+                        toggle_button(value, title, saved.language == value, theme).on_click(
+                            move |_, _, cx| {
                                 let _ = app.update(cx, |app, cx| app.set_language(value, cx));
-                            })
+                            },
+                        )
                     })),
             ))
             .child(setting_row(
@@ -475,15 +509,8 @@ fn render_basic_panel(
                     .map(|(mode, icon, label)| {
                         let cb = on_set_theme.clone();
                         let active = mode == theme.mode;
-                        compact_button(mode.as_str(), label)
+                        toggle_button(mode.as_str(), label, active, theme)
                             .icon(icon)
-                            .h(px(34.0))
-                            .selected(active)
-                            .when(active, |el| {
-                                el.bg(theme.primary_soft)
-                                    .text_color(theme.accent_text())
-                                    .border_color(theme.primary)
-                            })
                             .on_click(move |_, window, cx| cb(mode, window, cx))
                     }),
                 ))

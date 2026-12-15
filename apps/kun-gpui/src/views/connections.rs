@@ -6,7 +6,7 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputContentType, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable, FontWeight, Role, SharedString, Window, div,
     prelude::*, px,
@@ -14,7 +14,10 @@ use gpui_kit::{
 use kun_core::{HostKeyConflict, HostKeyConflictKind};
 use kun_proto::Connection;
 
-use super::controls::{Button, action_button, compact_button, icon_button};
+use super::controls::{
+    Button, action_button, compact_button, enter_backdrop, enter_feedback, ghost_toggle_button,
+    icon_button, toggle_button,
+};
 use crate::app::connections::{
     ConnectionAction, ConnectionConfirmation, ConnectionUi, SshOperation, group_name, is_ftp,
 };
@@ -212,16 +215,15 @@ pub(crate) fn render_connections_view(
                                     let selected = state.group.as_deref() == group;
                                     let group_name = group.map_or(tr("全部"), group_label).to_owned();
                                     dispatch_button(
-                                        compact_button(
+                                        ghost_toggle_button(
                                             SharedString::from(format!("connection-group-{index}")),
                                             group_name,
+                                            selected,
+                                            theme,
                                         ),
                                         ConnectionAction::Filter(group.map(str::to_owned)),
                                         cx,
                                     )
-                                    .ghost()
-                                    .selected(selected)
-                                    .when(selected, |btn| btn.primary())
                                 }),
                         ),
                 )
@@ -234,6 +236,7 @@ pub(crate) fn render_connections_view(
                             div().w(px(230.0)).child(
                                 Input::new(&state.search)
                                     .small()
+                                    .h(px(28.0))
                                     .cleanable(true)
                                     .aria_label(crate::i18n::tr("搜索连接"))
                                     .prefix(Icon::new(IconName::Search).size(px(14.0))),
@@ -241,20 +244,23 @@ pub(crate) fn render_connections_view(
                         )
                         .child(
                             dispatch_button(
-                                action_button("connection-add", tr("新建连接"))
+                                compact_button("connection-add", tr("新建连接"))
                                     .primary()
-                                    .icon(IconName::Plus),
+                                    .icon(IconName::Plus)
+                                    .px(px(12.0)),
                                 ConnectionAction::New,
                                 cx,
                             )
-                                .disabled(busy),
+                            .disabled(busy),
                         ),
                 ),
         )
         .children(render_feedback(
+            "connection-feedback-enter",
             state.progress,
             state.feedback.as_ref(),
             theme,
+            cx,
         ))
         .child(
             div()
@@ -628,7 +634,6 @@ pub(crate) fn render_connection_modal(
                     .border_1()
                     .border_color(theme.line)
                     .rounded(px(10.0))
-                    .shadow_lg()
                     .capture_key_down(cx.listener(
                         |app, event: &gpui_kit::KeyDownEvent, window, cx| {
                             if event.keystroke.key == "escape" {
@@ -639,14 +644,14 @@ pub(crate) fn render_connection_modal(
                     ))
                     .child(
                         div()
-                            .px(px(20.0))
+                            .px(px(18.0))
                             .py(px(12.0))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_between()
                             .border_b_1()
-                            .border_color(theme.line)
+                            .border_color(theme.line_soft)
                             .child(
                                 div()
                                     .text_base()
@@ -667,23 +672,23 @@ pub(crate) fn render_connection_modal(
                             .id("connection-dialog-body")
                             .min_h_0()
                             .overflow_y_scroll()
-                            .p(px(20.0))
+                            .p(px(18.0))
                             .text_sm()
                             .child(body),
                     )
                     .child(
                         div()
-                            .px(px(20.0))
+                            .px(px(18.0))
                             .py(px(12.0))
                             .flex_shrink_0()
                             .border_t_1()
-                            .border_color(theme.line)
+                            .border_color(theme.line_soft)
                             .child(footer),
                     )
                     .focus_trap("connection-dialog-focus", &state.modal_focus)
                     .map(|el| super::controls::enter_dialog(el, cx)),
             )
-            .into_any_element(),
+            .map(|el| enter_backdrop(el, "connection-overlay-enter", cx)),
     )
 }
 
@@ -698,14 +703,11 @@ fn editor_fields(
     let auth = |use_key, label, icon, id, cx: &mut Context<KunTerminalApp>| {
         let selected = editor.use_key == use_key;
         dispatch_button(
-            compact_button(id, label),
+            toggle_button(id, label, selected, theme).icon(icon),
             ConnectionAction::SetKeyAuth(use_key),
             cx,
         )
-        .icon(icon)
-        .selected(selected)
         .disabled(busy)
-        .when(selected, |btn| btn.primary())
     };
 
     div()
@@ -774,7 +776,13 @@ fn editor_fields(
                 theme,
             ))
         })
-        .children(render_feedback(progress, editor.feedback.as_ref(), theme))
+        .children(render_feedback(
+            "connection-editor-feedback-enter",
+            progress,
+            editor.feedback.as_ref(),
+            theme,
+            cx,
+        ))
 }
 
 fn field(label: &'static str, input: Input, theme: &KunTheme) -> gpui_kit::Div {
@@ -915,9 +923,11 @@ fn host_key_details(conflict: &HostKeyConflict, theme: &KunTheme) -> impl IntoEl
 }
 
 fn render_feedback(
+    id: &'static str,
     progress: Option<&'static str>,
     feedback: Option<&Feedback>,
     theme: &KunTheme,
+    cx: &App,
 ) -> Option<AnyElement> {
     let (color, message, icon) = if let Some(progress) = progress {
         (
@@ -945,19 +955,22 @@ fn render_feedback(
         )
     };
     Some(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(16.0))
-            .py(px(8.0))
-            .bg(color)
-            .text_color(theme.text)
-            .text_xs()
-            .child(div().flex_shrink_0().child(icon))
-            .child(message)
-            .into_any_element(),
+        enter_feedback(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(16.0))
+                .py(px(8.0))
+                .bg(color)
+                .text_color(theme.text)
+                .text_xs()
+                .child(div().flex_shrink_0().child(icon))
+                .child(message),
+            id,
+            cx,
+        ),
     )
 }
 

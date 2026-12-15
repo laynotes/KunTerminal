@@ -5,34 +5,107 @@ pub(crate) use button::Button;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::animation::EffectTransition;
 use gpui_kit::component::button::{Button as NativeButton, ButtonVariants};
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, div, prelude::*, px,
+    Animation, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, FontWeight, Hsla,
+    SharedString, Styled, div, hsla, prelude::*, px,
 };
 
 use crate::theme::KunTheme;
 
-pub(crate) fn enter_dialog(element: impl IntoElement + Styled + 'static, cx: &App) -> AnyElement {
+fn enter_animation(duration: Duration, cx: &App) -> Animation {
+    let easing = cx.theme().motion_tokens().easing_enter.clone();
+    Animation::new(duration).with_easing(move |delta| easing.sample(delta).clamp(0.0, 1.0))
+}
+
+pub(crate) fn enter_backdrop(
+    element: impl IntoElement + Styled + 'static,
+    id: impl Into<ElementId>,
+    cx: &App,
+) -> AnyElement {
     if cx.reduce_motion() {
         return element.into_any_element();
     }
-    EffectTransition::new(Duration::from_millis(240))
-        .slide_y(px(10.0), px(0.0))
-        .fade(0.0, 1.0)
-        .apply(element, "dialog-enter")
+    let duration = cx.theme().motion_tokens().duration_normal;
+    element
+        .with_animation(id, enter_animation(duration, cx), |el, delta| {
+            el.opacity(delta)
+        })
         .into_any_element()
 }
 
-pub(crate) fn enter_panel(element: impl IntoElement + Styled + 'static, cx: &App) -> AnyElement {
+pub(crate) fn enter_dialog(element: impl IntoElement + Styled + 'static, cx: &App) -> AnyElement {
+    if cx.reduce_motion() {
+        return element.shadow_lg().into_any_element();
+    }
+    let duration = cx.theme().motion_tokens().duration_normal;
+    element
+        .with_animation("dialog-enter", enter_animation(duration, cx), |el, delta| {
+            let strength = (delta * delta * delta).clamp(0.0, 1.0);
+            let ink = hsla(0.0, 0.0, 0.0, 0.14 * strength);
+            el.top(px(8.0 * (1.0 - delta)))
+                .opacity(delta)
+                .shadow(vec![
+                    BoxShadow::new(px(0.0), px(10.0), ink)
+                        .blur_radius(px(7.5))
+                        .spread_radius(px(-3.0)),
+                    BoxShadow::new(px(0.0), px(4.0), ink)
+                        .blur_radius(px(3.0))
+                        .spread_radius(px(-4.0)),
+                ])
+        })
+        .into_any_element()
+}
+
+pub(crate) fn enter_panel(
+    element: impl IntoElement + Styled + 'static,
+    id: impl Into<ElementId>,
+    cx: &App,
+) -> AnyElement {
     if cx.reduce_motion() {
         return element.into_any_element();
     }
-    EffectTransition::new(Duration::from_millis(160))
-        .slide_x(px(8.0), px(0.0))
-        .fade(0.35, 1.0)
-        .apply(element, "panel-enter")
+    element
+        .with_animation(
+            id,
+            enter_animation(Duration::from_millis(160), cx),
+            |el, delta| el.left(px(12.0 * (1.0 - delta))).opacity(delta),
+        )
+        .into_any_element()
+}
+
+pub(crate) fn enter_popover(
+    element: impl IntoElement + Styled + 'static,
+    id: impl Into<ElementId>,
+    cx: &App,
+) -> AnyElement {
+    if cx.reduce_motion() {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            enter_animation(Duration::from_millis(140), cx),
+            |el, delta| el.top(px(-6.0 * (1.0 - delta))).opacity(delta),
+        )
+        .into_any_element()
+}
+
+pub(crate) fn enter_feedback(
+    element: impl IntoElement + Styled + 'static,
+    id: impl Into<ElementId>,
+    cx: &App,
+) -> AnyElement {
+    if cx.reduce_motion() {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            enter_animation(Duration::from_millis(140), cx),
+            |el, delta| el.top(px(-4.0 * (1.0 - delta))).opacity(delta),
+        )
         .into_any_element()
 }
 
@@ -40,6 +113,25 @@ pub(crate) fn toolbar_icon(button: Button, theme: &KunTheme, highlight: Hsla) ->
     button
         .text_color(theme.secondary_text())
         .tint(theme.surface_hover, highlight)
+}
+
+pub(crate) fn small_icon_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: &'static str,
+) -> Button {
+    Button::new(
+        NativeButton::new(id)
+            .xsmall()
+            .w(px(24.0))
+            .h(px(24.0))
+            .rounded(px(5.0))
+            .tooltip(label)
+            .tooltip_show_delay(Duration::from_millis(300))
+            .accessibility_label(label),
+    )
+    .icon(icon)
+    .ghost()
 }
 
 pub(crate) fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
@@ -57,20 +149,40 @@ pub(crate) fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'sta
     .ghost()
 }
 
-pub(crate) fn action_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    compact_button(id, label)
-        .xsmall()
-        .h(px(34.0))
-        .min_w(px(76.0))
-        .px(px(13.0))
-        .font_weight(FontWeight::BOLD)
+pub(crate) fn micro_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+) -> Button {
+    Button::new(
+        NativeButton::new(id)
+            .xsmall()
+            .h(px(24.0))
+            .px(px(8.0))
+            .rounded(px(5.0))
+            .font_weight(FontWeight::MEDIUM)
+            .label(label),
+    )
 }
 
 pub(crate) fn compact_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(
         NativeButton::new(id)
-            .small()
+            .xsmall()
             .h(px(28.0))
+            .px(px(10.0))
+            .rounded(px(6.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .label(label),
+    )
+}
+
+pub(crate) fn action_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(
+        NativeButton::new(id)
+            .small()
+            .h(px(32.0))
+            .min_w(px(76.0))
+            .px(px(14.0))
             .rounded(px(6.0))
             .font_weight(FontWeight::SEMIBOLD)
             .label(label),
@@ -85,7 +197,7 @@ pub(crate) fn list_button(
     let label = label.into();
     Button::new(
         NativeButton::new(id)
-            .small()
+            .xsmall()
             .h(px(28.0))
             .rounded(px(6.0))
             .accessibility_label(label.clone())
@@ -103,6 +215,41 @@ pub(crate) fn list_button(
             ),
     )
     .outline()
+}
+
+pub(crate) fn toggle_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    theme: &KunTheme,
+) -> Button {
+    compact_button(id, label)
+        .border_1()
+        .selected(selected)
+        .when(!selected, |el| el.border_color(theme.line))
+        .when(selected, |el| {
+            el.bg(theme.primary_soft)
+                .text_color(theme.accent_text())
+                .border_color(theme.primary)
+        })
+}
+
+pub(crate) fn ghost_toggle_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    theme: &KunTheme,
+) -> Button {
+    compact_button(id, label)
+        .ghost()
+        .border_1()
+        .selected(selected)
+        .when(!selected, |el| el.border_color(gpui_kit::transparent_black()))
+        .when(selected, |el| {
+            el.bg(theme.primary_soft)
+                .text_color(theme.accent_text())
+                .border_color(theme.primary)
+        })
 }
 
 pub(crate) fn icon_tile(theme: &KunTheme, icon: IconName) -> Div {

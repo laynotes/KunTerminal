@@ -208,3 +208,54 @@ fn repeated_row_actions_have_independent_transitions(cx: &mut TestAppContext) {
         assert_ne!(first, second);
     });
 }
+
+#[gpui_kit::test]
+fn outline_ghost_icon_button_draws_border_and_selected_keeps_clicking(cx: &mut TestAppContext) {
+    use crate::views::controls::icon_button;
+
+    struct Toolbar {
+        clicks: usize,
+        selected: bool,
+    }
+
+    impl Render for Toolbar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .gap_2()
+                .p_4()
+                .child(icon_button("dec", IconName::Minus, "Dec").outline())
+                .child(
+                    action_button("tab", "Tab")
+                        .selected(self.selected)
+                        .on_click(cx.listener(|this, _, _, _| this.clicks += 1)),
+                )
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let (toolbar, cx) = cx.add_window_view(|_, _| Toolbar {
+        clicks: 0,
+        selected: true,
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+
+    cx.update(|window, app| {
+        let scale = window.scale_factor();
+        let bounds = window.find("dec").bounds().scale(scale);
+        let expected_border = app.theme().input;
+        let quad = window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.bounds == bounds && quad.border_widths.top > px(0.0).scale(scale))
+            .expect("outline icon button border quad");
+        assert_eq!(quad.border_color, expected_border);
+
+        window.click("tab", app);
+        assert_eq!(toolbar.read(app).clicks, 1);
+    });
+    assert!((Phase::Press.target().icon_scale(false) - 0.95).abs() < 1e-5);
+}

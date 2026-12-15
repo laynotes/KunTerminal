@@ -5,7 +5,7 @@ use gpui_kit::{AnyElement, AppContext, Context, Entity, Window, div, prelude::*,
 use kun_terminal::engine::TerminalMatch;
 
 use super::{GridCellPoint, KunTheme, TerminalEngine, TerminalSelection, TerminalView};
-use crate::views::controls::icon_button;
+use crate::views::controls::{enter_popover, small_icon_button};
 
 pub(super) struct TerminalSearch {
     input: Entity<InputState>,
@@ -113,7 +113,7 @@ impl TerminalView {
             format!("{} / {}", search.index + 1, search.total)
         };
         let matched = search.total != 0;
-        Some(
+        Some(enter_popover(
             div()
                 .id("terminal-buffer-search")
                 .absolute()
@@ -162,26 +162,39 @@ impl TerminalView {
                     )
                 })
                 .child(
-                    icon_button("search-prev", IconName::ArrowUp, crate::i18n::tr("上一个匹配 · Shift+Enter"))
-                        .disabled(!matched)
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.search_buffer(-1, cx);
-                            view.open_search(window, cx);
-                        })),
+                    small_icon_button(
+                        "search-prev",
+                        IconName::ArrowUp,
+                        crate::i18n::tr("上一个匹配 · Shift+Enter"),
+                    )
+                    .disabled(!matched)
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.search_buffer(-1, cx);
+                        view.open_search(window, cx);
+                    })),
                 )
                 .child(
-                    icon_button("search-next", IconName::ArrowDown, crate::i18n::tr("下一个匹配 · Enter"))
-                        .disabled(!matched)
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.search_buffer(1, cx);
-                            view.open_search(window, cx);
-                        })),
+                    small_icon_button(
+                        "search-next",
+                        IconName::ArrowDown,
+                        crate::i18n::tr("下一个匹配 · Enter"),
+                    )
+                    .disabled(!matched)
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.search_buffer(1, cx);
+                        view.open_search(window, cx);
+                    })),
                 )
                 .child(
-                    icon_button("search-close", IconName::X, crate::i18n::tr("关闭搜索 · Esc"))
-                        .on_click(cx.listener(|view, _, window, cx| view.close_search(window, cx))),
-                )
-                .into_any_element(),
-        )
+                    small_icon_button(
+                        "search-close",
+                        IconName::X,
+                        crate::i18n::tr("关闭搜索 · Esc"),
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| view.close_search(window, cx))),
+                ),
+            "terminal-search-enter",
+            cx,
+        ))
     }
 }

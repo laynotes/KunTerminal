@@ -8,7 +8,7 @@ use kun_core::sftp::ConflictPolicy;
 use crate::app::KunTerminalApp;
 use crate::app::sftp::{SftpAction, SftpUi};
 use crate::theme::KunTheme;
-use crate::views::controls::{action_button, icon_button};
+use crate::views::controls::{action_button, enter_backdrop, icon_button};
 
 use super::{MONO_FONT, toolbar_action};
 
@@ -58,9 +58,8 @@ pub(crate) fn render_transfer_conflict(
                     .overflow_hidden()
                     .bg(theme.surface)
                     .border_1()
-                    .border_color(theme.line_soft)
+                    .border_color(theme.line)
                     .rounded(px(10.0))
-                    .shadow_lg()
                     .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" {
                             cx.stop_propagation();
@@ -69,8 +68,8 @@ pub(crate) fn render_transfer_conflict(
                     }))
                     .child(
                         div()
-                            .px(px(20.0))
-                            .py(px(16.0))
+                            .px(px(18.0))
+                            .py(px(12.0))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -118,7 +117,7 @@ pub(crate) fn render_transfer_conflict(
                             .id("sftp-conflict-body")
                             .min_h_0()
                             .overflow_y_scroll()
-                            .p(px(20.0))
+                            .p(px(18.0))
                             .flex()
                             .flex_col()
                             .gap(px(14.0))
@@ -163,8 +162,8 @@ pub(crate) fn render_transfer_conflict(
                     )
                     .child(
                         div()
-                            .px(px(20.0))
-                            .py(px(16.0))
+                            .px(px(18.0))
+                            .py(px(12.0))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -175,15 +174,13 @@ pub(crate) fn render_transfer_conflict(
                             .border_t_1()
                             .border_color(theme.line_soft)
                             .child(toolbar_action(
-                                action_button("sftp-conflict-cancel", crate::i18n::tr("取消"))
-                                    .min_w(px(108.0)),
+                                action_button("sftp-conflict-cancel", crate::i18n::tr("取消")),
                                 cancel,
                                 &app,
                             ))
                             .child(toolbar_action(
                                 action_button("sftp-conflict-keep", crate::i18n::tr("保留两者"))
-                                    .primary()
-                                    .min_w(px(108.0)),
+                                    .primary(),
                                 keep_both,
                                 &app,
                             ))
@@ -193,7 +190,6 @@ pub(crate) fn render_transfer_conflict(
                                     crate::i18n::tr("覆盖原文件"),
                                 )
                                 .danger()
-                                .min_w(px(108.0))
                                 .disabled(!pending.details.can_replace),
                                 overwrite,
                                 &app,
@@ -202,6 +198,6 @@ pub(crate) fn render_transfer_conflict(
                     .focus_trap("sftp-conflict-focus", &state.conflict_focus)
                     .map(|el| crate::views::controls::enter_dialog(el, cx)),
             )
-            .into_any_element(),
+            .map(|el| enter_backdrop(el, "sftp-conflict-overlay-enter", cx)),
     )
 }
