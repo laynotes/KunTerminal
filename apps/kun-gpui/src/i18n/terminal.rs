@@ -58,6 +58,61 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "创建本地终端失败。" => "Could not start the local terminal.",
         "已水平分屏终端" => "Split terminal side by side",
         "已垂直分屏终端" => "Split terminal top and bottom",
+        "端口转发" => "Port forwarding",
+        "找不到该转发规则对应的 SSH 连接配置。" => {
+            "Could not find the SSH connection profile for this rule."
+        }
+        "保存端口转发失败。" => "Could not save port forwarding rules.",
+        "已启动端口转发" => "Started port forward",
+        "端口转发失败。" => "Port forward failed.",
+        "打开 ↗" => "Open ↗",
+        "检测到服务" => "Service detected",
+        "映射到本地" => "Map locally",
+        "切换连接" => "Switch connection",
+        "在线连接" => "Online",
+        "其他服务器" => "Other servers",
+        "当前" => "Active",
+        "请先在连接管理中添加 SSH 服务器" => "Add an SSH server in Connections first",
+        "检测到的服务" => "Detected services",
+        "来自终端输出" => "from terminal output",
+        "映射" => "Map",
+        "转发规则" => "Forward rules",
+        "+ 新建" => "+ New",
+        "还没有转发规则" => "No forward rules yet",
+        "点击「+ 新建」添加规则，或在终端启动服务后自动识别" => {
+            "Click “+ New” to add a rule, or start a service in the terminal to auto-detect it"
+        }
+        "正在启动…" => "Starting…",
+        "未启动" => "Stopped",
+        "更多" => "More",
+        "复制本地地址" => "Copy local address",
+        "编辑" => "Edit",
+        "重启" => "Restart",
+        "停止" => "Stop",
+        "启动" => "Start",
+        "远端" => "Remote",
+        "本地主机" => "Local host",
+        "本地端口" => "Local port",
+        "远端主机" => "Remote host",
+        "远端端口" => "Remote port",
+        "例如 Vite dev" => "e.g. Vite dev",
+        "编辑端口转发" => "Edit port forward",
+        "新建端口转发" => "New port forward",
+        "请输入 1–65535 之间的本地端口" => "Enter a local port between 1 and 65535",
+        "请输入 1–65535 之间的远端端口" => "Enter a remote port between 1 and 65535",
+        "创建并启动" => "Create & Start",
+        "连接建立后自动启动" => "Auto-start after connecting",
+        "启动后打开浏览器" => "Open in browser after starting",
+        "仅本机可访问。本地绑定 127.0.0.1 时，局域网内其他设备不会连接到此端口。" => {
+            "Only accessible on this machine. Binding to 127.0.0.1 prevents other devices on the LAN from connecting."
+        }
+        "注意：绑定非 127.0.0.1 地址可能会向局域网内其他设备暴露端口。" => {
+            "Warning: Binding outside 127.0.0.1 exposes this port to other devices on your network."
+        }
+        "SSH 连接已断开" => "SSH connection closed",
+        "本地监听套接字已关闭" => "Local listener socket closed",
+        "远端主机地址不能为空" => "Remote host cannot be empty",
+        "缺少端口转发规则 ID" => "Missing port forward rule ID",
         _ => return None,
     })
 }

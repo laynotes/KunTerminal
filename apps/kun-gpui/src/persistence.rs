@@ -47,6 +47,7 @@ struct SavedLayout {
 
 pub(crate) struct DesktopRuntime {
     pub backend: Arc<dyn SessionBackend>,
+    pub port_forwards: Arc<kun_core::forward::PortForwardManager>,
     pub startup_error: Option<String>,
     pub quitting: bool,
     path: PathBuf,
@@ -80,6 +81,7 @@ impl DesktopRuntime {
             });
         Self {
             backend,
+            port_forwards: Arc::new(kun_core::forward::PortForwardManager::new()),
             startup_error,
             path,
             layout,
@@ -175,6 +177,7 @@ mod tests {
         let window_id = WindowId::from(1);
         let mut runtime = DesktopRuntime {
             backend: Arc::new(InProcessBackend::new()),
+            port_forwards: Arc::new(kun_core::forward::PortForwardManager::new()),
             startup_error: None,
             quitting: false,
             path: path.clone(),
@@ -238,6 +241,7 @@ mod tests {
         second.id = "w2".into();
         let runtime = DesktopRuntime {
             backend: Arc::new(InProcessBackend::new()),
+            port_forwards: Arc::new(kun_core::forward::PortForwardManager::new()),
             startup_error: None,
             quitting: false,
             path: PathBuf::new(),

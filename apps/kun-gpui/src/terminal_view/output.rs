@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use gpui_kit::{Context, EventEmitter};
+use kun_core::forward::{DetectedService, PortOutputDetector};
 use kun_terminal::{AlacrittyEngine, PtyEvent, ReplayChunk, TerminalEngine};
 
 use super::{TerminalSessionStatus, TerminalView};
@@ -13,6 +14,13 @@ const LEGACY_HISTORY_LIMIT: usize = 2 * 1024 * 1024;
 pub(crate) struct BackgroundOutput;
 
 impl EventEmitter<BackgroundOutput> for TerminalView {}
+
+pub(crate) struct DetectedPortEvent {
+    pub connection_id: String,
+    pub service: DetectedService,
+}
+
+impl EventEmitter<DetectedPortEvent> for TerminalView {}
 
 #[derive(Default, PartialEq, Eq)]
 enum Activity {
@@ -39,6 +47,7 @@ pub(super) struct TerminalOutput {
     unmeasured: Option<VecDeque<u8>>,
     legacy_restore: Option<Instant>,
     activity: Activity,
+    port_detector: PortOutputDetector,
 }
 
 impl TerminalOutput {
@@ -154,6 +163,14 @@ impl TerminalView {
                                 && capture.feed(&bytes)
                             {
                                 view.capture = None;
+                            }
+                            if let Some(connection_id) = view.connection_id.clone() {
+                                for service in view.output.port_detector.feed(&bytes) {
+                                    cx.emit(DetectedPortEvent {
+                                        connection_id: connection_id.clone(),
+                                        service,
+                                    });
+                                }
                             }
                             if view.output.feed_live(&mut view.engine, &bytes) {
                                 cx.emit(BackgroundOutput);

@@ -156,6 +156,53 @@ pub(crate) fn enter_popover_above(
     enter_popover_offset(element, id, 6.0, cx)
 }
 
+fn enter_floating_popover_offset(
+    element: impl IntoElement + Styled + 'static,
+    id: impl Into<ElementId>,
+    offset_y: f32,
+    cx: &App,
+) -> AnyElement {
+    if cx.reduce_motion() {
+        return element.shadow_lg().into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            enter_animation(Duration::from_millis(140), cx),
+            move |el, delta| {
+                let strength = (delta * delta * delta).clamp(0.0, 1.0);
+                let ink = hsla(0.0, 0.0, 0.0, 0.14 * strength);
+                el.top(px(offset_y * (1.0 - delta)))
+                    .opacity(delta)
+                    .shadow(vec![
+                        BoxShadow::new(px(0.0), px(10.0), ink)
+                            .blur_radius(px(14.0))
+                            .spread_radius(px(-3.0)),
+                        BoxShadow::new(px(0.0), px(4.0), ink)
+                            .blur_radius(px(6.0))
+                            .spread_radius(px(-2.0)),
+                    ])
+            },
+        )
+        .into_any_element()
+}
+
+pub(crate) fn enter_floating_popover(
+    element: impl IntoElement + Styled + 'static,
+    id: impl Into<ElementId>,
+    cx: &App,
+) -> AnyElement {
+    enter_floating_popover_offset(element, id, -6.0, cx)
+}
+
+pub(crate) fn enter_floating_popover_above(
+    element: impl IntoElement + Styled + 'static,
+    id: impl Into<ElementId>,
+    cx: &App,
+) -> AnyElement {
+    enter_floating_popover_offset(element, id, 6.0, cx)
+}
+
 pub(crate) fn enter_feedback(
     element: impl IntoElement + Styled + 'static,
     id: impl Into<ElementId>,
@@ -350,8 +397,72 @@ pub(crate) fn brand_icon(
     }
 }
 
-pub(crate) fn notice_notification(message: impl Into<SharedString>, cx: &App) -> Notification {
+fn styled_toast(
+    message: impl Into<SharedString>,
+    icon: IconName,
+    accent: Hsla,
+    border: Hsla,
+) -> Notification {
+    let message = message.into();
     Notification::new()
-        .message(message)
-        .icon(Icon::new(IconName::CircleCheck).text_color(cx.theme().info))
+        .py(px(8.0))
+        .px(px(11.0))
+        .rounded(px(9.0))
+        .gap(px(0.0))
+        .items_center()
+        .border_color(border)
+        .content(move |_, _, cx| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .pr(px(16.0))
+                .child(
+                    div()
+                        .size(px(20.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(accent.opacity(0.14))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(icon).size(px(13.0)).text_color(accent)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .line_height(px(16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().foreground)
+                        .child(message.clone()),
+                )
+                .into_any_element()
+        })
+}
+
+pub(crate) fn notice_notification(message: impl Into<SharedString>, cx: &App) -> Notification {
+    let theme = cx.theme();
+    styled_toast(message, IconName::CircleCheck, theme.info, theme.border)
+}
+
+pub(crate) fn warning_notification(message: impl Into<SharedString>, cx: &App) -> Notification {
+    let theme = cx.theme();
+    styled_toast(
+        message,
+        IconName::TriangleAlert,
+        theme.warning,
+        theme.warning.opacity(0.45),
+    )
+}
+
+pub(crate) fn error_notification(message: impl Into<SharedString>, cx: &App) -> Notification {
+    let theme = cx.theme();
+    styled_toast(
+        message,
+        IconName::CircleAlert,
+        theme.danger,
+        theme.danger.opacity(0.45),
+    )
 }

@@ -388,11 +388,26 @@ impl RenderOnce for Button {
             ),
             _ => return self.into_native(1.0).into_any_element(),
         };
+        let custom_bg = self
+            .inner
+            .style()
+            .background
+            .as_ref()
+            .and_then(|fill| fill.color())
+            .and_then(|bg| bg.as_solid());
+        let rest = custom_bg.unwrap_or(rest);
         let foreground = self.inner.style().text.color.unwrap_or(foreground);
         let border = self.inner.style().border_color.unwrap_or(border);
         let (hover, highlight, pressed) = match self.tint {
             Some((surface, accent)) => (surface, accent, surface.blend(accent.opacity(0.16))),
-            None => (hover, foreground, pressed),
+            None => match custom_bg {
+                Some(surface) => (
+                    surface.blend(foreground.opacity(0.10)),
+                    foreground,
+                    surface.blend(foreground.opacity(0.18)),
+                ),
+                None => (hover, foreground, pressed),
+            },
         };
         let state = window.with_id(id, |window| {
             window.use_keyed_state("button-feedback", cx, |_, _| Interaction::default())

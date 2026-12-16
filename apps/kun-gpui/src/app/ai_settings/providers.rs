@@ -1,5 +1,4 @@
 use gpui_kit::component::WindowExt;
-use gpui_kit::component::notification::NotificationType;
 use gpui_kit::{App, AppContext, AsyncApp, Context, Global, Window};
 use kun_core::ConfigLoadResult;
 use kun_core::ai::{
@@ -578,7 +577,7 @@ impl KunTerminalApp {
                     Err(err) => {
                         form.message = Some(AiFeedback::Error(err.to_string()));
                         window.push_notification(
-                            (NotificationType::Error, crate::i18n::error(&err)),
+                            crate::views::controls::error_notification(crate::i18n::error(&err), cx),
                             cx,
                         );
                     }

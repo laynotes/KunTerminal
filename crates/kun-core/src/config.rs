@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use kun_proto::{
-    AIProviderSettings, AiApiProvider, CommandState, Connection, LegacyConfigState, Settings,
+    AIProviderSettings, AiApiProvider, CommandState, Connection, LegacyConfigState,
+    PortForwardRule, Settings,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -259,6 +260,40 @@ impl ConfigStore {
         Ok(commands)
     }
 
+    pub fn update_port_forwards(
+        &self,
+        edit: impl FnOnce(&mut Vec<PortForwardRule>),
+    ) -> Result<Vec<PortForwardRule>, CoreError> {
+        let _lock = lock_config()?;
+        let mut raw = self.read_raw_state_or_default()?;
+        let parsed: LegacyConfigState = serde_json::from_value(Value::Object(raw.clone()))
+            .map_err(|err| CoreError::Internal(format!("读取端口转发配置失败: {err}")))?;
+        let mut rules = parsed.port_forwards;
+        edit(&mut rules);
+        for rule in &mut rules {
+            rule.id = rule.id.trim().to_string();
+            rule.connection_id = rule.connection_id.trim().to_string();
+            rule.name = rule.name.trim().to_string();
+            rule.local_host = rule.local_host.trim().to_string();
+            if rule.local_host.is_empty() {
+                rule.local_host = "127.0.0.1".to_string();
+            }
+            rule.remote_host = rule.remote_host.trim().to_string();
+            if rule.remote_host.is_empty() {
+                rule.remote_host = "127.0.0.1".to_string();
+            }
+        }
+        if rules.is_empty() {
+            raw.remove("portForwards");
+        } else {
+            let encoded = serde_json::to_value(&rules)
+                .map_err(|err| CoreError::Internal(format!("序列化端口转发配置失败: {err}")))?;
+            raw.insert("portForwards".to_string(), encoded);
+        }
+        self.write_raw_state(&raw)?;
+        Ok(rules)
+    }
+
     pub fn load_ai_provider(&self) -> Result<AIProviderSettings, CoreError> {
         let state: LegacyConfigState =
             serde_json::from_value(Value::Object(self.read_raw_state_or_default()?))
@@ -499,7 +534,18 @@ impl ConfigStore {
         let connections = raw_connections(&mut state)?;
         let before = connections.len();
         connections.retain(|conn| connection_id(conn) != Some(id));
-        if connections.len() != before {
+        let mut changed = connections.len() != before;
+        if let Some(forwards) = state.get_mut("portForwards").and_then(Value::as_array_mut) {
+            let before_forwards = forwards.len();
+            forwards.retain(|rule| rule.get("connectionId").and_then(Value::as_str) != Some(id));
+            if forwards.len() != before_forwards {
+                changed = true;
+            }
+            if forwards.is_empty() {
+                state.remove("portForwards");
+            }
+        }
+        if changed {
             self.write_raw_state(&state)?;
         }
         Ok(())
@@ -947,5 +993,47 @@ mod tests {
         assert!(store.load_readonly().state.connections.is_empty());
         let after_delete: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
         assert_eq!(after_delete, seed);
+    }
+
+    #[test]
+    fn saves_edits_and_deletes_port_forward_rules_preserving_other_config_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let seed = serde_json::json!({
+            "connections": [{"id": "c1", "name": "Prod", "host": "10.0.0.8", "port": 22, "username": "root"}],
+            "settings": {"theme": "dark"},
+            "legacyExtension": {"version": 7}
+        });
+        fs::write(&config_path, serde_json::to_vec(&seed).unwrap()).unwrap();
+
+        let store = ConfigStore::at(&config_path);
+        let rules = store
+            .update_port_forwards(|list| {
+                list.push(PortForwardRule {
+                    id: "pf-1".into(),
+                    connection_id: "c1".into(),
+                    name: " MySQL ".into(),
+                    local_host: String::new(),
+                    local_port: 3307,
+                    remote_host: " 127.0.0.1 ".into(),
+                    remote_port: 3306,
+                    auto_start: true,
+                    open_browser: false,
+                });
+            })
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].name, "MySQL");
+        assert_eq!(rules[0].local_host, "127.0.0.1");
+
+        let loaded = store.load_readonly();
+        assert_eq!(loaded.state.port_forwards, rules);
+
+        store.delete_connection("c1").unwrap();
+        assert!(store.load_readonly().state.port_forwards.is_empty());
+
+        let raw: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+        assert!(raw.get("portForwards").is_none());
+        assert_eq!(raw["legacyExtension"]["version"], 7);
     }
 }

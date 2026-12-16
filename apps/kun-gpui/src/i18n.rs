@@ -490,6 +490,10 @@ mod tests {
             ("已删除命令", "Deleted command"),
             ("在此分组新建命令", "New command in this group"),
             ("该分组暂无命令", "No commands in this group yet"),
+            ("端口转发", "Port forwarding"),
+            ("检测到的服务", "Detected services"),
+            ("映射到本地", "Map locally"),
+            ("创建并启动", "Create & Start"),
         ];
         for en in [false, true, false] {
             ENGLISH.set(en);

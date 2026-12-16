@@ -349,6 +349,33 @@ pub struct FileEntry {
     pub links: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortForwardRule {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub connection_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_loopback_host")]
+    pub local_host: String,
+    #[serde(default)]
+    pub local_port: u16,
+    #[serde(default = "default_loopback_host")]
+    pub remote_host: String,
+    #[serde(default)]
+    pub remote_port: u16,
+    #[serde(default)]
+    pub auto_start: bool,
+    #[serde(default)]
+    pub open_browser: bool,
+}
+
+fn default_loopback_host() -> String {
+    "127.0.0.1".to_string()
+}
+
 /// Top-level JSON persisted in legacy `KunTerminal/config.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -359,6 +386,8 @@ pub struct LegacyConfigState {
     pub settings: Settings,
     #[serde(default)]
     pub commands: CommandState,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub port_forwards: Vec<PortForwardRule>,
     #[serde(default)]
     pub ai_tasks: Vec<Value>,
     #[serde(default)]
@@ -521,5 +550,44 @@ mod tests {
             let decoded: Settings = serde_json::from_value(value).unwrap();
             assert_eq!(decoded.background_session_service, enabled);
         }
+    }
+
+    #[test]
+    fn roundtrips_port_forward_rules_and_defaults_empty_for_legacy_configs() {
+        let legacy: LegacyConfigState = serde_json::from_str(r#"{"connections":[]}"#).unwrap();
+        assert!(legacy.port_forwards.is_empty());
+
+        let rule = PortForwardRule {
+            id: "pf-1".into(),
+            connection_id: "conn-1".into(),
+            name: "Vite dev".into(),
+            local_host: "127.0.0.1".into(),
+            local_port: 3000,
+            remote_host: "127.0.0.1".into(),
+            remote_port: 3000,
+            auto_start: true,
+            open_browser: true,
+        };
+        let state = LegacyConfigState {
+            port_forwards: vec![rule.clone()],
+            ..LegacyConfigState::default()
+        };
+        let encoded = serde_json::to_value(&state).unwrap();
+        assert_eq!(encoded["portForwards"][0]["connectionId"], "conn-1");
+        assert_eq!(encoded["portForwards"][0]["localPort"], 3000);
+        assert_eq!(encoded["portForwards"][0]["autoStart"], true);
+        assert_eq!(encoded["portForwards"][0]["openBrowser"], true);
+
+        let decoded: LegacyConfigState = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.port_forwards, vec![rule]);
+
+        let partial: PortForwardRule = serde_json::from_str(
+            r#"{"id":"pf-2","connectionId":"conn-1","localPort":8080,"remotePort":80}"#,
+        )
+        .unwrap();
+        assert_eq!(partial.local_host, "127.0.0.1");
+        assert_eq!(partial.remote_host, "127.0.0.1");
+        assert!(!partial.auto_start);
+        assert!(!partial.open_browser);
     }
 }

@@ -10,7 +10,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::notification::NotificationType;
 use gpui_kit::component::{
     ActiveTheme, Icon, Selectable, Sizable, Theme as ComponentTheme,
     ThemeMode as ComponentThemeMode, WindowExt,
@@ -173,6 +172,7 @@ impl KunTerminalApp {
         );
         let initial_font_size = config_info.state.settings.terminal_font_size as f32;
         let commands_state = config_info.state.commands.clone();
+        let port_forwards_state = config_info.state.port_forwards.clone();
 
         ai_settings::AiProviders::init(&config_info, cx);
         if !cx.has_global::<ConnectedProfiles>() {
@@ -252,6 +252,7 @@ impl KunTerminalApp {
                 });
             });
             ws.set_font_family(&config_info.state.settings.terminal_font_family, cx);
+            ws.set_port_forwards(port_forwards_state);
             ws
         });
         cx.observe_in(&terminal_workspace, window, |app, _, window, cx| {
@@ -325,6 +326,11 @@ impl KunTerminalApp {
             logs,
             layout_id, window_id, layout_bounds, layout_ready: false, pending_layout_save: None,
         }
+    }
+
+    pub(crate) fn update_port_forwards_cache(&mut self, rules: Vec<kun_proto::PortForwardRule>) {
+        self.config_info.state.port_forwards = rules;
+        self.config_info.loaded_from_disk = true;
     }
 
     fn record_layout(&mut self, cx: &mut Context<Self>) {
@@ -465,7 +471,10 @@ impl KunTerminalApp {
                     }
                     Err(err) if rollback.is_some() => {
                         let message = Message::Failure("保存主题失败。", err.to_string());
-                        window.push_notification((NotificationType::Error, message.text()), cx);
+                        window.push_notification(
+                            crate::views::controls::error_notification(message.text(), cx),
+                            cx,
+                        );
                         app.push_log("warning", message, cx);
                     }
                     Err(_) => {}
@@ -978,6 +987,16 @@ fn apply_component_palette(theme: &mut ComponentTheme, palette: &KunTheme) {
     colors.yellow = palette.warning_text();
     colors.yellow_light = palette.warning;
 
+    theme.notification.placement = gpui_kit::Anchor::BottomCenter;
+    theme.notification.width = px(280.0);
+    theme.notification.margins = gpui_kit::component::Edges {
+        top: px(52.0),
+        right: px(16.0),
+        bottom: px(28.0),
+        left: px(16.0),
+    };
+    theme.notification.max_items = 3;
+
     let mut highlight = (*theme.highlight_theme).clone();
     highlight.appearance = match palette.mode {
         ThemeMode::Dark => ComponentThemeMode::Dark,
@@ -1142,6 +1161,11 @@ impl Render for KunTerminalApp {
                 |el| el.children(render_transfer_conflict(&self.sftp, &theme, cx)),
             )
             .children(render_connection_modal(&self.connection_ui, &theme, cx))
+            .children(
+                self.terminal_workspace
+                    .read(cx)
+                    .render_port_forward_modal(self.terminal_workspace.downgrade(), &theme, cx),
+            )
             .when(self.current_tab == MainTab::Sftp, |el| {
                 el.children(render_file_operation(&self.sftp, &theme, cx))
             })
@@ -1177,6 +1201,8 @@ mod tests {
             assert_eq!(colors.slider_bar, palette.primary);
             assert_eq!(colors.popover, palette.surface);
             assert_eq!(colors.border, palette.line);
+            assert_eq!(theme.notification.placement, gpui_kit::Anchor::BottomCenter);
+            assert_eq!(theme.notification.width, px(280.0));
             assert_eq!(
                 theme.highlight_theme.style.editor_background,
                 Some(palette.surface)

@@ -49,12 +49,16 @@ fn main() {
         cx.bind_keys(terminal_view::key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_app_quit(|cx| {
-            let backend = {
+            let (backend, port_forwards) = {
                 let runtime = cx.global_mut::<persistence::DesktopRuntime>();
                 runtime.quitting = true;
                 let _ = runtime.flush();
-                (!runtime.backend.is_daemon()).then(|| runtime.backend.clone())
+                (
+                    (!runtime.backend.is_daemon()).then(|| runtime.backend.clone()),
+                    runtime.port_forwards.clone(),
+                )
             };
+            port_forwards.stop_all();
             if let Some(backend) = backend {
                 for session in backend.list_sessions() {
                     let _ = backend.close_session(&session.id);

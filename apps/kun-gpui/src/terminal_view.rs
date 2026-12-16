@@ -25,7 +25,7 @@ use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb, hsla_from_termin
 use interaction::TerminalSearch;
 use command_capture::CommandCapture;
 pub(crate) use command_capture::CapturedCommand;
-pub(crate) use output::BackgroundOutput;
+pub(crate) use output::{BackgroundOutput, DetectedPortEvent};
 
 const TERMINAL_KEY_CONTEXT: &str = "TerminalView";
 

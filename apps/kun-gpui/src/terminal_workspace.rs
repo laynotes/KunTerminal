@@ -1,6 +1,7 @@
 mod ai;
 mod commands;
 mod picker;
+mod port_forward;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,7 +11,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::{Presence, Transition};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable, WindowExt};
@@ -27,12 +27,17 @@ use uuid::Uuid;
 use crate::app::connections::ConnectedProfiles;
 use crate::app::{KunTerminalApp, SIDEBAR_WIDTH};
 use crate::persistence::{SavedBounds, SavedTab, SavedWindow, default_ai_width};
-use crate::terminal_view::{BackgroundOutput, TerminalSessionStatus, TerminalView, terminal_title};
+use crate::terminal_view::{
+    BackgroundOutput, DetectedPortEvent, TerminalSessionStatus, TerminalView, terminal_title,
+};
 use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb};
-use crate::views::controls::{Button, action_button, icon_button, small_icon_button, toolbar_icon};
+use crate::views::controls::{
+    Button, action_button, icon_button, small_icon_button, toolbar_icon, warning_notification,
+};
 use ai::Copilot;
 use commands::CommandPanel;
 use picker::TerminalPicker;
+use port_forward::PortForwardPanel;
 
 pub struct TerminalTab {
     pub id: String,
@@ -169,9 +174,11 @@ pub struct TerminalWorkspace {
     theme_skin: ThemeSkin,
     font_size: f32,
     font_family: String,
+    is_port_forward_open: bool,
     is_commands_open: bool,
     is_ai_open: bool,
     ai_width: f32,
+    port_forwards: PortForwardPanel,
     command_panel: CommandPanel,
     copilot: Copilot,
     picker: TerminalPicker,
@@ -198,9 +205,11 @@ impl TerminalWorkspace {
             theme_skin: theme_skin.into(),
             font_size,
             font_family: String::new(),
+            is_port_forward_open: false,
             is_commands_open: false,
             is_ai_open: false,
             ai_width: default_ai_width(),
+            port_forwards: PortForwardPanel::new(window, cx),
             command_panel: CommandPanel::new(custom_commands, window, cx),
             copilot: Copilot::new(window, cx),
             picker: TerminalPicker::new(app.clone(), window, cx),
@@ -352,6 +361,9 @@ impl TerminalWorkspace {
             }
         }
         self.active_tab_id = next;
+        if self.has_active_ssh_pane(cx) {
+            self.port_forwards.clear_selected_connection();
+        }
     }
 
     pub fn focus_active_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -592,6 +604,10 @@ impl TerminalWorkspace {
         });
         // Only the first unseen batch needs to invalidate the tab header.
         cx.subscribe(&pane, |_, _, _: &BackgroundOutput, cx| cx.notify()).detach();
+        cx.subscribe(&pane, |ws, _, event: &DetectedPortEvent, cx| {
+            ws.record_detected_port(event, cx);
+        })
+        .detach();
         pane
     }
 
@@ -684,9 +700,10 @@ impl TerminalWorkspace {
                 let Ok(Some(conn)) = self.app.read_with(cx, |app, _| app.saved_ssh_connection(id))
                 else {
                     window.push_notification(
-                        Notification::warning(crate::i18n::tr(
-                            "找不到当前窗格的 SSH 连接配置，无法分屏。",
-                        )),
+                        warning_notification(
+                            crate::i18n::tr("找不到当前窗格的 SSH 连接配置，无法分屏。"),
+                            cx,
+                        ),
                         cx,
                     );
                     return;
@@ -1088,11 +1105,38 @@ impl TerminalWorkspace {
                                 },
                             )),
                         )
+                        .child(
+                            div()
+                                .w(px(1.0))
+                                .h(px(14.0))
+                                .mx(px(2.0))
+                                .bg(theme.line),
+                        )
                     })
                     .child(
                         header_icon_btn(
+                            "toggle-port-forward-btn",
+                            IconName::ArrowLeftRight,
+                            crate::i18n::tr("端口转发"),
+                            self.is_port_forward_open,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.is_port_forward_open = !this.is_port_forward_open;
+                            if this.is_port_forward_open {
+                                this.is_commands_open = false;
+                                this.is_ai_open = false;
+                            }
+                            this.sync_port_forward_ticker(cx);
+                            this.focus_active_terminal(window, cx);
+                            cx.notify();
+                        }))
+                        .aria_expanded(self.is_port_forward_open),
+                    )
+                    .child(
+                        header_icon_btn(
                             "toggle-commands-btn",
-                            IconName::PanelRight,
+                            IconName::SquareTerminal,
                             crate::i18n::tr("快捷命令"),
                             self.is_commands_open,
                             theme,
@@ -1100,7 +1144,9 @@ impl TerminalWorkspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.is_commands_open = !this.is_commands_open;
                             if this.is_commands_open {
+                                this.is_port_forward_open = false;
                                 this.is_ai_open = false;
+                                this.sync_port_forward_ticker(cx);
                                 this.focus_command_search(window, cx);
                             } else {
                                 this.focus_active_terminal(window, cx);
@@ -1120,7 +1166,9 @@ impl TerminalWorkspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.is_ai_open = !this.is_ai_open;
                             if this.is_ai_open {
+                                this.is_port_forward_open = false;
                                 this.is_commands_open = false;
+                                this.sync_port_forward_ticker(cx);
                                 this.focus_ai_input(window, cx);
                             } else {
                                 this.focus_active_terminal(window, cx);
@@ -1167,6 +1215,9 @@ impl TerminalWorkspace {
                                 && let Some(tab) = this.tabs.iter_mut().find(|t| t.id == active_id)
                             {
                                 tab.focused_pane_id = pane_id_focus.clone();
+                                if this.has_active_ssh_pane(cx) {
+                                    this.port_forwards.clear_selected_connection();
+                                }
                                 this.focus_active_terminal(window, cx);
                                 cx.notify();
                             }
@@ -1411,6 +1462,21 @@ impl Render for TerminalWorkspace {
                 motion.easing_exit.clone(),
             )
         };
+        let port_forward_presence =
+            Presence::new("port-forward-panel-presence", self.is_port_forward_open)
+                .transition(
+                    Transition::new(if self.is_port_forward_open {
+                        std::time::Duration::from_millis(160)
+                    } else {
+                        exit_duration
+                    })
+                    .easing(if self.is_port_forward_open {
+                        enter_easing.clone()
+                    } else {
+                        exit_easing.clone()
+                    }),
+                )
+                .sample(window, cx);
         let commands_presence = Presence::new("commands-panel-presence", self.is_commands_open)
             .transition(
                 Transition::new(if self.is_commands_open {
@@ -1456,12 +1522,43 @@ impl Render for TerminalWorkspace {
                     .min_h_0()
                     .flex()
                     .overflow_hidden()
-                    .child(div().flex_1().min_w_0().min_h_0().flex().child(content))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .child(content)
+                            .children(self.render_detected_pill(&theme, cx)),
+                    )
+                    .when(self.is_port_forward_open, |el| {
+                        el.child(self.render_port_forward_panel(&theme, true, window, cx))
+                    })
+                    .when(
+                        !self.is_port_forward_open
+                            && !self.is_commands_open
+                            && !self.is_ai_open
+                            && port_forward_presence.should_render(),
+                        |el| {
+                            let p = port_forward_presence.progress;
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right(px(-12.0 * (1.0 - p)))
+                                    .opacity(p)
+                                    .child(self.render_port_forward_panel(&theme, false, window, cx)),
+                            )
+                        },
+                    )
                     .when(self.is_commands_open, |el| {
                         el.child(self.render_commands_panel(&theme, true, cx))
                     })
                     .when(
                         !self.is_commands_open
+                            && !self.is_port_forward_open
                             && !self.is_ai_open
                             && commands_presence.should_render(),
                         |el| {
@@ -1507,6 +1604,7 @@ impl Render for TerminalWorkspace {
                     })
                     .when(
                         !self.is_ai_open
+                            && !self.is_port_forward_open
                             && !self.is_commands_open
                             && ai_presence.should_render(),
                         |el| {

@@ -2,7 +2,6 @@ mod fonts;
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::notification::NotificationType;
 use gpui_kit::{AppContext, Context, Entity, Task, Window};
 use kun_core::daemon::{DaemonBackend, DaemonStatus};
 use kun_proto::Settings;
@@ -170,7 +169,10 @@ impl KunTerminalApp {
             } else {
                 crate::i18n::tr("已保存")
             };
-            window.push_notification((NotificationType::Info, message), cx);
+            window.push_notification(
+                crate::views::controls::notice_notification(message, cx),
+                cx,
+            );
             self.refresh_daemon_status(cx);
         }
     }
@@ -198,7 +200,10 @@ impl KunTerminalApp {
                         app.preferences.daemon_error = None;
                         ConnectedProfiles::refresh(cx);
                         window.push_notification(
-                            (NotificationType::Success, crate::i18n::tr("已停止后台会话服务")),
+                            crate::views::controls::notice_notification(
+                                crate::i18n::tr("已停止后台会话服务"),
+                                cx,
+                            ),
                             cx,
                         );
                         app.push_log("info", "已停止后台会话服务", cx);
@@ -207,9 +212,9 @@ impl KunTerminalApp {
                         app.preferences.daemon_status = DaemonStatus::default();
                         app.preferences.daemon_error = None;
                         window.push_notification(
-                            (
-                                NotificationType::Info,
+                            crate::views::controls::notice_notification(
                                 crate::i18n::tr("当前没有运行中的后台会话服务"),
+                                cx,
                             ),
                             cx,
                         );
@@ -219,7 +224,10 @@ impl KunTerminalApp {
                         app.preferences.daemon_error = Some(detail.clone());
                         let message =
                             crate::i18n::Message::Failure("停止后台服务失败。", detail);
-                        window.push_notification((NotificationType::Error, message.text()), cx);
+                        window.push_notification(
+                            crate::views::controls::error_notification(message.text(), cx),
+                            cx,
+                        );
                         app.push_log("warning", message, cx);
                         app.refresh_daemon_status(cx);
                     }

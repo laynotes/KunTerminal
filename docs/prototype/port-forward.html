@@ -1,0 +1,1102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KunTerminal · 端口转发原型</title>
+<style>
+  :root {
+    --sidebar: #141416;
+    --canvas: #1a1a1d;
+    --surface: #222226;
+    --surface-hover: #2a2a30;
+    --surface-strong: #26262b;
+    --line: #34343d;
+    --line-soft: #2a2a31;
+    --text: #f4f4f5;
+    --text-inverse: #ffffff;
+    --muted: #9ca3af;
+    --muted-strong: #d4d4d8;
+    --primary: #2563eb;
+    --primary-hover: #3b82f6;
+    --primary-soft: #1e2e4a;
+    --accent-text: #93c5fd;
+    --success: #34d399;
+    --success-soft: #34d39924;
+    --success-text: #6ee7b7;
+    --danger: #fb7185;
+    --danger-soft: #fb718524;
+    --error-text: #fda4af;
+    --warning: #fbbf24;
+    --warning-soft: #fbbf2429;
+    --warning-text: #fcd34d;
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: #0b0b0d;
+    color: var(--text);
+    font-family: var(--font-ui);
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    padding: 24px;
+  }
+  button { font-family: inherit; }
+  .hidden { display: none !important; }
+  .mono { font-family: var(--font-mono); }
+
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.10); border-radius: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  /* ---------- Window shell ---------- */
+  .app {
+    width: min(1240px, 100%);
+    height: 760px;
+    background: var(--canvas);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 30px 90px rgba(0, 0, 0, .6);
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .titlebar {
+    height: 38px;
+    flex-shrink: 0;
+    background: var(--canvas);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    padding: 0 16px;
+    position: relative;
+  }
+  .traffic { display: flex; gap: 8px; }
+  .traffic span { width: 12px; height: 12px; border-radius: 50%; }
+  .traffic .red { background: #ff5f57; }
+  .traffic .yellow { background: #febc2e; }
+  .traffic .green { background: #28c840; }
+  .titlebar .win-title {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 12px;
+    color: var(--muted);
+    letter-spacing: .2px;
+  }
+
+  .body-row { flex: 1; min-height: 0; display: flex; }
+
+  /* ---------- Sidebar ---------- */
+  .sidebar {
+    width: 56px;
+    flex-shrink: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 0 14px;
+  }
+  .nav-group { display: flex; flex-direction: column; gap: 6px; }
+  .nav-btn {
+    width: 40px; height: 40px;
+    border: 0; border-radius: 8px;
+    background: transparent;
+    color: var(--muted-strong);
+    display: flex; align-items: center; justify-content: center;
+    cursor: default;
+    position: relative;
+  }
+  .nav-btn svg { width: 18px; height: 18px; }
+  .nav-btn.active { background: var(--primary-soft); color: var(--accent-text); }
+  .nav-btn.active::before {
+    content: "";
+    position: absolute; left: -8px; top: 10px;
+    width: 2px; height: 20px; border-radius: 1px; background: var(--primary);
+  }
+  .nav-btn:not(.active):hover { background: var(--surface-hover); }
+
+  /* ---------- Workspace ---------- */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+  .tabbar {
+    height: 36px;
+    flex-shrink: 0;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: stretch;
+  }
+  .tabs { flex: 1; min-width: 0; display: flex; overflow: hidden; }
+  .tab {
+    height: 36px;
+    flex-shrink: 0;
+    max-width: 220px;
+    padding: 0 10px 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted-strong);
+    border-right: 1px solid var(--line);
+    position: relative;
+    cursor: default;
+  }
+  .tab.active { background: var(--canvas); color: var(--text); }
+  .tab.active::before {
+    content: "";
+    position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--primary);
+  }
+  .tab .close { color: var(--muted); font-size: 14px; line-height: 1; opacity: .7; }
+  .tab .dot-conn { width: 6px; height: 6px; border-radius: 50%; background: var(--success); flex-shrink: 0; }
+  .tab-add {
+    width: 36px; flex-shrink: 0;
+    border: 0; background: transparent; color: var(--muted-strong);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .tab-add svg { width: 15px; height: 15px; }
+
+  .header-actions {
+    height: 100%;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 8px;
+    border-left: 1px solid var(--line);
+  }
+  .icon-btn {
+    width: 26px; height: 26px;
+    border: 0; border-radius: 6px;
+    background: transparent;
+    color: var(--muted-strong);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    position: relative;
+    flex-shrink: 0;
+  }
+  .icon-btn svg { width: 15px; height: 15px; }
+  .icon-btn:hover { background: var(--surface-hover); color: var(--text); }
+  .icon-btn.active { background: var(--primary-soft); color: var(--accent-text); }
+  .icon-btn.tiny { width: 24px; height: 24px; }
+  .icon-btn.tiny svg { width: 13px; height: 13px; }
+
+  .content { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+
+  /* ---------- Terminal ---------- */
+  .terminal-wrap { flex: 1; min-width: 0; min-height: 0; position: relative; background: var(--canvas); display: flex; }
+  .terminal {
+    width: 100%;
+    overflow: auto;
+    padding: 14px 18px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.65;
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .terminal .dim { color: var(--muted); }
+  .terminal .green { color: var(--success); }
+  .terminal .blue { color: var(--accent-text); }
+  .terminal .bold { font-weight: 700; }
+  .terminal .yellow { color: var(--warning-text); }
+  .cursor {
+    display: inline-block;
+    width: 8px; height: 15px;
+    background: var(--text);
+    vertical-align: -2px;
+    margin-left: 2px;
+    animation: blink 1.15s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .detect-pill {
+    position: absolute;
+    right: 16px; bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 7px 8px 7px 10px;
+    font-size: 11.5px;
+    color: var(--muted-strong);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, .45);
+    cursor: pointer;
+    user-select: none;
+  }
+  .detect-pill:hover { border-color: var(--primary); }
+  .detect-pill .pill-cta { color: var(--accent-text); font-weight: 500; }
+  .detect-pill .pill-close {
+    border: 0; background: transparent; color: var(--muted);
+    width: 20px; height: 20px; border-radius: 4px; line-height: 1;
+    font-size: 14px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .detect-pill .pill-close:hover { background: var(--surface-hover); color: var(--text); }
+
+  /* ---------- Drawer ---------- */
+  .drawer {
+    width: 360px;
+    flex-shrink: 0;
+    background: var(--surface);
+    border-left: 1px solid var(--line-soft);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .drawer.closed { display: none; }
+  .drawer-head {
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 10px 0 14px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .drawer-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+  .drawer-title svg { width: 15px; height: 15px; color: var(--accent-text); }
+  .count-badge {
+    font-size: 10.5px; font-weight: 500; color: var(--muted);
+    background: var(--surface-strong);
+    border: 1px solid var(--line-soft);
+    border-radius: 9px;
+    padding: 1px 6px;
+    line-height: 14px;
+  }
+
+  .conn-strip {
+    margin: 10px 12px 2px;
+    flex-shrink: 0;
+    background: var(--canvas);
+    border: 1px solid var(--line-soft);
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    min-width: 0;
+  }
+  .conn-strip .conn-name { font-weight: 600; color: var(--text); }
+  .conn-strip .conn-addr { color: var(--muted); font-family: var(--font-mono); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .dot.running { background: var(--success); box-shadow: 0 0 0 3px rgba(52, 211, 153, .12); }
+  .dot.stopped { background: transparent; border: 1.5px solid var(--muted); }
+  .dot.error { background: var(--danger); box-shadow: 0 0 0 3px rgba(251, 113, 133, .12); }
+  .dot.starting { background: var(--warning); }
+
+  .drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 18px; }
+
+  .section-label {
+    display: flex; align-items: center; gap: 6px;
+    margin: 12px 0 8px;
+    font-size: 11px; font-weight: 600;
+    color: var(--muted);
+  }
+  .section-label .num {
+    font-weight: 500; font-size: 10.5px; color: var(--muted);
+    background: var(--surface-strong);
+    border-radius: 8px; padding: 0 6px; line-height: 15px;
+  }
+
+  .detected-card {
+    background: var(--canvas);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .detected-card.mapped { border-color: rgba(52, 211, 153, .3); background: linear-gradient(0deg, rgba(52, 211, 153, .05), rgba(52, 211, 153, .05)), var(--canvas); }
+  .detected-info { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .detected-addr { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; }
+  .detected-addr .port { color: var(--accent-text); }
+  .detected-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin: 16px 0 8px;
+  }
+  .section-head .title { font-size: 11px; font-weight: 600; color: var(--muted); }
+
+  .btn {
+    height: 30px; padding: 0 12px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background .12s ease, border-color .12s ease, color .12s ease;
+  }
+  .btn:hover { background: var(--surface-hover); }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 500; }
+  .btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+  .btn.soft { background: var(--primary-soft); border-color: rgba(37, 99, 235, .28); color: var(--accent-text); }
+  .btn.soft:hover { background: #24395d; }
+  .btn.small { height: 26px; padding: 0 9px; font-size: 11.5px; border-radius: 5px; }
+  .btn.soft.green { background: var(--success-soft); border-color: rgba(52, 211, 153, .25); color: var(--success-text); }
+  .btn.soft.green:hover { background: rgba(52, 211, 153, .18); }
+
+  .rule-card {
+    position: relative;
+    background: var(--canvas);
+    border: 1px solid var(--line-soft);
+    border-radius: 8px;
+    padding: 9px 9px 8px 10px;
+    margin-bottom: 8px;
+    transition: border-color .12s ease;
+  }
+  .rule-card:hover { border-color: var(--line); }
+  .rule-card.error { border-color: rgba(251, 113, 133, .28); }
+  .rule-head { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+  .rule-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rule-actions { display: flex; align-items: center; gap: 1px; flex-shrink: 0; }
+
+  .mini-link {
+    border: 0; background: transparent; padding: 2px 5px; border-radius: 4px;
+    color: var(--accent-text); font-size: 11.5px; cursor: pointer; white-space: nowrap;
+  }
+  .mini-link:hover { background: var(--surface-hover); }
+  .mini-soft {
+    border: 1px solid rgba(37, 99, 235, .28);
+    background: var(--primary-soft); color: var(--accent-text);
+    font-size: 11px; height: 23px; padding: 0 8px; border-radius: 5px; cursor: pointer;
+  }
+  .mini-soft:hover { background: #24395d; }
+
+  .rule-map {
+    margin-top: 5px;
+    font-size: 11px;
+    color: var(--muted);
+    display: flex; align-items: center; gap: 5px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .rule-map b { color: var(--muted-strong); font-weight: 500; }
+  .rule-map .map-arrow { color: var(--muted); }
+  .rule-status {
+    margin-top: 5px;
+    font-size: 11px;
+    color: var(--muted);
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  }
+  .rule-status.ok { color: var(--success-text); }
+  .rule-status.err { color: var(--warning-text); }
+  .inline-fix {
+    border: 0; border-radius: 4px;
+    background: var(--warning-soft);
+    color: var(--warning-text);
+    font-size: 10.5px;
+    padding: 2px 6px;
+    cursor: pointer;
+  }
+  .inline-fix:hover { background: rgba(251, 191, 36, .22); }
+
+  .rule-menu {
+    position: absolute;
+    right: 6px; top: 34px;
+    z-index: 5;
+    width: 152px;
+    background: var(--surface-strong);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 4px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, .5);
+  }
+  .rule-menu button {
+    display: flex; width: 100%; align-items: center;
+    border: 0; background: transparent; color: var(--text);
+    font-size: 11.5px; padding: 6px 8px; border-radius: 4px; cursor: pointer; text-align: left;
+  }
+  .rule-menu button:hover { background: var(--surface-hover); }
+  .rule-menu .sep { height: 1px; background: var(--line-soft); margin: 4px 2px; }
+  .rule-menu .danger-item { color: var(--error-text); }
+
+  .empty-rules {
+    padding: 28px 10px;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+    color: var(--muted); font-size: 11.5px; text-align: center;
+    border: 1px dashed var(--line); border-radius: 8px;
+  }
+  .empty-rules svg { width: 26px; height: 26px; color: var(--muted); opacity: .7; }
+
+  /* ---------- Modal ---------- */
+  .overlay {
+    position: absolute; inset: 0;
+    background: rgba(7, 9, 19, .72);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 20;
+    animation: fadeIn .14s ease;
+  }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+  .modal {
+    width: 480px;
+    max-width: calc(100% - 40px);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, .65);
+    animation: pop .14s ease;
+  }
+  @keyframes pop { from { transform: translateY(6px); opacity: .6; } to { transform: none; opacity: 1; } }
+  .modal-head {
+    height: 48px;
+    padding: 0 14px 0 18px;
+    display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--line-soft);
+    font-size: 13.5px; font-weight: 600;
+  }
+  .modal-body { padding: 16px 18px 6px; display: flex; flex-direction: column; gap: 12px; }
+  .field-row { display: flex; align-items: center; gap: 10px; min-height: 30px; }
+  .field-row .label { width: 42px; flex-shrink: 0; font-size: 11.5px; color: var(--muted); }
+  .conn-value { display: flex; align-items: center; gap: 7px; font-size: 12px; background: var(--canvas); border: 1px solid var(--line-soft); border-radius: 6px; padding: 6px 9px; flex: 1; min-width: 0; }
+  .conn-value .addr { color: var(--muted); font-family: var(--font-mono); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .addr-row { display: flex; align-items: center; gap: 10px; }
+  .addr-row .label { width: 42px; flex-shrink: 0; font-size: 11.5px; color: var(--muted); }
+  .addr-fields { flex: 1; display: flex; align-items: center; gap: 5px; }
+  .input {
+    height: 32px;
+    background: var(--canvas);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--text);
+    font-size: 12px;
+    padding: 0 9px;
+    outline: none;
+    min-width: 0;
+  }
+  .input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, .20); }
+  .input::placeholder { color: var(--muted); opacity: .7; }
+  .input.host { flex: 1; font-family: var(--font-mono); font-size: 11.5px; }
+  .input.port { width: 86px; font-family: var(--font-mono); font-size: 11.5px; text-align: left; }
+  .colon { color: var(--muted); font-family: var(--font-mono); }
+
+  .inline-warn {
+    margin-left: 52px;
+    margin-top: -6px;
+    background: var(--warning-soft);
+    color: var(--warning-text);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 11.5px;
+    display: flex; align-items: center; gap: 8px;
+  }
+
+  .check-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-strong); cursor: pointer; padding-left: 52px; }
+  .check-row input { accent-color: var(--primary); width: 14px; height: 14px; margin: 0; }
+  .hint { font-size: 11px; color: var(--muted); padding-left: 52px; line-height: 1.5; }
+
+  .modal-foot {
+    padding: 14px 18px 16px;
+    display: flex; justify-content: flex-end; gap: 8px;
+  }
+
+  /* ---------- Toast ---------- */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 36px;
+    transform: translate(-50%, 16px);
+    background: var(--surface-strong);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: 12px;
+    padding: 9px 14px;
+    border-radius: 8px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, .45);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .16s ease, transform .16s ease;
+    z-index: 60;
+    display: flex; align-items: center; gap: 7px;
+    white-space: nowrap;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast .dot { background: var(--success); }
+</style>
+</head>
+<body>
+
+<div class="app">
+  <!-- Titlebar -->
+  <header class="titlebar">
+    <div class="traffic"><span class="red"></span><span class="yellow"></span><span class="green"></span></div>
+    <div class="win-title">KunTerminal</div>
+  </header>
+
+  <div class="body-row">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="nav-group">
+        <button class="nav-btn" title="连接管理">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.01M6 17.5h.01"/></svg>
+        </button>
+        <button class="nav-btn active" title="终端">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>
+        </button>
+        <button class="nav-btn" title="SFTP 文件管理">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        </button>
+        <button class="nav-btn" title="Cloud IDE">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></svg>
+        </button>
+        <button class="nav-btn" title="系统设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg>
+        </button>
+      </div>
+      <button class="nav-btn" title="切换主题">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+      </button>
+    </aside>
+
+    <!-- Main workspace -->
+    <main class="main">
+      <!-- Tab bar -->
+      <div class="tabbar">
+        <div class="tabs">
+          <div class="tab active">
+            <span class="dot-conn"></span>
+            <span>prod-api</span>
+            <span class="close">×</span>
+          </div>
+          <div class="tab"><span>staging</span><span class="close">×</span></div>
+          <div class="tab"><span>本地 ~</span><span class="close">×</span></div>
+        </div>
+        <button class="tab-add" title="新建标签">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <div class="header-actions">
+          <button class="icon-btn" title="左右分屏">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
+          </button>
+          <button class="icon-btn" title="上下分屏">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></svg>
+          </button>
+          <button class="icon-btn active" id="toggleForward" title="端口转发">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>
+          </button>
+          <button class="icon-btn" title="快捷命令">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+          </button>
+          <button class="icon-btn" title="AI 助手">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M8 13h.01M16 13h.01M9.5 17h5"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="content">
+        <!-- Terminal -->
+        <div class="terminal-wrap">
+          <div class="terminal"><span class="dim">Last login: Wed Dec 16 16:43:12 2025 from 10.0.0.2</span>
+<span class="green bold">prod-api</span>:<span class="blue bold">~</span># cd /srv/my-app
+<span class="green bold">prod-api</span>:<span class="blue bold">/srv/my-app</span># npm run dev
+
+&gt; my-app@0.1.0 dev
+&gt; vite
+
+  <span class="green bold">VITE</span> <span class="bold">v6.0.3</span>  ready in 312 ms
+
+  <span class="green">➜</span>  <span class="bold">Local</span>:   <span class="blue">http://127.0.0.1:3000/</span>
+  <span class="green">➜</span>  <span class="bold">Network</span>: use --host to expose
+  <span class="green">➜</span>  press <span class="bold">h + enter</span> to show help
+<span class="green bold">prod-api</span>:<span class="blue bold">/srv/my-app</span># <span class="cursor"></span></div>
+
+          <div class="detect-pill" id="detectPill"></div>
+        </div>
+
+        <!-- Forward drawer -->
+        <aside class="drawer" id="drawer">
+          <div class="drawer-head">
+            <div class="drawer-title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>
+              <span>端口转发</span>
+              <span class="count-badge" id="ruleCount">0</span>
+            </div>
+            <button class="icon-btn" id="closeDrawer" title="关闭">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+
+          <div class="conn-strip">
+            <span class="dot running"></span>
+            <span class="conn-name">prod-api</span>
+            <span class="conn-addr">root@10.0.0.8:22</span>
+          </div>
+
+          <div class="drawer-body">
+            <div id="detectedSection"></div>
+            <div class="section-head">
+              <span class="title">转发规则</span>
+              <button class="btn soft small" id="newRuleBtn">+ 新建</button>
+            </div>
+            <div id="rules"></div>
+          </div>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <!-- Modal -->
+  <div class="overlay hidden" id="overlay">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="新建端口转发">
+      <div class="modal-head">
+        <span>新建端口转发</span>
+        <button class="icon-btn" id="closeModal" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="field-row">
+          <span class="label">连接</span>
+          <div class="conn-value">
+            <span class="dot running"></span>
+            <span>prod-api</span>
+            <span class="addr">root@10.0.0.8:22</span>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <span class="label">名称</span>
+          <input class="input" id="fName" style="flex:1" placeholder="例如 Vite dev" autocomplete="off">
+        </div>
+
+        <div class="addr-row">
+          <span class="label">本地</span>
+          <div class="addr-fields">
+            <input class="input host" id="fLocalHost" value="127.0.0.1" autocomplete="off" spellcheck="false">
+            <span class="colon">:</span>
+            <input class="input port" id="fLocalPort" value="3000" inputmode="numeric" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="addr-row">
+          <span class="label">远端</span>
+          <div class="addr-fields">
+            <input class="input host" id="fRemoteHost" value="127.0.0.1" autocomplete="off" spellcheck="false">
+            <span class="colon">:</span>
+            <input class="input port" id="fRemotePort" value="3000" inputmode="numeric" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="inline-warn hidden" id="localWarn"></div>
+
+        <label class="check-row">
+          <input type="checkbox" id="fAutoStart" checked>
+          <span>连接建立后自动启动</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="fOpenBrowser">
+          <span>启动后打开浏览器</span>
+        </label>
+
+        <div class="hint">仅本机可访问。本地绑定 127.0.0.1 时，局域网内其他设备不会连接到此端口。</div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="cancelModal">取消</button>
+        <button class="btn primary" id="createRuleBtn">创建并启动</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"><span class="dot"></span><span id="toastText"></span></div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const svgStop = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>';
+  const svgSwap = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>';
+
+  const state = {
+    detected: { host: '127.0.0.1', port: 3000, mapped: false, dismissed: false },
+    drawerOpen: true,
+    menu: null,
+    rules: [
+      { id: 1, name: 'MySQL', localHost: '127.0.0.1', localPort: 3307, remoteHost: '127.0.0.1', remotePort: 3306, status: 'running', web: false, uptime: '12 分钟', up: '18 KB', down: '4.2 MB' },
+      { id: 2, name: 'Grafana', localHost: '127.0.0.1', localPort: 8080, remoteHost: '127.0.0.1', remotePort: 3000, status: 'stopped', web: true },
+      { id: 3, name: 'API 网关', localHost: '127.0.0.1', localPort: 3001, remoteHost: '127.0.0.1', remotePort: 8000, status: 'error', web: true, error: '本地端口 3001 被占用' },
+    ],
+    nextId: 4,
+  };
+
+  let toastTimer = null;
+  function toast(text) {
+    $('toastText').textContent = text;
+    $('toast').classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => $('toast').classList.remove('show'), 2200);
+  }
+
+  function activeRules() {
+    return state.rules.filter((r) => r.status === 'running' || r.status === 'stopped');
+  }
+  function portTaken(port, exceptId = null) {
+    return state.rules.some((r) => r.id !== exceptId && (r.status === 'running' || r.status === 'stopped') && r.localPort === port);
+  }
+  function nextFreePort(from, exceptId = null) {
+    let p = from + 1;
+    while (p < 65536 && portTaken(p, exceptId)) p += 1;
+    return p;
+  }
+
+  function statusLine(r) {
+    if (r.status === 'running') {
+      return `<div class="rule-status ok">运行中 · ${esc(r.uptime || '刚刚')} · ↑${esc(r.up || '0 B')} ↓${esc(r.down || '0 B')}</div>`;
+    }
+    if (r.status === 'stopped') {
+      return `<div class="rule-status">未启动</div>`;
+    }
+    if (r.status === 'error') {
+      return `<div class="rule-status err"><span>⚠ ${esc(r.error || '转发失败')}</span><button class="inline-fix" data-act="fix">改用 ${nextFreePort(r.localPort, r.id)}</button></div>`;
+    }
+    return '';
+  }
+
+  function renderDetected() {
+    const d = state.detected;
+    const mapped = d.mapped;
+    const card = mapped
+      ? `<div class="detected-card mapped">
+           <div class="detected-info">
+             <div class="detected-addr mono"><span class="dot running"></span><span>localhost:${d.port}</span></div>
+             <div class="detected-sub">本地 ${d.port} → 远端 ${d.host}:${d.port} · 运行中</div>
+           </div>
+           <button class="btn soft green small" data-drawer-act="open">打开 ↗</button>
+         </div>`
+      : `<div class="detected-card">
+           <div class="detected-info">
+             <div class="detected-addr mono"><span class="dot running"></span><span>${d.host}:<span class="port">${d.port}</span></span></div>
+             <div class="detected-sub">http://${d.host}:${d.port} · 来自终端输出</div>
+           </div>
+           <button class="btn soft small" data-drawer-act="map">映射</button>
+         </div>`;
+    $('detectedSection').innerHTML = `<div class="section-label">检测到的服务 <span class="num">1</span></div>${card}`;
+  }
+
+  function renderRules() {
+    $('ruleCount').textContent = state.rules.length;
+    if (state.rules.length === 0) {
+      $('rules').innerHTML = `<div class="empty-rules">${svgSwap}<span>还没有转发规则</span></div>`;
+      return;
+    }
+    $('rules').innerHTML = state.rules.map((r) => {
+      const running = r.status === 'running';
+      const stopped = r.status === 'stopped';
+      const menu = state.menu === r.id
+        ? `<div class="rule-menu">
+             <button data-act="copy">复制本地地址</button>
+             <button data-act="restart">重启</button>
+             <div class="sep"></div>
+             <button class="danger-item" data-act="delete">删除</button>
+           </div>`
+        : '';
+      return `<article class="rule-card ${r.status}${r.status === 'error' ? ' error' : ''}" data-id="${r.id}">
+        <div class="rule-head">
+          <span class="dot ${r.status}"></span>
+          <span class="rule-name">${esc(r.name)}</span>
+          <div class="rule-actions">
+            ${running && r.web ? '<button class="mini-link" data-act="open">打开 ↗</button>' : ''}
+            ${running ? `<button class="icon-btn tiny" data-act="stop" title="停止">${svgStop}</button>` : ''}
+            ${stopped ? '<button class="mini-soft" data-act="start">启动</button>' : ''}
+            <button class="icon-btn tiny" data-act="menu" title="更多">⋯</button>
+          </div>
+        </div>
+        <div class="rule-map mono">本地 <b>${esc(r.localHost)}:${r.localPort}</b> <span class="map-arrow">→</span> <span>${esc(r.remoteHost)}:${r.remotePort}</span></div>
+        ${statusLine(r)}
+        ${menu}
+      </article>`;
+    }).join('');
+  }
+
+  function renderPill() {
+    const d = state.detected;
+    const pill = $('detectPill');
+    if (!d.mapped && d.dismissed) {
+      pill.classList.add('hidden');
+      return;
+    }
+    pill.classList.remove('hidden');
+    if (d.mapped) {
+      pill.innerHTML = `<span class="dot running"></span><span class="mono">localhost:${d.port}</span><span class="pill-cta">打开 ↗</span><span class="pill-close" data-pill-act="dismiss" title="关闭">×</span>`;
+    } else {
+      pill.innerHTML = `<span class="dot running"></span><span>检测到服务</span><span class="mono">${d.host}:${d.port}</span><button class="mini-link" data-pill-act="map">映射到本地</button><span class="pill-close" data-pill-act="dismiss" title="关闭">×</span>`;
+    }
+  }
+
+  function renderAll() {
+    renderDetected();
+    renderRules();
+    renderPill();
+  }
+
+  /* ---------- Actions ---------- */
+  function mapDetected() {
+    const d = state.detected;
+    if (d.mapped) return;
+    if (portTaken(d.port)) {
+      toast(`本地端口 ${d.port} 已被占用`);
+      return;
+    }
+    state.rules.push({
+      id: state.nextId++, name: 'Vite dev',
+      localHost: '127.0.0.1', localPort: d.port,
+      remoteHost: d.host, remotePort: d.port,
+      status: 'running', web: true, uptime: '刚刚', up: '0 B', down: '0 B',
+    });
+    d.mapped = true;
+    d.dismissed = false;
+    state.menu = null;
+    renderAll();
+    toast('已映射到本地 http://localhost:3000');
+  }
+
+  function handleRuleAction(act, card) {
+    const id = Number(card.dataset.id);
+    const r = state.rules.find((x) => x.id === id);
+    if (!r) return;
+
+    if (act === 'menu') {
+      state.menu = state.menu === id ? null : id;
+      renderRules();
+      return;
+    }
+    if (act === 'open') {
+      state.menu = null;
+      toast(`已在浏览器打开 http://localhost:${r.localPort}`);
+      renderRules();
+      return;
+    }
+    if (act === 'stop') {
+      r.status = 'stopped';
+      state.menu = null;
+      renderRules();
+      toast(`已停止 ${r.name}`);
+      return;
+    }
+    if (act === 'start' || act === 'restart') {
+      if (portTaken(r.localPort, r.id)) {
+        r.status = 'error';
+        r.error = `本地端口 ${r.localPort} 被占用`;
+      } else {
+        r.status = 'running';
+        r.uptime = '刚刚';
+        if (act === 'start') { r.up = '0 B'; r.down = '0 B'; }
+        delete r.error;
+      }
+      state.menu = null;
+      renderRules();
+      toast(`已启动 ${r.name}`);
+      return;
+    }
+    if (act === 'fix') {
+      const alt = nextFreePort(r.localPort, r.id);
+      r.localPort = alt;
+      r.status = 'running';
+      r.uptime = '刚刚';
+      r.up = '0 B';
+      r.down = '0 B';
+      delete r.error;
+      state.menu = null;
+      renderRules();
+      toast(`已改用本地端口 ${alt}`);
+      return;
+    }
+    if (act === 'copy') {
+      const addr = `${r.localHost}:${r.localPort}`;
+      if (navigator.clipboard) navigator.clipboard.writeText(addr).catch(() => {});
+      state.menu = null;
+      renderRules();
+      toast(`已复制 ${addr}`);
+      return;
+    }
+    if (act === 'delete') {
+      const wasDetected = r.name === 'Vite dev' && state.detected.mapped && r.localPort === state.detected.port;
+      state.rules = state.rules.filter((x) => x.id !== id);
+      if (wasDetected) {
+        state.detected.mapped = false;
+        state.detected.dismissed = true;
+      }
+      state.menu = null;
+      renderAll();
+      toast(`已删除 ${r.name}`);
+    }
+  }
+
+  /* ---------- Drawer open/close ---------- */
+  function setDrawer(open) {
+    state.drawerOpen = open;
+    $('drawer').classList.toggle('closed', !open);
+    $('toggleForward').classList.toggle('active', open);
+  }
+
+  /* ---------- Modal ---------- */
+  function openModal() {
+    $('fName').value = '';
+    $('fLocalHost').value = '127.0.0.1';
+    $('fLocalPort').value = '3000';
+    $('fRemoteHost').value = '127.0.0.1';
+    $('fRemotePort').value = '3000';
+    $('fAutoStart').checked = true;
+    $('fOpenBrowser').checked = false;
+    const warn = $('localWarn');
+    warn.classList.add('hidden');
+    warn.innerHTML = '';
+    $('overlay').classList.remove('hidden');
+    setTimeout(() => $('fName').focus(), 40);
+  }
+  function closeModal() {
+    $('overlay').classList.add('hidden');
+  }
+  function validateLocalPort() {
+    const raw = $('fLocalPort').value.trim();
+    const port = Number(raw);
+    const warn = $('localWarn');
+    if (!/^\d+$/.test(raw) || !Number.isInteger(port) || port < 1 || port > 65535) {
+      warn.classList.remove('hidden');
+      warn.innerHTML = '<span>请输入 1–65535 之间的本地端口</span>';
+      return false;
+    }
+    if (portTaken(port)) {
+      const alt = nextFreePort(port);
+      warn.classList.remove('hidden');
+      warn.innerHTML = `<span>⚠ 本地端口 ${port} 已被占用</span><button class="inline-fix" type="button" data-act="fix-local">改用 ${alt}</button>`;
+      return false;
+    }
+    warn.classList.add('hidden');
+    warn.innerHTML = '';
+    return true;
+  }
+  function createRule() {
+    if (!validateLocalPort()) {
+      $('fLocalPort').focus();
+      return;
+    }
+    const localHost = $('fLocalHost').value.trim() || '127.0.0.1';
+    const remoteHost = $('fRemoteHost').value.trim() || '127.0.0.1';
+    const localPort = Number($('fLocalPort').value.trim());
+    const remoteRaw = $('fRemotePort').value.trim();
+    const remotePort = Number(remoteRaw);
+    if (!/^\d+$/.test(remoteRaw) || remotePort < 1 || remotePort > 65535) {
+      const warn = $('localWarn');
+      warn.classList.remove('hidden');
+      warn.innerHTML = '<span>请输入 1–65535 之间的远端端口</span>';
+      $('fRemotePort').focus();
+      return;
+    }
+    const name = $('fName').value.trim() || `服务 :${remotePort}`;
+    const autoStart = $('fAutoStart').checked;
+    const web = $('fOpenBrowser').checked;
+    state.rules.push({
+      id: state.nextId++, name,
+      localHost, localPort, remoteHost, remotePort,
+      status: autoStart ? 'running' : 'stopped',
+      web,
+      uptime: autoStart ? '刚刚' : undefined,
+      up: autoStart ? '0 B' : undefined,
+      down: autoStart ? '0 B' : undefined,
+    });
+    state.menu = null;
+    closeModal();
+    renderAll();
+    if (autoStart) toast(`已创建并启动 ${name}`);
+    else toast(`已保存 ${name}`);
+    if (autoStart && web) setTimeout(() => toast(`已在浏览器打开 http://localhost:${localPort}`), 900);
+  }
+
+  /* ---------- Events ---------- */
+  $('toggleForward').addEventListener('click', () => setDrawer(!state.drawerOpen));
+  $('closeDrawer').addEventListener('click', () => setDrawer(false));
+  $('newRuleBtn').addEventListener('click', openModal);
+
+  $('drawer').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-drawer-act]');
+    if (!btn) return;
+    if (btn.dataset.drawerAct === 'map') mapDetected();
+    else if (btn.dataset.drawerAct === 'open') toast(`已在浏览器打开 http://localhost:${state.detected.port}`);
+  });
+
+  $('rules').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    const card = btn.closest('.rule-card');
+    if (!card) return;
+    handleRuleAction(btn.dataset.act, card);
+  });
+
+  document.addEventListener('click', (e) => {
+    if (state.menu !== null && !e.target.closest('.rule-card')) {
+      state.menu = null;
+      renderRules();
+    }
+  });
+
+  $('detectPill').addEventListener('click', (e) => {
+    const actionEl = e.target.closest('[data-pill-act]');
+    if (actionEl) {
+      e.stopPropagation();
+      if (actionEl.dataset.pillAct === 'dismiss' && !state.detected.mapped) {
+        state.detected.dismissed = true;
+        renderPill();
+        return;
+      }
+      if (actionEl.dataset.pillAct === 'map') {
+        mapDetected();
+        return;
+      }
+    }
+    if (state.detected.mapped) toast(`已在浏览器打开 http://localhost:${state.detected.port}`);
+    else mapDetected();
+  });
+
+  $('overlay').addEventListener('click', (e) => {
+    if (e.target === $('overlay')) closeModal();
+  });
+  $('closeModal').addEventListener('click', closeModal);
+  $('cancelModal').addEventListener('click', closeModal);
+  $('createRuleBtn').addEventListener('click', createRule);
+
+  $('fLocalPort').addEventListener('input', validateLocalPort);
+  $('fLocalPort').addEventListener('blur', validateLocalPort);
+  $('fRemotePort').addEventListener('input', () => {
+    const warn = $('localWarn');
+    warn.classList.add('hidden');
+    warn.innerHTML = '';
+  });
+
+  $('overlay').addEventListener('click', (e) => {
+    const fix = e.target.closest('[data-act="fix-local"]');
+    if (!fix) return;
+    const alt = nextFreePort(Number($('fLocalPort').value) || 0);
+    $('fLocalPort').value = alt;
+    validateLocalPort();
+    $('fLocalPort').focus();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('overlay').classList.contains('hidden')) closeModal();
+  });
+
+  renderAll();
+</script>
+</body>
+</html>

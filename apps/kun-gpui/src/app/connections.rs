@@ -207,6 +207,13 @@ impl KunTerminalApp {
                 if let Some(connection) = self.saved_connection(&id) {
                     let name = connection.name.clone();
                     self.backend.close_by_connection_id(&id);
+                    cx.global::<crate::persistence::DesktopRuntime>()
+                        .port_forwards
+                        .stop_for_connection(&id);
+                    self.terminal_workspace.update(cx, |ws, cx| {
+                        ws.sync_port_forward_ticker(cx);
+                        cx.notify();
+                    });
                     ConnectedProfiles::refresh(cx);
                     self.close_sftp_profile(&id, cx);
                     self.report_connection_result(true, Message::Named("已断开", name), false, cx);
@@ -298,6 +305,22 @@ impl KunTerminalApp {
         self.saved_connection(id)
             .filter(|conn| !conn.id.is_empty() && !is_ftp(conn))
             .cloned()
+    }
+
+    pub(crate) fn saved_ssh_connections(&self) -> Vec<Connection> {
+        self.config_info
+            .state
+            .connections
+            .iter()
+            .filter(|conn| !conn.id.is_empty() && !is_ftp(conn))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn resolved_ssh_connection(&self, id: &str) -> Option<(Connection, i32)> {
+        let conn = self.saved_ssh_connection(id)?;
+        let resolved = self.config_store.resolve_connection_with_secrets(conn);
+        Some((resolved, self.config_info.state.settings.keepalive))
     }
 
     pub(super) fn active_connection_ids(&self, cx: &App) -> Vec<String> {
@@ -527,7 +550,16 @@ impl KunTerminalApp {
                             .state
                             .connections
                             .retain(|conn| conn.id != id);
+                        self.config_info
+                            .state
+                            .port_forwards
+                            .retain(|rule| rule.connection_id != id);
                         self.backend.close_by_connection_id(&id);
+                        cx.global::<crate::persistence::DesktopRuntime>()
+                            .port_forwards
+                            .stop_for_connection(&id);
+                        self.terminal_workspace
+                            .update(cx, |ws, cx| ws.remove_connection_port_forwards(&id, cx));
                         ConnectedProfiles::refresh(cx);
                         self.close_sftp_profile(&id, cx);
                         self.reset_missing_connection_group();
@@ -688,12 +720,20 @@ impl KunTerminalApp {
                         ws.attach_pane(pane_id, info, transport, rx, cx)
                     });
                     if connected {
-                        self.record_connection_time(&request.conn.id, cx);
+                        let conn_id = request.conn.id.clone();
+                        self.record_connection_time(&conn_id, cx);
                         self.push_log(
                             "success",
                             Message::Named("SSH 已连接到", request.conn.name),
                             cx,
                         );
+                        if let Some((resolved_conn, keepalive)) =
+                            self.resolved_ssh_connection(&conn_id)
+                        {
+                            self.terminal_workspace.update(cx, |ws, cx| {
+                                ws.auto_start_port_forwards(resolved_conn, keepalive, window, cx);
+                            });
+                        }
                     } else {
                         let _ = self.backend.close_session(&session_id);
                     }
