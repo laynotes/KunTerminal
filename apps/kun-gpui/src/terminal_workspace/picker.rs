@@ -210,7 +210,7 @@ impl TerminalPicker {
                                     &theme,
                                     Icon::new(IconName::Terminal)
                                         .size(px(16.0))
-                                        .text_color(theme.primary)
+                                        .text_color(theme.accent_text())
                                         .into_any_element(),
                                 )
                                 .on_click(move |_, window, cx| {

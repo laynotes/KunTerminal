@@ -43,7 +43,7 @@ impl Render for Preview {
             .child(
                 Icon::new(IconName::Files)
                     .size(px(14.0))
-                    .text_color(self.theme.primary),
+                    .text_color(self.theme.accent_text()),
             )
             .child(div().min_w_0().truncate().child(self.label.clone()))
     }

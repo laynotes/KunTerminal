@@ -161,12 +161,12 @@ pub fn render_ide_view(
                             .py(px(5.0))
                             .text_xs()
                             .bg(if feedback.success {
-                                theme.success_soft
+                                theme.primary_soft
                             } else {
                                 theme.danger_soft
                             })
                             .text_color(if feedback.success {
-                                theme.success_text()
+                                theme.accent_text()
                             } else {
                                 theme.error_text()
                             })

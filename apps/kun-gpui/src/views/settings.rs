@@ -109,7 +109,7 @@ pub fn render_settings_view(
                         .child(
                             Icon::new(IconName::Settings)
                                 .size(px(17.0))
-                                .text_color(theme.primary),
+                                .text_color(theme.accent_text()),
                         )
                         .child(
                             div()
@@ -419,7 +419,7 @@ fn render_preferences(
                     el.child(
                         div()
                             .text_xs()
-                            .text_color(theme.success_text())
+                            .text_color(theme.accent_text())
                             .child(tr("已保存")),
                     )
                 })

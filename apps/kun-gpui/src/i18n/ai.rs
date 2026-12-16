@@ -10,6 +10,7 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "默认模型" => "Default model",
         "默认服务地址" => "Default endpoint",
         "默认模型（沿用 CLI 配置）" => "Default (use CLI configuration)",
+        "沿用 CLI 默认" => "CLI default",
         "拉取模型" => "Fetch models",
         "刷新模型" => "Refresh models",
         "删除提供商" => "Delete provider",
@@ -26,6 +27,7 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         }
         "搜索模型或提供商…" => "Search models or providers…",
         "搜索模型或提供商" => "Search models or providers",
+        "清除搜索" => "Clear search",
         "搜索结果" => "Search results",
         "没有匹配的模型" => "No matching models",
         "个模型" => "models",
@@ -33,6 +35,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "低" => "Low",
         "中" => "Medium",
         "高" => "High",
+        "极高" => "XHigh",
+        "最大" => "Max",
+        "当前不支持" => "Not supported",
         "该 CLI 不支持推理强度" => "This CLI does not support reasoning effort",
         "该 CLI 使用默认模型" => "This CLI uses its default model",
         "未发现可切换的模型，可沿用 CLI 配置" => {
@@ -132,8 +137,8 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "确认执行" => "Confirm and run",
         "退出码" => "Exit",
         "本地 CLI 命令格式无效。" => "Invalid local CLI command.",
-        "未找到 Codex、Claude、Gemini 或 Ollama。请在 AI 设置填写本地 CLI 的可执行文件路径。" => {
-            "No Codex, Claude, Gemini or Ollama installation was found. Enter the executable path in AI settings."
+        "未找到 Codex、Claude、Antigravity、Gemini 或 Ollama。请在 AI 设置填写本地 CLI 的可执行文件路径。" => {
+            "No Codex, Claude, Antigravity, Gemini or Ollama installation was found. Enter the executable path in AI settings."
         }
         "当前本地 CLI 不支持图片输入。" => "This local CLI does not accept images.",
         "本地 CLI 的回复超限。" => "The local CLI response was too large.",

@@ -17,7 +17,8 @@ use local_cli::call_cli;
 
 pub use local_cli::{
     LOCAL_CLI_PRESETS, LocalCliModel, LocalCliOption, local_cli_supports_images,
-    preferred_local_cli, start_cli_detection, start_cli_discovery,
+    preferred_local_cli, start_cli_detection, start_cli_discovery, start_cli_model_enrichment,
+    start_fast_cli_discovery,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -133,6 +134,8 @@ pub fn normalize_reasoning_effort(raw: &str) -> Option<&'static str> {
         "low" => Some("low"),
         "medium" => Some("medium"),
         "high" => Some("high"),
+        "xhigh" => Some("xhigh"),
+        "max" => Some("max"),
         _ => None,
     }
 }
@@ -228,7 +231,11 @@ async fn call_api(provider: AIProviderSettings, request: ChatRequest) -> Result<
     payload.insert("model".into(), json!(provider.openai_model.trim()));
     payload.insert("messages".into(), json!(messages(request)));
     if let Some(effort) = normalize_reasoning_effort(&provider.reasoning_effort) {
-        payload.insert("reasoning_effort".into(), json!(effort));
+        let api_effort = match effort {
+            "xhigh" | "max" => "high",
+            other => other,
+        };
+        payload.insert("reasoning_effort".into(), json!(api_effort));
     }
     let body = Value::Object(payload).to_string();
     let mut builder = Request::post(uri).header(header::CONTENT_TYPE, "application/json");
@@ -429,5 +436,16 @@ mod tests {
             resolve_api_endpoint(&settings),
             ("https://api.deepseek.com".into(), "ds-key".into(), true)
         );
+    }
+
+    #[test]
+    fn normalizes_all_reasoning_effort_levels() {
+        assert_eq!(normalize_reasoning_effort(" LOW "), Some("low"));
+        assert_eq!(normalize_reasoning_effort("medium"), Some("medium"));
+        assert_eq!(normalize_reasoning_effort("High"), Some("high"));
+        assert_eq!(normalize_reasoning_effort("xhigh"), Some("xhigh"));
+        assert_eq!(normalize_reasoning_effort("MAX"), Some("max"));
+        assert_eq!(normalize_reasoning_effort(""), None);
+        assert_eq!(normalize_reasoning_effort("ultra"), None);
     }
 }

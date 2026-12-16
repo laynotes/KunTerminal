@@ -236,7 +236,7 @@ fn trigger(
             div()
                 .flex_shrink_0()
                 .when(connecting, |el| {
-                    el.child(Spinner::new().small().color(theme.primary))
+                    el.child(Spinner::new().small().color(theme.accent_text()))
                 })
                 .when(!connecting, |el| {
                     el.child(div().size(px(6.0)).rounded_full().bg(if online {

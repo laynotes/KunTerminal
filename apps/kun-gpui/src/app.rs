@@ -682,10 +682,10 @@ impl KunTerminalApp {
                         .overflow_hidden()
                         .children(self.logs.iter().rev().take(12).rev().map(|log| {
                             let level_color = match log.level.as_str() {
-                                "success" => theme.success,
-                                "warning" => theme.warning,
-                                "danger" => theme.danger,
-                                _ => theme.primary,
+                                "success" => theme.success_text(),
+                                "warning" => theme.warning_text(),
+                                "danger" => theme.error_text(),
+                                _ => theme.accent_text(),
                             };
                             div()
                                 .flex()
@@ -721,6 +721,147 @@ impl KunTerminalApp {
     }
 }
 
+fn apply_component_palette(theme: &mut ComponentTheme, palette: &KunTheme) {
+    theme.radius = px(6.0);
+    theme.radius_lg = px(10.0);
+    let colors = &mut theme.colors;
+    colors.background = palette.surface;
+    colors.foreground = palette.text;
+    colors.muted = palette.muted_soft;
+    colors.muted_foreground = palette.secondary_text();
+    colors.border = palette.line;
+    colors.popover = palette.surface;
+    colors.popover_foreground = palette.text;
+    colors.accent = palette.surface_hover;
+    colors.accent_foreground = palette.text;
+    colors.list = palette.surface;
+    colors.list_even = palette.surface_strong;
+    colors.list_head = palette.canvas;
+    colors.list_hover = palette.surface_hover;
+    colors.list_active = palette.primary_soft;
+    colors.list_active_border = palette.primary;
+    colors.list_highlight_foreground = palette.accent_text();
+    colors.input = palette.line;
+    colors.ring = palette.primary;
+    colors.caret = palette.accent_text();
+    colors.selection = palette.primary_soft;
+    colors.scrollbar_thumb = palette.muted.opacity(0.65);
+    colors.scrollbar_thumb_hover = palette.secondary_text();
+
+    colors.link = palette.accent_text();
+    colors.link_hover = palette.primary_hover;
+    colors.link_active = palette.primary;
+
+    colors.secondary = palette.surface;
+    colors.secondary_hover = palette.surface_hover;
+    colors.secondary_active = palette.primary_soft;
+    colors.secondary_foreground = palette.secondary_text();
+    colors.button_secondary = palette.surface;
+    colors.button_secondary_hover = palette.surface_hover;
+    colors.button_secondary_active = palette.primary_soft;
+    colors.button_secondary_foreground = palette.text;
+
+    colors.primary = palette.primary;
+    colors.primary_foreground = palette.text_inverse;
+    colors.primary_hover = palette.primary_hover;
+    colors.primary_active = palette.primary;
+    colors.button_primary = colors.primary;
+    colors.button_primary_foreground = colors.primary_foreground;
+    colors.button_primary_hover = colors.primary_hover;
+    colors.button_primary_active = palette.primary.blend(gpui_kit::rgba(0x00000026).into());
+    colors.button = palette.surface;
+    colors.button_foreground = palette.text;
+    colors.button_hover = palette.surface.blend(palette.primary.opacity(0.08));
+    colors.button_active = palette.primary_soft;
+
+    colors.info = palette.accent_text();
+    colors.info_foreground = palette.text_inverse;
+    colors.info_hover = palette.primary_hover;
+    colors.info_active = palette.primary;
+    colors.button_info = palette.primary;
+    colors.button_info_foreground = palette.text_inverse;
+    colors.button_info_hover = palette.primary_hover;
+    colors.button_info_active = colors.button_primary_active;
+
+    colors.success = palette.success_text();
+    colors.success_foreground = palette.text_inverse;
+    colors.success_hover = palette.success;
+    colors.success_active = palette.success_text();
+    colors.button_success = colors.success;
+    colors.button_success_foreground = colors.success_foreground;
+    colors.button_success_hover = colors.success_hover;
+    colors.button_success_active = colors.success_active;
+
+    colors.warning = palette.warning_text();
+    colors.warning_foreground = palette.text_inverse;
+    colors.warning_hover = palette.warning;
+    colors.warning_active = palette.warning_text();
+    colors.button_warning = colors.warning;
+    colors.button_warning_foreground = colors.warning_foreground;
+    colors.button_warning_hover = colors.warning_hover;
+    colors.button_warning_active = colors.warning_active;
+
+    colors.danger = palette.error_text();
+    colors.danger_foreground = palette.danger_foreground();
+    colors.danger_hover = palette.danger_hover;
+    colors.danger_active = colors.danger;
+    colors.button_danger = colors.danger;
+    colors.button_danger_foreground = colors.danger_foreground;
+    colors.button_danger_hover = colors.danger_hover;
+    colors.button_danger_active = colors.danger.blend(gpui_kit::rgba(0x00000020).into());
+
+    colors.table = palette.surface;
+    colors.table_active = palette.primary_soft;
+    colors.table_active_border = palette.primary;
+    colors.table_even = palette.surface_strong;
+    colors.table_head = palette.canvas;
+    colors.table_head_foreground = palette.secondary_text();
+    colors.table_foot = palette.canvas;
+    colors.table_foot_foreground = palette.secondary_text();
+    colors.table_hover = palette.surface_hover;
+    colors.table_row_border = palette.line_soft;
+
+    colors.tab_bar = palette.canvas;
+    colors.tab_bar_segmented = palette.canvas;
+    colors.tab_active = palette.surface;
+    colors.tab_active_foreground = palette.text;
+    colors.tab_foreground = palette.secondary_text();
+
+    colors.sidebar = palette.sidebar;
+    colors.sidebar_border = palette.line;
+    colors.sidebar_foreground = palette.text;
+    colors.sidebar_accent = palette.surface_hover;
+    colors.sidebar_accent_foreground = palette.text;
+    colors.sidebar_primary = palette.primary;
+    colors.sidebar_primary_foreground = palette.text_inverse;
+
+    colors.slider_bar = palette.primary;
+    colors.slider_thumb = palette.surface;
+    colors.progress_bar = palette.primary;
+    colors.switch = palette.line;
+    colors.switch_thumb = palette.surface;
+    colors.drag_border = palette.primary;
+    colors.drop_target = palette.primary_soft;
+    colors.group_box = palette.canvas;
+    colors.group_box_foreground = palette.text;
+    colors.skeleton = palette.surface_strong;
+    colors.overlay = palette.overlay;
+    colors.window_border = palette.line;
+    colors.title_bar = palette.surface;
+    colors.title_bar_border = palette.line;
+    colors.status_bar = palette.surface;
+    colors.status_bar_border = palette.line;
+
+    colors.red = palette.error_text();
+    colors.red_light = palette.danger;
+    colors.green = palette.success_text();
+    colors.green_light = palette.success;
+    colors.blue = palette.accent_text();
+    colors.blue_light = palette.primary_hover;
+    colors.yellow = palette.warning_text();
+    colors.yellow_light = palette.warning;
+}
+
 fn sync_component_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     let comp_mode = match mode {
         ThemeMode::Dark => ComponentThemeMode::Dark,
@@ -728,59 +869,7 @@ fn sync_component_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut A
     };
     ComponentTheme::change(comp_mode, window, cx);
     let palette = KunTheme::for_mode(mode);
-    ComponentTheme::update(cx, |theme| {
-        theme.radius = px(6.0);
-        theme.radius_lg = px(10.0);
-        let colors = &mut theme.colors;
-        colors.background = palette.surface;
-        colors.foreground = palette.text;
-        colors.muted = palette.muted_soft;
-        colors.muted_foreground = palette.secondary_text();
-        colors.border = palette.line;
-        colors.popover = palette.surface;
-        colors.popover_foreground = palette.text;
-        colors.accent = palette.surface_hover;
-        colors.accent_foreground = palette.text;
-        colors.list_hover = palette.surface_hover;
-        colors.list_active = palette.primary_soft;
-        colors.list_active_border = palette.primary;
-        colors.input = palette.line;
-        colors.ring = palette.primary;
-        colors.caret = palette.accent_text();
-        colors.selection = palette.primary_soft;
-        colors.scrollbar_thumb = palette.muted.opacity(0.65);
-        colors.scrollbar_thumb_hover = palette.secondary_text();
-
-        colors.secondary = palette.surface;
-        colors.secondary_hover = palette.surface_hover;
-        colors.secondary_active = palette.primary_soft;
-        colors.secondary_foreground = palette.secondary_text();
-        colors.button_secondary = palette.surface;
-        colors.button_secondary_hover = palette.surface_hover;
-        colors.button_secondary_active = palette.primary_soft;
-        colors.button_secondary_foreground = palette.text;
-
-        colors.primary = palette.primary;
-        colors.primary_foreground = palette.text_inverse;
-        colors.primary_hover = palette.primary_hover;
-        colors.primary_active = palette.primary;
-        colors.button_primary = colors.primary;
-        colors.button_primary_foreground = colors.primary_foreground;
-        colors.button_primary_hover = colors.primary_hover;
-        colors.button_primary_active = palette.primary.blend(gpui_kit::rgba(0x00000026).into());
-        colors.button = palette.surface;
-        colors.button_foreground = palette.text;
-        colors.button_hover = palette.surface.blend(palette.primary.opacity(0.08));
-        colors.button_active = palette.primary_soft;
-        colors.danger = palette.error_text();
-        colors.danger_foreground = palette.danger_foreground();
-        colors.danger_hover = palette.danger_hover;
-        colors.danger_active = colors.danger;
-        colors.button_danger = colors.danger;
-        colors.button_danger_foreground = colors.danger_foreground;
-        colors.button_danger_hover = colors.danger_hover;
-        colors.button_danger_active = colors.danger.blend(gpui_kit::rgba(0x00000020).into());
-    });
+    ComponentTheme::update(cx, |theme| apply_component_palette(theme, &palette));
 }
 
 fn formatted_hms() -> String {
@@ -923,5 +1012,30 @@ fn saved_bounds(window: &Window) -> SavedBounds {
     SavedBounds {
         x: bounds.origin.x.into(), y: bounds.origin.y.into(),
         width: bounds.size.width.into(), height: bounds.size.height.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn component_palette_syncs_semantic_and_surface_tokens_across_themes() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let palette = KunTheme::for_mode(mode);
+            let mut theme = ComponentTheme::default();
+            apply_component_palette(&mut theme, &palette);
+            let colors = &theme.colors;
+            assert_eq!(colors.info, palette.accent_text());
+            assert_eq!(colors.success, palette.success_text());
+            assert_eq!(colors.warning, palette.warning_text());
+            assert_eq!(colors.danger, palette.error_text());
+            assert_eq!(colors.link, palette.accent_text());
+            assert_eq!(colors.list_highlight_foreground, palette.accent_text());
+            assert_eq!(colors.progress_bar, palette.primary);
+            assert_eq!(colors.slider_bar, palette.primary);
+            assert_eq!(colors.popover, palette.surface);
+            assert_eq!(colors.border, palette.line);
+        }
     }
 }

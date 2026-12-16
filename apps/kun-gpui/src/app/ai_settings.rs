@@ -1,6 +1,8 @@
 mod providers;
 
-pub(crate) use providers::{AiProviders, ProviderChoice};
+pub(crate) use providers::{
+    AiProviders, ProviderChoice, local_model_display_name, strip_legacy_agy_effort_suffix,
+};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button as NativeButton, ButtonVariants};
@@ -121,6 +123,7 @@ fn brand_defaults(brand: Brand) -> (&'static str, &'static str, &'static str) {
     match brand {
         Brand::OpenAi => ("openai", "OpenAI", "https://api.openai.com"),
         Brand::Anthropic => ("anthropic", "Anthropic", ""),
+        Brand::Antigravity => ("antigravity", "Antigravity", ""),
         Brand::Gemini => (
             "gemini",
             "Gemini",
@@ -135,7 +138,14 @@ fn brand_defaults(brand: Brand) -> (&'static str, &'static str, &'static str) {
 fn is_preset_name(name: &str) -> bool {
     matches!(
         name.trim(),
-        "OpenAI" | "DeepSeek" | "Gemini" | "Ollama" | "Anthropic" | "自定义" | "Custom"
+        "OpenAI"
+            | "DeepSeek"
+            | "Gemini"
+            | "Ollama"
+            | "Anthropic"
+            | "Antigravity"
+            | "自定义"
+            | "Custom"
     )
 }
 
@@ -891,12 +901,12 @@ pub(crate) fn render_ai_settings(
                     .text_xs()
                     .rounded(px(5.0))
                     .bg(if success {
-                        theme.success_soft
+                        theme.primary_soft
                     } else {
                         theme.danger_soft
                     })
                     .text_color(if success {
-                        theme.success_text()
+                        theme.accent_text()
                     } else {
                         theme.error_text()
                     })
@@ -1042,7 +1052,14 @@ fn render_local_provider(
                         .child(action_button(
                             toggle_button(
                                 "local-model-default",
-                                tr("默认"),
+                                match option.default_model.as_deref() {
+                                    Some(def) => format!(
+                                        "{} · {}",
+                                        tr("默认"),
+                                        providers::local_model_display_name(&option, def)
+                                    ),
+                                    None => tr("默认").to_owned(),
+                                },
                                 local_model.is_empty(),
                                 theme,
                             )
@@ -1109,6 +1126,18 @@ fn render_local_provider(
     }
 
     if catalog.supports_effort() {
+        let mut levels: Vec<(String, &'static str)> = vec![(String::new(), tr("默认"))];
+        for level in catalog.active_effort_levels() {
+            let label = match level.as_str() {
+                "low" => tr("低"),
+                "medium" => tr("中"),
+                "high" => tr("高"),
+                "xhigh" => tr("极高"),
+                "max" => tr("最大"),
+                _ => continue,
+            };
+            levels.push((level, label));
+        }
         body = body.child(
             div()
                 .flex()
@@ -1122,14 +1151,11 @@ fn render_local_provider(
                         .child(tr("推理强度")),
                 )
                 .child(
-                    div().flex().flex_wrap().gap(px(5.0)).children(
-                        [
-                            ("", tr("默认")),
-                            ("low", tr("低")),
-                            ("medium", tr("中")),
-                            ("high", tr("高")),
-                        ]
-                        .map(|(level, label)| {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(5.0))
+                        .children(levels.into_iter().map(|(level, label)| {
                             let selected = effort == level;
                             action_button(
                                 toggle_button(
@@ -1140,10 +1166,9 @@ fn render_local_provider(
                                 )
                                 .disabled(catalog.saving),
                                 app,
-                                move |app, _, cx| app.set_reasoning_effort(level, cx),
+                                move |app, _, cx| app.set_reasoning_effort(&level, cx),
                             )
-                        }),
-                    ),
+                        })),
                 ),
         );
     } else if selected_local.is_some() {
@@ -1258,7 +1283,12 @@ fn render_api_provider(
                     let id = provider.id.clone();
                     let selected = form.provider_id == id;
                     let active = active_id.as_deref() == Some(id.as_str());
-                    let brand = Brand::from_provider(&provider.kind, &provider.name);
+                    let brand = Brand::from_api_provider(
+                        &provider.kind,
+                        &provider.name,
+                        &provider.base_url,
+                        &provider.models,
+                    );
                     let title = if provider.name.trim().is_empty() {
                         tr(brand.label()).to_owned()
                     } else {
@@ -1625,6 +1655,7 @@ fn local_presets(
                             selected,
                             theme,
                         )
+                        .icon(Brand::from_command(command))
                         .tooltip(tooltip)
                         .toggled(selected)
                         .disabled(catalog.scanning || catalog.saving || path.is_none()),

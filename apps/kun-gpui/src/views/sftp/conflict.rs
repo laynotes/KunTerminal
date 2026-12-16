@@ -90,7 +90,7 @@ pub(crate) fn render_transfer_conflict(
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .text_color(theme.warning)
+                                            .text_color(theme.warning_text())
                                             .child(
                                                 Icon::new(IconName::TriangleAlert).size(px(16.0)),
                                             ),

@@ -874,7 +874,11 @@ fn host_key_details(conflict: &HostKeyConflict, theme: &KunTheme) -> impl IntoEl
     } else {
         format!("{}:{}", conflict.host, conflict.port)
     };
-    let icon_color = if changed { theme.danger } else { theme.warning };
+    let icon_color = if changed {
+        theme.error_text()
+    } else {
+        theme.warning_text()
+    };
     div()
         .flex()
         .flex_col()
@@ -929,24 +933,32 @@ fn render_feedback(
     theme: &KunTheme,
     cx: &App,
 ) -> Option<AnyElement> {
-    let (color, message, icon) = if let Some(progress) = progress {
+    let (color, text_color, message, icon) = if let Some(progress) = progress {
+        let accent = theme.accent_text();
         (
             theme.primary_soft,
+            accent,
             tr(progress).to_owned(),
-            Spinner::new()
-                .small()
-                .color(theme.primary)
-                .into_any_element(),
+            Spinner::new().small().color(accent).into_any_element(),
         )
     } else {
         let feedback = feedback?;
         let (color, icon_color, icon) = if feedback.success {
-            (theme.success_soft, theme.success, IconName::CircleCheck)
+            (
+                theme.primary_soft,
+                theme.accent_text(),
+                IconName::CircleCheck,
+            )
         } else {
-            (theme.danger_soft, theme.danger, IconName::CircleAlert)
+            (
+                theme.danger_soft,
+                theme.error_text(),
+                IconName::CircleAlert,
+            )
         };
         (
             color,
+            icon_color,
             feedback.message.text(),
             div()
                 .text_color(icon_color)
@@ -964,7 +976,7 @@ fn render_feedback(
                 .px(px(16.0))
                 .py(px(8.0))
                 .bg(color)
-                .text_color(theme.text)
+                .text_color(text_color)
                 .text_xs()
                 .child(div().flex_shrink_0().child(icon))
                 .child(message),

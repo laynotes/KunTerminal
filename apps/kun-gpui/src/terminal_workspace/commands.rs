@@ -2,7 +2,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit::{
@@ -16,7 +15,8 @@ use uuid::Uuid;
 use super::{KunTheme, TerminalWorkspace};
 use crate::terminal_view::TerminalSessionStatus;
 use crate::views::controls::{
-    action_button, enter_panel, icon_button, icon_tile, list_button, small_icon_button,
+    action_button, enter_panel, icon_button, icon_tile, list_button, notice_notification,
+    small_icon_button,
 };
 
 const BUILTIN: &[(&str, &str, &str)] = &[
@@ -838,7 +838,7 @@ impl TerminalWorkspace {
                             .on_click(move |_, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                                 window.push_notification(
-                                    Notification::success(crate::i18n::tr("命令已复制"))
+                                    notice_notification(crate::i18n::tr("命令已复制"), cx)
                                         .id::<CommandItem>(),
                                     cx,
                                 );

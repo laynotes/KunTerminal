@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button as NativeButton, ButtonVariants};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, FontWeight, Hsla,
@@ -121,9 +122,10 @@ pub(crate) fn enter_panel(
         .into_any_element()
 }
 
-pub(crate) fn enter_popover(
+fn enter_popover_offset(
     element: impl IntoElement + Styled + 'static,
     id: impl Into<ElementId>,
+    offset_y: f32,
     cx: &App,
 ) -> AnyElement {
     if cx.reduce_motion() {
@@ -133,9 +135,25 @@ pub(crate) fn enter_popover(
         .with_animation(
             id,
             enter_animation(Duration::from_millis(140), cx),
-            |el, delta| el.top(px(-6.0 * (1.0 - delta))).opacity(delta),
+            move |el, delta| el.top(px(offset_y * (1.0 - delta))).opacity(delta),
         )
         .into_any_element()
+}
+
+pub(crate) fn enter_popover(
+    element: impl IntoElement + Styled + 'static,
+    id: impl Into<ElementId>,
+    cx: &App,
+) -> AnyElement {
+    enter_popover_offset(element, id, -6.0, cx)
+}
+
+pub(crate) fn enter_popover_above(
+    element: impl IntoElement + Styled + 'static,
+    id: impl Into<ElementId>,
+    cx: &App,
+) -> AnyElement {
+    enter_popover_offset(element, id, 6.0, cx)
 }
 
 pub(crate) fn enter_feedback(
@@ -330,4 +348,10 @@ pub(crate) fn brand_icon(
         Some(_) => icon,
         None => icon.text_color(theme.text),
     }
+}
+
+pub(crate) fn notice_notification(message: impl Into<SharedString>, cx: &App) -> Notification {
+    Notification::new()
+        .message(message)
+        .icon(Icon::new(IconName::CircleCheck).text_color(cx.theme().info))
 }

@@ -3,7 +3,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::text::{MarkdownExtensions, MarkdownNode, markdown_ast};
 use gpui_kit::component::{ActiveTheme, Disableable, WindowExt};
 use gpui_kit::{
@@ -15,7 +14,7 @@ use kun_core::ai::{SuggestedCommand, redact};
 use super::{Task, TerminalWorkspace};
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
-use crate::views::controls::micro_button;
+use crate::views::controls::{micro_button, notice_notification};
 
 const BLOCK: &str = "kun-ai-code";
 
@@ -140,7 +139,7 @@ fn card(
                             cx.stop_propagation();
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
                             window.push_notification(
-                                Notification::success(tr("代码已复制")).id::<Snippet>(),
+                                notice_notification(tr("代码已复制"), cx).id::<Snippet>(),
                                 cx,
                             );
                         }),

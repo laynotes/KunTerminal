@@ -4,7 +4,7 @@ use gpui_kit::{App, AppContext, AsyncApp, Context, Global, Window};
 use kun_core::ConfigLoadResult;
 use kun_core::ai::{
     LOCAL_CLI_PRESETS, LocalCliOption, local_cli_supports_images, normalize_reasoning_effort,
-    preferred_local_cli, start_cli_discovery, start_fetch_models,
+    preferred_local_cli, start_cli_model_enrichment, start_fast_cli_discovery, start_fetch_models,
 };
 use kun_proto::{AIProviderSettings, AiApiProvider};
 
@@ -72,6 +72,67 @@ fn push_model(models: &mut Vec<String>, raw: &str) {
     }
 }
 
+fn endpoint_host(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let host = if authority.starts_with('[') {
+        authority
+    } else {
+        authority
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(authority)
+    }
+    .trim();
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
+pub(crate) fn strip_legacy_agy_effort_suffix(id: &str) -> &str {
+    let lower = id.to_ascii_lowercase();
+    for suffix in ["-xhigh", "-medium", "-high", "-low", "-max"] {
+        if lower.ends_with(suffix) && id.len() > suffix.len() {
+            return &id[..id.len() - suffix.len()];
+        }
+    }
+    id
+}
+
+pub(crate) fn local_model_display_name<'a>(
+    option: &'a LocalCliOption,
+    model_id: &'a str,
+) -> &'a str {
+    let id = model_id.trim();
+    if id.is_empty() {
+        return "";
+    }
+    if let Some(model) = option.models.iter().find(|model| model.id == id) {
+        let label = model.label.trim();
+        if !label.is_empty() {
+            return label;
+        }
+    }
+    if option.command == "agy" {
+        let base = strip_legacy_agy_effort_suffix(id);
+        if base != id
+            && let Some(model) = option.models.iter().find(|model| model.id == base)
+        {
+            let label = model.label.trim();
+            if !label.is_empty() {
+                return label;
+            }
+        }
+    }
+    id
+}
+
 impl AiProviders {
     pub(crate) fn init(config: &ConfigLoadResult, cx: &mut App) {
         if cx.has_global::<Self>() {
@@ -89,7 +150,7 @@ impl AiProviders {
         if cx.global::<Self>().scanning {
             return;
         }
-        let job = match start_cli_discovery() {
+        let job = match start_fast_cli_discovery() {
             Ok(job) => job,
             Err(err) => {
                 let providers = cx.global_mut::<Self>();
@@ -103,10 +164,56 @@ impl AiProviders {
         providers.scan_error = None;
         providers.fetch_error = None;
         cx.spawn(async move |cx| {
-            let result = job.await;
+            let fast_options = match job.await {
+                Ok(options) => options,
+                Err(err) => {
+                    cx.update_global::<Self, _>(|providers, _| {
+                        providers.scanning = false;
+                        providers.scan_error = Some(err.to_string());
+                    });
+                    return;
+                }
+            };
+            let needs_enrichment = fast_options.iter().any(|option| {
+                option.path.is_some()
+                    && (option.command == "agy" || option.command.starts_with("ollama"))
+            });
+            cx.update_global::<Self, _>(|providers, _| {
+                let mut merged = fast_options.clone();
+                for option in &mut merged {
+                    if (option.command == "agy" || option.command.starts_with("ollama"))
+                        && option.models.is_empty()
+                        && let Some(prev) = providers
+                            .local
+                            .iter()
+                            .find(|prev| prev.command == option.command)
+                        && !prev.models.is_empty()
+                    {
+                        option.models = prev.models.clone();
+                    }
+                }
+                providers.local = merged;
+                if !needs_enrichment {
+                    providers.scanning = false;
+                }
+            });
+            if !needs_enrichment {
+                return;
+            }
+            let enrich_job = match start_cli_model_enrichment(fast_options) {
+                Ok(job) => job,
+                Err(err) => {
+                    cx.update_global::<Self, _>(|providers, _| {
+                        providers.scanning = false;
+                        providers.scan_error = Some(err.to_string());
+                    });
+                    return;
+                }
+            };
+            let enriched = enrich_job.await;
             cx.update_global::<Self, _>(|providers, _| {
                 providers.scanning = false;
-                match result {
+                match enriched {
                     Ok(options) => providers.local = options,
                     Err(err) => providers.scan_error = Some(err.to_string()),
                 }
@@ -137,15 +244,37 @@ impl AiProviders {
         for name in &self.current.openai_models {
             push_model(&mut models, name);
         }
+        let brand = Brand::from_base_url(&self.current.openai_base_url)
+            .or_else(|| models.iter().find_map(|model| Brand::from_model(model)))
+            .unwrap_or_else(|| {
+                if self.current.openai_base_url.trim().is_empty() {
+                    Brand::OpenAi
+                } else {
+                    Brand::Custom
+                }
+            });
+        let name = if brand != Brand::Custom {
+            brand.label().to_owned()
+        } else {
+            endpoint_host(&self.current.openai_base_url).unwrap_or_else(|| "OpenAI".to_owned())
+        };
         AiApiProvider {
             id: DEFAULT_PROVIDER_ID.into(),
-            name: "OpenAI".into(),
-            kind: "openai".into(),
+            name,
+            kind: brand.kind().into(),
             base_url: self.current.openai_base_url.clone(),
             api_key: String::new(),
             models,
             multi_modal: self.current.openai_multi_modal,
         }
+    }
+
+    pub(crate) fn has_configured_api(&self) -> bool {
+        !self.current.providers.is_empty()
+            || self.using_openai()
+            || !self.current.openai_base_url.trim().is_empty()
+            || !self.current.openai_model.trim().is_empty()
+            || !self.current.openai_models.is_empty()
     }
 
     /// API providers shown in settings and the model picker. An untouched
@@ -221,14 +350,29 @@ impl AiProviders {
                 if !name.is_empty() {
                     return name.into();
                 }
-                return tr(Brand::from_provider(&provider.kind, name).label()).into();
+                return tr(Brand::from_api_provider(
+                    &provider.kind,
+                    name,
+                    &provider.base_url,
+                    &provider.models,
+                )
+                .label())
+                .into();
             }
             return tr("未选择模型").into();
         }
         let model = self.current.local_model.trim();
         if let Some(option) = self.selected_local() {
             if !model.is_empty() {
-                return model.into();
+                return local_model_display_name(option, model).into();
+            }
+            if let Some(default_id) = option
+                .default_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return local_model_display_name(option, default_id).into();
             }
             return option.label.into();
         }
@@ -251,7 +395,14 @@ impl AiProviders {
         if self.using_openai() {
             return self
                 .active_api()
-                .map(|provider| Brand::from_provider(&provider.kind, &provider.name))
+                .map(|provider| {
+                    Brand::from_api_provider(
+                        &provider.kind,
+                        &provider.name,
+                        &provider.base_url,
+                        &provider.models,
+                    )
+                })
                 .unwrap_or(Brand::OpenAi);
         }
         if self.custom_command().is_some() {
@@ -274,11 +425,48 @@ impl AiProviders {
     }
 
     pub(crate) fn supports_effort(&self) -> bool {
+        !self.active_effort_levels().is_empty()
+    }
+
+    pub(crate) fn active_effort_levels(&self) -> Vec<String> {
         if self.using_openai() {
-            return true;
+            return ["low", "medium", "high"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
         }
-        self.selected_local()
-            .is_some_and(|option| option.supports_effort)
+        let Some(option) = self.selected_local() else {
+            return Vec::new();
+        };
+        let selected = self.current.local_model.trim();
+        let effective_model = if !selected.is_empty() {
+            selected
+        } else {
+            option.default_model.as_deref().unwrap_or_default().trim()
+        };
+        if !effective_model.is_empty()
+            && let Some(model) = option
+                .models
+                .iter()
+                .find(|model| model.id == effective_model)
+            && let Some(levels) = &model.effort_levels
+        {
+            return levels.clone();
+        }
+        if option.command == "agy" && effective_model.is_empty() {
+            return Vec::new();
+        }
+        if !option.supports_effort {
+            return Vec::new();
+        }
+        if option.effort_levels.is_empty() {
+            ["low", "medium", "high"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        } else {
+            option.effort_levels.clone()
+        }
     }
 
     pub(crate) fn local_unavailable(&self) -> bool {
@@ -594,15 +782,27 @@ mod tests {
     use kun_core::ai::LocalCliModel;
 
     fn local_option(command: &'static str, label: &'static str) -> LocalCliOption {
+        let supports_effort = command == "codex" || command == "claude";
         LocalCliOption {
             label,
             command,
             path: Some("bin/tool".into()),
+            default_model: None,
+            default_effort: None,
             models: vec![LocalCliModel {
                 id: "model-a".into(),
                 label: "Model A".into(),
+                effort_levels: None,
             }],
-            supports_effort: command == "codex" || command == "claude",
+            effort_levels: if supports_effort {
+                ["low", "medium", "high", "xhigh", "max"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            supports_effort,
         }
     }
 
@@ -699,5 +899,118 @@ mod tests {
         assert!(!providers.supports_effort());
         providers.current.mode = "openai".into();
         assert!(providers.supports_effort());
+    }
+
+    #[test]
+    fn legacy_deepseek_endpoint_resolves_deepseek_brand_and_name() {
+        let mut providers = AiProviders::default();
+        providers.current.mode = "openai".into();
+        providers.current.openai_base_url = "https://api.deepseek.com".into();
+        providers.current.openai_model = "deepseek-v4-flash".into();
+        providers.current.openai_models = vec!["deepseek-v4-flash".into()];
+        let entries = providers.api_providers();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "DeepSeek");
+        assert_eq!(entries[0].kind, "deepseek");
+        assert_eq!(providers.active_brand(), Brand::DeepSeek);
+    }
+
+    #[test]
+    fn active_effort_levels_respect_per_model_restrictions() {
+        let mut providers = AiProviders::default();
+        providers.current.mode = "local".into();
+        providers.current.local_command = "agy".into();
+        providers.local = vec![LocalCliOption {
+            label: "Antigravity",
+            command: "agy",
+            path: Some("bin/agy".into()),
+            default_model: None,
+            default_effort: None,
+            models: vec![
+                LocalCliModel {
+                    id: "gemini-pro-orchestrator-neon".into(),
+                    label: "Orchestrator (Neon)".into(),
+                    effort_levels: Some(Vec::new()),
+                },
+                LocalCliModel {
+                    id: "claude-sonnet-5-5".into(),
+                    label: "Claude Sonnet 5.5".into(),
+                    effort_levels: Some(vec!["low".into(), "medium".into(), "high".into()]),
+                },
+            ],
+            effort_levels: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+            supports_effort: true,
+        }];
+        assert!(!providers.supports_effort());
+        assert!(providers.active_effort_levels().is_empty());
+
+        providers.current.local_model = "gemini-pro-orchestrator-neon".into();
+        assert!(!providers.supports_effort());
+
+        providers.current.local_model = "claude-sonnet-5-5".into();
+        assert!(providers.supports_effort());
+        assert_eq!(
+            providers.active_effort_levels(),
+            vec!["low", "medium", "high"]
+        );
+    }
+
+    #[test]
+    fn label_resolves_friendly_display_name_for_local_models() {
+        let mut providers = AiProviders::default();
+        providers.current.mode = "local".into();
+        providers.current.local_command = "agy".into();
+        providers.current.local_model = "gemini-pro-orchestrator-neon".into();
+        providers.local = vec![
+            LocalCliOption {
+                label: "Antigravity",
+                command: "agy",
+                path: Some("bin/agy".into()),
+                default_model: None,
+                default_effort: None,
+                models: vec![
+                    LocalCliModel {
+                        id: "gemini-4-neon".into(),
+                        label: "Gemini 4 Neon".into(),
+                        effort_levels: Some(
+                            ["low", "medium", "high", "xhigh"]
+                                .into_iter()
+                                .map(str::to_owned)
+                                .collect(),
+                        ),
+                    },
+                    LocalCliModel {
+                        id: "gemini-pro-orchestrator-neon".into(),
+                        label: "Orchestrator (Neon)".into(),
+                        effort_levels: Some(Vec::new()),
+                    },
+                ],
+                effort_levels: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+                supports_effort: true,
+            },
+            LocalCliOption {
+                label: "Codex",
+                command: "codex",
+                path: Some("bin/codex".into()),
+                default_model: Some("gpt-6.2-sol".into()),
+                default_effort: None,
+                models: vec![LocalCliModel {
+                    id: "gpt-6.2-sol".into(),
+                    label: "GPT-6.2-Sol".into(),
+                    effort_levels: Some(vec!["low".into(), "medium".into(), "high".into()]),
+                }],
+                effort_levels: vec!["low".into(), "medium".into(), "high".into()],
+                supports_effort: true,
+            },
+        ];
+
+        assert_eq!(providers.label(), "Orchestrator (Neon)");
+
+        providers.current.local_model = "gemini-4-neon-high".into();
+        assert_eq!(providers.label(), "Gemini 4 Neon");
+
+        providers.current.local_command = "codex".into();
+        providers.current.local_model = String::new();
+        assert_eq!(providers.label(), "GPT-6.2-Sol");
     }
 }

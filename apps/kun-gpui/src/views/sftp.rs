@@ -559,7 +559,7 @@ fn file_row<P>(
         EntryKind::Other => crate::i18n::tr("其他"),
     };
     let file_icon = if is_directory {
-        folder_icon(theme.primary).into_any_element()
+        folder_icon(theme.accent_text()).into_any_element()
     } else {
         Icon::new(if kind == EntryKind::Symlink {
             IconName::Link
@@ -795,7 +795,7 @@ fn editable_path(
                 dispatch(&app, SftpAction::CancelAddress(side), window, cx);
             }
         })
-        .child(folder_icon(theme.primary))
+        .child(folder_icon(theme.accent_text()))
         .child(
             div().flex_1().min_w_0().child(
                 Input::new(address)
@@ -961,7 +961,7 @@ fn render_crumbs(
                                 .hover(|el| {
                                     el.bg(theme.primary_soft).text_color(theme.accent_text())
                                 })
-                                .child(folder_icon(theme.primary))
+                                .child(folder_icon(theme.accent_text()))
                                 .child(name),
                         )
                 }),
