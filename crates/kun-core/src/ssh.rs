@@ -7,9 +7,9 @@ use async_channel::{Receiver, Sender};
 use kun_proto::{Connection, ConnectionTestResult, SessionInfo};
 use kun_terminal::exit::{self, SshOutputTail};
 use kun_terminal::{PtyError, PtyEvent, TerminalTransport};
-use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
+use russh::client::{self, AuthResult, DisconnectReason, KeyboardInteractiveAuthResponse};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
-use russh::{Channel, ChannelMsg, Disconnect, MethodKind};
+use russh::{Channel, ChannelMsg, ChannelOpenFailure, Disconnect, MethodKind};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use uuid::Uuid;
@@ -77,6 +77,26 @@ impl Drop for SshTransport {
     }
 }
 
+pub(crate) type ForwardedTcpipCallback = Arc<
+    dyn Fn(
+            Channel<client::Msg>,
+            String,
+            u32,
+            String,
+            u32,
+            client::ChannelOpenHandle,
+        ) + Send
+        + Sync,
+>;
+
+pub(crate) type DisconnectCallback = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub(crate) struct SshForwardHooks {
+    pub on_forwarded_tcpip: Option<ForwardedTcpipCallback>,
+    pub on_disconnect: Option<DisconnectCallback>,
+}
+
 pub(crate) struct SshClientHandler {
     host: String,
     port: u16,
@@ -84,6 +104,7 @@ pub(crate) struct SshClientHandler {
     accept_fingerprint: Option<String>,
     conflict: Arc<Mutex<Option<HostKeyConflict>>>,
     accepted: Arc<AtomicBool>,
+    forward_hooks: SshForwardHooks,
 }
 
 impl client::Handler for SshClientHandler {
@@ -169,6 +190,46 @@ impl client::Handler for SshClientHandler {
             Err(_) => Ok(false),
         }
     }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<client::Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        originator_address: &str,
+        originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(hook) = self.forward_hooks.on_forwarded_tcpip.as_ref() {
+            hook(
+                channel,
+                connected_address.to_owned(),
+                connected_port,
+                originator_address.to_owned(),
+                originator_port,
+                reply,
+            );
+        } else {
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn disconnected(
+        &mut self,
+        reason: DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        if let Some(hook) = self.forward_hooks.on_disconnect.as_ref() {
+            hook();
+        }
+        match reason {
+            DisconnectReason::ReceivedDisconnect(_) => Ok(()),
+            DisconnectReason::Error(e) => Err(e),
+        }
+    }
 }
 
 fn normalized_host_port(conn: &Connection) -> Result<(String, u16, String), CoreError> {
@@ -239,6 +300,7 @@ async fn dial_handle(
     keepalive_secs: i32,
     known_hosts_path: &Path,
     accept_fingerprint: Option<String>,
+    forward_hooks: SshForwardHooks,
 ) -> Result<(client::Handle<SshClientHandler>, Arc<AtomicBool>), CoreError> {
     let conflict = Arc::new(Mutex::new(None));
     let accepted = Arc::new(AtomicBool::new(false));
@@ -249,6 +311,7 @@ async fn dial_handle(
         accept_fingerprint,
         conflict: Arc::clone(&conflict),
         accepted: Arc::clone(&accepted),
+        forward_hooks,
     };
 
     let mut config = client::Config::default();
@@ -371,13 +434,22 @@ async fn authenticate_with_timeout(
     .map_err(|_| CoreError::Ssh("SSH 用户认证超时".to_string()))?
 }
 
-pub(crate) async fn connect_authenticated(
+pub(crate) async fn connect_authenticated_with_hooks(
     conn: &Connection,
     keepalive_secs: i32,
     known_hosts_path: &Path,
+    forward_hooks: SshForwardHooks,
 ) -> Result<(client::Handle<SshClientHandler>, String, String), CoreError> {
     let (host, port, username) = normalized_host_port(conn)?;
-    let (mut handle, _) = dial_handle(&host, port, keepalive_secs, known_hosts_path, None).await?;
+    let (mut handle, _) = dial_handle(
+        &host,
+        port,
+        keepalive_secs,
+        known_hosts_path,
+        None,
+        forward_hooks,
+    )
+    .await?;
     if let Err(err) = authenticate_with_timeout(&mut handle, conn, &username).await {
         let _ = handle
             .disconnect(Disconnect::ByApplication, "auth failed", "en")
@@ -385,6 +457,20 @@ pub(crate) async fn connect_authenticated(
         return Err(err);
     }
     Ok((handle, host, username))
+}
+
+pub(crate) async fn connect_authenticated(
+    conn: &Connection,
+    keepalive_secs: i32,
+    known_hosts_path: &Path,
+) -> Result<(client::Handle<SshClientHandler>, String, String), CoreError> {
+    connect_authenticated_with_hooks(
+        conn,
+        keepalive_secs,
+        known_hosts_path,
+        SshForwardHooks::default(),
+    )
+    .await
 }
 
 async fn wait_for_channel_reply(
@@ -428,6 +514,42 @@ async fn probe_remote_shell(handle: &client::Handle<SshClientHandler>, command: 
         }
         String::from_utf8(bytes).ok()
     }).await.ok().flatten();
+    let _ = channel.close().await;
+    response
+}
+
+pub(crate) async fn exec_remote_probe(
+    handle: &client::Handle<SshClientHandler>,
+    command: &str,
+    timeout: Duration,
+) -> Option<String> {
+    let mut channel = tokio::time::timeout(timeout, handle.channel_open_session())
+        .await
+        .ok()?
+        .ok()?;
+    let response = tokio::time::timeout(timeout, async {
+        channel.exec(true, command).await.ok()?;
+        let mut bytes = Vec::new();
+        const MAX_PROBE_BYTES: usize = 16 * 1024;
+        while let Some(message) = channel.wait().await {
+            match message {
+                ChannelMsg::Data { data } => {
+                    if bytes.len() < MAX_PROBE_BYTES {
+                        let remaining = MAX_PROBE_BYTES - bytes.len();
+                        let take = data.len().min(remaining);
+                        bytes.extend_from_slice(&data[..take]);
+                    }
+                }
+                ChannelMsg::Failure => return None,
+                ChannelMsg::Eof | ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    })
+    .await
+    .ok()
+    .flatten();
     let _ = channel.close().await;
     response
 }
@@ -476,6 +598,7 @@ pub fn accept_known_host(
             0,
             known_hosts_path,
             Some(fingerprint.to_string()),
+            SshForwardHooks::default(),
         )
         .await?;
         let _ = handle
@@ -498,7 +621,15 @@ pub fn test_ssh_connection(
     let started = Instant::now();
 
     rt.block_on(async {
-        let (mut handle, _) = dial_handle(&host, port, 0, known_hosts_path, None).await?;
+        let (mut handle, _) = dial_handle(
+            &host,
+            port,
+            0,
+            known_hosts_path,
+            None,
+            SshForwardHooks::default(),
+        )
+        .await?;
         let auth_res = authenticate_with_timeout(&mut handle, conn, &username).await;
         let _ = handle
             .disconnect(Disconnect::ByApplication, "test complete", "en")

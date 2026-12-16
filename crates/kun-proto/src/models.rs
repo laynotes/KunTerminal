@@ -349,6 +349,14 @@ pub struct FileEntry {
     pub links: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PortForwardDirection {
+    #[default]
+    Local,
+    Remote,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PortForwardRule {
@@ -358,6 +366,8 @@ pub struct PortForwardRule {
     pub connection_id: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub direction: PortForwardDirection,
     #[serde(default = "default_loopback_host")]
     pub local_host: String,
     #[serde(default)]
@@ -557,10 +567,11 @@ mod tests {
         let legacy: LegacyConfigState = serde_json::from_str(r#"{"connections":[]}"#).unwrap();
         assert!(legacy.port_forwards.is_empty());
 
-        let rule = PortForwardRule {
+        let local_rule = PortForwardRule {
             id: "pf-1".into(),
             connection_id: "conn-1".into(),
             name: "Vite dev".into(),
+            direction: PortForwardDirection::Local,
             local_host: "127.0.0.1".into(),
             local_port: 3000,
             remote_host: "127.0.0.1".into(),
@@ -568,23 +579,38 @@ mod tests {
             auto_start: true,
             open_browser: true,
         };
+        let remote_rule = PortForwardRule {
+            id: "pf-remote".into(),
+            connection_id: "conn-1".into(),
+            name: "Webhook".into(),
+            direction: PortForwardDirection::Remote,
+            local_host: "127.0.0.1".into(),
+            local_port: 9000,
+            remote_host: "127.0.0.1".into(),
+            remote_port: 19000,
+            auto_start: false,
+            open_browser: false,
+        };
         let state = LegacyConfigState {
-            port_forwards: vec![rule.clone()],
+            port_forwards: vec![local_rule.clone(), remote_rule.clone()],
             ..LegacyConfigState::default()
         };
         let encoded = serde_json::to_value(&state).unwrap();
         assert_eq!(encoded["portForwards"][0]["connectionId"], "conn-1");
+        assert_eq!(encoded["portForwards"][0]["direction"], "local");
         assert_eq!(encoded["portForwards"][0]["localPort"], 3000);
         assert_eq!(encoded["portForwards"][0]["autoStart"], true);
         assert_eq!(encoded["portForwards"][0]["openBrowser"], true);
+        assert_eq!(encoded["portForwards"][1]["direction"], "remote");
 
         let decoded: LegacyConfigState = serde_json::from_value(encoded).unwrap();
-        assert_eq!(decoded.port_forwards, vec![rule]);
+        assert_eq!(decoded.port_forwards, vec![local_rule, remote_rule]);
 
         let partial: PortForwardRule = serde_json::from_str(
             r#"{"id":"pf-2","connectionId":"conn-1","localPort":8080,"remotePort":80}"#,
         )
         .unwrap();
+        assert_eq!(partial.direction, PortForwardDirection::Local);
         assert_eq!(partial.local_host, "127.0.0.1");
         assert_eq!(partial.remote_host, "127.0.0.1");
         assert!(!partial.auto_start);

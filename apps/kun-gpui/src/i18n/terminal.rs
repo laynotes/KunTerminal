@@ -86,6 +86,12 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "未启动" => "Stopped",
         "更多" => "More",
         "复制本地地址" => "Copy local address",
+        "复制远端地址" => "Copy remote address",
+        "方向" => "Direction",
+        "本地转发 (-L)" => "Local (-L)",
+        "远端转发 (-R)" => "Remote (-R)",
+        "远端服务 → 本地访问" => "Remote service → Local access",
+        "本地服务 → 远端访问" => "Local service → Remote access",
         "编辑" => "Edit",
         "重启" => "Restart",
         "停止" => "Stop",
@@ -109,10 +115,22 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "注意：绑定非 127.0.0.1 地址可能会向局域网内其他设备暴露端口。" => {
             "Warning: Binding outside 127.0.0.1 exposes this port to other devices on your network."
         }
+        "远端绑定 127.0.0.1 时仅服务器本机可访问；如需公网或局域网访问请填 0.0.0.0 并在服务器 sshd 开启 GatewayPorts。" => {
+            "Binding to 127.0.0.1 on the server is reachable only from the server itself. To expose it externally, use 0.0.0.0 and enable GatewayPorts in sshd."
+        }
+        "远端绑定非 127.0.0.1 地址需服务器 sshd 开启 GatewayPorts（否则仍仅限服务器本机），且可能对外暴露你的本地服务。" => {
+            "Warning: Binding outside 127.0.0.1 requires GatewayPorts in sshd and may expose your local service externally."
+        }
         "SSH 连接已断开" => "SSH connection closed",
         "本地监听套接字已关闭" => "Local listener socket closed",
         "远端主机地址不能为空" => "Remote host cannot be empty",
         "缺少端口转发规则 ID" => "Missing port forward rule ID",
+        "仅服务器本机可访问（服务器未开启 GatewayPorts）" => {
+            "Only reachable on server localhost (GatewayPorts is disabled)"
+        }
+        "服务器禁止远端端口监听（PermitListen=none）" => {
+            "Server forbids remote port listening (PermitListen=none)"
+        }
         _ => return None,
     })
 }

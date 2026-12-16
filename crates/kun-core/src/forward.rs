@@ -7,15 +7,18 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kun_proto::{Connection, PortForwardRule};
-use russh::{Disconnect, client};
+use kun_proto::{Connection, PortForwardDirection, PortForwardRule};
+use russh::{ChannelOpenFailure, Disconnect, client};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 
 use crate::known_hosts::default_known_hosts_path;
 use crate::session::CoreError;
-use crate::ssh::{SshClientHandler, connect_authenticated, ssh_runtime};
+use crate::ssh::{
+    SSH_SETUP_TIMEOUT, SshClientHandler, SshForwardHooks, connect_authenticated_with_hooks,
+    exec_remote_probe, ssh_runtime,
+};
 
 pub use detect::{DetectedService, PortOutputDetector};
 
@@ -35,31 +38,62 @@ pub enum PortForwardStatus {
 pub struct PortForwardSnapshot {
     pub rule_id: String,
     pub connection_id: String,
+    pub direction: PortForwardDirection,
     pub local_host: String,
     pub local_port: u16,
     pub remote_host: String,
     pub remote_port: u16,
     pub status: PortForwardStatus,
+    pub warning: Option<String>,
     pub elapsed_secs: u64,
     pub bytes_up: u64,
     pub bytes_down: u64,
     pub active_connections: usize,
 }
 
+struct PooledSshHandle {
+    generation: u64,
+    handle: Arc<client::Handle<SshClientHandler>>,
+}
+
+struct RemoteCancelHandle {
+    handle: Arc<client::Handle<SshClientHandler>>,
+    remote_host: String,
+    remote_port: u16,
+}
+
+#[derive(Clone)]
+struct RemoteForwardRoute {
+    connection_id: String,
+    ssh_generation: u64,
+    remote_host: String,
+    remote_port: u16,
+    local_host: String,
+    local_port: u16,
+    bytes_up: Arc<AtomicU64>,
+    bytes_down: Arc<AtomicU64>,
+    active_connections: Arc<AtomicUsize>,
+    shutdown: watch::Receiver<bool>,
+}
+
 struct ActiveEntry {
     connection_id: String,
+    direction: PortForwardDirection,
     local_host: String,
     local_port: u16,
     remote_host: String,
     remote_port: u16,
     generation: u64,
+    ssh_generation: Option<u64>,
     status: PortForwardStatus,
+    warning: Option<String>,
     started_at: Option<Instant>,
     bytes_up: Arc<AtomicU64>,
     bytes_down: Arc<AtomicU64>,
     active_connections: Arc<AtomicUsize>,
     shutdown: Option<watch::Sender<bool>>,
     done: Option<oneshot::Receiver<()>>,
+    remote_cancel: Option<RemoteCancelHandle>,
 }
 
 struct ActiveConnGuard(Arc<AtomicUsize>);
@@ -73,8 +107,10 @@ impl Drop for ActiveConnGuard {
 pub struct PortForwardManager {
     known_hosts_path: PathBuf,
     next_generation: AtomicU64,
+    next_ssh_generation: AtomicU64,
     entries: Arc<Mutex<HashMap<String, ActiveEntry>>>,
-    ssh_pool: Arc<AsyncMutex<HashMap<String, Arc<client::Handle<SshClientHandler>>>>>,
+    ssh_pool: Arc<AsyncMutex<HashMap<String, PooledSshHandle>>>,
+    remote_routes: Arc<Mutex<HashMap<String, RemoteForwardRoute>>>,
 }
 
 impl Default for PortForwardManager {
@@ -92,8 +128,10 @@ impl PortForwardManager {
         Self {
             known_hosts_path: known_hosts_path.into(),
             next_generation: AtomicU64::new(1),
+            next_ssh_generation: AtomicU64::new(1),
             entries: Arc::new(Mutex::new(HashMap::new())),
             ssh_pool: Arc::new(AsyncMutex::new(HashMap::new())),
+            remote_routes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -125,6 +163,7 @@ impl PortForwardManager {
                 trimmed.to_owned()
             }
         };
+        let direction = rule.direction;
         let local_port = rule.local_port;
         let remote_port = rule.remote_port;
         let connection_id = if !rule.connection_id.trim().is_empty() {
@@ -141,29 +180,52 @@ impl PortForwardManager {
         let bytes_down = Arc::new(AtomicU64::new(0));
         let active_connections = Arc::new(AtomicUsize::new(0));
 
-        {
+        let duplicate_remote = {
             let mut entries = self
                 .entries
                 .lock()
                 .map_err(|_| CoreError::Internal("端口转发状态锁不可用".into()))?;
+            let dup = direction == PortForwardDirection::Remote
+                && entries.iter().any(|(id, existing)| {
+                    id != &rule_id
+                        && existing.connection_id == connection_id
+                        && existing.direction == PortForwardDirection::Remote
+                        && matches!(
+                            existing.status,
+                            PortForwardStatus::Starting | PortForwardStatus::Running
+                        )
+                        && existing.remote_port == remote_port
+                        && bind_hosts_overlap(&existing.remote_host, &remote_host)
+                });
             entries.insert(
                 rule_id.clone(),
                 ActiveEntry {
                     connection_id: connection_id.clone(),
+                    direction,
                     local_host: local_host.clone(),
                     local_port,
                     remote_host: remote_host.clone(),
                     remote_port,
                     generation,
+                    ssh_generation: None,
                     status: PortForwardStatus::Starting,
+                    warning: None,
                     started_at: None,
                     bytes_up: Arc::clone(&bytes_up),
                     bytes_down: Arc::clone(&bytes_down),
                     active_connections: Arc::clone(&active_connections),
                     shutdown: None,
                     done: None,
+                    remote_cancel: None,
                 },
             );
+            dup
+        };
+
+        if duplicate_remote {
+            let msg = format!("远端端口 {remote_port} 被占用或服务器拒绝转发");
+            self.record_error(&rule_id, generation, msg.clone(), true);
+            return Err(CoreError::Validation(msg));
         }
 
         let rt = match ssh_runtime() {
@@ -174,7 +236,25 @@ impl PortForwardManager {
             }
         };
 
-        let setup_result: Result<(TcpListener, Arc<client::Handle<SshClientHandler>>), (CoreError, bool)> =
+        if direction == PortForwardDirection::Remote {
+            return self.start_remote(
+                rule_id,
+                connection_id,
+                local_host,
+                local_port,
+                remote_host,
+                remote_port,
+                generation,
+                bytes_up,
+                bytes_down,
+                active_connections,
+                conn,
+                keepalive_secs,
+                rt,
+            );
+        }
+
+        let setup_result: Result<(TcpListener, u64, Arc<client::Handle<SshClientHandler>>), (CoreError, bool)> =
             rt.block_on(async {
                 let listener = TcpListener::bind((local_host.as_str(), local_port))
                     .await
@@ -190,15 +270,15 @@ impl PortForwardManager {
                         (core_err, in_use)
                     })?;
 
-                let handle = self
+                let (ssh_gen, handle) = self
                     .acquire_ssh_handle(conn, &connection_id, keepalive_secs)
                     .await
                     .map_err(|err| (err, false))?;
-                Ok((listener, handle))
+                Ok((listener, ssh_gen, handle))
             });
 
-        let (listener, handle) = match setup_result {
-            Ok(pair) => pair,
+        let (listener, ssh_gen, handle) = match setup_result {
+            Ok(tuple) => tuple,
             Err((err, port_in_use)) => {
                 self.record_error(&rule_id, generation, err.to_string(), port_in_use);
                 return Err(err);
@@ -217,6 +297,7 @@ impl PortForwardManager {
                 Some(entry) if entry.generation == generation => {
                     entry.status = PortForwardStatus::Running;
                     entry.started_at = Some(Instant::now());
+                    entry.ssh_generation = Some(ssh_gen);
                     entry.shutdown = Some(shutdown_tx);
                     entry.done = Some(done_rx);
                     true
@@ -305,12 +386,13 @@ impl PortForwardManager {
                         port_in_use: false,
                     };
                     entry.started_at = None;
+                    entry.ssh_generation = None;
                     entry.shutdown = None;
                 }
                 if handle.is_closed() {
                     let mut pool = pool_ref.lock().await;
                     if let Some(current) = pool.get(&connection_id)
-                        && Arc::ptr_eq(current, &handle)
+                        && current.generation == ssh_gen
                     {
                         pool.remove(&connection_id);
                     }
@@ -318,6 +400,154 @@ impl PortForwardManager {
             }
             let _ = done_tx.send(());
         });
+
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_remote(
+        &self,
+        rule_id: String,
+        connection_id: String,
+        local_host: String,
+        local_port: u16,
+        remote_host: String,
+        remote_port: u16,
+        generation: u64,
+        bytes_up: Arc<AtomicU64>,
+        bytes_down: Arc<AtomicU64>,
+        active_connections: Arc<AtomicUsize>,
+        conn: &Connection,
+        keepalive_secs: i32,
+        rt: &'static tokio::runtime::Runtime,
+    ) -> Result<(), CoreError> {
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let setup_result: Result<
+            (u64, Arc<client::Handle<SshClientHandler>>, Option<String>),
+            (CoreError, bool),
+        > = rt.block_on(async {
+            let (ssh_gen, handle) = self
+                .acquire_ssh_handle(conn, &connection_id, keepalive_secs)
+                .await
+                .map_err(|err| (err, false))?;
+
+            {
+                let mut routes = self.remote_routes.lock().map_err(|_| {
+                    (CoreError::Internal("远端转发路由锁不可用".into()), false)
+                })?;
+                routes.insert(
+                    rule_id.clone(),
+                    RemoteForwardRoute {
+                        connection_id: connection_id.clone(),
+                        ssh_generation: ssh_gen,
+                        remote_host: remote_host.clone(),
+                        remote_port,
+                        local_host: local_host.clone(),
+                        local_port,
+                        bytes_up: Arc::clone(&bytes_up),
+                        bytes_down: Arc::clone(&bytes_down),
+                        active_connections: Arc::clone(&active_connections),
+                        shutdown: shutdown_rx,
+                    },
+                );
+            }
+
+            let fwd_res = tokio::time::timeout(
+                SSH_SETUP_TIMEOUT,
+                handle.tcpip_forward(remote_host.clone(), u32::from(remote_port)),
+            )
+            .await;
+
+            match fwd_res {
+                Ok(Ok(_allocated)) => {
+                    let warning = if normalize_bind_host(&remote_host) != BindScope::Loopback {
+                        let cmd = build_remote_listen_probe_cmd(remote_port);
+                        let out =
+                            exec_remote_probe(&handle, &cmd, Duration::from_millis(1200)).await;
+                        gateway_ports_downgraded(&remote_host, out.as_deref(), remote_port)
+                            .then(|| "仅服务器本机可访问（服务器未开启 GatewayPorts）".to_owned())
+                    } else {
+                        None
+                    };
+                    Ok((ssh_gen, handle, warning))
+                }
+                Ok(Err(russh::Error::RequestDenied)) => {
+                    if let Ok(mut routes) = self.remote_routes.lock() {
+                        routes.remove(&rule_id);
+                    }
+                    let cmd = build_remote_denied_probe_cmd(remote_port);
+                    let probe =
+                        exec_remote_probe(&handle, &cmd, Duration::from_millis(1500)).await;
+                    Err(diagnose_denied_output(probe.as_deref(), remote_port))
+                }
+                Ok(Err(err)) => {
+                    if let Ok(mut routes) = self.remote_routes.lock() {
+                        routes.remove(&rule_id);
+                    }
+                    Err((
+                        CoreError::Ssh(format!("远端端口转发失败：{err}")),
+                        false,
+                    ))
+                }
+                Err(_) => {
+                    if let Ok(mut routes) = self.remote_routes.lock() {
+                        routes.remove(&rule_id);
+                    }
+                    Err((
+                        CoreError::Ssh(format!(
+                            "请求远端监听 {remote_host}:{remote_port} 超时"
+                        )),
+                        false,
+                    ))
+                }
+            }
+        });
+
+        let (ssh_gen, handle, warning) = match setup_result {
+            Ok(tuple) => tuple,
+            Err((err, port_in_use)) => {
+                self.record_error(&rule_id, generation, err.to_string(), port_in_use);
+                return Err(err);
+            }
+        };
+
+        let should_run = {
+            let mut entries = self
+                .entries
+                .lock()
+                .map_err(|_| CoreError::Internal("端口转发状态锁不可用".into()))?;
+            match entries.get_mut(&rule_id) {
+                Some(entry) if entry.generation == generation => {
+                    entry.status = PortForwardStatus::Running;
+                    entry.warning = warning;
+                    entry.started_at = Some(Instant::now());
+                    entry.ssh_generation = Some(ssh_gen);
+                    entry.shutdown = Some(shutdown_tx.clone());
+                    entry.remote_cancel = Some(RemoteCancelHandle {
+                        handle: Arc::clone(&handle),
+                        remote_host: remote_host.clone(),
+                        remote_port,
+                    });
+                    true
+                }
+                _ => false,
+            }
+        };
+
+        if !should_run {
+            if let Ok(mut routes) = self.remote_routes.lock() {
+                routes.remove(&rule_id);
+            }
+            let _ = shutdown_tx.send(true);
+            rt.block_on(async {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(800),
+                    handle.cancel_tcpip_forward(remote_host, u32::from(remote_port)),
+                )
+                .await;
+            });
+        }
 
         Ok(())
     }
@@ -353,10 +583,13 @@ impl PortForwardManager {
         for id in rule_ids {
             self.stop_inner(&id, false);
         }
+        if let Ok(mut routes) = self.remote_routes.lock() {
+            routes.clear();
+        }
         if let Ok(rt) = ssh_runtime() {
             let handles: Vec<Arc<client::Handle<SshClientHandler>>> = rt.block_on(async {
                 let mut pool = self.ssh_pool.lock().await;
-                pool.drain().map(|(_, handle)| handle).collect()
+                pool.drain().map(|(_, pooled)| pooled.handle).collect()
             });
             rt.block_on(async {
                 for handle in handles {
@@ -414,12 +647,34 @@ impl PortForwardManager {
         let mut ports: Vec<u16> = entries
             .values()
             .filter(|entry| {
-                matches!(
-                    entry.status,
-                    PortForwardStatus::Running | PortForwardStatus::Starting
-                )
+                entry.direction == PortForwardDirection::Local
+                    && matches!(
+                        entry.status,
+                        PortForwardStatus::Running | PortForwardStatus::Starting
+                    )
             })
             .map(|entry| entry.local_port)
+            .collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports
+    }
+
+    pub fn occupied_remote_ports_for_connection(&self, connection_id: &str) -> Vec<u16> {
+        let Ok(entries) = self.entries.lock() else {
+            return Vec::new();
+        };
+        let mut ports: Vec<u16> = entries
+            .values()
+            .filter(|entry| {
+                entry.connection_id == connection_id
+                    && entry.direction == PortForwardDirection::Remote
+                    && matches!(
+                        entry.status,
+                        PortForwardStatus::Running | PortForwardStatus::Starting
+                    )
+            })
+            .map(|entry| entry.remote_port)
             .collect();
         ports.sort_unstable();
         ports.dedup();
@@ -435,21 +690,135 @@ impl PortForwardManager {
         conn: &Connection,
         connection_id: &str,
         keepalive_secs: i32,
-    ) -> Result<Arc<client::Handle<SshClientHandler>>, CoreError> {
+    ) -> Result<(u64, Arc<client::Handle<SshClientHandler>>), CoreError> {
         let mut pool = self.ssh_pool.lock().await;
         if let Some(existing) = pool.get(connection_id) {
-            if !existing.is_closed() {
-                return Ok(Arc::clone(existing));
+            if !existing.handle.is_closed() {
+                return Ok((existing.generation, Arc::clone(&existing.handle)));
             }
             pool.remove(connection_id);
         }
-        let (handle, _, _) =
-            connect_authenticated(conn, keepalive_secs, &self.known_hosts_path).await?;
+
+        let ssh_gen = self.next_ssh_generation.fetch_add(1, Ordering::Relaxed);
+        let hook_conn_id = connection_id.to_owned();
+        let routes_ref = Arc::clone(&self.remote_routes);
+        let on_forwarded_tcpip = Arc::new(
+            move |channel: russh::Channel<client::Msg>,
+                  connected_address: String,
+                  connected_port: u32,
+                  _originator_address: String,
+                  _originator_port: u32,
+                  reply: client::ChannelOpenHandle| {
+                let maybe_route = routes_ref.lock().ok().and_then(|routes| {
+                    find_remote_route(
+                        &routes,
+                        &hook_conn_id,
+                        ssh_gen,
+                        &connected_address,
+                        connected_port,
+                    )
+                });
+                let Some(route) = maybe_route else {
+                    // Dropping `reply` sends AdministrativelyProhibited rejection.
+                    return;
+                };
+                tokio::spawn(async move {
+                    let connect_res = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        TcpStream::connect((route.local_host.as_str(), route.local_port)),
+                    )
+                    .await;
+                    let Ok(Ok(local_stream)) = connect_res else {
+                        reply.reject(ChannelOpenFailure::ConnectFailed).await;
+                        return;
+                    };
+                    if *route.shutdown.borrow() {
+                        reply
+                            .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                            .await;
+                        return;
+                    }
+                    let _ = local_stream.set_nodelay(true);
+                    reply.accept().await;
+                    route.active_connections.fetch_add(1, Ordering::Relaxed);
+                    let _guard = ActiveConnGuard(Arc::clone(&route.active_connections));
+                    let mut shutdown = route.shutdown.clone();
+                    let _ = bridge_streams(
+                        local_stream,
+                        channel.into_stream(),
+                        Arc::clone(&route.bytes_up),
+                        Arc::clone(&route.bytes_down),
+                        &mut shutdown,
+                    )
+                    .await;
+                });
+            },
+        );
+
+        let disc_conn_id = connection_id.to_owned();
+        let disc_routes = Arc::clone(&self.remote_routes);
+        let disc_entries = Arc::clone(&self.entries);
+        let disc_pool = Arc::clone(&self.ssh_pool);
+        let on_disconnect = Arc::new(move || {
+            if let Ok(mut routes) = disc_routes.lock() {
+                routes.retain(|_, route| {
+                    !(route.connection_id == disc_conn_id && route.ssh_generation == ssh_gen)
+                });
+            }
+            if let Ok(mut entries) = disc_entries.lock() {
+                for entry in entries.values_mut() {
+                    if entry.connection_id == disc_conn_id
+                        && entry.ssh_generation == Some(ssh_gen)
+                        && matches!(entry.status, PortForwardStatus::Running)
+                    {
+                        entry.status = PortForwardStatus::Error {
+                            message: "SSH 连接已断开".into(),
+                            port_in_use: false,
+                        };
+                        entry.warning = None;
+                        entry.started_at = None;
+                        entry.ssh_generation = None;
+                        entry.remote_cancel = None;
+                        if let Some(tx) = entry.shutdown.take() {
+                            let _ = tx.send(true);
+                        }
+                    }
+                }
+            }
+            let pool_ref = Arc::clone(&disc_pool);
+            let pool_conn_id = disc_conn_id.clone();
+            tokio::spawn(async move {
+                let mut guard = pool_ref.lock().await;
+                if let Some(current) = guard.get(&pool_conn_id)
+                    && current.generation == ssh_gen
+                {
+                    guard.remove(&pool_conn_id);
+                }
+            });
+        });
+
+        let hooks = SshForwardHooks {
+            on_forwarded_tcpip: Some(on_forwarded_tcpip),
+            on_disconnect: Some(on_disconnect),
+        };
+        let (handle, _, _) = connect_authenticated_with_hooks(
+            conn,
+            keepalive_secs,
+            &self.known_hosts_path,
+            hooks,
+        )
+        .await?;
         let arc = Arc::new(handle);
         if !connection_id.is_empty() {
-            pool.insert(connection_id.to_owned(), Arc::clone(&arc));
+            pool.insert(
+                connection_id.to_owned(),
+                PooledSshHandle {
+                    generation: ssh_gen,
+                    handle: Arc::clone(&arc),
+                },
+            );
         }
-        Ok(arc)
+        Ok((ssh_gen, arc))
     }
 
     fn record_error(&self, rule_id: &str, generation: u64, message: String, port_in_use: bool) {
@@ -461,14 +830,17 @@ impl PortForwardManager {
                 message,
                 port_in_use,
             };
+            entry.warning = None;
             entry.started_at = None;
+            entry.ssh_generation = None;
             entry.shutdown = None;
             entry.done = None;
+            entry.remote_cancel = None;
         }
     }
 
     fn stop_inner(&self, rule_id: &str, maybe_prune_pool: bool) {
-        let (shutdown, done, conn_id) = {
+        let (shutdown, done, remote_cancel, conn_id) = {
             let Ok(mut entries) = self.entries.lock() else {
                 return;
             };
@@ -477,16 +849,36 @@ impl PortForwardManager {
             };
             entry.generation = entry.generation.saturating_add(1);
             entry.status = PortForwardStatus::Stopped;
+            entry.warning = None;
             entry.started_at = None;
+            entry.ssh_generation = None;
             (
                 entry.shutdown.take(),
                 entry.done.take(),
+                entry.remote_cancel.take(),
                 entry.connection_id.clone(),
             )
         };
 
+        if let Ok(mut routes) = self.remote_routes.lock() {
+            routes.remove(rule_id);
+        }
         if let Some(tx) = shutdown {
             let _ = tx.send(true);
+        }
+        if let Some(cancel) = remote_cancel
+            && !cancel.handle.is_closed()
+            && let Ok(rt) = ssh_runtime()
+        {
+            let _ = rt.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_millis(800),
+                    cancel
+                        .handle
+                        .cancel_tcpip_forward(cancel.remote_host, u32::from(cancel.remote_port)),
+                )
+                .await
+            });
         }
         if let Some(rx) = done
             && let Ok(rt) = ssh_runtime()
@@ -512,18 +904,344 @@ impl PortForwardManager {
 
     fn disconnect_pool_connection(&self, connection_id: &str) {
         if let Ok(rt) = ssh_runtime() {
-            let handle = rt.block_on(async { self.ssh_pool.lock().await.remove(connection_id) });
-            if let Some(handle) = handle {
+            let pooled = rt.block_on(async { self.ssh_pool.lock().await.remove(connection_id) });
+            if let Some(pooled) = pooled {
                 rt.block_on(async {
                     let _ = tokio::time::timeout(
                         Duration::from_millis(400),
-                        handle.disconnect(Disconnect::ByApplication, "port forward stopped", "en"),
+                        pooled.handle.disconnect(
+                            Disconnect::ByApplication,
+                            "port forward stopped",
+                            "en",
+                        ),
                     )
                     .await;
                 });
             }
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BindScope {
+    Any,
+    Loopback,
+    Specific(String),
+}
+
+fn normalize_bind_host(host: &str) -> BindScope {
+    match host.trim().to_ascii_lowercase().as_str() {
+        "" | "0.0.0.0" | "::" | "[::]" | "*" => BindScope::Any,
+        "127.0.0.1" | "localhost" | "::1" | "[::1]" => BindScope::Loopback,
+        other => BindScope::Specific(other.to_owned()),
+    }
+}
+
+fn bind_hosts_overlap(a: &str, b: &str) -> bool {
+    let na = normalize_bind_host(a);
+    let nb = normalize_bind_host(b);
+    na == BindScope::Any || nb == BindScope::Any || na == nb
+}
+
+fn find_remote_route(
+    routes: &HashMap<String, RemoteForwardRoute>,
+    connection_id: &str,
+    ssh_generation: u64,
+    connected_address: &str,
+    connected_port: u32,
+) -> Option<RemoteForwardRoute> {
+    let candidates: Vec<&RemoteForwardRoute> = routes
+        .values()
+        .filter(|route| {
+            route.connection_id == connection_id
+                && route.ssh_generation == ssh_generation
+                && u32::from(route.remote_port) == connected_port
+                && !*route.shutdown.borrow()
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let target = normalize_bind_host(connected_address);
+    if let Some(route) = candidates
+        .iter()
+        .find(|route| normalize_bind_host(&route.remote_host) == target)
+    {
+        return Some((*route).clone());
+    }
+    if let Some(route) = candidates
+        .iter()
+        .find(|route| normalize_bind_host(&route.remote_host) == BindScope::Any)
+    {
+        return Some((*route).clone());
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0].clone());
+    }
+    None
+}
+
+fn build_remote_listen_probe_cmd(port: u16) -> String {
+    format!(
+        "if command -v ss >/dev/null 2>&1; then ss -tlnH \"sport = :{port}\" 2>/dev/null; \
+         elif command -v netstat >/dev/null 2>&1; then netstat -tln 2>/dev/null | grep -E '[:.]{port}([[:space:]]|$)'; \
+         elif [ -r /proc/net/tcp ]; then \
+           awk 'NR>1 && $4==\"0A\" {{print \"PROC4 \" $2}}' /proc/net/tcp 2>/dev/null; \
+           [ -r /proc/net/tcp6 ] && awk 'NR>1 && $4==\"0A\" {{print \"PROC6 \" $2}}' /proc/net/tcp6 2>/dev/null; \
+         fi"
+    )
+}
+
+fn build_remote_denied_probe_cmd(port: u16) -> String {
+    format!(
+        "printf 'UID=%s\\n' \"$(id -u 2>/dev/null)\"; \
+         echo LISTEN_BEGIN; {}; echo LISTEN_END; \
+         echo SSHD_BEGIN; \
+         out=$(sshd -T 2>/dev/null); \
+         if [ -n \"$out\" ]; then \
+           echo SSHD_SRC=effective; \
+           printf '%s\\n' \"$out\" | grep -iE '^(allowtcpforwarding|gatewayports|permitlisten) '; \
+         else \
+           echo SSHD_SRC=file; \
+           grep -hsiE '^[[:space:]]*(AllowTcpForwarding|GatewayPorts|PermitListen)[[:space:]]' \
+             $(find /etc/ssh/sshd_config.d -maxdepth 1 -type f -name '*.conf' 2>/dev/null) \
+             /etc/ssh/sshd_config 2>/dev/null; \
+         fi; \
+         echo SSHD_END",
+        build_remote_listen_probe_cmd(port),
+    )
+}
+
+fn normalize_listen_host(raw: &str) -> BindScope {
+    let mut host = raw.trim();
+    host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Some((before_zone, _)) = host.split_once('%') {
+        host = before_zone;
+    }
+    let lower = host.to_ascii_lowercase();
+    let host = lower.strip_prefix("::ffff:").unwrap_or(&lower);
+    if host.starts_with("127.") {
+        return BindScope::Loopback;
+    }
+    normalize_bind_host(host)
+}
+
+fn parse_proc_ipv4(ip_hex: &str) -> BindScope {
+    if ip_hex == "00000000" {
+        BindScope::Any
+    } else if ip_hex.eq_ignore_ascii_case("0100007F")
+        || ip_hex.eq_ignore_ascii_case("7F000001")
+        || (ip_hex.len() == 8 && ip_hex[6..8].eq_ignore_ascii_case("7F"))
+    {
+        BindScope::Loopback
+    } else {
+        BindScope::Specific(ip_hex.to_ascii_lowercase())
+    }
+}
+
+fn parse_proc_ipv6(ip_hex: &str) -> BindScope {
+    if ip_hex.len() == 32 && ip_hex.bytes().all(|b| b == b'0') {
+        BindScope::Any
+    } else if ip_hex.eq_ignore_ascii_case("00000000000000000000000001000000")
+        || ip_hex.eq_ignore_ascii_case("00000000000000000000000000000001")
+        || ip_hex.eq_ignore_ascii_case("0000000000000000FFFF00000100007F")
+    {
+        BindScope::Loopback
+    } else {
+        BindScope::Specific(ip_hex.to_ascii_lowercase())
+    }
+}
+
+fn parse_listening_scopes(output: &str, target_port: u16) -> Vec<BindScope> {
+    let mut scopes = Vec::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(addr) = line.strip_prefix("PROC4 ") {
+            if let Some((ip_hex, port_hex)) = addr.trim().rsplit_once(':')
+                && u16::from_str_radix(port_hex, 16) == Ok(target_port)
+            {
+                scopes.push(parse_proc_ipv4(ip_hex));
+            }
+            continue;
+        }
+        if let Some(addr) = line.strip_prefix("PROC6 ") {
+            if let Some((ip_hex, port_hex)) = addr.trim().rsplit_once(':')
+                && u16::from_str_radix(port_hex, 16) == Ok(target_port)
+            {
+                scopes.push(parse_proc_ipv6(ip_hex));
+            }
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 4 || !parts.contains(&"LISTEN") {
+            continue;
+        }
+        let local = parts[3];
+        let (raw_host, port_str) = if let Some((h, p)) = local.rsplit_once(':')
+            && p.parse::<u16>().is_ok()
+        {
+            (h, p)
+        } else if let Some((h, p)) = local.rsplit_once('.')
+            && p.parse::<u16>().is_ok()
+        {
+            (h, p)
+        } else {
+            continue;
+        };
+        if port_str.parse::<u16>() == Ok(target_port) {
+            scopes.push(normalize_listen_host(raw_host));
+        }
+    }
+    scopes
+}
+
+fn extract_section<'a>(output: &'a str, begin_marker: &str, end_marker: &str) -> String {
+    let mut in_section = false;
+    let mut lines = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed == begin_marker {
+            in_section = true;
+            continue;
+        }
+        if trimmed == end_marker {
+            break;
+        }
+        if in_section {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
+fn diagnose_denied_output(output: Option<&str>, remote_port: u16) -> (CoreError, bool) {
+    let fallback = (
+        CoreError::Validation(format!(
+            "远端端口 {remote_port} 被占用或服务器拒绝转发（请检查 AllowTcpForwarding）"
+        )),
+        true,
+    );
+    let Some(output) = output else {
+        return fallback;
+    };
+
+    let uid = output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("UID="))
+        .and_then(|val| val.trim().parse::<u32>().ok());
+    let listen_section = extract_section(output, "LISTEN_BEGIN", "LISTEN_END");
+    let sshd_section = extract_section(output, "SSHD_BEGIN", "SSHD_END");
+
+    let mut is_effective = false;
+    let mut allow_tcp_vals: Vec<String> = Vec::new();
+    let mut permit_listen_vals: Vec<String> = Vec::new();
+    for raw in sshd_section.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(src) = trimmed.strip_prefix("SSHD_SRC=") {
+            is_effective = src.trim() == "effective";
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        let Some(val) = parts.next() else {
+            continue;
+        };
+        match key.to_ascii_lowercase().as_str() {
+            "allowtcpforwarding" => allow_tcp_vals.push(val.to_ascii_lowercase()),
+            "permitlisten" => permit_listen_vals.push(val.to_ascii_lowercase()),
+            _ => {}
+        }
+    }
+
+    if is_effective {
+        if let Some(val) = allow_tcp_vals
+            .iter()
+            .find(|v| matches!(v.as_str(), "no" | "local"))
+        {
+            return (
+                CoreError::Validation(format!(
+                    "服务器未开启远端转发（AllowTcpForwarding={val}）"
+                )),
+                false,
+            );
+        }
+        if permit_listen_vals.iter().any(|v| v == "none") {
+            return (
+                CoreError::Validation("服务器禁止远端端口监听（PermitListen=none）".into()),
+                false,
+            );
+        }
+    } else {
+        let disallowed = allow_tcp_vals
+            .iter()
+            .find(|v| matches!(v.as_str(), "no" | "local"));
+        let has_allowed = allow_tcp_vals
+            .iter()
+            .any(|v| matches!(v.as_str(), "yes" | "all" | "remote"));
+        if let Some(val) = disallowed
+            && !has_allowed
+        {
+            return (
+                CoreError::Validation(format!(
+                    "服务器未开启远端转发（AllowTcpForwarding={val}）"
+                )),
+                false,
+            );
+        }
+        if permit_listen_vals.iter().any(|v| v == "none")
+            && !permit_listen_vals.iter().any(|v| v != "none")
+        {
+            return (
+                CoreError::Validation("服务器禁止远端端口监听（PermitListen=none）".into()),
+                false,
+            );
+        }
+    }
+
+    if remote_port < 1024 && uid.is_some_and(|u| u != 0) {
+        return (
+            CoreError::Validation(format!(
+                "非 root 用户无法监听 1024 以下远端端口（{remote_port}）"
+            )),
+            true,
+        );
+    }
+
+    if !parse_listening_scopes(&listen_section, remote_port).is_empty() {
+        return (
+            CoreError::Validation(format!("远端端口 {remote_port} 已被远端进程占用")),
+            true,
+        );
+    }
+
+    fallback
+}
+
+fn gateway_ports_downgraded(
+    requested_host: &str,
+    listen_output: Option<&str>,
+    remote_port: u16,
+) -> bool {
+    if normalize_bind_host(requested_host) == BindScope::Loopback {
+        return false;
+    }
+    let Some(output) = listen_output else {
+        return false;
+    };
+    let scopes = parse_listening_scopes(output, remote_port);
+    !scopes.is_empty() && scopes.iter().all(|scope| *scope == BindScope::Loopback)
 }
 
 fn snapshot_from_entry(rule_id: &str, entry: &ActiveEntry) -> PortForwardSnapshot {
@@ -534,11 +1252,13 @@ fn snapshot_from_entry(rule_id: &str, entry: &ActiveEntry) -> PortForwardSnapsho
     PortForwardSnapshot {
         rule_id: rule_id.to_owned(),
         connection_id: entry.connection_id.clone(),
+        direction: entry.direction,
         local_host: entry.local_host.clone(),
         local_port: entry.local_port,
         remote_host: entry.remote_host.clone(),
         remote_port: entry.remote_port,
         status: entry.status.clone(),
+        warning: entry.warning.clone(),
         elapsed_secs,
         bytes_up: entry.bytes_up.load(Ordering::Relaxed),
         bytes_down: entry.bytes_down.load(Ordering::Relaxed),
@@ -620,6 +1340,21 @@ pub fn next_free_local_port(host: &str, from_port: u16, excluded: &[u16]) -> Opt
     None
 }
 
+pub fn next_free_remote_port(from_port: u16, excluded: &[u16]) -> Option<u16> {
+    let start = from_port.saturating_add(1).max(1024);
+    for port in start..=u16::MAX {
+        if !excluded.contains(&port) {
+            return Some(port);
+        }
+    }
+    for port in 1024..start {
+        if port != from_port && !excluded.contains(&port) {
+            return Some(port);
+        }
+    }
+    None
+}
+
 pub fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
@@ -695,16 +1430,40 @@ dP3jryYgvsCIBAA5jMWSjrmnOTXhidqcOy4xYCrAttzSnZ/cUadfBenL+DQq6neffw7j8r
 sJWR7W+cGvJ/vLsw==
 -----END OPENSSH PRIVATE KEY-----";
 
-    struct DirectTcpipServer;
+    #[derive(Clone, Default)]
+    struct TestServerBehavior {
+        deny_tcpip_forward: bool,
+        exec_reply: Option<String>,
+    }
 
     #[derive(Default)]
-    struct DirectTcpipHandler;
+    struct DirectTcpipServer {
+        behavior: TestServerBehavior,
+    }
+
+    #[derive(Default)]
+    struct DirectTcpipHandler {
+        behavior: TestServerBehavior,
+        remote_listeners:
+            HashMap<(String, u32), (watch::Sender<bool>, tokio::task::JoinHandle<()>)>,
+    }
+
+    impl Drop for DirectTcpipHandler {
+        fn drop(&mut self) {
+            for (_, (tx, _)) in self.remote_listeners.drain() {
+                let _ = tx.send(true);
+            }
+        }
+    }
 
     impl server::Server for DirectTcpipServer {
         type Handler = DirectTcpipHandler;
 
         fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self::Handler {
-            DirectTcpipHandler
+            DirectTcpipHandler {
+                behavior: self.behavior.clone(),
+                remote_listeners: HashMap::new(),
+            }
         }
     }
 
@@ -716,6 +1475,36 @@ sJWR7W+cGvJ/vLsw==
                 Ok(Auth::Accept)
             } else {
                 Ok(Auth::reject())
+            }
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: Channel<Msg>,
+            reply: server::ChannelOpenHandle,
+            _session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            if self.behavior.exec_reply.is_some() {
+                reply.accept().await;
+            }
+            Ok(())
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: russh::ChannelId,
+            _data: &[u8],
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            if let Some(reply_text) = &self.behavior.exec_reply {
+                let _ = session.channel_success(channel);
+                let _ = session.data(channel, reply_text.as_bytes().to_vec());
+                let _ = session.eof(channel);
+                let _ = session.exit_status_request(channel, 0);
+                let _ = session.close(channel);
+                Ok(())
+            } else {
+                session.channel_failure(channel)
             }
         }
 
@@ -739,9 +1528,99 @@ sJWR7W+cGvJ/vLsw==
             });
             Ok(())
         }
+
+        async fn tcpip_forward(
+            &mut self,
+            address: &str,
+            port: &mut u32,
+            session: &mut Session,
+        ) -> Result<bool, Self::Error> {
+            if self.behavior.deny_tcpip_forward {
+                return Ok(false);
+            }
+            let bind_host = match address.trim() {
+                "" | "localhost" | "0.0.0.0" => "127.0.0.1",
+                other => other,
+            };
+            let Ok(bind_port) = u16::try_from(*port) else {
+                return Ok(false);
+            };
+            let Ok(listener) = TcpListener::bind((bind_host, bind_port)).await else {
+                return Ok(false);
+            };
+            if *port == 0 {
+                *port = u32::from(listener.local_addr().map(|a| a.port()).unwrap_or(0));
+            }
+            let listen_port = *port;
+            let connected_addr = if address.trim().is_empty() {
+                "127.0.0.1".to_owned()
+            } else {
+                address.to_owned()
+            };
+            let (tx, mut rx) = watch::channel(false);
+            let session_handle = session.handle();
+            let join = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = rx.changed() => break,
+                        accepted = listener.accept() => {
+                            let Ok((mut peer_stream, peer_addr)) = accepted else {
+                                break;
+                            };
+                            let handle_clone = session_handle.clone();
+                            let addr_clone = connected_addr.clone();
+                            tokio::spawn(async move {
+                                if let Ok(channel) = handle_clone
+                                    .channel_open_forwarded_tcpip(
+                                        addr_clone,
+                                        listen_port,
+                                        peer_addr.ip().to_string(),
+                                        u32::from(peer_addr.port()),
+                                    )
+                                    .await
+                                {
+                                    let mut ch_stream = channel.into_stream();
+                                    let _ = tokio::io::copy_bidirectional(
+                                        &mut peer_stream,
+                                        &mut ch_stream,
+                                    )
+                                    .await;
+                                }
+                            });
+                        }
+                    }
+                }
+            });
+            if let Some((old_tx, old_join)) = self
+                .remote_listeners
+                .insert((address.to_owned(), listen_port), (tx, join))
+            {
+                let _ = old_tx.send(true);
+                let _ = old_join.await;
+            }
+            Ok(true)
+        }
+
+        async fn cancel_tcpip_forward(
+            &mut self,
+            address: &str,
+            port: u32,
+            _session: &mut Session,
+        ) -> Result<bool, Self::Error> {
+            if let Some((tx, join)) = self.remote_listeners.remove(&(address.to_owned(), port)) {
+                let _ = tx.send(true);
+                let _ = join.await;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
     }
 
-    fn start_test_ssh_server(kh_path: &Path) -> (Connection, tokio::task::JoinHandle<()>) {
+    fn start_test_ssh_server_with(
+        kh_path: &Path,
+        behavior: TestServerBehavior,
+    ) -> (Connection, tokio::task::JoinHandle<()>) {
         let host_key = decode_secret_key(TEST_ED25519_ENC_PEM, Some("test")).unwrap();
         let rt = ssh_runtime().unwrap();
         let (port, handle) = rt.block_on(async {
@@ -753,7 +1632,7 @@ sJWR7W+cGvJ/vLsw==
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let task = tokio::spawn(async move {
-                let mut srv = DirectTcpipServer;
+                let mut srv = DirectTcpipServer { behavior };
                 let _ = srv.run_on_socket(srv_cfg, &listener).await;
             });
             (port, task)
@@ -775,6 +1654,10 @@ sJWR7W+cGvJ/vLsw==
         };
         accept_known_host(&conn, &conflict.fingerprint, kh_path).unwrap();
         (conn, handle)
+    }
+
+    fn start_test_ssh_server(kh_path: &Path) -> (Connection, tokio::task::JoinHandle<()>) {
+        start_test_ssh_server_with(kh_path, TestServerBehavior::default())
     }
 
     fn reserve_free_port() -> u16 {
@@ -811,6 +1694,7 @@ sJWR7W+cGvJ/vLsw==
             id: "rule-echo".into(),
             connection_id: conn.id.clone(),
             name: "Echo".into(),
+            direction: PortForwardDirection::Local,
             local_host: "127.0.0.1".into(),
             local_port,
             remote_host: "127.0.0.1".into(),
@@ -868,6 +1752,132 @@ sJWR7W+cGvJ/vLsw==
     }
 
     #[test]
+    fn forwards_reverse_tcp_traffic_over_ssh_tracks_bytes_and_cancels_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let kh_path = dir.path().join("known_hosts");
+        let (conn, ssh_task) = start_test_ssh_server(&kh_path);
+        let rt = ssh_runtime().unwrap();
+
+        let (local_service_port, echo_task) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let task = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 256];
+                        loop {
+                            match sock.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    if sock.write_all(&buf[..n]).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            (port, task)
+        });
+
+        let remote_port = reserve_free_port();
+        let manager = PortForwardManager::with_known_hosts_path(&kh_path);
+        let rule = PortForwardRule {
+            id: "rule-remote".into(),
+            connection_id: conn.id.clone(),
+            name: "Reverse Echo".into(),
+            direction: PortForwardDirection::Remote,
+            local_host: "127.0.0.1".into(),
+            local_port: local_service_port,
+            remote_host: "127.0.0.1".into(),
+            remote_port,
+            auto_start: false,
+            open_browser: false,
+        };
+
+        manager.start(&rule, &conn, 30).unwrap();
+        let snap = manager.snapshot("rule-remote").unwrap();
+        assert_eq!(snap.status, PortForwardStatus::Running);
+        assert_eq!(snap.direction, PortForwardDirection::Remote);
+        assert_eq!(
+            manager.occupied_remote_ports_for_connection(&conn.id),
+            vec![remote_port]
+        );
+        assert!(!manager.occupied_local_ports().contains(&local_service_port));
+
+        let reply = rt.block_on(async {
+            let mut client = TcpStream::connect(("127.0.0.1", remote_port)).await.unwrap();
+            client.write_all(b"reverse-tunnel").await.unwrap();
+            client.shutdown().await.unwrap();
+            let mut buf = Vec::new();
+            client.read_to_end(&mut buf).await.unwrap();
+            buf
+        });
+        assert_eq!(reply, b"reverse-tunnel");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let snap = manager.snapshot("rule-remote").unwrap();
+            if snap.bytes_up >= 14 && snap.bytes_down >= 14 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let snap = manager.snapshot("rule-remote").unwrap();
+        assert!(snap.bytes_up >= 14);
+        assert!(snap.bytes_down >= 14);
+
+        let occupant = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy_remote_port = occupant.local_addr().unwrap().port();
+        let busy_rule = PortForwardRule {
+            id: "rule-remote-busy".into(),
+            connection_id: conn.id.clone(),
+            name: "Busy Remote".into(),
+            direction: PortForwardDirection::Remote,
+            local_host: "127.0.0.1".into(),
+            local_port: local_service_port,
+            remote_host: "127.0.0.1".into(),
+            remote_port: busy_remote_port,
+            auto_start: false,
+            open_browser: false,
+        };
+        let err = manager.start(&busy_rule, &conn, 30).unwrap_err();
+        assert!(err.to_string().contains(&busy_remote_port.to_string()));
+        assert!(matches!(
+            manager.snapshot("rule-remote-busy").unwrap().status,
+            PortForwardStatus::Error {
+                port_in_use: true,
+                ..
+            }
+        ));
+        drop(occupant);
+
+        manager.stop("rule-remote");
+        assert_eq!(
+            manager.snapshot("rule-remote").unwrap().status,
+            PortForwardStatus::Stopped
+        );
+        let free_deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < free_deadline && !is_local_port_available("127.0.0.1", remote_port)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(is_local_port_available("127.0.0.1", remote_port));
+
+        manager.start(&rule, &conn, 30).unwrap();
+        assert_eq!(
+            manager.snapshot("rule-remote").unwrap().status,
+            PortForwardStatus::Running
+        );
+        manager.stop_all();
+        assert!(is_local_port_available("127.0.0.1", remote_port));
+
+        echo_task.abort();
+        ssh_task.abort();
+    }
+
+    #[test]
     fn detects_local_port_in_use_and_suggests_free_port() {
         let occupant = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let occupied_port = occupant.local_addr().unwrap().port();
@@ -906,6 +1916,196 @@ sJWR7W+cGvJ/vLsw==
                 port_in_use: true,
             }
         );
+    }
+
+    #[test]
+    fn parses_listening_scopes_from_ss_netstat_and_proc_net() {
+        let sample = "\
+LISTEN 0 128 127.0.0.1:3000 0.0.0.0:*
+LISTEN 0 128 127.0.0.1:30001 0.0.0.0:*
+LISTEN 0 128 [::1]:3000 [::]:*
+LISTEN 0 128 127.0.0.1%lo:3000 0.0.0.0:*
+LISTEN 0 128 [::ffff:127.0.0.1]:3000 [::ffff:*]:*
+tcp        0      0 0.0.0.0:3000            0.0.0.0:*               LISTEN
+tcp4       0      0 127.0.0.1.3000          *.*                     LISTEN
+tcp6       0      0 :::3000                 :::*                    LISTEN
+PROC4 0100007F:0BB8
+PROC4 00000000:0BB8
+PROC4 0100007F:7531
+PROC6 00000000000000000000000001000000:0BB8
+PROC6 00000000000000000000000000000000:0BB8
+";
+        assert_eq!(
+            parse_listening_scopes(sample, 3000),
+            vec![
+                BindScope::Loopback,
+                BindScope::Loopback,
+                BindScope::Loopback,
+                BindScope::Loopback,
+                BindScope::Any,
+                BindScope::Loopback,
+                BindScope::Any,
+                BindScope::Loopback,
+                BindScope::Any,
+                BindScope::Loopback,
+                BindScope::Any,
+            ]
+        );
+    }
+
+    #[test]
+    fn diagnoses_remote_forward_denied_reasons_and_avoids_ambiguous_file_override() {
+        let (err, suggest) = diagnose_denied_output(
+            Some(
+                "UID=1000\nLISTEN_BEGIN\nLISTEN_END\nSSHD_BEGIN\nSSHD_SRC=effective\nallowtcpforwarding no\nSSHD_END\n",
+            ),
+            3000,
+        );
+        assert!(err.to_string().contains("AllowTcpForwarding=no"));
+        assert!(!suggest);
+
+        let (err, suggest) = diagnose_denied_output(
+            Some(
+                "UID=1000\nLISTEN_BEGIN\nLISTEN_END\nSSHD_BEGIN\nSSHD_SRC=effective\nallowtcpforwarding local\nSSHD_END\n",
+            ),
+            3000,
+        );
+        assert!(err.to_string().contains("AllowTcpForwarding=local"));
+        assert!(!suggest);
+
+        let (err, suggest) = diagnose_denied_output(
+            Some(
+                "UID=1000\nLISTEN_BEGIN\nLISTEN_END\nSSHD_BEGIN\nSSHD_SRC=file\nAllowTcpForwarding no\nSSHD_END\n",
+            ),
+            3000,
+        );
+        assert!(err.to_string().contains("AllowTcpForwarding=no"));
+        assert!(!suggest);
+
+        let (err, suggest) = diagnose_denied_output(
+            Some(
+                "UID=1000\nLISTEN_BEGIN\nLISTEN_END\nSSHD_BEGIN\nSSHD_SRC=file\nAllowTcpForwarding no\nAllowTcpForwarding yes\nSSHD_END\n",
+            ),
+            3000,
+        );
+        assert!(err.to_string().contains("请检查 AllowTcpForwarding"));
+        assert!(suggest);
+
+        let (err, suggest) = diagnose_denied_output(
+            Some(
+                "UID=1000\nLISTEN_BEGIN\nLISTEN_END\nSSHD_BEGIN\nSSHD_SRC=effective\npermitlisten none\nSSHD_END\n",
+            ),
+            3000,
+        );
+        assert!(err.to_string().contains("PermitListen=none"));
+        assert!(!suggest);
+
+        let (err, suggest) = diagnose_denied_output(
+            Some("UID=1000\nLISTEN_BEGIN\nLISTEN_END\nSSHD_BEGIN\nSSHD_SRC=file\nSSHD_END\n"),
+            80,
+        );
+        assert!(err.to_string().contains("1024 以下"));
+        assert!(suggest);
+
+        let (err, suggest) = diagnose_denied_output(
+            Some(
+                "UID=1000\nLISTEN_BEGIN\nLISTEN 0 128 127.0.0.1:3000 0.0.0.0:*\nLISTEN_END\nSSHD_BEGIN\nSSHD_SRC=file\nSSHD_END\n",
+            ),
+            3000,
+        );
+        assert!(err.to_string().contains("已被远端进程占用"));
+        assert!(suggest);
+
+        let (err, suggest) = diagnose_denied_output(None, 3000);
+        assert!(err.to_string().contains("请检查 AllowTcpForwarding"));
+        assert!(suggest);
+    }
+
+    #[test]
+    fn detects_gateway_ports_silent_downgrade_only_for_non_loopback_binds() {
+        let loopback_only = Some("LISTEN 0 128 127.0.0.1:3000 0.0.0.0:*\n");
+        let any_bind = Some("LISTEN 0 128 0.0.0.0:3000 0.0.0.0:*\n");
+        assert!(gateway_ports_downgraded("0.0.0.0", loopback_only, 3000));
+        assert!(!gateway_ports_downgraded("0.0.0.0", any_bind, 3000));
+        assert!(!gateway_ports_downgraded("0.0.0.0", Some(""), 3000));
+        assert!(!gateway_ports_downgraded("127.0.0.1", loopback_only, 3000));
+    }
+
+    #[test]
+    fn diagnoses_allow_tcp_forwarding_and_gateway_ports_over_ssh() {
+        // Case A: AllowTcpForwarding=no diagnosed on RequestDenied without port suggestion.
+        let dir_a = tempfile::tempdir().unwrap();
+        let kh_a = dir_a.path().join("known_hosts");
+        let (conn_a, task_a) = start_test_ssh_server_with(
+            &kh_a,
+            TestServerBehavior {
+                deny_tcpip_forward: true,
+                exec_reply: Some(
+                    "UID=1000\nLISTEN_BEGIN\nLISTEN_END\nSSHD_BEGIN\nSSHD_SRC=effective\nallowtcpforwarding no\nSSHD_END\n"
+                        .into(),
+                ),
+            },
+        );
+        let mgr_a = PortForwardManager::with_known_hosts_path(&kh_a);
+        let rule_a = PortForwardRule {
+            id: "rule-denied-allow".into(),
+            connection_id: conn_a.id.clone(),
+            name: "Denied Remote".into(),
+            direction: PortForwardDirection::Remote,
+            local_host: "127.0.0.1".into(),
+            local_port: 3000,
+            remote_host: "127.0.0.1".into(),
+            remote_port: 13000,
+            auto_start: false,
+            open_browser: false,
+        };
+        let err = mgr_a.start(&rule_a, &conn_a, 30).unwrap_err();
+        assert!(err.to_string().contains("AllowTcpForwarding=no"));
+        assert_eq!(
+            mgr_a.snapshot("rule-denied-allow").unwrap().status,
+            PortForwardStatus::Error {
+                message: "服务器未开启远端转发（AllowTcpForwarding=no）".into(),
+                port_in_use: false,
+            }
+        );
+        mgr_a.stop_all();
+        task_a.abort();
+
+        // Case B: Non-loopback 0.0.0.0 request downgraded to 127.0.0.1 attaches GatewayPorts warning.
+        let dir_b = tempfile::tempdir().unwrap();
+        let kh_b = dir_b.path().join("known_hosts");
+        let remote_port = reserve_free_port();
+        let (conn_b, task_b) = start_test_ssh_server_with(
+            &kh_b,
+            TestServerBehavior {
+                deny_tcpip_forward: false,
+                exec_reply: Some(format!("LISTEN 0 128 127.0.0.1:{remote_port} 0.0.0.0:*\n")),
+            },
+        );
+        let mgr_b = PortForwardManager::with_known_hosts_path(&kh_b);
+        let rule_b = PortForwardRule {
+            id: "rule-gateway-warn".into(),
+            connection_id: conn_b.id.clone(),
+            name: "Exposed Remote".into(),
+            direction: PortForwardDirection::Remote,
+            local_host: "127.0.0.1".into(),
+            local_port: 3000,
+            remote_host: "0.0.0.0".into(),
+            remote_port,
+            auto_start: false,
+            open_browser: false,
+        };
+        mgr_b.start(&rule_b, &conn_b, 30).unwrap();
+        let snap_b = mgr_b.snapshot("rule-gateway-warn").unwrap();
+        assert_eq!(snap_b.status, PortForwardStatus::Running);
+        assert!(
+            snap_b
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("GatewayPorts"))
+        );
+        mgr_b.stop_all();
+        task_b.abort();
     }
 
     #[test]

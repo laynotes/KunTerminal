@@ -16,9 +16,9 @@ use gpui_kit::{
 use kun_core::ConfigStore;
 use kun_core::forward::{
     DetectedService, PortForwardManager, PortForwardSnapshot, PortForwardStatus, format_bytes,
-    format_uptime, is_local_port_available, next_free_local_port,
+    format_uptime, is_local_port_available, next_free_local_port, next_free_remote_port,
 };
-use kun_proto::{Connection, PortForwardRule};
+use kun_proto::{Connection, PortForwardDirection, PortForwardRule};
 use uuid::Uuid;
 
 use super::{KunTheme, TerminalWorkspace};
@@ -28,7 +28,8 @@ use crate::terminal_view::{DetectedPortEvent, TerminalSessionStatus};
 use crate::views::controls::{
     action_button, compact_button, enter_backdrop, enter_dialog, enter_feedback,
     enter_floating_popover, enter_floating_popover_above, enter_panel, error_notification,
-    icon_button, micro_button, notice_notification, small_icon_button, warning_notification,
+    icon_button, micro_button, notice_notification, small_icon_button, toggle_button,
+    warning_notification,
 };
 
 #[derive(Clone)]
@@ -40,13 +41,16 @@ struct DetectedEntry {
 #[derive(Clone, Copy)]
 enum ModalPortWarning {
     InvalidLocalPort,
-    PortInUse { port: u16, suggested: u16 },
+    InvalidRemotePort,
+    LocalPortInUse { port: u16, suggested: u16 },
+    RemotePortInUse { port: u16, suggested: u16 },
 }
 
 pub(super) struct PortForwardModal {
     editing_rule_id: Option<String>,
     connection: Connection,
     focus_handle: FocusHandle,
+    direction: PortForwardDirection,
     name: Entity<InputState>,
     local_host: Entity<InputState>,
     local_port: Entity<InputState>,
@@ -476,16 +480,38 @@ impl TerminalWorkspace {
                         } else {
                             format!("已启动 {}", rule.name)
                         };
-                        window.push_notification(
-                            notice_notification(started_msg, cx).id::<PortForwardRule>(),
-                            cx,
-                        );
-                        ws.emit_log(
-                            "success",
-                            Message::Named("已启动端口转发", rule.name.clone()),
-                            cx,
-                        );
-                        if allow_open_browser && rule.open_browser {
+                        let start_warning = port_forward_manager(cx)
+                            .and_then(|mgr| mgr.snapshot(&rule_id))
+                            .and_then(|snap| snap.warning);
+                        if let Some(warn) = start_warning {
+                            let warn_text = translate_forward_text(&warn);
+                            window.push_notification(
+                                warning_notification(warn_text.clone(), cx).id::<PortForwardRule>(),
+                                cx,
+                            );
+                            ws.emit_log(
+                                "warning",
+                                Message::Named(
+                                    "已启动端口转发",
+                                    format!("{} · {warn_text}", rule.name),
+                                ),
+                                cx,
+                            );
+                        } else {
+                            window.push_notification(
+                                notice_notification(started_msg, cx).id::<PortForwardRule>(),
+                                cx,
+                            );
+                            ws.emit_log(
+                                "success",
+                                Message::Named("已启动端口转发", rule.name.clone()),
+                                cx,
+                            );
+                        }
+                        if allow_open_browser
+                            && rule.open_browser
+                            && rule.direction == PortForwardDirection::Local
+                        {
                             ws.open_forwarded_url(&rule.local_host, rule.local_port, window, cx);
                         }
                     }
@@ -502,10 +528,25 @@ impl TerminalWorkspace {
                                 )
                             });
                         if port_in_use {
-                            let excluded = ws.occupied_ports_excluding(None, cx);
-                            if let Some(alt) =
-                                next_free_local_port(&rule.local_host, rule.local_port, &excluded)
-                            {
+                            let alt = match rule.direction {
+                                PortForwardDirection::Local => {
+                                    let excluded = ws.occupied_ports_excluding(Some(&rule.id), cx);
+                                    next_free_local_port(
+                                        &rule.local_host,
+                                        rule.local_port,
+                                        &excluded,
+                                    )
+                                }
+                                PortForwardDirection::Remote => {
+                                    let excluded = ws.occupied_remote_ports_excluding(
+                                        &rule.connection_id,
+                                        Some(&rule.id),
+                                        cx,
+                                    );
+                                    next_free_remote_port(rule.remote_port, &excluded)
+                                }
+                            };
+                            if let Some(alt) = alt {
                                 ws.port_forwards
                                     .suggested_ports
                                     .insert(rule_id.clone(), alt);
@@ -565,7 +606,9 @@ impl TerminalWorkspace {
         self.port_forwards.suggested_ports.remove(&id);
         self.port_forwards.pending_delete = None;
         if self.persist_port_forwards(|list| list.retain(|item| item.id != id), cx) {
-            if let Some(entries) = self.port_forwards.detected.get_mut(&rule.connection_id) {
+            if rule.direction == PortForwardDirection::Local
+                && let Some(entries) = self.port_forwards.detected.get_mut(&rule.connection_id)
+            {
                 for entry in entries {
                     if entry.service.host == rule.remote_host
                         && entry.service.port == rule.remote_port
@@ -593,17 +636,30 @@ impl TerminalWorkspace {
     ) {
         let id = rule.id.clone();
         let mut updated_rule = None;
+        let mut is_remote = false;
         if self.persist_port_forwards(
             |list| {
                 if let Some(target) = list.iter_mut().find(|item| item.id == id) {
-                    target.local_port = new_port;
+                    match target.direction {
+                        PortForwardDirection::Local => target.local_port = new_port,
+                        PortForwardDirection::Remote => {
+                            target.remote_port = new_port;
+                            is_remote = true;
+                        }
+                    }
                     updated_rule = Some(target.clone());
                 }
             },
             cx,
         ) && let Some(next_rule) = updated_rule
         {
-            let msg = if english() {
+            let msg = if is_remote {
+                if english() {
+                    format!("Switched to remote port {new_port}")
+                } else {
+                    format!("已改用远端端口 {new_port}")
+                }
+            } else if english() {
                 format!("Switched to local port {new_port}")
             } else {
                 format!("已改用本地端口 {new_port}")
@@ -626,6 +682,7 @@ impl TerminalWorkspace {
             .iter()
             .find(|r| {
                 r.connection_id == connection.id
+                    && r.direction == PortForwardDirection::Local
                     && r.remote_host == service.host
                     && r.remote_port == service.port
             })
@@ -671,6 +728,7 @@ impl TerminalWorkspace {
                 id: String::new(),
                 connection_id: connection.id.clone(),
                 name: service.suggested_name.clone(),
+                direction: PortForwardDirection::Local,
                 local_host: "127.0.0.1".into(),
                 local_port: service.port,
                 remote_host: service.host.clone(),
@@ -692,6 +750,7 @@ impl TerminalWorkspace {
             id: format!("pf-{}", Uuid::new_v4()),
             connection_id: connection.id.clone(),
             name: service.suggested_name.clone(),
+            direction: PortForwardDirection::Local,
             local_host: "127.0.0.1".into(),
             local_port: service.port,
             remote_host: service.host.clone(),
@@ -737,7 +796,9 @@ impl TerminalWorkspace {
     fn occupied_ports_excluding(&self, except_rule_id: Option<&str>, cx: &App) -> Vec<u16> {
         let mut ports = Vec::new();
         for rule in &self.port_forwards.rules {
-            if Some(rule.id.as_str()) == except_rule_id {
+            if rule.direction != PortForwardDirection::Local
+                || Some(rule.id.as_str()) == except_rule_id
+            {
                 continue;
             }
             if !ports.contains(&rule.local_port) {
@@ -765,13 +826,16 @@ impl TerminalWorkspace {
             return None;
         }
         let rule_taken = self.port_forwards.rules.iter().any(|rule| {
-            Some(rule.id.as_str()) != except_rule_id && rule.local_port == local_port
+            rule.direction == PortForwardDirection::Local
+                && Some(rule.id.as_str()) != except_rule_id
+                && rule.local_port == local_port
         });
         let same_running = except_rule_id.is_some_and(|id| {
             port_forward_manager(cx)
                 .and_then(|manager| manager.snapshot(id))
                 .is_some_and(|snap| {
-                    snap.local_port == local_port
+                    snap.direction == PortForwardDirection::Local
+                        && snap.local_port == local_port
                         && snap.local_host == local_host
                         && matches!(snap.status, PortForwardStatus::Running)
                 })
@@ -785,27 +849,128 @@ impl TerminalWorkspace {
         }
     }
 
+    fn occupied_remote_ports_excluding(
+        &self,
+        connection_id: &str,
+        except_rule_id: Option<&str>,
+        cx: &App,
+    ) -> Vec<u16> {
+        let mut ports = Vec::new();
+        for rule in &self.port_forwards.rules {
+            if rule.connection_id != connection_id
+                || rule.direction != PortForwardDirection::Remote
+                || Some(rule.id.as_str()) == except_rule_id
+            {
+                continue;
+            }
+            if !ports.contains(&rule.remote_port) {
+                ports.push(rule.remote_port);
+            }
+        }
+        if let Some(manager) = port_forward_manager(cx) {
+            for port in manager.occupied_remote_ports_for_connection(connection_id) {
+                if !ports.contains(&port) {
+                    ports.push(port);
+                }
+            }
+        }
+        ports
+    }
+
+    fn remote_port_conflict(
+        &self,
+        connection_id: &str,
+        remote_port: u16,
+        except_rule_id: Option<&str>,
+        cx: &App,
+    ) -> Option<u16> {
+        if remote_port == 0 {
+            return None;
+        }
+        let rule_taken = self.port_forwards.rules.iter().any(|rule| {
+            rule.connection_id == connection_id
+                && rule.direction == PortForwardDirection::Remote
+                && Some(rule.id.as_str()) != except_rule_id
+                && rule.remote_port == remote_port
+        });
+        let active_taken = port_forward_manager(cx).is_some_and(|manager| {
+            manager
+                .snapshots_for_connection(connection_id)
+                .into_iter()
+                .any(|snap| {
+                    snap.direction == PortForwardDirection::Remote
+                        && Some(snap.rule_id.as_str()) != except_rule_id
+                        && matches!(
+                            snap.status,
+                            PortForwardStatus::Running | PortForwardStatus::Starting
+                        )
+                        && snap.remote_port == remote_port
+                })
+        });
+        if rule_taken || active_taken {
+            let excluded = self.occupied_remote_ports_excluding(connection_id, except_rule_id, cx);
+            next_free_remote_port(remote_port, &excluded)
+        } else {
+            None
+        }
+    }
+
     fn refresh_modal_port_warning(&mut self, cx: &App) {
-        let Some((editing_id, local_host, local_port_raw)) =
+        let Some((editing_id, conn_id, direction, local_host, local_port_raw, remote_port_raw)) =
             self.port_forwards.modal.as_ref().map(|modal| {
                 let host = {
                     let v = modal.local_host.read(cx).value().trim().to_owned();
                     if v.is_empty() { "127.0.0.1".to_owned() } else { v }
                 };
-                let port = modal.local_port.read(cx).value().trim().to_owned();
-                (modal.editing_rule_id.clone(), host, port)
+                let lp = modal.local_port.read(cx).value().trim().to_owned();
+                let rp = modal.remote_port.read(cx).value().trim().to_owned();
+                (
+                    modal.editing_rule_id.clone(),
+                    modal.connection.id.clone(),
+                    modal.direction,
+                    host,
+                    lp,
+                    rp,
+                )
             })
         else {
             return;
         };
         let parsed_local = local_port_raw.parse::<u16>().ok().filter(|&p| p >= 1);
-        let warning = if !local_port_raw.is_empty() && parsed_local.is_none() {
-            Some(ModalPortWarning::InvalidLocalPort)
-        } else if let Some(port) = parsed_local {
-            self.local_port_conflict(&local_host, port, editing_id.as_deref(), cx)
-                .map(|suggested| ModalPortWarning::PortInUse { port, suggested })
-        } else {
-            None
+        let parsed_remote = remote_port_raw.parse::<u16>().ok().filter(|&p| p >= 1);
+        let warning = match direction {
+            PortForwardDirection::Local => {
+                if !local_port_raw.is_empty() && parsed_local.is_none() {
+                    Some(ModalPortWarning::InvalidLocalPort)
+                } else if let Some(port) = parsed_local
+                    && let Some(suggested) =
+                        self.local_port_conflict(&local_host, port, editing_id.as_deref(), cx)
+                {
+                    Some(ModalPortWarning::LocalPortInUse { port, suggested })
+                } else if !remote_port_raw.is_empty() && parsed_remote.is_none() {
+                    Some(ModalPortWarning::InvalidRemotePort)
+                } else {
+                    None
+                }
+            }
+            PortForwardDirection::Remote => {
+                if !remote_port_raw.is_empty() && parsed_remote.is_none() {
+                    Some(ModalPortWarning::InvalidRemotePort)
+                } else if let Some(port) = parsed_remote
+                    && let Some(suggested) = self.remote_port_conflict(
+                        &conn_id,
+                        port,
+                        editing_id.as_deref(),
+                        cx,
+                    )
+                {
+                    Some(ModalPortWarning::RemotePortInUse { port, suggested })
+                } else if !local_port_raw.is_empty() && parsed_local.is_none() {
+                    Some(ModalPortWarning::InvalidLocalPort)
+                } else {
+                    None
+                }
+            }
         };
         if let Some(modal) = &mut self.port_forwards.modal {
             modal.port_warning = warning;
@@ -845,9 +1010,11 @@ impl TerminalWorkspace {
             .flatten()
             .filter(|id| !id.is_empty());
 
-        let (init_name, init_lh, init_lp, init_rh, init_rp, auto_start, open_browser) =
+        let (init_dir, init_name, init_lh, init_lp, init_rh, init_rp, auto_start, open_browser) =
             if let Some(rule) = seed {
+                let dir = rule.direction;
                 (
+                    dir,
                     rule.name,
                     if rule.local_host.is_empty() {
                         "127.0.0.1".to_owned()
@@ -862,13 +1029,14 @@ impl TerminalWorkspace {
                     },
                     rule.remote_port.to_string(),
                     rule.auto_start,
-                    rule.open_browser,
+                    dir == PortForwardDirection::Local && rule.open_browser,
                 )
             } else {
                 let default_port = self
                     .local_port_conflict("127.0.0.1", 3000, None, cx)
                     .unwrap_or(3000);
                 (
+                    PortForwardDirection::Local,
                     String::new(),
                     "127.0.0.1".to_owned(),
                     default_port.to_string(),
@@ -886,12 +1054,12 @@ impl TerminalWorkspace {
         let remote_host = cx.new(|cx| InputState::new(window, cx).default_value(init_rh));
         let remote_port = cx.new(|cx| InputState::new(window, cx).default_value(init_rp));
 
-        for (field, is_local) in [
+        for (field, check_port) in [
             (&name, false),
             (&local_host, true),
             (&local_port, true),
-            (&remote_host, false),
-            (&remote_port, false),
+            (&remote_host, true),
+            (&remote_port, true),
         ] {
             cx.subscribe_in(field, window, move |ws, _, event: &InputEvent, window, cx| {
                 match event {
@@ -899,7 +1067,7 @@ impl TerminalWorkspace {
                         if let Some(modal) = &mut ws.port_forwards.modal {
                             modal.error = None;
                         }
-                        if is_local {
+                        if check_port {
                             ws.refresh_modal_port_warning(cx);
                         }
                         cx.notify();
@@ -919,6 +1087,7 @@ impl TerminalWorkspace {
             editing_rule_id,
             connection,
             focus_handle,
+            direction: init_dir,
             name,
             local_host,
             local_port,
@@ -945,6 +1114,7 @@ impl TerminalWorkspace {
         };
         let editing_id = modal.editing_rule_id.clone();
         let conn_id = modal.connection.id.clone();
+        let direction = modal.direction;
         let raw_name = modal.name.read(cx).value().trim().to_owned();
         let local_host = {
             let v = modal.local_host.read(cx).value().trim().to_owned();
@@ -957,7 +1127,7 @@ impl TerminalWorkspace {
         };
         let remote_port_str = modal.remote_port.read(cx).value().trim().to_owned();
         let auto_start = modal.auto_start;
-        let open_browser = modal.open_browser;
+        let open_browser = direction == PortForwardDirection::Local && modal.open_browser;
         let local_port_input = modal.local_port.clone();
         let remote_port_input = modal.remote_port.clone();
 
@@ -969,18 +1139,6 @@ impl TerminalWorkspace {
             cx.notify();
             return;
         };
-        if let Some(alt) = self.local_port_conflict(&local_host, local_port, editing_id.as_deref(), cx) {
-            if let Some(modal) = &mut self.port_forwards.modal {
-                modal.error = Some(format!("本地端口 {local_port} 已被占用"));
-                modal.port_warning = Some(ModalPortWarning::PortInUse {
-                    port: local_port,
-                    suggested: alt,
-                });
-            }
-            cx.focus_view(&local_port_input, window);
-            cx.notify();
-            return;
-        }
         let Some(remote_port) = remote_port_str.parse::<u16>().ok().filter(|&p| p >= 1) else {
             if let Some(modal) = &mut self.port_forwards.modal {
                 modal.error = Some("请输入 1–65535 之间的远端端口".into());
@@ -990,8 +1148,46 @@ impl TerminalWorkspace {
             return;
         };
 
+        match direction {
+            PortForwardDirection::Local => {
+                if let Some(alt) =
+                    self.local_port_conflict(&local_host, local_port, editing_id.as_deref(), cx)
+                {
+                    if let Some(modal) = &mut self.port_forwards.modal {
+                        modal.error = Some(format!("本地端口 {local_port} 已被占用"));
+                        modal.port_warning = Some(ModalPortWarning::LocalPortInUse {
+                            port: local_port,
+                            suggested: alt,
+                        });
+                    }
+                    cx.focus_view(&local_port_input, window);
+                    cx.notify();
+                    return;
+                }
+            }
+            PortForwardDirection::Remote => {
+                if let Some(alt) =
+                    self.remote_port_conflict(&conn_id, remote_port, editing_id.as_deref(), cx)
+                {
+                    if let Some(modal) = &mut self.port_forwards.modal {
+                        modal.error = Some(format!("远端端口 {remote_port} 已被其他规则占用"));
+                        modal.port_warning = Some(ModalPortWarning::RemotePortInUse {
+                            port: remote_port,
+                            suggested: alt,
+                        });
+                    }
+                    cx.focus_view(&remote_port_input, window);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
         let name = if raw_name.is_empty() {
-            format!("服务 :{remote_port}")
+            match direction {
+                PortForwardDirection::Local => format!("服务 :{remote_port}"),
+                PortForwardDirection::Remote => format!("服务 :{local_port}"),
+            }
         } else {
             raw_name
         };
@@ -1003,6 +1199,7 @@ impl TerminalWorkspace {
             id: rule_id.clone(),
             connection_id: conn_id,
             name: name.clone(),
+            direction,
             local_host,
             local_port,
             remote_host,
@@ -1068,6 +1265,7 @@ impl TerminalWorkspace {
         let manager = port_forward_manager(cx);
         let mapped_running = self.port_forwards.rules.iter().find(|rule| {
             rule.connection_id == *conn_id
+                && rule.direction == PortForwardDirection::Local
                 && rule.remote_host == service.host
                 && rule.remote_port == service.port
                 && manager
@@ -1766,7 +1964,8 @@ impl TerminalWorkspace {
                 .children(detected_entries.into_iter().enumerate().map(|(idx, entry)| {
                     let service = entry.service;
                     let mapped_rule = rules.iter().find(|r| {
-                        r.remote_host == service.host
+                        r.direction == PortForwardDirection::Local
+                            && r.remote_host == service.host
                             && r.remote_port == service.port
                             && manager
                                 .as_ref()
@@ -2129,7 +2328,16 @@ impl TerminalWorkspace {
         let open_port = rule.local_port;
         let stop_rule = rule.clone();
         let start_rule = rule.clone();
-        let copy_addr = format!("{}:{}", rule.local_host, rule.local_port);
+        let (copy_addr, copy_label) = match rule.direction {
+            PortForwardDirection::Local => (
+                format!("{}:{}", rule.local_host, rule.local_port),
+                tr("复制本地地址"),
+            ),
+            PortForwardDirection::Remote => (
+                format!("{}:{}", rule.remote_host, rule.remote_port),
+                tr("复制远端地址"),
+            ),
+        };
         let edit_rule = rule.clone();
         let restart_rule = rule.clone();
         let delete_rule_id = rule.id.clone();
@@ -2139,35 +2347,67 @@ impl TerminalWorkspace {
 
         let status_line = match &status {
             PortForwardStatus::Running => {
-                let (secs, up, down) = snap
-                    .map(|s| (s.elapsed_secs, s.bytes_up, s.bytes_down))
-                    .unwrap_or((0, 0, 0));
+                let (secs, up, down, warning) = snap
+                    .map(|s| (s.elapsed_secs, s.bytes_up, s.bytes_down, s.warning))
+                    .unwrap_or((0, 0, 0, None));
                 let en = english();
                 div()
                     .mt(px(5.0))
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap(px(5.0))
-                    .text_size(px(11.0))
                     .child(
                         div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent_text())
-                            .child(if en { "Running" } else { "运行中" }),
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .text_size(px(11.0))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.accent_text())
+                                    .child(if en { "Running" } else { "运行中" }),
+                            )
+                            .child(div().text_color(theme.secondary_text()).child("·"))
+                            .child(
+                                div()
+                                    .text_color(theme.secondary_text())
+                                    .child(format_uptime(secs, en)),
+                            )
+                            .child(div().text_color(theme.secondary_text()).child("·"))
+                            .child(
+                                div()
+                                    .font_family("monospace")
+                                    .text_color(theme.secondary_text())
+                                    .child(format!("↑{} ↓{}", format_bytes(up), format_bytes(down))),
+                            ),
                     )
-                    .child(div().text_color(theme.secondary_text()).child("·"))
-                    .child(
-                        div()
-                            .text_color(theme.secondary_text())
-                            .child(format_uptime(secs, en)),
-                    )
-                    .child(div().text_color(theme.secondary_text()).child("·"))
-                    .child(
-                        div()
-                            .font_family("monospace")
-                            .text_color(theme.secondary_text())
-                            .child(format!("↑{} ↓{}", format_bytes(up), format_bytes(down))),
-                    )
+                    .when_some(warning, |el, warn| {
+                        el.child(
+                            div()
+                                .px(px(7.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(theme.warning_soft)
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .text_size(px(11.0))
+                                .text_color(theme.warning_text())
+                                .child(
+                                    Icon::new(IconName::TriangleAlert)
+                                        .size(px(11.5))
+                                        .flex_shrink_0()
+                                        .text_color(theme.warning_text()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(translate_forward_text(&warn)),
+                                ),
+                        )
+                    })
                     .into_any_element()
             }
             PortForwardStatus::Starting => div()
@@ -2293,7 +2533,7 @@ impl TerminalWorkspace {
                 let menu_card = div()
                     .id(SharedString::from(format!("pf-menu-card-{rule_id_menu}")))
                     .occlude()
-                    .w(px(if english() { 154.0 } else { 134.0 }))
+                    .w(px(if english() { 164.0 } else { 134.0 }))
                     .p(px(4.0))
                     .rounded(px(8.0))
                     .bg(menu_theme.surface)
@@ -2306,7 +2546,7 @@ impl TerminalWorkspace {
                         rule_menu_item(
                             SharedString::from(format!("pf-menu-copy-{rule_id_menu}")),
                             IconName::Copy,
-                            tr("复制本地地址"),
+                            copy_label,
                             false,
                             false,
                             &menu_theme,
@@ -2410,11 +2650,42 @@ impl TerminalWorkspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child(display_name.clone()),
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(display_name.clone()),
+                            )
+                            .child({
+                                let (dir_label, dir_bg, dir_fg) = match rule.direction {
+                                    PortForwardDirection::Local => (
+                                        if english() { "Local" } else { "本地" },
+                                        theme.surface_strong,
+                                        theme.secondary_text(),
+                                    ),
+                                    PortForwardDirection::Remote => (
+                                        tr("远端"),
+                                        theme.primary_soft,
+                                        theme.accent_text(),
+                                    ),
+                                };
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(dir_bg)
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(dir_fg)
+                                    .child(dir_label)
+                            }),
                     )
                     .child(
                         div()
@@ -2422,21 +2693,31 @@ impl TerminalWorkspace {
                             .flex()
                             .items_center()
                             .gap(px(2.0))
-                            .when(running && rule.open_browser, |el| {
-                                el.child(
-                                    micro_button(
-                                        SharedString::from(format!("pf-open-{}", rule.id)),
-                                        tr("打开 ↗"),
+                            .when(
+                                running
+                                    && rule.open_browser
+                                    && rule.direction == PortForwardDirection::Local,
+                                |el| {
+                                    el.child(
+                                        micro_button(
+                                            SharedString::from(format!("pf-open-{}", rule.id)),
+                                            tr("打开 ↗"),
+                                        )
+                                        .h(px(22.0))
+                                        .px(px(6.0))
+                                        .ghost()
+                                        .text_color(theme.accent_text())
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_forwarded_url(
+                                                &open_host,
+                                                open_port,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
                                     )
-                                    .h(px(22.0))
-                                    .px(px(6.0))
-                                    .ghost()
-                                    .text_color(theme.accent_text())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_forwarded_url(&open_host, open_port, window, cx);
-                                    })),
-                                )
-                            })
+                                },
+                            )
                             .when(running, |el| {
                                 el.child(
                                     small_icon_button(
@@ -2496,22 +2777,47 @@ impl TerminalWorkspace {
                     .flex()
                     .items_center()
                     .gap(px(5.0))
-                    .child(div().text_color(theme.secondary_text()).child(if english() {
-                        "Local"
-                    } else {
-                        "本地"
-                    }))
+                    .child(div().text_color(theme.secondary_text()).child(
+                        match rule.direction {
+                            PortForwardDirection::Local => {
+                                if english() { "Local" } else { "本地" }
+                            }
+                            PortForwardDirection::Remote => tr("远端"),
+                        },
+                    ))
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted_strong)
-                            .child(format!("{}:{}", rule.local_host, rule.local_port)),
+                            .child(match rule.direction {
+                                PortForwardDirection::Local => {
+                                    format!("{}:{}", rule.local_host, rule.local_port)
+                                }
+                                PortForwardDirection::Remote => {
+                                    format!("{}:{}", rule.remote_host, rule.remote_port)
+                                }
+                            }),
                     )
                     .child(div().text_color(theme.secondary_text()).child("→"))
+                    .child(div().text_color(theme.secondary_text()).child(
+                        match rule.direction {
+                            PortForwardDirection::Local => tr("远端"),
+                            PortForwardDirection::Remote => {
+                                if english() { "Local" } else { "本地" }
+                            }
+                        },
+                    ))
                     .child(
                         div()
                             .text_color(theme.secondary_text())
-                            .child(format!("{}:{}", rule.remote_host, rule.remote_port)),
+                            .child(match rule.direction {
+                                PortForwardDirection::Local => {
+                                    format!("{}:{}", rule.remote_host, rule.remote_port)
+                                }
+                                PortForwardDirection::Remote => {
+                                    format!("{}:{}", rule.local_host, rule.local_port)
+                                }
+                            }),
                     ),
             )
             .child(status_line);
@@ -2617,9 +2923,15 @@ impl TerminalWorkspace {
             let v = modal.local_host.read(cx).value().trim().to_owned();
             if v.is_empty() { "127.0.0.1".to_owned() } else { v }
         };
-        let inline_warn: Option<(String, Option<u16>)> = if let Some(err) = &modal.error {
+        let remote_host = {
+            let v = modal.remote_host.read(cx).value().trim().to_owned();
+            if v.is_empty() { "127.0.0.1".to_owned() } else { v }
+        };
+        let is_remote = modal.direction == PortForwardDirection::Remote;
+        let inline_warn: Option<(String, Option<(u16, bool)>)> = if let Some(err) = &modal.error {
             let alt = match modal.port_warning {
-                Some(ModalPortWarning::PortInUse { suggested, .. }) => Some(suggested),
+                Some(ModalPortWarning::LocalPortInUse { suggested, .. }) => Some((suggested, false)),
+                Some(ModalPortWarning::RemotePortInUse { suggested, .. }) => Some((suggested, true)),
                 _ => None,
             };
             Some((translate_forward_text(err), alt))
@@ -2628,13 +2940,24 @@ impl TerminalWorkspace {
                 Some(ModalPortWarning::InvalidLocalPort) => {
                     Some((tr("请输入 1–65535 之间的本地端口").to_owned(), None))
                 }
-                Some(ModalPortWarning::PortInUse { port, suggested }) => {
+                Some(ModalPortWarning::InvalidRemotePort) => {
+                    Some((tr("请输入 1–65535 之间的远端端口").to_owned(), None))
+                }
+                Some(ModalPortWarning::LocalPortInUse { port, suggested }) => {
                     let msg = if english() {
                         format!("Local port {port} is already in use")
                     } else {
                         format!("本地端口 {port} 已被占用")
                     };
-                    Some((msg, Some(suggested)))
+                    Some((msg, Some((suggested, false))))
+                }
+                Some(ModalPortWarning::RemotePortInUse { port, suggested }) => {
+                    let msg = if english() {
+                        format!("Remote port {port} is already used by another rule")
+                    } else {
+                        format!("远端端口 {port} 已被其他规则占用")
+                    };
+                    Some((msg, Some((suggested, true))))
                 }
                 None => None,
             }
@@ -2655,11 +2978,83 @@ impl TerminalWorkspace {
         let ws_close_esc = workspace.clone();
         let ws_close_x = workspace.clone();
         let ws_close_cancel = workspace.clone();
+        let ws_dir_local = workspace.clone();
+        let ws_dir_remote = workspace.clone();
         let ws_fix = workspace.clone();
         let ws_auto = workspace.clone();
         let ws_browser = workspace.clone();
         let ws_submit = workspace.clone();
         let local_port_entity = modal.local_port.clone();
+        let remote_port_entity = modal.remote_port.clone();
+
+        let local_row = modal_field(
+            theme,
+            if english() { "Local" } else { "本地" },
+            label_w,
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&modal.local_host)
+                            .small()
+                            .font_family("monospace")
+                            .aria_label(tr("本地主机")),
+                    ),
+                )
+                .child(
+                    div()
+                        .font_family("monospace")
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(":"),
+                )
+                .child(
+                    div().w(px(86.0)).child(
+                        Input::new(&modal.local_port)
+                            .small()
+                            .font_family("monospace")
+                            .aria_label(tr("本地端口")),
+                    ),
+                ),
+        );
+        let remote_row = modal_field(
+            theme,
+            tr("远端"),
+            label_w,
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&modal.remote_host)
+                            .small()
+                            .font_family("monospace")
+                            .aria_label(tr("远端主机")),
+                    ),
+                )
+                .child(
+                    div()
+                        .font_family("monospace")
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(":"),
+                )
+                .child(
+                    div().w(px(86.0)).child(
+                        Input::new(&modal.remote_port)
+                            .small()
+                            .font_family("monospace")
+                            .aria_label(tr("远端端口")),
+                    ),
+                ),
+        );
 
         let dialog = div()
             .id("port-forward-dialog")
@@ -2763,6 +3158,68 @@ impl TerminalWorkspace {
                     ))
                     .child(modal_field(
                         theme,
+                        tr("方向"),
+                        label_w,
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                toggle_button(
+                                    "pf-dir-local",
+                                    tr("本地转发 (-L)"),
+                                    !is_remote,
+                                    theme,
+                                )
+                                .flex_1()
+                                .on_click(move |_, _, cx| {
+                                    let _ = ws_dir_local.update(cx, |this, cx| {
+                                        if let Some(modal) = &mut this.port_forwards.modal {
+                                            modal.direction = PortForwardDirection::Local;
+                                            modal.error = None;
+                                        }
+                                        this.refresh_modal_port_warning(cx);
+                                        cx.notify();
+                                    });
+                                }),
+                            )
+                            .child(
+                                toggle_button(
+                                    "pf-dir-remote",
+                                    tr("远端转发 (-R)"),
+                                    is_remote,
+                                    theme,
+                                )
+                                .flex_1()
+                                .on_click(move |_, _, cx| {
+                                    let _ = ws_dir_remote.update(cx, |this, cx| {
+                                        if let Some(modal) = &mut this.port_forwards.modal {
+                                            modal.direction = PortForwardDirection::Remote;
+                                            modal.open_browser = false;
+                                            modal.error = None;
+                                        }
+                                        this.refresh_modal_port_warning(cx);
+                                        cx.notify();
+                                    });
+                                }),
+                            ),
+                    ))
+                    .child(
+                        div()
+                            .pl(px(indent_w))
+                            .mt(px(-6.0))
+                            .text_size(px(11.0))
+                            .text_color(theme.secondary_text())
+                            .child(if is_remote {
+                                tr("本地服务 → 远端访问")
+                            } else {
+                                tr("远端服务 → 本地访问")
+                            }),
+                    )
+                    .child(modal_field(
+                        theme,
                         tr("名称"),
                         label_w,
                         div()
@@ -2770,74 +3227,13 @@ impl TerminalWorkspace {
                             .min_w_0()
                             .child(Input::new(&modal.name).small().aria_label(tr("名称"))),
                     ))
-                    .child(modal_field(
-                        theme,
-                        if english() { "Local" } else { "本地" },
-                        label_w,
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&modal.local_host)
-                                        .small()
-                                        .font_family("monospace")
-                                        .aria_label(tr("本地主机")),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .font_family("monospace")
-                                    .text_xs()
-                                    .text_color(theme.secondary_text())
-                                    .child(":"),
-                            )
-                            .child(
-                                div().w(px(86.0)).child(
-                                    Input::new(&modal.local_port)
-                                        .small()
-                                        .font_family("monospace")
-                                        .aria_label(tr("本地端口")),
-                                ),
-                            ),
-                    ))
-                    .child(modal_field(
-                        theme,
-                        tr("远端"),
-                        label_w,
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&modal.remote_host)
-                                        .small()
-                                        .font_family("monospace")
-                                        .aria_label(tr("远端主机")),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .font_family("monospace")
-                                    .text_xs()
-                                    .text_color(theme.secondary_text())
-                                    .child(":"),
-                            )
-                            .child(
-                                div().w(px(86.0)).child(
-                                    Input::new(&modal.remote_port)
-                                        .small()
-                                        .font_family("monospace")
-                                        .aria_label(tr("远端端口")),
-                                ),
-                            ),
-                    ))
+                    .map(|el| {
+                        if is_remote {
+                            el.child(remote_row).child(local_row)
+                        } else {
+                            el.child(local_row).child(remote_row)
+                        }
+                    })
                     .when_some(inline_warn, |el, (msg, alt)| {
                         el.child(
                             div()
@@ -2859,11 +3255,16 @@ impl TerminalWorkspace {
                                         .text_color(theme.warning_text()),
                                 )
                                 .child(div().flex_1().min_w_0().child(msg))
-                                .when_some(alt, |el, next_port| {
+                                .when_some(alt, |el, (next_port, targets_remote)| {
                                     let fix_label = if english() {
                                         format!("Use {next_port}")
                                     } else {
                                         format!("改用 {next_port}")
+                                    };
+                                    let fix_input = if targets_remote {
+                                        remote_port_entity.clone()
+                                    } else {
+                                        local_port_entity.clone()
                                     };
                                     el.child(
                                         micro_button("pf-modal-fix-port", fix_label)
@@ -2872,7 +3273,7 @@ impl TerminalWorkspace {
                                             .bg(theme.surface)
                                             .text_color(theme.warning_text())
                                             .on_click(move |_, window, cx| {
-                                                local_port_entity.update(cx, |input, cx| {
+                                                fix_input.update(cx, |input, cx| {
                                                     input.set_value(
                                                         next_port.to_string(),
                                                         window,
@@ -2885,7 +3286,7 @@ impl TerminalWorkspace {
                                                         modal.error = None;
                                                     }
                                                     this.refresh_modal_port_warning(cx);
-                                                    cx.focus_view(&local_port_entity, window);
+                                                    cx.focus_view(&fix_input, window);
                                                     cx.notify();
                                                 });
                                             }),
@@ -2911,25 +3312,43 @@ impl TerminalWorkspace {
                             }),
                         ),
                     )
-                    .child(
-                        div().pl(px(indent_w)).child(
-                            modal_checkbox(
-                                "pf-open-browser",
-                                tr("启动后打开浏览器"),
-                                modal.open_browser,
-                                theme,
-                            )
-                            .on_change(move |value, _, _, cx| {
-                                let _ = ws_browser.update(cx, |this, cx| {
-                                    if let Some(modal) = &mut this.port_forwards.modal {
-                                        modal.open_browser = value == CheckboxState::Checked;
-                                        cx.notify();
-                                    }
-                                });
-                            }),
-                        ),
-                    )
-                    .child(
+                    .when(!is_remote, |el| {
+                        el.child(
+                            div().pl(px(indent_w)).child(
+                                modal_checkbox(
+                                    "pf-open-browser",
+                                    tr("启动后打开浏览器"),
+                                    modal.open_browser,
+                                    theme,
+                                )
+                                .on_change(move |value, _, _, cx| {
+                                    let _ = ws_browser.update(cx, |this, cx| {
+                                        if let Some(modal) = &mut this.port_forwards.modal {
+                                            modal.open_browser = value == CheckboxState::Checked;
+                                            cx.notify();
+                                        }
+                                    });
+                                }),
+                            ),
+                        )
+                    })
+                    .child(if is_remote {
+                        let remote_loopback =
+                            matches!(remote_host.as_str(), "127.0.0.1" | "localhost" | "::1");
+                        div()
+                            .pl(px(indent_w))
+                            .text_size(px(11.0))
+                            .text_color(if remote_loopback {
+                                theme.secondary_text()
+                            } else {
+                                theme.warning_text()
+                            })
+                            .child(if remote_loopback {
+                                tr("远端绑定 127.0.0.1 时仅服务器本机可访问；如需公网或局域网访问请填 0.0.0.0 并在服务器 sshd 开启 GatewayPorts。")
+                            } else {
+                                tr("远端绑定非 127.0.0.1 地址需服务器 sshd 开启 GatewayPorts（否则仍仅限服务器本机），且可能对外暴露你的本地服务。")
+                            })
+                    } else {
                         div()
                             .pl(px(indent_w))
                             .text_size(px(11.0))
@@ -2942,8 +3361,8 @@ impl TerminalWorkspace {
                                 tr("仅本机可访问。本地绑定 127.0.0.1 时，局域网内其他设备不会连接到此端口。")
                             } else {
                                 tr("注意：绑定非 127.0.0.1 地址可能会向局域网内其他设备暴露端口。")
-                            }),
-                    ),
+                            })
+                    }),
             )
             .child(
                 div()
@@ -3178,6 +3597,50 @@ fn translate_forward_text(text: &str) -> String {
         && let Some(port) = rest.strip_suffix(" 已被占用")
     {
         return format!("Local port {port} is already in use");
+    }
+    if let Some(rest) = text.strip_prefix("远端端口 ")
+        && let Some(port) = rest.strip_suffix(" 已被远端进程占用")
+    {
+        return format!("Remote port {port} is already in use on the server");
+    }
+    if let Some(rest) = text.strip_prefix("远端端口 ")
+        && let Some(port) = rest.strip_suffix(" 被占用或服务器拒绝转发（请检查 AllowTcpForwarding）")
+    {
+        return format!("Remote port {port} is in use or refused by server (check AllowTcpForwarding)");
+    }
+    if let Some(rest) = text.strip_prefix("远端端口 ")
+        && let Some(port) = rest.strip_suffix(" 被占用或服务器拒绝转发")
+    {
+        return format!("Remote port {port} is in use or refused by server");
+    }
+    if let Some(rest) = text.strip_prefix("远端端口 ")
+        && let Some(port) = rest.strip_suffix(" 已被其他规则占用")
+    {
+        return format!("Remote port {port} is already used by another rule");
+    }
+    if let Some(rest) = text.strip_prefix("服务器未开启远端转发（AllowTcpForwarding=")
+        && let Some(val) = rest.strip_suffix('）')
+    {
+        return format!("Remote forwarding is disabled on server (AllowTcpForwarding={val})");
+    }
+    if text == "服务器禁止远端端口监听（PermitListen=none）" {
+        return "Server forbids remote port listening (PermitListen=none)".to_owned();
+    }
+    if let Some(rest) = text.strip_prefix("非 root 用户无法监听 1024 以下远端端口（")
+        && let Some(port) = rest.strip_suffix('）')
+    {
+        return format!("Non-root user cannot bind remote port below 1024 ({port})");
+    }
+    if text == "仅服务器本机可访问（服务器未开启 GatewayPorts）" {
+        return "Only reachable on server localhost (GatewayPorts is disabled)".to_owned();
+    }
+    if let Some(rest) = text.strip_prefix("请求远端监听 ")
+        && let Some(addr) = rest.strip_suffix(" 超时")
+    {
+        return format!("Timed out requesting remote listener {addr}");
+    }
+    if let Some(detail) = text.strip_prefix("远端端口转发失败：") {
+        return format!("Remote port forward failed: {}", crate::i18n::error(detail));
     }
     if let Some(port) = text.strip_prefix("服务 :") {
         return format!("Service :{port}");

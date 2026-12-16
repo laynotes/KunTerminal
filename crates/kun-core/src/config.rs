@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use kun_proto::{
     AIProviderSettings, AiApiProvider, CommandState, Connection, LegacyConfigState,
-    PortForwardRule, Settings,
+    PortForwardDirection, PortForwardRule, Settings,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -281,6 +281,9 @@ impl ConfigStore {
             rule.remote_host = rule.remote_host.trim().to_string();
             if rule.remote_host.is_empty() {
                 rule.remote_host = "127.0.0.1".to_string();
+            }
+            if rule.direction == PortForwardDirection::Remote {
+                rule.open_browser = false;
             }
         }
         if rules.is_empty() {
@@ -1013,6 +1016,7 @@ mod tests {
                     id: "pf-1".into(),
                     connection_id: "c1".into(),
                     name: " MySQL ".into(),
+                    direction: PortForwardDirection::Local,
                     local_host: String::new(),
                     local_port: 3307,
                     remote_host: " 127.0.0.1 ".into(),
@@ -1020,11 +1024,28 @@ mod tests {
                     auto_start: true,
                     open_browser: false,
                 });
+                list.push(PortForwardRule {
+                    id: "pf-2".into(),
+                    connection_id: "c1".into(),
+                    name: " Webhook ".into(),
+                    direction: PortForwardDirection::Remote,
+                    local_host: "127.0.0.1".into(),
+                    local_port: 9000,
+                    remote_host: String::new(),
+                    remote_port: 19000,
+                    auto_start: false,
+                    open_browser: true,
+                });
             })
             .unwrap();
-        assert_eq!(rules.len(), 1);
+        assert_eq!(rules.len(), 2);
         assert_eq!(rules[0].name, "MySQL");
+        assert_eq!(rules[0].direction, PortForwardDirection::Local);
         assert_eq!(rules[0].local_host, "127.0.0.1");
+        assert_eq!(rules[1].name, "Webhook");
+        assert_eq!(rules[1].direction, PortForwardDirection::Remote);
+        assert_eq!(rules[1].remote_host, "127.0.0.1");
+        assert!(!rules[1].open_browser);
 
         let loaded = store.load_readonly();
         assert_eq!(loaded.state.port_forwards, rules);

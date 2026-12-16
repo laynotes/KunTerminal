@@ -2,7 +2,6 @@
 //! the code's selection and let the Markdown parser handle fence boundaries.
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::text::{MarkdownExtensions, MarkdownNode, markdown_ast};
 use gpui_kit::component::{ActiveTheme, Disableable, WindowExt};
 use gpui_kit::{
@@ -14,7 +13,7 @@ use kun_core::ai::{SuggestedCommand, redact};
 use super::{Task, TerminalWorkspace};
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
-use crate::views::controls::{micro_button, notice_notification};
+use crate::views::controls::{notice_notification, small_icon_button};
 
 const BLOCK: &str = "kun-ai-code";
 
@@ -120,7 +119,7 @@ fn card(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(4.0))
                 .child(
                     div()
                         .flex_1()
@@ -131,9 +130,10 @@ fn card(
                         .child(snippet.language.clone()),
                 )
                 .child(
-                    micro_button("ai-code-copy", tr("复制"))
-                        .icon(IconName::Copy)
+                    small_icon_button("ai-code-copy", IconName::Copy, tr("复制"))
                         .tooltip(tr("复制代码"))
+                        .text_color(theme.muted_foreground)
+                        .tint(theme.button_hover, theme.foreground)
                         .disabled(copy.is_empty())
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
@@ -147,6 +147,7 @@ fn card(
                 .when(snippet.shell(), |bar| {
                     let code = snippet.code.clone();
                     let allowed = snippet.can_send();
+                    let enabled = allowed && target.is_some();
                     let hint = if !allowed {
                         tr("此代码仅支持复制")
                     } else if target.is_none() {
@@ -155,11 +156,15 @@ fn card(
                         tr("确认后在当前终端执行")
                     };
                     bar.child(
-                        micro_button("ai-code-send", tr("发送"))
-                            .icon(IconName::Play)
-                            .primary()
+                        small_icon_button("ai-code-send", IconName::Play, tr("发送"))
                             .tooltip(hint)
-                            .disabled(!allowed || target.is_none())
+                            .text_color(if enabled {
+                                theme.primary
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .tint(theme.primary.opacity(0.12), theme.primary)
+                            .disabled(!enabled)
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 let Some(session) = &target else { return };
