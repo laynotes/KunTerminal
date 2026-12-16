@@ -28,7 +28,7 @@ use crate::app::connections::ConnectedProfiles;
 use crate::app::{KunTerminalApp, SIDEBAR_WIDTH};
 use crate::persistence::{SavedBounds, SavedTab, SavedWindow, default_ai_width};
 use crate::terminal_view::{BackgroundOutput, TerminalSessionStatus, TerminalView, terminal_title};
-use crate::theme::{KunTheme, ThemeMode, hsla_from_terminal_rgb};
+use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb};
 use crate::views::controls::{Button, action_button, icon_button, small_icon_button, toolbar_icon};
 use ai::Copilot;
 use commands::CommandPanel;
@@ -166,7 +166,7 @@ pub struct TerminalWorkspace {
     tab_scroll: ScrollHandle,
     active_tab_id: Option<String>,
     panes: HashMap<String, Entity<TerminalView>>,
-    theme_mode: ThemeMode,
+    theme_skin: ThemeSkin,
     font_size: f32,
     font_family: String,
     is_commands_open: bool,
@@ -182,7 +182,7 @@ pub struct TerminalWorkspace {
 impl TerminalWorkspace {
     pub fn new(
         backend: Arc<dyn SessionBackend>,
-        theme_mode: ThemeMode,
+        theme_skin: impl Into<ThemeSkin>,
         font_size: f32,
         custom_commands: CommandState,
         app: WeakEntity<KunTerminalApp>,
@@ -195,7 +195,7 @@ impl TerminalWorkspace {
             tab_scroll: ScrollHandle::new(),
             active_tab_id: None,
             panes: HashMap::new(),
-            theme_mode,
+            theme_skin: theme_skin.into(),
             font_size,
             font_family: String::new(),
             is_commands_open: false,
@@ -217,10 +217,10 @@ impl TerminalWorkspace {
         self.tabs.len()
     }
 
-    pub fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
-        self.theme_mode = mode;
+    pub fn set_theme_skin(&mut self, skin: ThemeSkin, cx: &mut Context<Self>) {
+        self.theme_skin = skin;
         for pane in self.panes.values() {
-            pane.update(cx, |view, cx| view.set_theme_mode(mode, cx));
+            pane.update(cx, |view, cx| view.set_theme_skin(skin, cx));
         }
         cx.notify();
     }
@@ -556,7 +556,7 @@ impl TerminalWorkspace {
         rx: Option<Receiver<PtyEvent>>,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
-        let theme_mode = self.theme_mode;
+        let theme_skin = self.theme_skin;
         let font_size = self.font_size;
         let workspace_entity = cx.entity().downgrade();
 
@@ -567,7 +567,7 @@ impl TerminalWorkspace {
                 info.name,
                 (info.mode == "ssh").then_some(info.connection_id),
                 transport,
-                theme_mode,
+                theme_skin,
                 font_size,
                 cx,
             );
@@ -1335,7 +1335,7 @@ fn header_icon_btn(
 
 impl Render for TerminalWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = KunTheme::for_mode(self.theme_mode);
+        let theme = KunTheme::for_skin(self.theme_skin);
         let active_tab = self
             .active_tab_id
             .as_deref()

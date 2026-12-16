@@ -1,4 +1,6 @@
-use gpui_kit::{Hsla, rgb, rgba};
+mod skins;
+
+use gpui_kit::{Hsla, WindowAppearance, rgb, rgba};
 use kun_terminal::{TerminalPalette, TerminalRgb};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7,27 +9,256 @@ pub enum ThemeMode {
     Light,
 }
 
-impl ThemeMode {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppearanceMode {
+    Light,
+    Dark,
+    System,
+}
+
+impl AppearanceMode {
     pub fn from_str_or_dark(raw: &str) -> Self {
-        if raw.trim().eq_ignore_ascii_case("light") {
-            Self::Light
-        } else {
-            Self::Dark
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            "system" => Self::System,
+            _ => Self::Dark,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Dark => "dark",
             Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
         }
     }
 
-    pub fn toggled(self) -> Self {
+    pub fn resolve(self, window_appearance: WindowAppearance) -> ThemeMode {
         match self {
-            Self::Dark => Self::Light,
-            Self::Light => Self::Dark,
+            Self::Light => ThemeMode::Light,
+            Self::Dark => ThemeMode::Dark,
+            Self::System => match window_appearance {
+                WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeMode::Light,
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
+            },
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeSkin {
+    Paper,
+    SolarizedLight,
+    AyuLight,
+    GitHubLight,
+    CatppuccinLatte,
+    RosePineDawn,
+    EverforestLight,
+    Graphite,
+    TokyoNight,
+    Dracula,
+    CatppuccinMocha,
+    Nord,
+    GruvboxDark,
+    RosePine,
+    Kanagawa,
+    EverforestDark,
+}
+
+impl From<ThemeMode> for ThemeSkin {
+    fn from(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Light => Self::Paper,
+            ThemeMode::Dark => Self::Graphite,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SkinPreview {
+    pub sidebar: Hsla,
+    pub canvas: Hsla,
+    pub line: Hsla,
+    pub primary: Hsla,
+    pub text: Hsla,
+    pub muted: Hsla,
+    pub dots: [Hsla; 3],
+}
+
+impl ThemeSkin {
+    pub const LIGHT: [Self; 7] = [
+        Self::Paper,
+        Self::SolarizedLight,
+        Self::AyuLight,
+        Self::GitHubLight,
+        Self::CatppuccinLatte,
+        Self::RosePineDawn,
+        Self::EverforestLight,
+    ];
+
+    pub const DARK: [Self; 9] = [
+        Self::Graphite,
+        Self::TokyoNight,
+        Self::Dracula,
+        Self::CatppuccinMocha,
+        Self::Nord,
+        Self::GruvboxDark,
+        Self::RosePine,
+        Self::Kanagawa,
+        Self::EverforestDark,
+    ];
+
+    #[cfg(test)]
+    pub const ALL: [Self; 16] = [
+        Self::Paper,
+        Self::SolarizedLight,
+        Self::AyuLight,
+        Self::GitHubLight,
+        Self::CatppuccinLatte,
+        Self::RosePineDawn,
+        Self::EverforestLight,
+        Self::Graphite,
+        Self::TokyoNight,
+        Self::Dracula,
+        Self::CatppuccinMocha,
+        Self::Nord,
+        Self::GruvboxDark,
+        Self::RosePine,
+        Self::Kanagawa,
+        Self::EverforestDark,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Paper => "paper",
+            Self::SolarizedLight => "solarized-light",
+            Self::AyuLight => "ayu-light",
+            Self::GitHubLight => "github-light",
+            Self::CatppuccinLatte => "catppuccin-latte",
+            Self::RosePineDawn => "rose-pine-dawn",
+            Self::EverforestLight => "everforest-light",
+            Self::Graphite => "graphite",
+            Self::TokyoNight => "tokyo-night",
+            Self::Dracula => "dracula",
+            Self::CatppuccinMocha => "catppuccin-mocha",
+            Self::Nord => "nord",
+            Self::GruvboxDark => "gruvbox-dark",
+            Self::RosePine => "rose-pine",
+            Self::Kanagawa => "kanagawa",
+            Self::EverforestDark => "everforest-dark",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Paper => "纸白",
+            Self::SolarizedLight => "Solarized",
+            Self::AyuLight => "Ayu",
+            Self::GitHubLight => "GitHub",
+            Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::RosePineDawn => "Rosé Pine Dawn",
+            Self::EverforestLight => "Everforest",
+            Self::Graphite => "石墨",
+            Self::TokyoNight => "Tokyo Night",
+            Self::Dracula => "Dracula",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::Nord => "Nord",
+            Self::GruvboxDark => "Gruvbox",
+            Self::RosePine => "Rosé Pine",
+            Self::Kanagawa => "Kanagawa",
+            Self::EverforestDark => "Everforest",
+        }
+    }
+
+    pub const fn mode(self) -> ThemeMode {
+        match self {
+            Self::Paper
+            | Self::SolarizedLight
+            | Self::AyuLight
+            | Self::GitHubLight
+            | Self::CatppuccinLatte
+            | Self::RosePineDawn
+            | Self::EverforestLight => ThemeMode::Light,
+            Self::Graphite
+            | Self::TokyoNight
+            | Self::Dracula
+            | Self::CatppuccinMocha
+            | Self::Nord
+            | Self::GruvboxDark
+            | Self::RosePine
+            | Self::Kanagawa
+            | Self::EverforestDark => ThemeMode::Dark,
+        }
+    }
+
+    pub fn from_light_id(raw: &str) -> Self {
+        let id = raw.trim();
+        Self::LIGHT
+            .into_iter()
+            .find(|skin| skin.id().eq_ignore_ascii_case(id))
+            .unwrap_or(Self::Paper)
+    }
+
+    pub fn from_dark_id(raw: &str) -> Self {
+        let id = raw.trim();
+        Self::DARK
+            .into_iter()
+            .find(|skin| skin.id().eq_ignore_ascii_case(id))
+            .unwrap_or(Self::Graphite)
+    }
+
+    pub fn preview(self) -> SkinPreview {
+        let theme = KunTheme::for_skin(self);
+        SkinPreview {
+            sidebar: theme.sidebar,
+            canvas: theme.canvas,
+            line: theme.line,
+            primary: theme.primary,
+            text: theme.text,
+            muted: theme.muted,
+            dots: theme.preview_dots,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeChoice {
+    pub appearance: AppearanceMode,
+    pub light_skin: ThemeSkin,
+    pub dark_skin: ThemeSkin,
+}
+
+impl ThemeChoice {
+    pub fn from_settings(settings: &kun_proto::Settings) -> Self {
+        Self {
+            appearance: AppearanceMode::from_str_or_dark(&settings.theme),
+            light_skin: ThemeSkin::from_light_id(&settings.light_skin),
+            dark_skin: ThemeSkin::from_dark_id(&settings.dark_skin),
+        }
+    }
+
+    pub fn active_skin(self, resolved_mode: ThemeMode) -> ThemeSkin {
+        match resolved_mode {
+            ThemeMode::Light => self.light_skin,
+            ThemeMode::Dark => self.dark_skin,
+        }
+    }
+
+    pub fn resolve(self, window_appearance: WindowAppearance) -> ThemeSkin {
+        self.active_skin(self.appearance.resolve(window_appearance))
+    }
+
+    pub fn with_appearance(mut self, mode: AppearanceMode) -> Self {
+        self.appearance = mode;
+        self
+    }
+
+    pub fn with_skin(mut self, skin: ThemeSkin) -> Self {
+        match skin.mode() {
+            ThemeMode::Light => self.light_skin = skin,
+            ThemeMode::Dark => self.dark_skin = skin,
+        }
+        self
     }
 }
 
@@ -35,6 +266,7 @@ impl ThemeMode {
 #[derive(Debug, Clone)]
 pub struct KunTheme {
     pub mode: ThemeMode,
+    pub skin: ThemeSkin,
     pub primary: Hsla,
     pub primary_hover: Hsla,
     pub primary_soft: Hsla,
@@ -58,7 +290,13 @@ pub struct KunTheme {
     pub warning_soft: Hsla,
     pub muted_soft: Hsla,
     pub overlay: Hsla,
+    pub preview_dots: [Hsla; 3],
     pub terminal: TerminalPalette,
+    pub(crate) accent_text: Hsla,
+    pub(crate) error_text: Hsla,
+    pub(crate) warning_text: Hsla,
+    pub(crate) success_text: Hsla,
+    pub(crate) danger_foreground: Hsla,
 }
 
 pub fn hsla_from_terminal_rgb(color: TerminalRgb) -> Hsla {
@@ -71,11 +309,8 @@ pub fn hsla_from_terminal_rgb_alpha(color: TerminalRgb, alpha: u8) -> Hsla {
 }
 
 impl KunTheme {
-    pub fn for_mode(mode: ThemeMode) -> Self {
-        match mode {
-            ThemeMode::Dark => Self::dark(),
-            ThemeMode::Light => Self::light(),
-        }
+    pub fn for_skin(skin: ThemeSkin) -> Self {
+        skins::build_skin(skin)
     }
 
     pub fn secondary_text(&self) -> Hsla {
@@ -86,99 +321,159 @@ impl KunTheme {
     }
 
     pub fn accent_text(&self) -> Hsla {
-        match self.mode {
-            ThemeMode::Dark => rgb(0x91a7ff).into(),
-            ThemeMode::Light => self.primary,
-        }
+        self.accent_text
     }
 
     pub fn error_text(&self) -> Hsla {
-        match self.mode {
-            ThemeMode::Dark => self.danger,
-            ThemeMode::Light => rgb(0xb91c1c).into(),
-        }
+        self.error_text
     }
 
     pub fn warning_text(&self) -> Hsla {
-        match self.mode {
-            ThemeMode::Dark => self.warning,
-            ThemeMode::Light => rgb(0x92400e).into(),
-        }
+        self.warning_text
     }
 
     pub fn success_text(&self) -> Hsla {
-        match self.mode {
-            ThemeMode::Dark => self.success,
-            ThemeMode::Light => rgb(0x047857).into(),
-        }
+        self.success_text
     }
 
     pub fn danger_foreground(&self) -> Hsla {
-        match self.mode {
-            ThemeMode::Dark => self.canvas,
-            ThemeMode::Light => self.text_inverse,
-        }
+        self.danger_foreground
     }
 
-    /// Exact tokens from legacy `styles.css` (`:root[data-theme="dark"]`) + `App.tsx`.
-    pub fn dark() -> Self {
-        Self {
-            mode: ThemeMode::Dark,
-            primary: rgb(0x3168f4).into(),
-            primary_hover: rgb(0x4f7cff).into(),
-            primary_soft: rgb(0x172554).into(),
-            surface: rgb(0x111827).into(),
-            surface_hover: rgb(0x182235).into(),
-            surface_strong: rgb(0x151c30).into(),
-            canvas: rgb(0x0f172a).into(),
-            sidebar: rgb(0x080d14).into(),
-            line: rgb(0x273244).into(),
-            line_soft: rgb(0x1f2937).into(),
-            text: rgb(0xf8fafc).into(),
-            text_inverse: rgb(0xffffff).into(),
-            muted: rgb(0x8b96a8).into(),
-            muted_strong: rgb(0xb7c0cf).into(),
-            success: rgb(0x34d399).into(),
-            success_soft: rgba(0x34d39924).into(),
-            danger: rgb(0xfb7185).into(),
-            danger_hover: rgb(0xfb8fa0).into(),
-            danger_soft: rgba(0xfb718524).into(),
-            warning: rgb(0xfbbf24).into(),
-            warning_soft: rgba(0xfbbf2429).into(),
-            muted_soft: rgba(0x8b96a824).into(),
-            overlay: rgba(0x070913b8).into(),
-            terminal: TerminalPalette::kun_dark(),
-        }
-    }
-
-    /// Light palette based on legacy `styles.css` and `App.tsx`.
+    #[cfg(test)]
     pub fn light() -> Self {
-        Self {
-            mode: ThemeMode::Light,
-            primary: rgb(0x1e3a8a).into(),
-            primary_hover: rgb(0x2548a4).into(),
-            primary_soft: rgb(0xdbeafe).into(),
-            surface: rgb(0xffffff).into(),
-            surface_hover: rgb(0xf9fafb).into(),
-            surface_strong: rgb(0xf8fafc).into(),
-            canvas: rgb(0xf3f4f6).into(),
-            sidebar: rgb(0xe5e7eb).into(),
-            line: rgb(0xd1d5db).into(),
-            line_soft: rgb(0xe5e7eb).into(),
-            text: rgb(0x374151).into(),
-            text_inverse: rgb(0xffffff).into(),
-            muted: rgb(0x9ca3af).into(),
-            muted_strong: rgb(0x606978).into(),
-            success: rgb(0x10b981).into(),
-            success_soft: rgba(0x10b9811f).into(),
-            danger: rgb(0xef4444).into(),
-            danger_hover: rgb(0xdc2626).into(),
-            danger_soft: rgb(0xfef2f2).into(),
-            warning: rgb(0xf59e0b).into(),
-            warning_soft: rgba(0xf59e0b24).into(),
-            muted_soft: rgba(0x9ca3af1f).into(),
-            overlay: rgba(0x1118275c).into(),
-            terminal: TerminalPalette::kun_light(),
+        Self::for_skin(ThemeSkin::Paper)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::Rgba;
+
+    fn linearize(channel: f32) -> f32 {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
         }
+    }
+
+    fn composite_over(fg: Hsla, bg: Hsla) -> Hsla {
+        let fg = Rgba::from(fg);
+        let bg = Rgba::from(bg);
+        let a = fg.a.clamp(0.0, 1.0);
+        Rgba {
+            r: fg.r * a + bg.r * (1.0 - a),
+            g: fg.g * a + bg.g * (1.0 - a),
+            b: fg.b * a + bg.b * (1.0 - a),
+            a: 1.0,
+        }
+        .into()
+    }
+
+    fn luminance(color: Hsla) -> f32 {
+        let rgba = Rgba::from(color);
+        0.2126 * linearize(rgba.r) + 0.7152 * linearize(rgba.g) + 0.0722 * linearize(rgba.b)
+    }
+
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let la = luminance(a);
+        let lb = luminance(b);
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn skin_ids_round_trip_and_unknown_ids_fall_back_to_defaults() {
+        for skin in ThemeSkin::LIGHT {
+            assert_eq!(skin.mode(), ThemeMode::Light);
+            assert_eq!(ThemeSkin::from_light_id(skin.id()), skin);
+        }
+        for skin in ThemeSkin::DARK {
+            assert_eq!(skin.mode(), ThemeMode::Dark);
+            assert_eq!(ThemeSkin::from_dark_id(skin.id()), skin);
+        }
+        assert_eq!(ThemeSkin::from_light_id("unknown"), ThemeSkin::Paper);
+        assert_eq!(ThemeSkin::from_dark_id("unknown"), ThemeSkin::Graphite);
+        assert_eq!(ThemeSkin::LIGHT.len(), 7);
+        assert_eq!(ThemeSkin::DARK.len(), 9);
+    }
+
+    #[test]
+    fn appearance_mode_resolves_system_window_appearances() {
+        assert_eq!(
+            AppearanceMode::System.resolve(WindowAppearance::Light),
+            ThemeMode::Light
+        );
+        assert_eq!(
+            AppearanceMode::System.resolve(WindowAppearance::VibrantLight),
+            ThemeMode::Light
+        );
+        assert_eq!(
+            AppearanceMode::System.resolve(WindowAppearance::Dark),
+            ThemeMode::Dark
+        );
+        assert_eq!(
+            AppearanceMode::System.resolve(WindowAppearance::VibrantDark),
+            ThemeMode::Dark
+        );
+
+        let choice = ThemeChoice {
+            appearance: AppearanceMode::System,
+            light_skin: ThemeSkin::GitHubLight,
+            dark_skin: ThemeSkin::TokyoNight,
+        };
+        assert_eq!(
+            choice.resolve(WindowAppearance::Light),
+            ThemeSkin::GitHubLight
+        );
+        assert_eq!(
+            choice.resolve(WindowAppearance::Dark),
+            ThemeSkin::TokyoNight
+        );
+    }
+
+    #[test]
+    fn every_skin_meets_wcag_aa_contrast_requirements() {
+        let mut failures = Vec::new();
+        for skin in ThemeSkin::ALL {
+            let t = KunTheme::for_skin(skin);
+            let name = skin.id();
+            let mut check = |label: &str, fg: Hsla, bg: Hsla, min: f32| {
+                let ratio = contrast(fg, bg);
+                if ratio < min {
+                    failures.push(format!("{name}: {label} = {ratio:.2} < {min:.1}"));
+                }
+            };
+
+            check("text on canvas", t.text, t.canvas, 7.0);
+            check("text on surface", t.text, t.surface, 7.0);
+            check("secondary_text on canvas", t.secondary_text(), t.canvas, 4.5);
+            check("secondary_text on surface", t.secondary_text(), t.surface, 4.5);
+
+            let primary_soft_bg = composite_over(t.primary_soft, t.surface);
+            check("accent_text on surface", t.accent_text(), t.surface, 4.5);
+            check("accent_text on primary_soft", t.accent_text(), primary_soft_bg, 4.5);
+
+            check("text_inverse on primary", t.text_inverse, t.primary, 4.5);
+            check("danger_foreground on error_text", t.danger_foreground(), t.error_text(), 4.5);
+
+            let danger_bg = composite_over(t.danger_soft, t.surface);
+            check("error_text on surface", t.error_text(), t.surface, 4.5);
+            check("error_text on danger_soft", t.error_text(), danger_bg, 4.5);
+
+            let warning_bg = composite_over(t.warning_soft, t.surface);
+            check("warning_text on surface", t.warning_text(), t.surface, 4.5);
+            check("warning_text on warning_soft", t.warning_text(), warning_bg, 4.5);
+
+            let success_bg = composite_over(t.success_soft, t.surface);
+            check("success_text on surface", t.success_text(), t.surface, 4.5);
+            check("success_text on success_soft", t.success_text(), success_bg, 4.5);
+
+            let term_fg = hsla_from_terminal_rgb(t.terminal.foreground);
+            let term_bg = hsla_from_terminal_rgb(t.terminal.background);
+            check("terminal fg on bg", term_fg, term_bg, 7.0);
+        }
+        assert!(failures.is_empty(), "contrast failures:\n{}", failures.join("\n"));
     }
 }

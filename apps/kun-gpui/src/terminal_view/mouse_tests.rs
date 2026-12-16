@@ -38,7 +38,7 @@ fn terminal(
             "host",
             Some("profile".into()),
             transport.clone(),
-            ThemeMode::Light,
+            ThemeSkin::Paper,
             14.0,
             cx,
         );
@@ -222,7 +222,7 @@ fn right_click_focuses_the_target_pane_and_never_writes_to_its_sibling(cx: &mut 
                         "host",
                         Some("profile".into()),
                         transport,
-                        ThemeMode::Dark,
+                        ThemeSkin::Graphite,
                         14.0,
                         cx,
                     );

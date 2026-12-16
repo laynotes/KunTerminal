@@ -326,7 +326,7 @@ impl KunTerminalApp {
         let backend = self.backend.clone();
         let size = self.config_info.state.settings.terminal_font_size as f32;
         let font = self.config_info.state.settings.terminal_font_family.clone();
-        let theme = self.theme_mode;
+        let theme = self.active_skin;
         let terminal = cx.new(|cx| {
             let mut terminal = TerminalView::new(
                 info.id,

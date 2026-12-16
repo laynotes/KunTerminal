@@ -175,12 +175,52 @@ impl ConfigStore {
 
     /// Saves the theme preference while preserving the rest of the raw config.
     pub fn save_theme(&self, theme: &str) -> Result<(), CoreError> {
-        if !matches!(theme, "dark" | "light") {
+        if !matches!(theme, "dark" | "light" | "system") {
             return Err(CoreError::Validation(
-                "主题必须为 dark 或 light".to_string(),
+                "主题必须为 dark、light 或 system".to_string(),
             ));
         }
-        self.save_preferences(&Settings { theme: theme.to_owned(), ..Settings::default() }, &["theme"])?;
+        self.save_preferences(
+            &Settings {
+                theme: theme.to_owned(),
+                ..Settings::default()
+            },
+            &["theme"],
+        )?;
+        Ok(())
+    }
+
+    /// Saves the appearance mode and independent light/dark skins while preserving unrelated config fields.
+    pub fn save_appearance(
+        &self,
+        theme: &str,
+        light_skin: &str,
+        dark_skin: &str,
+    ) -> Result<(), CoreError> {
+        let theme = theme.trim();
+        let light_skin = light_skin.trim();
+        let dark_skin = dark_skin.trim();
+        if !matches!(theme, "dark" | "light" | "system") {
+            return Err(CoreError::Validation(
+                "主题必须为 dark、light 或 system".to_string(),
+            ));
+        }
+        let valid_slug = |slug: &str| {
+            slug.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        };
+        if !valid_slug(light_skin) || !valid_slug(dark_skin) {
+            return Err(CoreError::Validation("皮肤标识无效。".to_string()));
+        }
+        self.save_preferences(
+            &Settings {
+                theme: theme.to_owned(),
+                light_skin: light_skin.to_owned(),
+                dark_skin: dark_skin.to_owned(),
+                ..Settings::default()
+            },
+            &["theme", "lightSkin", "darkSkin"],
+        )?;
         Ok(())
     }
 
@@ -527,9 +567,11 @@ fn connection_id(value: &Value) -> Option<&str> {
 }
 
 pub fn normalize_settings(mut settings: Settings) -> Settings {
-    if settings.theme != "light" {
+    if !matches!(settings.theme.as_str(), "light" | "dark" | "system") {
         settings.theme = "dark".to_string();
     }
+    settings.light_skin = settings.light_skin.trim().to_string();
+    settings.dark_skin = settings.dark_skin.trim().to_string();
     if settings.language != "en" {
         settings.language = "zh".to_string();
     }
@@ -743,8 +785,10 @@ mod tests {
     fn saves_theme_for_missing_config_and_preserves_invalid_config() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::at(dir.path().join("config.json"));
-        assert!(store.save_theme("system").is_err());
+        assert!(store.save_theme("invalid").is_err());
         assert!(!store.path().exists());
+        store.save_theme("system").unwrap();
+        assert_eq!(store.load_readonly().state.settings.theme, "system");
         store.save_theme("light").unwrap();
         assert_eq!(store.load_readonly().state.settings.theme, "light");
 
@@ -752,6 +796,35 @@ mod tests {
         fs::write(store.path(), invalid).unwrap();
         assert!(store.save_theme("dark").is_err());
         assert_eq!(fs::read_to_string(store.path()).unwrap(), invalid);
+    }
+
+    #[test]
+    fn saves_appearance_and_skins_preserving_unrelated_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let seed = serde_json::json!({
+            "connections": [{"id": "c1"}],
+            "settings": {
+                "theme": "dark",
+                "terminalFontSize": 18,
+                "legacyExtension": {"enabled": true}
+            },
+            "legacyExtension": {"version": 2}
+        });
+        fs::write(store.path(), serde_json::to_vec(&seed).unwrap()).unwrap();
+
+        store
+            .save_appearance("system", "github-light", "tokyo-night")
+            .unwrap();
+        let loaded = store.load_readonly();
+        assert_eq!(loaded.state.settings.theme, "system");
+        assert_eq!(loaded.state.settings.light_skin, "github-light");
+        assert_eq!(loaded.state.settings.dark_skin, "tokyo-night");
+        assert_eq!(loaded.state.settings.terminal_font_size, 18);
+        assert_eq!(loaded.state.connections.len(), 1);
+        let raw: Value = serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+        assert_eq!(raw["legacyExtension"]["version"], 2);
+        assert_eq!(raw["settings"]["legacyExtension"]["enabled"], true);
     }
 
     #[test]

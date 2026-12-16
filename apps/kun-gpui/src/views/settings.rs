@@ -9,13 +9,15 @@ use gpui_kit::component::select::Select;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable};
-use gpui_kit::{AnyElement, App, SharedString, WeakEntity, Window, div, prelude::*, px};
+use gpui_kit::{
+    AnyElement, App, FontWeight, SharedString, WeakEntity, Window, div, prelude::*, px,
+};
 use kun_core::ConfigLoadResult;
 
 use super::controls::{action_button, compact_button, icon_button, list_button, toggle_button};
 use crate::app::{KunTerminalApp, preferences::PreferenceInputs};
 use crate::i18n::tr;
-use crate::theme::{KunTheme, ThemeMode};
+use crate::theme::{AppearanceMode, KunTheme, ThemeChoice, ThemeSkin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -28,6 +30,7 @@ pub enum SettingsTab {
 pub fn render_settings_view(
     active_tab: SettingsTab,
     theme: &KunTheme,
+    theme_choice: ThemeChoice,
     font_size: f32,
     config_info: &ConfigLoadResult,
     daemon_running: bool,
@@ -37,7 +40,8 @@ pub fn render_settings_view(
     window: &mut Window,
     cx: &mut App,
     on_select_tab: impl Fn(SettingsTab, &mut Window, &mut App) + Clone + 'static,
-    on_set_theme: impl Fn(ThemeMode, &mut Window, &mut App) + Clone + 'static,
+    on_set_appearance: impl Fn(AppearanceMode, &mut Window, &mut App) + Clone + 'static,
+    on_set_skin: impl Fn(ThemeSkin, &mut Window, &mut App) + Clone + 'static,
     on_set_font_size: impl Fn(f32, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
     let active_idx = match active_tab {
@@ -212,7 +216,13 @@ pub fn render_settings_view(
                                     .flex()
                                     .flex_col()
                                     .gap(px(12.0))
-                                    .child(render_basic_panel(theme, config_info, app.clone(), on_set_theme))
+                                    .child(render_basic_panel(
+                                        theme,
+                                        theme_choice,
+                                        config_info,
+                                        on_set_appearance,
+                                        on_set_skin,
+                                    ))
                                     .child(render_preferences(
                                         theme,
                                         config_info,
@@ -296,6 +306,20 @@ fn render_preferences(
                             },
                         )
                     })),
+            ))
+            .child(setting_row(
+                theme,
+                tr("界面动效"),
+                Switch::new("interface-animations")
+                    .small()
+                    .checked(info.state.settings.enable_animate)
+                    .tooltip(tr("开启后遵循系统的减少动态效果设置"))
+                    .on_change({
+                        let app = app.clone();
+                        move |enabled, _, cx| {
+                            let _ = app.update(cx, |app, cx| app.set_animations(*enabled, cx));
+                        }
+                    }),
             ))
             .child(setting_row(
                 theme,
@@ -483,49 +507,154 @@ fn setting_card(theme: &KunTheme, title: &'static str, content: AnyElement) -> A
 
 fn render_basic_panel(
     theme: &KunTheme,
+    theme_choice: ThemeChoice,
     config_info: &ConfigLoadResult,
-    app: WeakEntity<KunTerminalApp>,
-    on_set_theme: impl Fn(ThemeMode, &mut Window, &mut App) + Clone + 'static,
+    on_set_appearance: impl Fn(AppearanceMode, &mut Window, &mut App) + Clone + 'static,
+    on_set_skin: impl Fn(ThemeSkin, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
-    div()
+    let follow_system_hint = if cfg!(target_os = "macos") {
+        tr("选「跟随系统」时，macOS 切换浅色 / 深色模式，界面跟着变。")
+    } else if cfg!(target_os = "windows") {
+        tr("选「跟随系统」时，Windows 切换浅色 / 深色模式，界面跟着变。")
+    } else {
+        tr("选「跟随系统」时，系统切换浅色 / 深色模式，界面跟着变。")
+    };
+
+    let appearance_switcher = div()
+        .rounded(px(8.0))
+        .bg(theme.canvas)
+        .p(px(3.0))
+        .border_1()
+        .border_color(theme.line_soft)
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .children(
+            [
+                (AppearanceMode::Light, IconName::Sun, tr("浅色")),
+                (AppearanceMode::Dark, IconName::Moon, tr("深色")),
+                (AppearanceMode::System, IconName::Monitor, tr("跟随系统")),
+            ]
+            .into_iter()
+            .map(|(mode, icon, label)| {
+                let selected = theme_choice.appearance == mode;
+                let cb = on_set_appearance.clone();
+                div()
+                    .id(SharedString::from(format!("appearance-{}", mode.as_str())))
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_xs()
+                    .when(selected, |el| {
+                        el.bg(theme.surface)
+                            .border_color(theme.line)
+                            .text_color(theme.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!selected, |el| {
+                        let hover_bg = theme.surface_hover;
+                        let hover_fg = theme.text;
+                        el.border_color(gpui_kit::transparent_black())
+                            .text_color(theme.secondary_text())
+                            .hover(move |h| h.bg(hover_bg).text_color(hover_fg))
+                    })
+                    .child(Icon::new(icon).size(px(13.0)))
+                    .child(label)
+                    .on_click(move |_, window, cx| cb(mode, window, cx))
+            }),
+        );
+
+    let theme_card = div()
+        .rounded(px(10.0))
+        .bg(theme.surface)
+        .border_1()
+        .border_color(theme.line)
+        .overflow_hidden()
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .child(setting_card(
-            theme,
-            "界面主题",
+        .child(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
-                .child(div().flex().gap(px(8.0)).flex_wrap().children(
-                    [
-                        (ThemeMode::Light, IconName::Sun, tr("浅色主题")),
-                        (ThemeMode::Dark, IconName::Moon, tr("深色主题")),
-                    ]
-                    .into_iter()
-                    .map(|(mode, icon, label)| {
-                        let cb = on_set_theme.clone();
-                        let active = mode == theme.mode;
-                        toggle_button(mode.as_str(), label, active, theme)
-                            .icon(icon)
-                            .on_click(move |_, window, cx| cb(mode, window, cx))
-                    }),
-                ))
+                .gap(px(12.0))
+                .p(px(16.0))
+                .border_b_1()
+                .border_color(theme.line_soft)
                 .child(
-                    Switch::new("interface-animations")
-                        .small()
-                        .label(tr("界面动效"))
-                        .checked(config_info.state.settings.enable_animate)
-                        .tooltip(tr("开启后遵循系统的减少动态效果设置"))
-                        .on_change(move |enabled, _, cx| {
-                            let _ = app.update(cx, |app, cx| app.set_animations(*enabled, cx));
-                        }),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(tr("应用外观")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.secondary_text())
+                                .child(follow_system_hint),
+                        ),
                 )
-                .into_any_element(),
+                .child(appearance_switcher),
+        )
+        .child(render_skin_section(
+            tr("浅色皮肤"),
+            &ThemeSkin::LIGHT,
+            theme_choice.light_skin,
+            true,
+            theme,
+            on_set_skin.clone(),
         ))
+        .child(render_skin_section(
+            tr("深色皮肤"),
+            &ThemeSkin::DARK,
+            theme_choice.dark_skin,
+            false,
+            theme,
+            on_set_skin,
+        ));
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.text)
+                                .child(tr("主题与皮肤")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.secondary_text())
+                                .child(tr("浅色和深色皮肤分别保存，随明暗模式生效。")),
+                        ),
+                )
+                .child(theme_card),
+        )
         .child(setting_card(
             theme,
             crate::i18n::tr("配置文件"),
@@ -557,6 +686,184 @@ fn render_basic_panel(
                 )
                 .into_any_element(),
         ))
+        .into_any_element()
+}
+
+fn render_skin_section(
+    title: &'static str,
+    skins: &[ThemeSkin],
+    active_skin: ThemeSkin,
+    bottom_border: bool,
+    theme: &KunTheme,
+    on_set_skin: impl Fn(ThemeSkin, &mut Window, &mut App) + Clone + 'static,
+) -> AnyElement {
+    div()
+        .p(px(16.0))
+        .when(bottom_border, |el| el.border_b_1().border_color(theme.line_soft))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .child(title),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(10.0))
+                .children(skins.iter().copied().map(|skin| {
+                    let selected = skin == active_skin;
+                    let cb = on_set_skin.clone();
+                    render_skin_card(skin, selected, theme, move |window, cx| {
+                        cb(skin, window, cx)
+                    })
+                })),
+        )
+        .into_any_element()
+}
+
+fn render_skin_card(
+    skin: ThemeSkin,
+    selected: bool,
+    theme: &KunTheme,
+    on_select: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let preview = skin.preview();
+    let hover_bg = theme.surface_hover;
+    div()
+        .id(SharedString::from(format!("skin-card-{}", skin.id())))
+        .w(px(150.0))
+        .p(px(8.0))
+        .rounded(px(8.0))
+        .border_1()
+        .cursor_pointer()
+        .flex()
+        .flex_col()
+        .gap(px(7.0))
+        .when(selected, |el| {
+            el.bg(theme.primary_soft).border_color(theme.primary)
+        })
+        .when(!selected, |el| {
+            el.bg(theme.surface)
+                .border_color(theme.line)
+                .hover(move |h| h.bg(hover_bg))
+        })
+        .child(
+            div()
+                .h(px(54.0))
+                .w_full()
+                .rounded(px(6.0))
+                .overflow_hidden()
+                .border_1()
+                .border_color(preview.line)
+                .flex()
+                .child(
+                    div()
+                        .w(px(28.0))
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(preview.sidebar)
+                        .border_r_1()
+                        .border_color(preview.line)
+                        .p(px(5.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(div().w(px(16.0)).h(px(4.0)).rounded(px(2.0)).bg(preview.primary))
+                        .child(
+                            div()
+                                .w(px(12.0))
+                                .h(px(3.0))
+                                .rounded(px(1.5))
+                                .bg(preview.muted.opacity(0.65)),
+                        )
+                        .child(
+                            div()
+                                .w(px(14.0))
+                                .h(px(3.0))
+                                .rounded(px(1.5))
+                                .bg(preview.muted.opacity(0.45)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .min_w_0()
+                        .bg(preview.canvas)
+                        .p(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .w(px(68.0))
+                                        .h(px(4.0))
+                                        .rounded(px(2.0))
+                                        .bg(preview.text.opacity(0.85)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(84.0))
+                                        .h(px(3.0))
+                                        .rounded(px(1.5))
+                                        .bg(preview.muted.opacity(0.75)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .children(preview.dots.into_iter().map(|dot| {
+                                    div().size(px(6.0)).rounded_full().bg(dot)
+                                })),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_xs()
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if selected {
+                            theme.accent_text()
+                        } else {
+                            theme.text
+                        })
+                        .child(tr(skin.label())),
+                )
+                .when(selected, |el| {
+                    el.child(
+                        Icon::new(IconName::Check)
+                            .size(px(12.0))
+                            .flex_shrink_0()
+                            .text_color(theme.accent_text()),
+                    )
+                }),
+        )
+        .on_click(move |_, window, cx| on_select(window, cx))
         .into_any_element()
 }
 

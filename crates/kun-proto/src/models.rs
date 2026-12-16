@@ -234,6 +234,10 @@ pub struct Settings {
     pub local_home: String,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub light_skin: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dark_skin: String,
     #[serde(default = "default_language")]
     pub language: String,
     #[serde(default)]
@@ -250,6 +254,8 @@ impl Default for Settings {
             enable_animate: true,
             local_home: String::new(),
             theme: default_theme(),
+            light_skin: String::new(),
+            dark_skin: String::new(),
             language: default_language(),
             ai: AIProviderSettings::default(),
         }
@@ -473,5 +479,26 @@ mod tests {
         let val = serde_json::to_value(&entry).unwrap();
         assert!(val.get("mtime").is_some());
         assert!(val.get("modifiedAt").is_none());
+    }
+
+    #[test]
+    fn roundtrips_system_theme_and_skin_preferences() {
+        let settings = Settings {
+            theme: "system".into(),
+            light_skin: "github-light".into(),
+            dark_skin: "tokyo-night".into(),
+            ..Settings::default()
+        };
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["theme"], "system");
+        assert_eq!(value["lightSkin"], "github-light");
+        assert_eq!(value["darkSkin"], "tokyo-night");
+        let decoded: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, settings);
+
+        let legacy: Settings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(legacy.theme, "light");
+        assert!(legacy.light_skin.is_empty());
+        assert!(legacy.dark_skin.is_empty());
     }
 }

@@ -21,7 +21,7 @@ use kun_terminal::{
     TerminalSnapshot, TerminalTransport,
 };
 
-use crate::theme::{KunTheme, ThemeMode, hsla_from_terminal_rgb, hsla_from_terminal_rgb_alpha};
+use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb, hsla_from_terminal_rgb_alpha};
 use interaction::TerminalSearch;
 use command_capture::CommandCapture;
 pub(crate) use command_capture::CapturedCommand;
@@ -81,7 +81,7 @@ pub struct TerminalView {
     on_first_layout: Option<FirstLayout>,
     pending_local_input: Option<Vec<u8>>,
     transport: Arc<dyn TerminalTransport>,
-    theme_mode: ThemeMode,
+    theme_skin: ThemeSkin,
     font_size: f32,
     font_family: Option<SharedString>,
     preferred_font_family: String,
@@ -167,7 +167,7 @@ impl TerminalView {
         title: impl Into<SharedString>,
         connection_id: Option<String>,
         transport: Arc<dyn TerminalTransport>,
-        theme_mode: ThemeMode,
+        theme_skin: impl Into<ThemeSkin>,
         font_size: f32,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -191,7 +191,7 @@ impl TerminalView {
             on_first_layout: None,
             pending_local_input,
             transport,
-            theme_mode,
+            theme_skin: theme_skin.into(),
             font_size: font_size.clamp(10.0, 32.0),
             font_family: None,
             preferred_font_family: String::new(),
@@ -267,9 +267,9 @@ impl TerminalView {
         self.on_state_change = Some(Box::new(cb));
     }
 
-    pub fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
-        if self.theme_mode != mode {
-            self.theme_mode = mode;
+    pub fn set_theme_skin(&mut self, skin: ThemeSkin, cx: &mut Context<Self>) {
+        if self.theme_skin != skin {
+            self.theme_skin = skin;
             cx.notify();
         }
     }
@@ -393,10 +393,7 @@ impl TerminalView {
     }
 
     fn palette(&self) -> TerminalPalette {
-        match self.theme_mode {
-            ThemeMode::Dark => TerminalPalette::kun_dark(),
-            ThemeMode::Light => TerminalPalette::kun_light(),
-        }
+        KunTheme::for_skin(self.theme_skin).terminal
     }
 
     fn resolve_mono_font_family(&mut self, window: &Window) -> SharedString {
@@ -1328,7 +1325,7 @@ impl AppWindowFocusCheck for App {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = KunTheme::for_mode(self.theme_mode);
+        let theme = KunTheme::for_skin(self.theme_skin);
         let term_bg = hsla_from_terminal_rgb(theme.terminal.background);
 
         div()

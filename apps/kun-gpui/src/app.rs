@@ -24,7 +24,7 @@ use self::connections::{ConnectedProfiles, ConnectionUi};
 use self::sftp::SftpUi;
 use crate::terminal_workspace::TerminalWorkspace;
 use crate::i18n::{Message, tr};
-use crate::theme::{KunTheme, ThemeMode};
+use crate::theme::{AppearanceMode, KunTheme, ThemeChoice, ThemeMode, ThemeSkin};
 use crate::views::connections::{render_connection_modal, render_connections_view};
 use crate::views::controls::{icon_button, micro_button, toolbar_icon};
 use crate::persistence::{DesktopRuntime, SavedBounds, SavedWindow};
@@ -36,9 +36,10 @@ use crate::views::sftp::{render_file_operation, render_sftp_view, render_transfe
 pub(crate) const SIDEBAR_WIDTH: f32 = 56.0;
 
 struct Appearance {
-    mode: ThemeMode,
+    choice: ThemeChoice,
+    system_mode: ThemeMode,
     animate: bool,
-    saved: ThemeMode,
+    saved: ThemeChoice,
     revision: u64,
     pending: Option<gpui_kit::Task<()>>,
 }
@@ -46,6 +47,18 @@ struct Appearance {
 impl gpui_kit::Global for Appearance {}
 
 impl Appearance {
+    fn resolved_mode(&self) -> ThemeMode {
+        match self.choice.appearance {
+            AppearanceMode::Light => ThemeMode::Light,
+            AppearanceMode::Dark => ThemeMode::Dark,
+            AppearanceMode::System => self.system_mode,
+        }
+    }
+
+    fn active_skin(&self) -> ThemeSkin {
+        self.choice.active_skin(self.resolved_mode())
+    }
+
     fn apply_motion(enabled: bool, cx: &mut App) {
         use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
         let preference = if enabled {
@@ -56,15 +69,22 @@ impl Appearance {
         set_reduce_motion_preference(preference, cx);
     }
 
-    fn init(mode: ThemeMode, animate: bool, cx: &mut App) -> ThemeMode {
+    fn init(
+        choice: ThemeChoice,
+        window_appearance: gpui_kit::WindowAppearance,
+        animate: bool,
+        cx: &mut App,
+    ) -> (ThemeChoice, ThemeSkin) {
         if let Some(appearance) = cx.try_global::<Self>() {
-            return appearance.mode;
+            return (appearance.choice, appearance.active_skin());
         }
         Self::apply_motion(animate, cx);
+        let system_mode = AppearanceMode::System.resolve(window_appearance);
         cx.set_global(Self {
-            mode,
+            choice,
+            system_mode,
             animate,
-            saved: mode,
+            saved: choice,
             revision: 0,
             pending: None,
         });
@@ -77,7 +97,8 @@ impl Appearance {
             }
         })
         .detach();
-        mode
+        let active_skin = choice.resolve(window_appearance);
+        (choice, active_skin)
     }
 }
 
@@ -105,7 +126,8 @@ pub(crate) struct Feedback {
 pub struct KunTerminalApp {
     current_tab: MainTab,
     settings_tab: SettingsTab,
-    theme_mode: ThemeMode,
+    theme_choice: ThemeChoice,
+    active_skin: ThemeSkin,
     config_store: ConfigStore,
     config_info: ConfigLoadResult,
     preferences: PreferenceInputs,
@@ -137,8 +159,9 @@ impl KunTerminalApp {
             app.config_info.state.settings.language = cx.global::<crate::i18n::Language>().0.into();
             cx.notify();
         }).detach();
-        let initial_theme = Appearance::init(
-            ThemeMode::from_str_or_dark(&config_info.state.settings.theme),
+        let (initial_choice, initial_skin) = Appearance::init(
+            ThemeChoice::from_settings(&config_info.state.settings),
+            window.appearance(),
             config_info.state.settings.enable_animate,
             cx,
         );
@@ -158,26 +181,42 @@ impl KunTerminalApp {
         .detach();
         cx.observe_global_in::<ai_settings::AiProviders>(window, Self::sync_ai_provider)
             .detach();
+        cx.observe_window_appearance(window, |app, window, cx| {
+            app.handle_window_appearance_change(window, cx);
+        })
+        .detach();
         cx.observe_global::<Appearance>(|app, cx| {
-            let mode = cx.global::<Appearance>().mode;
-            let animate = cx.global::<Appearance>().animate;
+            let (choice, skin, animate) = {
+                let state = cx.global::<Appearance>();
+                (state.choice, state.active_skin(), state.animate)
+            };
+            let mut changed = false;
             if app.config_info.state.settings.enable_animate != animate {
                 app.config_info.state.settings.enable_animate = animate;
-                cx.notify();
+                changed = true;
             }
-            if app.theme_mode != mode {
-                app.theme_mode = mode;
-                app.config_info.state.settings.theme = mode.as_str().into();
+            if app.theme_choice != choice {
+                app.theme_choice = choice;
+                app.config_info.state.settings.theme = choice.appearance.as_str().into();
+                app.config_info.state.settings.light_skin = choice.light_skin.id().into();
+                app.config_info.state.settings.dark_skin = choice.dark_skin.id().into();
+                changed = true;
+            }
+            if app.active_skin != skin {
+                app.active_skin = skin;
                 app.terminal_workspace
-                    .update(cx, |ws, cx| ws.set_theme_mode(mode, cx));
+                    .update(cx, |ws, cx| ws.set_theme_skin(skin, cx));
                 if let Some(terminal) = &app.ide.terminal {
-                    terminal.update(cx, |view, cx| view.set_theme_mode(mode, cx));
+                    terminal.update(cx, |view, cx| view.set_theme_skin(skin, cx));
                 }
+                changed = true;
+            }
+            if changed {
                 cx.notify();
             }
         })
         .detach();
-        sync_component_theme(initial_theme, Some(window), cx);
+        sync_component_theme(initial_skin, Some(window), cx);
 
         let backend = cx.global::<DesktopRuntime>().backend.clone();
         let startup_error = cx.global::<DesktopRuntime>().startup_error.clone();
@@ -190,7 +229,7 @@ impl KunTerminalApp {
         let terminal_workspace = cx.new(|cx| {
             let mut ws = TerminalWorkspace::new(
                 Arc::clone(&backend),
-                initial_theme,
+                initial_skin,
                 initial_font_size,
                 commands_state,
                 app_weak.clone(),
@@ -266,7 +305,8 @@ impl KunTerminalApp {
         Self {
             current_tab: MainTab::Terminal,
             settings_tab: SettingsTab::Basic,
-            theme_mode: initial_theme,
+            theme_choice: initial_choice,
+            active_skin: initial_skin,
             config_store,
             ai_settings: ai_settings::AiSettingsUi::new(&config_info.state.settings.ai, window, cx),
             preferences: PreferenceInputs::new(&config_info.state.settings, window, cx),
@@ -309,17 +349,76 @@ impl KunTerminalApp {
         cx.notify();
     }
 
-    fn set_theme_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
-        let appearance = cx.global_mut::<Appearance>();
-        if appearance.mode == mode {
+    fn handle_window_appearance_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let system_mode = AppearanceMode::System.resolve(window.appearance());
+        let changed_skin = {
+            let state = cx.global_mut::<Appearance>();
+            if state.system_mode == system_mode {
+                None
+            } else {
+                let prev_skin = state.active_skin();
+                state.system_mode = system_mode;
+                let next_skin = state.active_skin();
+                (next_skin != prev_skin).then_some(next_skin)
+            }
+        };
+        if let Some(skin) = changed_skin {
+            sync_component_theme(skin, Some(window), cx);
+        }
+    }
+
+    fn set_appearance_mode(
+        &mut self,
+        mode: AppearanceMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = cx.global::<Appearance>().choice;
+        if current.appearance == mode {
             return;
         }
-        appearance.mode = mode;
-        appearance.revision += 1;
-        let revision = appearance.revision;
-        let previous = appearance.pending.take();
+        let log_message = match mode {
+            AppearanceMode::Dark => "已切换为深色主题",
+            AppearanceMode::Light => "已切换为浅色主题",
+            AppearanceMode::System => "已切换为跟随系统主题",
+        };
+        self.apply_theme_choice(current.with_appearance(mode), Some(log_message), window, cx);
+    }
+
+    fn set_theme_skin(&mut self, skin: ThemeSkin, window: &mut Window, cx: &mut Context<Self>) {
+        let current = cx.global::<Appearance>().choice;
+        let next = current.with_skin(skin);
+        if next == current {
+            return;
+        }
+        self.apply_theme_choice(next, None, window, cx);
+    }
+
+    fn apply_theme_choice(
+        &mut self,
+        next: ThemeChoice,
+        log_message: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let system_mode = AppearanceMode::System.resolve(window.appearance());
+        let (prev_skin, next_skin, revision, previous) = {
+            let appearance = cx.global_mut::<Appearance>();
+            let prev_skin = appearance.active_skin();
+            appearance.choice = next;
+            appearance.system_mode = system_mode;
+            appearance.revision += 1;
+            (
+                prev_skin,
+                appearance.active_skin(),
+                appearance.revision,
+                appearance.pending.take(),
+            )
+        };
         let store = self.config_store.clone();
-        sync_component_theme(mode, Some(window), cx);
+        if next_skin != prev_skin {
+            sync_component_theme(next_skin, Some(window), cx);
+        }
         // Serialize writes across windows. Only the latest choice may roll back the UI.
         let save = cx.spawn_in(window, async move |this, cx| {
             if let Some(previous) = previous {
@@ -327,19 +426,27 @@ impl KunTerminalApp {
             }
             let result = cx
                 .background_executor()
-                .spawn(async move { store.save_theme(mode.as_str()) })
+                .spawn(async move {
+                    store.save_appearance(
+                        next.appearance.as_str(),
+                        next.light_skin.id(),
+                        next.dark_skin.id(),
+                    )
+                })
                 .await;
             let rollback = gpui_kit::AsyncApp::update_global::<Appearance, _>(cx, |state, _| {
                 if result.is_ok() {
-                    state.saved = mode;
+                    state.saved = next;
+                    None
                 } else if state.revision == revision {
-                    state.mode = state.saved;
-                    return Some(state.mode);
+                    state.choice = state.saved;
+                    Some(state.active_skin())
+                } else {
+                    None
                 }
-                None
             });
-            if let Some(mode) = rollback {
-                gpui_kit::AsyncApp::update(cx, |cx| sync_component_theme(mode, None, cx));
+            if let Some(skin) = rollback {
+                gpui_kit::AsyncApp::update(cx, |cx| sync_component_theme(skin, None, cx));
             }
             let _ = this.update_in(cx, |app, window, cx| {
                 match result {
@@ -358,14 +465,9 @@ impl KunTerminalApp {
             });
         });
         cx.global_mut::<Appearance>().pending = Some(save);
-        self.push_log(
-            "info",
-            match mode {
-                ThemeMode::Dark => "已切换为深色主题",
-                ThemeMode::Light => "已切换为浅色主题",
-            },
-            cx,
-        );
+        if let Some(log_message) = log_message {
+            self.push_log("info", log_message, cx);
+        }
         cx.notify();
     }
 
@@ -541,11 +643,11 @@ impl KunTerminalApp {
                 toolbar_icon(
                     icon_button(
                         "sidebar-theme-toggle-btn",
-                        match self.theme_mode {
+                        match self.active_skin.mode() {
                             ThemeMode::Dark => IconName::Sun,
                             ThemeMode::Light => IconName::Moon,
                         },
-                        crate::i18n::tr(match self.theme_mode {
+                        crate::i18n::tr(match self.active_skin.mode() {
                             ThemeMode::Dark => "切换到浅色主题",
                             ThemeMode::Light => "切换到深色主题",
                         }),
@@ -560,8 +662,11 @@ impl KunTerminalApp {
                 .tooltip_placement(gpui_kit::component::Placement::Right)
                 .tooltip_show_delay(Duration::from_millis(140))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    let next = this.theme_mode.toggled();
-                    this.set_theme_mode(next, window, cx);
+                    let next = match this.active_skin.mode() {
+                        ThemeMode::Dark => AppearanceMode::Light,
+                        ThemeMode::Light => AppearanceMode::Dark,
+                    };
+                    this.set_appearance_mode(next, window, cx);
                 })),
             )
     }
@@ -860,15 +965,28 @@ fn apply_component_palette(theme: &mut ComponentTheme, palette: &KunTheme) {
     colors.blue_light = palette.primary_hover;
     colors.yellow = palette.warning_text();
     colors.yellow_light = palette.warning;
+
+    let mut highlight = (*theme.highlight_theme).clone();
+    highlight.appearance = match palette.mode {
+        ThemeMode::Dark => ComponentThemeMode::Dark,
+        ThemeMode::Light => ComponentThemeMode::Light,
+    };
+    highlight.style.editor_background = Some(palette.surface);
+    highlight.style.editor_foreground = Some(palette.text);
+    highlight.style.editor_active_line = Some(palette.surface_hover);
+    highlight.style.editor_line_number = Some(palette.muted);
+    highlight.style.editor_active_line_number = Some(palette.text);
+    highlight.style.editor_gutter_background = Some(palette.surface);
+    theme.highlight_theme = Arc::new(highlight);
 }
 
-fn sync_component_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
-    let comp_mode = match mode {
+fn sync_component_theme(skin: ThemeSkin, window: Option<&mut Window>, cx: &mut App) {
+    let comp_mode = match skin.mode() {
         ThemeMode::Dark => ComponentThemeMode::Dark,
         ThemeMode::Light => ComponentThemeMode::Light,
     };
     ComponentTheme::change(comp_mode, window, cx);
-    let palette = KunTheme::for_mode(mode);
+    let palette = KunTheme::for_skin(skin);
     ComponentTheme::update(cx, |theme| apply_component_palette(theme, &palette));
 }
 
@@ -886,7 +1004,7 @@ fn formatted_hms() -> String {
 
 impl Render for KunTerminalApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = KunTheme::for_mode(self.theme_mode);
+        let theme = KunTheme::for_skin(self.active_skin);
         let show_console =
             self.current_tab != MainTab::Terminal && self.current_tab != MainTab::Ide;
 
@@ -915,11 +1033,13 @@ impl Render for KunTerminalApp {
             MainTab::Settings => {
                 let font_size = self.terminal_workspace.read(cx).font_size();
                 let app_for_tab = cx.entity().downgrade();
-                let app_for_theme = cx.entity().downgrade();
+                let app_for_appearance = cx.entity().downgrade();
+                let app_for_skin = cx.entity().downgrade();
                 let app_for_font = cx.entity().downgrade();
                 render_settings_view(
                     self.settings_tab,
                     &theme,
+                    self.theme_choice,
                     font_size,
                     &self.config_info,
                     self.backend.is_daemon(),
@@ -940,9 +1060,16 @@ impl Render for KunTerminalApp {
                         }
                     },
                     move |mode, window, cx| {
-                        if let Some(app) = app_for_theme.upgrade() {
+                        if let Some(app) = app_for_appearance.upgrade() {
                             app.update(cx, |this, cx| {
-                                this.set_theme_mode(mode, window, cx);
+                                this.set_appearance_mode(mode, window, cx);
+                            });
+                        }
+                    },
+                    move |skin, window, cx| {
+                        if let Some(app) = app_for_skin.upgrade() {
+                            app.update(cx, |this, cx| {
+                                this.set_theme_skin(skin, window, cx);
                             });
                         }
                     },
@@ -1021,8 +1148,8 @@ mod tests {
 
     #[test]
     fn component_palette_syncs_semantic_and_surface_tokens_across_themes() {
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            let palette = KunTheme::for_mode(mode);
+        for skin in ThemeSkin::ALL {
+            let palette = KunTheme::for_skin(skin);
             let mut theme = ComponentTheme::default();
             apply_component_palette(&mut theme, &palette);
             let colors = &theme.colors;
@@ -1036,6 +1163,10 @@ mod tests {
             assert_eq!(colors.slider_bar, palette.primary);
             assert_eq!(colors.popover, palette.surface);
             assert_eq!(colors.border, palette.line);
+            assert_eq!(
+                theme.highlight_theme.style.editor_background,
+                Some(palette.surface)
+            );
         }
     }
 }

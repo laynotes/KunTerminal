@@ -117,6 +117,7 @@ pub fn tr(label: &str) -> &str {
         "保存窗口布局失败。" => "Could not save the window layout.",
         "已切换为深色主题" => "Switched to dark mode",
         "已切换为浅色主题" => "Switched to light mode",
+        "已切换为跟随系统主题" => "Switched to system appearance",
         "通信监视控制台" => "Activity log",
         "切换到浅色主题" => "Switch to light theme",
         "切换到深色主题" => "Switch to dark theme",
@@ -186,6 +187,27 @@ pub fn tr(label: &str) -> &str {
         "本地 config.json" => "Local config.json",
         "默认配置" => "Default settings",
         "界面主题" => "Appearance",
+        "主题与皮肤" => "Themes & Skins",
+        "浅色和深色皮肤分别保存，随明暗模式生效。" => {
+            "Light and dark skins are saved separately and apply with the active mode."
+        }
+        "应用外观" => "Appearance",
+        "选「跟随系统」时，macOS 切换浅色 / 深色模式，界面跟着变。" => {
+            "With Follow System, switching Light / Dark mode in macOS updates the interface."
+        }
+        "选「跟随系统」时，Windows 切换浅色 / 深色模式，界面跟着变。" => {
+            "With Follow System, switching Light / Dark mode in Windows updates the interface."
+        }
+        "选「跟随系统」时，系统切换浅色 / 深色模式，界面跟着变。" => {
+            "With Follow System, switching Light / Dark mode in your system updates the interface."
+        }
+        "浅色" => "Light",
+        "深色" => "Dark",
+        "跟随系统" => "System",
+        "浅色皮肤" => "Light skins",
+        "深色皮肤" => "Dark skins",
+        "纸白" => "Paper",
+        "石墨" => "Graphite",
         "界面动效" => "Interface animations",
         "开启后遵循系统的减少动态效果设置" => "When enabled, animations follow the system’s reduced motion setting",
         "深色主题" => "Dark",
@@ -413,6 +435,10 @@ mod tests {
     fn switching_languages_updates_common_controls_in_both_directions() {
         let labels = [
             ("语言与连接", "Language and connections"),
+            ("主题与皮肤", "Themes & Skins"),
+            ("跟随系统", "System"),
+            ("纸白", "Paper"),
+            ("石墨", "Graphite"),
             ("界面主题", "Appearance"),
             ("未保存", "Unsaved"),
             ("终端字号", "Terminal font size"),
