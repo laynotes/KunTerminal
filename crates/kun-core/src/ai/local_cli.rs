@@ -609,6 +609,16 @@ fn is_transient_agy_error(stderr: &str) -> bool {
     preflight && transport_drop
 }
 
+fn configure_background_command(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 async fn discover_agy_models(executable: &Path) -> Option<Vec<LocalCliModel>> {
     use std::time::Duration;
 
@@ -616,6 +626,7 @@ async fn discover_agy_models(executable: &Path) -> Option<Vec<LocalCliModel>> {
     let cwd = safe_cli_cwd();
     for attempt in 1..=2 {
         let mut command = Command::new(executable);
+        configure_background_command(&mut command);
         command
             .arg("models")
             .env("PATH", &path)
@@ -680,6 +691,7 @@ async fn discover_ollama_models(executable: &Path) -> Option<Vec<LocalCliModel>>
     use std::time::Duration;
 
     let mut command = Command::new(executable);
+    configure_background_command(&mut command);
     command
         .arg("list")
         .stdin(Stdio::null())
@@ -1334,6 +1346,7 @@ async fn run_cli(cli: LocalCli, content: String) -> Result<String, CoreError> {
 
 async fn run_cli_once(cli: &LocalCli, content: &str) -> Result<String, CliRunError> {
     let mut command = Command::new(&cli.executable);
+    configure_background_command(&mut command);
     command
         .args(&cli.arguments)
         .env("PATH", &cli.path)

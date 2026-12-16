@@ -1043,6 +1043,8 @@ impl Render for KunTerminalApp {
             MainTab::Terminal => self.terminal_workspace.clone().into_any_element(),
             MainTab::Connections => render_connections_view(
                 &self.config_info.state.connections,
+                &self.config_info.state.connection_groups,
+                &self.config_info.state.port_forwards,
                 &self.active_connection_ids(cx),
                 &self
                     .terminal_workspace
@@ -1157,14 +1159,26 @@ impl Render for KunTerminalApp {
             .when(
                 self.current_tab == MainTab::Sftp
                     && self.connection_ui.editor.is_none()
+                    && self.connection_ui.group_editor.is_none()
                     && self.connection_ui.confirmation.is_none(),
                 |el| el.children(render_transfer_conflict(&self.sftp, &theme, cx)),
             )
-            .children(render_connection_modal(&self.connection_ui, &theme, cx))
+            .children(render_connection_modal(
+                &self.connection_ui,
+                &self.all_connection_group_names(),
+                &theme,
+                cx,
+            ))
             .children(
                 self.terminal_workspace
                     .read(cx)
-                    .render_port_forward_modal(self.terminal_workspace.downgrade(), &theme, cx),
+                    .render_port_forward_modal(
+                        self.terminal_workspace.downgrade(),
+                        &self.config_info.state.connections,
+                        &self.config_info.state.connection_groups,
+                        &theme,
+                        cx,
+                    ),
             )
             .when(self.current_tab == MainTab::Sftp, |el| {
                 el.children(render_file_operation(&self.sftp, &theme, cx))

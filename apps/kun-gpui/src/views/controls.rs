@@ -349,24 +349,6 @@ pub(crate) fn toggle_button(
         })
 }
 
-pub(crate) fn ghost_toggle_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    selected: bool,
-    theme: &KunTheme,
-) -> Button {
-    compact_button(id, label)
-        .ghost()
-        .border_1()
-        .selected(selected)
-        .when(!selected, |el| el.border_color(gpui_kit::transparent_black()))
-        .when(selected, |el| {
-            el.bg(theme.primary_soft)
-                .text_color(theme.accent_text())
-                .border_color(theme.primary)
-        })
-}
-
 pub(crate) fn icon_tile(theme: &KunTheme, icon: impl Into<UiIcon>) -> Div {
     div()
         .size(px(28.0))

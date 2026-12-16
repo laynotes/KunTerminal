@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -15,10 +15,11 @@ use gpui_kit::{
 };
 use kun_core::ConfigStore;
 use kun_core::forward::{
-    DetectedService, PortForwardManager, PortForwardSnapshot, PortForwardStatus, format_bytes,
-    format_uptime, is_local_port_available, next_free_local_port, next_free_remote_port,
+    DetectedService, PortForwardManager, PortForwardSnapshot, PortForwardStatus,
+    bind_hosts_overlap, format_bytes, format_uptime, is_local_port_available,
+    next_free_local_port, next_free_remote_port,
 };
-use kun_proto::{Connection, PortForwardDirection, PortForwardRule};
+use kun_proto::{Connection, PortForwardDirection, PortForwardRule, PortForwardScope};
 use uuid::Uuid;
 
 use super::{KunTheme, TerminalWorkspace};
@@ -49,6 +50,8 @@ enum ModalPortWarning {
 pub(super) struct PortForwardModal {
     editing_rule_id: Option<String>,
     connection: Connection,
+    scope: PortForwardScope,
+    selected_group: String,
     focus_handle: FocusHandle,
     direction: PortForwardDirection,
     name: Entity<InputState>,
@@ -60,14 +63,15 @@ pub(super) struct PortForwardModal {
     open_browser: bool,
     error: Option<String>,
     port_warning: Option<ModalPortWarning>,
+    override_notice: Option<String>,
 }
 
 pub(super) struct PortForwardPanel {
     rules: Vec<PortForwardRule>,
     selected_connection_id: Option<String>,
     detected: HashMap<String, Vec<DetectedEntry>>,
-    suggested_ports: HashMap<String, u16>,
-    starting: HashSet<String>,
+    suggested_ports: HashMap<(String, String), u16>,
+    starting: HashSet<(String, String)>,
     pending_delete: Option<String>,
     modal: Option<PortForwardModal>,
     ticker: Option<Task<()>>,
@@ -111,6 +115,103 @@ struct ConnectionPickerItem {
     is_live: bool,
     rule_count: usize,
     running_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResolvedConnectionRule {
+    rule: PortForwardRule,
+    /// When a shared rule conflicts with a private rule on this connection,
+    /// holds the overriding private rule's name.
+    overridden_by: Option<String>,
+}
+
+fn group_display_label(group: &str) -> String {
+    let trimmed = group.trim();
+    if trimmed.is_empty() {
+        tr("默认").to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn collect_ssh_groups(
+    connections: &[Connection],
+    explicit_groups: &[String],
+    ensure_group: Option<&str>,
+) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for conn in connections {
+        if conn.id.is_empty() || crate::app::connections::is_ftp(conn) {
+            continue;
+        }
+        *counts.entry(conn.group.trim().to_owned()).or_insert(0) += 1;
+    }
+    for group in explicit_groups {
+        let trimmed = group.trim();
+        if !trimmed.is_empty() {
+            counts.entry(trimmed.to_owned()).or_insert(0);
+        }
+    }
+    if let Some(group) = ensure_group {
+        counts.entry(group.trim().to_owned()).or_insert(0);
+    }
+    counts.into_iter().collect()
+}
+
+fn rules_conflict_on_endpoint(a: &PortForwardRule, b: &PortForwardRule) -> bool {
+    if a.direction != b.direction {
+        return false;
+    }
+    match a.direction {
+        PortForwardDirection::Local => {
+            a.local_port == b.local_port && bind_hosts_overlap(&a.local_host, &b.local_host)
+        }
+        PortForwardDirection::Remote => {
+            a.remote_port == b.remote_port && bind_hosts_overlap(&a.remote_host, &b.remote_host)
+        }
+    }
+}
+
+fn resolve_rules_for_connection(
+    all_rules: &[PortForwardRule],
+    conn: &Connection,
+) -> Vec<ResolvedConnectionRule> {
+    let private_rules: Vec<&PortForwardRule> = all_rules
+        .iter()
+        .filter(|rule| !rule.is_shared() && rule.connection_id == conn.id)
+        .collect();
+    let mut effective = Vec::new();
+    let mut overridden = Vec::new();
+
+    for rule in all_rules {
+        if !rule.applies_to(conn) {
+            continue;
+        }
+        if rule.is_shared() {
+            if let Some(winner) = private_rules
+                .iter()
+                .find(|priv_rule| rules_conflict_on_endpoint(priv_rule, rule))
+            {
+                overridden.push(ResolvedConnectionRule {
+                    rule: rule.clone(),
+                    overridden_by: Some(winner.name.clone()),
+                });
+            } else {
+                effective.push(ResolvedConnectionRule {
+                    rule: rule.clone(),
+                    overridden_by: None,
+                });
+            }
+        } else {
+            effective.push(ResolvedConnectionRule {
+                rule: rule.clone(),
+                overridden_by: None,
+            });
+        }
+    }
+
+    effective.extend(overridden);
+    effective
 }
 
 fn connection_display_name(conn: &Connection) -> String {
@@ -198,6 +299,71 @@ impl TerminalWorkspace {
         self.port_forwards.rules = rules;
     }
 
+    pub(crate) fn sync_port_forwards(
+        &mut self,
+        rules: Vec<PortForwardRule>,
+        removed_rule_ids: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if !removed_rule_ids.is_empty() {
+            if let Some(manager) = port_forward_manager(cx) {
+                for id in removed_rule_ids {
+                    manager.clear_state(id);
+                }
+            }
+            self.port_forwards
+                .starting
+                .retain(|(id, _)| !removed_rule_ids.iter().any(|removed| removed == id));
+            self.port_forwards
+                .suggested_ports
+                .retain(|(id, _), _| !removed_rule_ids.iter().any(|removed| removed == id));
+        }
+        self.port_forwards.rules = rules;
+        self.sync_port_forward_ticker(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_shared_port_forward_modal(
+        &mut self,
+        group: String,
+        seed: Option<PortForwardRule>,
+        fallback_conn: Connection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(rule) = seed {
+            self.open_port_forward_modal_with(fallback_conn, Some(rule), true, window, cx);
+        } else {
+            let trimmed_group = group.trim().to_owned();
+            let default_port = self
+                .local_port_conflict_for_modal(
+                    PortForwardScope::Shared,
+                    &fallback_conn,
+                    &trimmed_group,
+                    "127.0.0.1",
+                    3000,
+                    None,
+                    cx,
+                )
+                .unwrap_or(3000);
+            let draft = PortForwardRule {
+                id: String::new(),
+                scope: PortForwardScope::Shared,
+                connection_id: String::new(),
+                group: trimmed_group,
+                name: String::new(),
+                direction: PortForwardDirection::Local,
+                local_host: "127.0.0.1".into(),
+                local_port: default_port,
+                remote_host: "127.0.0.1".into(),
+                remote_port: 3000,
+                auto_start: false,
+                open_browser: false,
+            };
+            self.open_port_forward_modal_with(fallback_conn, Some(draft), false, window, cx);
+        }
+    }
+
     pub(crate) fn remove_connection_port_forwards(
         &mut self,
         connection_id: &str,
@@ -205,15 +371,19 @@ impl TerminalWorkspace {
     ) {
         self.port_forwards
             .rules
-            .retain(|rule| rule.connection_id != connection_id);
+            .retain(|rule| rule.is_shared() || rule.connection_id != connection_id);
+        self.port_forwards.suggested_ports.retain(|(id, cid), _| {
+            cid != connection_id && self.port_forwards.rules.iter().any(|rule| rule.id == *id)
+        });
         self.port_forwards
-            .suggested_ports
-            .retain(|id, _| self.port_forwards.rules.iter().any(|rule| rule.id == *id));
+            .starting
+            .retain(|(_, cid)| cid != connection_id);
         self.port_forwards.detected.remove(connection_id);
         if self.port_forwards.selected_connection_id.as_deref() == Some(connection_id) {
             self.port_forwards.selected_connection_id = None;
         }
         if let Some(modal) = &self.port_forwards.modal
+            && modal.scope == PortForwardScope::Private
             && modal.connection.id == connection_id
         {
             self.port_forwards.modal = None;
@@ -255,15 +425,14 @@ impl TerminalWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let candidates: Vec<PortForwardRule> = self
-            .port_forwards
-            .rules
-            .iter()
-            .filter(|rule| rule.connection_id == conn.id && rule.auto_start)
-            .cloned()
-            .collect();
+        let candidates: Vec<PortForwardRule> =
+            resolve_rules_for_connection(&self.port_forwards.rules, &conn)
+                .into_iter()
+                .filter(|item| item.overridden_by.is_none() && item.rule.auto_start)
+                .map(|item| item.rule)
+                .collect();
         for rule in candidates {
-            if self.is_rule_active_or_starting(&rule.id, cx) {
+            if self.is_rule_active_or_starting(&rule.id, &conn.id, cx) {
                 continue;
             }
             self.start_port_forward_rule_with_connection(
@@ -308,25 +477,19 @@ impl TerminalWorkspace {
         if !self.port_forwards.starting.is_empty() {
             return true;
         }
-        let Some(manager) = port_forward_manager(cx) else {
-            return false;
-        };
-        self.port_forwards.rules.iter().any(|rule| {
-            manager.snapshot(&rule.id).is_some_and(|snap| {
-                matches!(
-                    snap.status,
-                    PortForwardStatus::Running | PortForwardStatus::Starting
-                )
-            })
-        })
+        port_forward_manager(cx).is_some_and(|manager| manager.has_any_active())
     }
 
-    fn is_rule_active_or_starting(&self, rule_id: &str, cx: &App) -> bool {
-        if self.port_forwards.starting.contains(rule_id) {
+    fn is_rule_active_or_starting(&self, rule_id: &str, connection_id: &str, cx: &App) -> bool {
+        if self
+            .port_forwards
+            .starting
+            .contains(&(rule_id.to_owned(), connection_id.to_owned()))
+        {
             return true;
         }
         port_forward_manager(cx)
-            .and_then(|manager| manager.snapshot(rule_id))
+            .and_then(|manager| manager.snapshot_for(rule_id, connection_id))
             .is_some_and(|snap| {
                 matches!(
                     snap.status,
@@ -416,13 +579,19 @@ impl TerminalWorkspace {
     fn start_port_forward_rule(
         &mut self,
         rule: PortForwardRule,
+        connection_id: &str,
         allow_open_browser: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let target_conn_id = if !connection_id.trim().is_empty() {
+            connection_id.trim()
+        } else {
+            rule.connection_id.trim()
+        };
         let resolved = self
             .app
-            .read_with(cx, |app, _| app.resolved_ssh_connection(&rule.connection_id))
+            .read_with(cx, |app, _| app.resolved_ssh_connection(target_conn_id))
             .ok()
             .flatten();
         let Some((conn, keepalive)) = resolved else {
@@ -456,10 +625,12 @@ impl TerminalWorkspace {
             return;
         };
         let rule_id = rule.id.clone();
-        if !self.port_forwards.starting.insert(rule_id.clone()) {
+        let conn_id = conn.id.clone();
+        let key = (rule_id.clone(), conn_id.clone());
+        if !self.port_forwards.starting.insert(key.clone()) {
             return;
         }
-        self.port_forwards.suggested_ports.remove(&rule_id);
+        self.port_forwards.suggested_ports.remove(&key);
         self.sync_port_forward_ticker(cx);
         cx.notify();
 
@@ -470,10 +641,10 @@ impl TerminalWorkspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |ws, window, cx| {
-                ws.port_forwards.starting.remove(&rule_id);
+                ws.port_forwards.starting.remove(&key);
                 match result {
                     Ok(()) => {
-                        ws.port_forwards.suggested_ports.remove(&rule_id);
+                        ws.port_forwards.suggested_ports.remove(&key);
                         ws.sync_port_forward_ticker(cx);
                         let started_msg = if english() {
                             format!("Started {}", rule.name)
@@ -481,7 +652,7 @@ impl TerminalWorkspace {
                             format!("已启动 {}", rule.name)
                         };
                         let start_warning = port_forward_manager(cx)
-                            .and_then(|mgr| mgr.snapshot(&rule_id))
+                            .and_then(|mgr| mgr.snapshot_for(&rule_id, &conn_id))
                             .and_then(|snap| snap.warning);
                         if let Some(warn) = start_warning {
                             let warn_text = translate_forward_text(&warn);
@@ -517,7 +688,7 @@ impl TerminalWorkspace {
                     }
                     Err(err) => {
                         let port_in_use = port_forward_manager(cx)
-                            .and_then(|mgr| mgr.snapshot(&rule_id))
+                            .and_then(|mgr| mgr.snapshot_for(&rule_id, &conn_id))
                             .is_some_and(|snap| {
                                 matches!(
                                     snap.status,
@@ -539,7 +710,7 @@ impl TerminalWorkspace {
                                 }
                                 PortForwardDirection::Remote => {
                                     let excluded = ws.occupied_remote_ports_excluding(
-                                        &rule.connection_id,
+                                        &conn_id,
                                         Some(&rule.id),
                                         cx,
                                     );
@@ -549,7 +720,7 @@ impl TerminalWorkspace {
                             if let Some(alt) = alt {
                                 ws.port_forwards
                                     .suggested_ports
-                                    .insert(rule_id.clone(), alt);
+                                    .insert(key.clone(), alt);
                             }
                         }
                         ws.sync_port_forward_ticker(cx);
@@ -574,14 +745,25 @@ impl TerminalWorkspace {
     fn stop_port_forward_rule(
         &mut self,
         rule: &PortForwardRule,
+        connection_id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let target_conn_id = if !connection_id.trim().is_empty() {
+            connection_id.trim()
+        } else {
+            rule.connection_id.trim()
+        };
         if let Some(manager) = port_forward_manager(cx) {
-            manager.stop(&rule.id);
+            if target_conn_id.is_empty() {
+                manager.stop(&rule.id);
+            } else {
+                manager.stop_for_rule_on_connection(&rule.id, target_conn_id);
+            }
         }
-        self.port_forwards.starting.remove(&rule.id);
-        self.port_forwards.suggested_ports.remove(&rule.id);
+        let key = (rule.id.clone(), target_conn_id.to_owned());
+        self.port_forwards.starting.remove(&key);
+        self.port_forwards.suggested_ports.remove(&key);
         self.sync_port_forward_ticker(cx);
         let msg = if english() {
             format!("Stopped {}", rule.name)
@@ -595,6 +777,7 @@ impl TerminalWorkspace {
     fn delete_port_forward_rule(
         &mut self,
         rule: &PortForwardRule,
+        connection_id: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -602,12 +785,20 @@ impl TerminalWorkspace {
         if let Some(manager) = port_forward_manager(cx) {
             manager.clear_state(&id);
         }
-        self.port_forwards.starting.remove(&id);
-        self.port_forwards.suggested_ports.remove(&id);
+        self.port_forwards.starting.retain(|(rid, _)| rid != &id);
+        self.port_forwards
+            .suggested_ports
+            .retain(|(rid, _), _| rid != &id);
         self.port_forwards.pending_delete = None;
         if self.persist_port_forwards(|list| list.retain(|item| item.id != id), cx) {
+            let dismiss_conn_id = if !rule.is_shared() {
+                Some(rule.connection_id.as_str())
+            } else {
+                connection_id
+            };
             if rule.direction == PortForwardDirection::Local
-                && let Some(entries) = self.port_forwards.detected.get_mut(&rule.connection_id)
+                && let Some(cid) = dismiss_conn_id
+                && let Some(entries) = self.port_forwards.detected.get_mut(cid)
             {
                 for entry in entries {
                     if entry.service.host == rule.remote_host
@@ -630,6 +821,7 @@ impl TerminalWorkspace {
     fn fix_port_conflict_and_start(
         &mut self,
         rule: &PortForwardRule,
+        connection_id: &str,
         new_port: u16,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -665,7 +857,7 @@ impl TerminalWorkspace {
                 format!("已改用本地端口 {new_port}")
             };
             window.push_notification(notice_notification(msg, cx).id::<PortForwardRule>(), cx);
-            self.start_port_forward_rule(next_rule, true, window, cx);
+            self.start_port_forward_rule(next_rule, connection_id, true, window, cx);
         }
     }
 
@@ -676,20 +868,26 @@ impl TerminalWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(existing) = self
-            .port_forwards
-            .rules
-            .iter()
+        if let Some(existing) = resolve_rules_for_connection(&self.port_forwards.rules, connection)
+            .into_iter()
+            .filter(|item| item.overridden_by.is_none())
+            .map(|item| item.rule)
             .find(|r| {
-                r.connection_id == connection.id
-                    && r.direction == PortForwardDirection::Local
+                r.direction == PortForwardDirection::Local
                     && r.remote_host == service.host
                     && r.remote_port == service.port
             })
-            .cloned()
         {
             if self
-                .local_port_conflict(&existing.local_host, existing.local_port, Some(&existing.id), cx)
+                .local_port_conflict_for_modal(
+                    existing.scope,
+                    connection,
+                    &existing.group,
+                    &existing.local_host,
+                    existing.local_port,
+                    Some(&existing.id),
+                    cx,
+                )
                 .is_some()
             {
                 let msg = if english() {
@@ -710,11 +908,19 @@ impl TerminalWorkspace {
                 );
                 return;
             }
-            self.start_port_forward_rule(existing, service.web, window, cx);
+            self.start_port_forward_rule(existing, &connection.id, service.web, window, cx);
             return;
         }
 
-        if let Some(_alt) = self.local_port_conflict("127.0.0.1", service.port, None, cx) {
+        if let Some(_alt) = self.local_port_conflict_for_modal(
+            PortForwardScope::Private,
+            connection,
+            "",
+            "127.0.0.1",
+            service.port,
+            None,
+            cx,
+        ) {
             let msg = if english() {
                 format!("Local port {} is already in use", service.port)
             } else {
@@ -726,7 +932,9 @@ impl TerminalWorkspace {
             );
             let draft_rule = PortForwardRule {
                 id: String::new(),
+                scope: PortForwardScope::Private,
                 connection_id: connection.id.clone(),
+                group: String::new(),
                 name: service.suggested_name.clone(),
                 direction: PortForwardDirection::Local,
                 local_host: "127.0.0.1".into(),
@@ -748,7 +956,9 @@ impl TerminalWorkspace {
 
         let new_rule = PortForwardRule {
             id: format!("pf-{}", Uuid::new_v4()),
+            scope: PortForwardScope::Private,
             connection_id: connection.id.clone(),
+            group: String::new(),
             name: service.suggested_name.clone(),
             direction: PortForwardDirection::Local,
             local_host: "127.0.0.1".into(),
@@ -758,6 +968,7 @@ impl TerminalWorkspace {
             auto_start: false,
             open_browser: service.web,
         };
+        self.stop_overridden_shared_rules_on_connection(&new_rule, connection, cx);
         let rule_for_save = new_rule.clone();
         if self.persist_port_forwards(|list| list.push(rule_for_save), cx) {
             if let Some(entries) = self.port_forwards.detected.get_mut(&connection.id) {
@@ -767,7 +978,7 @@ impl TerminalWorkspace {
                     }
                 }
             }
-            self.start_port_forward_rule(new_rule, service.web, window, cx);
+            self.start_port_forward_rule(new_rule, &connection.id, service.web, window, cx);
         }
     }
 
@@ -793,6 +1004,42 @@ impl TerminalWorkspace {
         window.push_notification(notice_notification(msg, cx).id::<PortForwardRule>(), cx);
     }
 
+    fn stop_overridden_shared_rules_on_connection(
+        &mut self,
+        private_rule: &PortForwardRule,
+        conn: &Connection,
+        cx: &App,
+    ) {
+        if private_rule.is_shared() {
+            return;
+        }
+        let overridden_ids: Vec<String> = self
+            .port_forwards
+            .rules
+            .iter()
+            .filter(|rule| {
+                rule.is_shared()
+                    && rule.id != private_rule.id
+                    && rule.applies_to(conn)
+                    && rules_conflict_on_endpoint(private_rule, rule)
+            })
+            .map(|rule| rule.id.clone())
+            .collect();
+        if overridden_ids.is_empty() {
+            return;
+        }
+        if let Some(manager) = port_forward_manager(cx) {
+            for shared_id in &overridden_ids {
+                manager.stop_for_rule_on_connection(shared_id, &conn.id);
+            }
+        }
+        for shared_id in overridden_ids {
+            let key = (shared_id, conn.id.clone());
+            self.port_forwards.starting.remove(&key);
+            self.port_forwards.suggested_ports.remove(&key);
+        }
+    }
+
     fn occupied_ports_excluding(&self, except_rule_id: Option<&str>, cx: &App) -> Vec<u16> {
         let mut ports = Vec::new();
         for rule in &self.port_forwards.rules {
@@ -815,8 +1062,45 @@ impl TerminalWorkspace {
         ports
     }
 
-    fn local_port_conflict(
+    fn occupied_local_ports_for_scope(
         &self,
+        scope: PortForwardScope,
+        conn: &Connection,
+        group: &str,
+        except_rule_id: Option<&str>,
+        cx: &App,
+    ) -> Vec<u16> {
+        let mut ports = Vec::new();
+        for rule in &self.port_forwards.rules {
+            if rule.direction != PortForwardDirection::Local
+                || Some(rule.id.as_str()) == except_rule_id
+            {
+                continue;
+            }
+            let same_scope = match scope {
+                PortForwardScope::Private => !rule.is_shared() && rule.connection_id == conn.id,
+                PortForwardScope::Shared => rule.is_shared() && rule.group.trim() == group.trim(),
+            };
+            if same_scope && !ports.contains(&rule.local_port) {
+                ports.push(rule.local_port);
+            }
+        }
+        if let Some(manager) = port_forward_manager(cx) {
+            for port in manager.occupied_local_ports() {
+                if !ports.contains(&port) {
+                    ports.push(port);
+                }
+            }
+        }
+        ports
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn local_port_conflict_for_modal(
+        &self,
+        scope: PortForwardScope,
+        conn: &Connection,
+        group: &str,
         local_host: &str,
         local_port: u16,
         except_rule_id: Option<&str>,
@@ -829,20 +1113,65 @@ impl TerminalWorkspace {
             rule.direction == PortForwardDirection::Local
                 && Some(rule.id.as_str()) != except_rule_id
                 && rule.local_port == local_port
+                && bind_hosts_overlap(&rule.local_host, local_host)
+                && match scope {
+                    PortForwardScope::Private => {
+                        !rule.is_shared() && rule.connection_id == conn.id
+                    }
+                    PortForwardScope::Shared => {
+                        rule.is_shared() && rule.group.trim() == group.trim()
+                    }
+                }
         });
-        let same_running = except_rule_id.is_some_and(|id| {
-            port_forward_manager(cx)
-                .and_then(|manager| manager.snapshot(id))
-                .is_some_and(|snap| {
-                    snap.direction == PortForwardDirection::Local
-                        && snap.local_port == local_port
-                        && snap.local_host == local_host
-                        && matches!(snap.status, PortForwardStatus::Running)
+        let connections = self
+            .app
+            .read_with(cx, |app, _| app.saved_ssh_connections())
+            .unwrap_or_default();
+        let owned_by_rebindable = port_forward_manager(cx).is_some_and(|manager| {
+            let self_running = except_rule_id.is_some_and(|id| {
+                manager.active_connection_ids_for_rule(id).into_iter().any(|cid| {
+                    manager.snapshot_for(id, &cid).is_some_and(|snap| {
+                        snap.direction == PortForwardDirection::Local
+                            && snap.local_port == local_port
+                            && bind_hosts_overlap(&snap.local_host, local_host)
+                            && matches!(snap.status, PortForwardStatus::Running)
+                    })
                 })
+            });
+            if self_running {
+                return true;
+            }
+            match scope {
+                PortForwardScope::Private => self.port_forwards.rules.iter().any(|rule| {
+                    rule.is_shared()
+                        && Some(rule.id.as_str()) != except_rule_id
+                        && rule.applies_to(conn)
+                        && rule.direction == PortForwardDirection::Local
+                        && rule.local_port == local_port
+                        && bind_hosts_overlap(&rule.local_host, local_host)
+                        && manager
+                            .snapshot_for(&rule.id, &conn.id)
+                            .is_some_and(|snap| matches!(snap.status, PortForwardStatus::Running))
+                }),
+                PortForwardScope::Shared => self.port_forwards.rules.iter().any(|rule| {
+                    !rule.is_shared()
+                        && Some(rule.id.as_str()) != except_rule_id
+                        && rule.direction == PortForwardDirection::Local
+                        && rule.local_port == local_port
+                        && bind_hosts_overlap(&rule.local_host, local_host)
+                        && connections.iter().any(|c| {
+                            c.id == rule.connection_id && c.group.trim() == group.trim()
+                        })
+                        && manager
+                            .snapshot_for(&rule.id, &rule.connection_id)
+                            .is_some_and(|snap| matches!(snap.status, PortForwardStatus::Running))
+                }),
+            }
         });
-        let os_busy = !same_running && !is_local_port_available(local_host, local_port);
+        let os_busy = !owned_by_rebindable && !is_local_port_available(local_host, local_port);
         if rule_taken || os_busy {
-            let excluded = self.occupied_ports_excluding(except_rule_id, cx);
+            let excluded =
+                self.occupied_local_ports_for_scope(scope, conn, group, except_rule_id, cx);
             next_free_local_port(local_host, local_port, &excluded)
         } else {
             None
@@ -856,11 +1185,22 @@ impl TerminalWorkspace {
         cx: &App,
     ) -> Vec<u16> {
         let mut ports = Vec::new();
+        let conn = self
+            .app
+            .read_with(cx, |app, _| app.saved_ssh_connection(connection_id))
+            .ok()
+            .flatten();
         for rule in &self.port_forwards.rules {
-            if rule.connection_id != connection_id
-                || rule.direction != PortForwardDirection::Remote
+            if rule.direction != PortForwardDirection::Remote
                 || Some(rule.id.as_str()) == except_rule_id
             {
+                continue;
+            }
+            let applies = match &conn {
+                Some(c) => rule.applies_to(c),
+                None => !rule.is_shared() && rule.connection_id == connection_id,
+            };
+            if !applies {
                 continue;
             }
             if !ports.contains(&rule.remote_port) {
@@ -877,9 +1217,48 @@ impl TerminalWorkspace {
         ports
     }
 
-    fn remote_port_conflict(
+    fn occupied_remote_ports_for_scope(
         &self,
-        connection_id: &str,
+        scope: PortForwardScope,
+        conn: &Connection,
+        group: &str,
+        except_rule_id: Option<&str>,
+        cx: &App,
+    ) -> Vec<u16> {
+        let mut ports = Vec::new();
+        for rule in &self.port_forwards.rules {
+            if rule.direction != PortForwardDirection::Remote
+                || Some(rule.id.as_str()) == except_rule_id
+            {
+                continue;
+            }
+            let same_scope = match scope {
+                PortForwardScope::Private => !rule.is_shared() && rule.connection_id == conn.id,
+                PortForwardScope::Shared => rule.is_shared() && rule.group.trim() == group.trim(),
+            };
+            if same_scope && !ports.contains(&rule.remote_port) {
+                ports.push(rule.remote_port);
+            }
+        }
+        if scope == PortForwardScope::Private
+            && let Some(manager) = port_forward_manager(cx)
+        {
+            for port in manager.occupied_remote_ports_for_connection(&conn.id) {
+                if !ports.contains(&port) {
+                    ports.push(port);
+                }
+            }
+        }
+        ports
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn remote_port_conflict_for_modal(
+        &self,
+        scope: PortForwardScope,
+        conn: &Connection,
+        group: &str,
+        remote_host: &str,
         remote_port: u16,
         except_rule_id: Option<&str>,
         cx: &App,
@@ -888,51 +1267,175 @@ impl TerminalWorkspace {
             return None;
         }
         let rule_taken = self.port_forwards.rules.iter().any(|rule| {
-            rule.connection_id == connection_id
-                && rule.direction == PortForwardDirection::Remote
+            rule.direction == PortForwardDirection::Remote
                 && Some(rule.id.as_str()) != except_rule_id
                 && rule.remote_port == remote_port
+                && bind_hosts_overlap(&rule.remote_host, remote_host)
+                && match scope {
+                    PortForwardScope::Private => {
+                        !rule.is_shared() && rule.connection_id == conn.id
+                    }
+                    PortForwardScope::Shared => {
+                        rule.is_shared() && rule.group.trim() == group.trim()
+                    }
+                }
         });
-        let active_taken = port_forward_manager(cx).is_some_and(|manager| {
-            manager
-                .snapshots_for_connection(connection_id)
-                .into_iter()
-                .any(|snap| {
-                    snap.direction == PortForwardDirection::Remote
-                        && Some(snap.rule_id.as_str()) != except_rule_id
-                        && matches!(
-                            snap.status,
-                            PortForwardStatus::Running | PortForwardStatus::Starting
-                        )
-                        && snap.remote_port == remote_port
-                })
-        });
+        let active_taken = scope == PortForwardScope::Private
+            && port_forward_manager(cx).is_some_and(|manager| {
+                manager
+                    .snapshots_for_connection(&conn.id)
+                    .into_iter()
+                    .any(|snap| {
+                        let is_overridden_shared = self.port_forwards.rules.iter().any(|r| {
+                            r.id == snap.rule_id && r.is_shared() && r.applies_to(conn)
+                        });
+                        !is_overridden_shared
+                            && snap.direction == PortForwardDirection::Remote
+                            && Some(snap.rule_id.as_str()) != except_rule_id
+                            && matches!(
+                                snap.status,
+                                PortForwardStatus::Running | PortForwardStatus::Starting
+                            )
+                            && snap.remote_port == remote_port
+                            && bind_hosts_overlap(&snap.remote_host, remote_host)
+                    })
+            });
         if rule_taken || active_taken {
-            let excluded = self.occupied_remote_ports_excluding(connection_id, except_rule_id, cx);
+            let excluded =
+                self.occupied_remote_ports_for_scope(scope, conn, group, except_rule_id, cx);
             next_free_remote_port(remote_port, &excluded)
         } else {
             None
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn compute_override_notice(
+        &self,
+        scope: PortForwardScope,
+        conn: &Connection,
+        group: &str,
+        direction: PortForwardDirection,
+        local_host: &str,
+        local_port: Option<u16>,
+        remote_host: &str,
+        remote_port: Option<u16>,
+        except_rule_id: Option<&str>,
+        cx: &App,
+    ) -> Option<String> {
+        let candidate = PortForwardRule {
+            id: except_rule_id.unwrap_or_default().to_owned(),
+            scope,
+            connection_id: if scope == PortForwardScope::Private {
+                conn.id.clone()
+            } else {
+                String::new()
+            },
+            group: if scope == PortForwardScope::Shared {
+                group.trim().to_owned()
+            } else {
+                String::new()
+            },
+            direction,
+            local_host: local_host.to_owned(),
+            local_port: local_port.unwrap_or(0),
+            remote_host: remote_host.to_owned(),
+            remote_port: remote_port.unwrap_or(0),
+            ..Default::default()
+        };
+        if (direction == PortForwardDirection::Local && candidate.local_port == 0)
+            || (direction == PortForwardDirection::Remote && candidate.remote_port == 0)
+        {
+            return None;
+        }
+        match scope {
+            PortForwardScope::Private => {
+                let shared = self.port_forwards.rules.iter().find(|rule| {
+                    rule.is_shared()
+                        && Some(rule.id.as_str()) != except_rule_id
+                        && rule.applies_to(conn)
+                        && rules_conflict_on_endpoint(&candidate, rule)
+                })?;
+                let shared_name = translate_forward_text(&shared.name);
+                let grp = group_display_label(&shared.group);
+                Some(if english() {
+                    format!(
+                        "Takes priority over shared rule “{shared_name}” in group “{grp}”"
+                    )
+                } else {
+                    format!("保存后将优先使用此私有规则，覆盖分组「{grp}」中的共享规则「{shared_name}」")
+                })
+            }
+            PortForwardScope::Shared => {
+                let connections = self
+                    .app
+                    .read_with(cx, |app, _| app.saved_ssh_connections())
+                    .unwrap_or_default();
+                let mut affected_conns: HashSet<&str> = HashSet::new();
+                for rule in &self.port_forwards.rules {
+                    if rule.is_shared()
+                        || Some(rule.id.as_str()) == except_rule_id
+                        || !rules_conflict_on_endpoint(&candidate, rule)
+                    {
+                        continue;
+                    }
+                    if connections.iter().any(|c| {
+                        c.id == rule.connection_id && c.group.trim() == group.trim()
+                    }) {
+                        affected_conns.insert(rule.connection_id.as_str());
+                    }
+                }
+                let count = affected_conns.len();
+                if count == 0 {
+                    return None;
+                }
+                Some(if english() {
+                    format!(
+                        "{count} connection(s) in this group have a private rule on this port and will keep priority"
+                    )
+                } else {
+                    format!(
+                        "该分组有 {count} 个连接已配置同端口私有规则，那些连接将优先使用私有规则"
+                    )
+                })
+            }
+        }
+    }
+
     fn refresh_modal_port_warning(&mut self, cx: &App) {
-        let Some((editing_id, conn_id, direction, local_host, local_port_raw, remote_port_raw)) =
-            self.port_forwards.modal.as_ref().map(|modal| {
-                let host = {
-                    let v = modal.local_host.read(cx).value().trim().to_owned();
-                    if v.is_empty() { "127.0.0.1".to_owned() } else { v }
-                };
-                let lp = modal.local_port.read(cx).value().trim().to_owned();
-                let rp = modal.remote_port.read(cx).value().trim().to_owned();
-                (
-                    modal.editing_rule_id.clone(),
-                    modal.connection.id.clone(),
-                    modal.direction,
-                    host,
-                    lp,
-                    rp,
-                )
-            })
+        let Some((
+            editing_id,
+            conn,
+            scope,
+            selected_group,
+            direction,
+            local_host,
+            local_port_raw,
+            remote_host,
+            remote_port_raw,
+        )) = self.port_forwards.modal.as_ref().map(|modal| {
+            let lh = {
+                let v = modal.local_host.read(cx).value().trim().to_owned();
+                if v.is_empty() { "127.0.0.1".to_owned() } else { v }
+            };
+            let rh = {
+                let v = modal.remote_host.read(cx).value().trim().to_owned();
+                if v.is_empty() { "127.0.0.1".to_owned() } else { v }
+            };
+            let lp = modal.local_port.read(cx).value().trim().to_owned();
+            let rp = modal.remote_port.read(cx).value().trim().to_owned();
+            (
+                modal.editing_rule_id.clone(),
+                modal.connection.clone(),
+                modal.scope,
+                modal.selected_group.clone(),
+                modal.direction,
+                lh,
+                lp,
+                rh,
+                rp,
+            )
+        })
         else {
             return;
         };
@@ -943,8 +1446,15 @@ impl TerminalWorkspace {
                 if !local_port_raw.is_empty() && parsed_local.is_none() {
                     Some(ModalPortWarning::InvalidLocalPort)
                 } else if let Some(port) = parsed_local
-                    && let Some(suggested) =
-                        self.local_port_conflict(&local_host, port, editing_id.as_deref(), cx)
+                    && let Some(suggested) = self.local_port_conflict_for_modal(
+                        scope,
+                        &conn,
+                        &selected_group,
+                        &local_host,
+                        port,
+                        editing_id.as_deref(),
+                        cx,
+                    )
                 {
                     Some(ModalPortWarning::LocalPortInUse { port, suggested })
                 } else if !remote_port_raw.is_empty() && parsed_remote.is_none() {
@@ -957,8 +1467,11 @@ impl TerminalWorkspace {
                 if !remote_port_raw.is_empty() && parsed_remote.is_none() {
                     Some(ModalPortWarning::InvalidRemotePort)
                 } else if let Some(port) = parsed_remote
-                    && let Some(suggested) = self.remote_port_conflict(
-                        &conn_id,
+                    && let Some(suggested) = self.remote_port_conflict_for_modal(
+                        scope,
+                        &conn,
+                        &selected_group,
+                        &remote_host,
                         port,
                         editing_id.as_deref(),
                         cx,
@@ -972,8 +1485,21 @@ impl TerminalWorkspace {
                 }
             }
         };
+        let override_notice = self.compute_override_notice(
+            scope,
+            &conn,
+            &selected_group,
+            direction,
+            &local_host,
+            parsed_local,
+            &remote_host,
+            parsed_remote,
+            editing_id.as_deref(),
+            cx,
+        );
         if let Some(modal) = &mut self.port_forwards.modal {
             modal.port_warning = warning;
+            modal.override_notice = override_notice;
         }
     }
 
@@ -1010,42 +1536,70 @@ impl TerminalWorkspace {
             .flatten()
             .filter(|id| !id.is_empty());
 
-        let (init_dir, init_name, init_lh, init_lp, init_rh, init_rp, auto_start, open_browser) =
-            if let Some(rule) = seed {
-                let dir = rule.direction;
-                (
-                    dir,
-                    rule.name,
-                    if rule.local_host.is_empty() {
-                        "127.0.0.1".to_owned()
-                    } else {
-                        rule.local_host
-                    },
-                    rule.local_port.to_string(),
-                    if rule.remote_host.is_empty() {
-                        "127.0.0.1".to_owned()
-                    } else {
-                        rule.remote_host
-                    },
-                    rule.remote_port.to_string(),
-                    rule.auto_start,
-                    dir == PortForwardDirection::Local && rule.open_browser,
-                )
+        let (
+            init_scope,
+            init_group,
+            init_dir,
+            init_name,
+            init_lh,
+            init_lp,
+            init_rh,
+            init_rp,
+            auto_start,
+            open_browser,
+        ) = if let Some(rule) = seed {
+            let dir = rule.direction;
+            let scope = rule.scope;
+            let group = if scope == PortForwardScope::Shared {
+                rule.group.trim().to_owned()
             } else {
-                let default_port = self
-                    .local_port_conflict("127.0.0.1", 3000, None, cx)
-                    .unwrap_or(3000);
-                (
-                    PortForwardDirection::Local,
-                    String::new(),
-                    "127.0.0.1".to_owned(),
-                    default_port.to_string(),
-                    "127.0.0.1".to_owned(),
-                    "3000".to_owned(),
-                    false,
-                    false,
-                )
+                connection.group.trim().to_owned()
             };
+            (
+                scope,
+                group,
+                dir,
+                rule.name,
+                if rule.local_host.is_empty() {
+                    "127.0.0.1".to_owned()
+                } else {
+                    rule.local_host
+                },
+                rule.local_port.to_string(),
+                if rule.remote_host.is_empty() {
+                    "127.0.0.1".to_owned()
+                } else {
+                    rule.remote_host
+                },
+                rule.remote_port.to_string(),
+                rule.auto_start,
+                dir == PortForwardDirection::Local && rule.open_browser,
+            )
+        } else {
+            let default_port = self
+                .local_port_conflict_for_modal(
+                    PortForwardScope::Private,
+                    &connection,
+                    "",
+                    "127.0.0.1",
+                    3000,
+                    None,
+                    cx,
+                )
+                .unwrap_or(3000);
+            (
+                PortForwardScope::Private,
+                connection.group.trim().to_owned(),
+                PortForwardDirection::Local,
+                String::new(),
+                "127.0.0.1".to_owned(),
+                default_port.to_string(),
+                "127.0.0.1".to_owned(),
+                "3000".to_owned(),
+                false,
+                false,
+            )
+        };
 
         let name = cx.new(|cx| InputState::new(window, cx).default_value(init_name));
         crate::i18n::placeholder(&name, "例如 Vite dev", window, cx);
@@ -1086,6 +1640,8 @@ impl TerminalWorkspace {
         self.port_forwards.modal = Some(PortForwardModal {
             editing_rule_id,
             connection,
+            scope: init_scope,
+            selected_group: init_group,
             focus_handle,
             direction: init_dir,
             name,
@@ -1097,6 +1653,7 @@ impl TerminalWorkspace {
             open_browser,
             error: None,
             port_warning: None,
+            override_notice: None,
         });
         self.refresh_modal_port_warning(cx);
         cx.notify();
@@ -1113,7 +1670,9 @@ impl TerminalWorkspace {
             return;
         };
         let editing_id = modal.editing_rule_id.clone();
-        let conn_id = modal.connection.id.clone();
+        let modal_conn = modal.connection.clone();
+        let scope = modal.scope;
+        let selected_group = modal.selected_group.trim().to_owned();
         let direction = modal.direction;
         let raw_name = modal.name.read(cx).value().trim().to_owned();
         let local_host = {
@@ -1150,9 +1709,15 @@ impl TerminalWorkspace {
 
         match direction {
             PortForwardDirection::Local => {
-                if let Some(alt) =
-                    self.local_port_conflict(&local_host, local_port, editing_id.as_deref(), cx)
-                {
+                if let Some(alt) = self.local_port_conflict_for_modal(
+                    scope,
+                    &modal_conn,
+                    &selected_group,
+                    &local_host,
+                    local_port,
+                    editing_id.as_deref(),
+                    cx,
+                ) {
                     if let Some(modal) = &mut self.port_forwards.modal {
                         modal.error = Some(format!("本地端口 {local_port} 已被占用"));
                         modal.port_warning = Some(ModalPortWarning::LocalPortInUse {
@@ -1166,9 +1731,15 @@ impl TerminalWorkspace {
                 }
             }
             PortForwardDirection::Remote => {
-                if let Some(alt) =
-                    self.remote_port_conflict(&conn_id, remote_port, editing_id.as_deref(), cx)
-                {
+                if let Some(alt) = self.remote_port_conflict_for_modal(
+                    scope,
+                    &modal_conn,
+                    &selected_group,
+                    &remote_host,
+                    remote_port,
+                    editing_id.as_deref(),
+                    cx,
+                ) {
                     if let Some(modal) = &mut self.port_forwards.modal {
                         modal.error = Some(format!("远端端口 {remote_port} 已被其他规则占用"));
                         modal.port_warning = Some(ModalPortWarning::RemotePortInUse {
@@ -1197,7 +1768,17 @@ impl TerminalWorkspace {
             .unwrap_or_else(|| format!("pf-{}", Uuid::new_v4()));
         let rule = PortForwardRule {
             id: rule_id.clone(),
-            connection_id: conn_id,
+            scope,
+            connection_id: if scope == PortForwardScope::Private {
+                modal_conn.id.clone()
+            } else {
+                String::new()
+            },
+            group: if scope == PortForwardScope::Shared {
+                selected_group
+            } else {
+                String::new()
+            },
             name: name.clone(),
             direction,
             local_host,
@@ -1208,8 +1789,22 @@ impl TerminalWorkspace {
             open_browser,
         };
 
-        let saved_rule = rule.clone();
         let was_editing = editing_id.is_some();
+        let previously_active_conns: Vec<String> = if was_editing {
+            let mut active = port_forward_manager(cx)
+                .map(|mgr| mgr.active_connection_ids_for_rule(&rule.id))
+                .unwrap_or_default();
+            for (rid, cid) in &self.port_forwards.starting {
+                if rid == &rule.id && !active.contains(cid) {
+                    active.push(cid.clone());
+                }
+            }
+            active
+        } else {
+            Vec::new()
+        };
+
+        let saved_rule = rule.clone();
         if !self.persist_port_forwards(
             |list| {
                 if let Some(existing) = list.iter_mut().find(|item| item.id == saved_rule.id) {
@@ -1223,19 +1818,51 @@ impl TerminalWorkspace {
             return;
         }
 
-        self.port_forwards.suggested_ports.remove(&rule.id);
+        self.port_forwards
+            .suggested_ports
+            .retain(|(rid, _), _| rid != &rule.id);
         self.port_forwards.modal = None;
-        let should_start = if was_editing {
-            self.is_rule_active_or_starting(&rule.id, cx)
-        } else {
-            rule.auto_start
-        };
-        if should_start {
-            self.start_port_forward_rule(rule, !was_editing, window, cx);
-        } else {
+
+        if !rule.is_shared() {
+            self.stop_overridden_shared_rules_on_connection(&rule, &modal_conn, cx);
+        }
+
+        let mut started_any = false;
+        if was_editing {
             if let Some(manager) = port_forward_manager(cx) {
                 manager.stop(&rule.id);
             }
+            self.port_forwards
+                .starting
+                .retain(|(rid, _)| rid != &rule.id);
+            let connections = self
+                .app
+                .read_with(cx, |app, _| app.saved_ssh_connections())
+                .unwrap_or_default();
+            for active_cid in previously_active_conns {
+                if let Some(target_conn) = connections.iter().find(|c| c.id == active_cid) {
+                    let still_effective =
+                        resolve_rules_for_connection(&self.port_forwards.rules, target_conn)
+                            .iter()
+                            .any(|item| item.rule.id == rule.id && item.overridden_by.is_none());
+                    if still_effective {
+                        self.start_port_forward_rule(rule.clone(), &active_cid, false, window, cx);
+                        started_any = true;
+                    }
+                }
+            }
+        } else if rule.auto_start && !modal_conn.id.is_empty() {
+            let effective_on_current =
+                resolve_rules_for_connection(&self.port_forwards.rules, &modal_conn)
+                    .iter()
+                    .any(|item| item.rule.id == rule.id && item.overridden_by.is_none());
+            if effective_on_current {
+                self.start_port_forward_rule(rule, &modal_conn.id, true, window, cx);
+                started_any = true;
+            }
+        }
+
+        if !started_any {
             let msg = if english() {
                 format!("Saved {}", translate_forward_text(&name))
             } else {
@@ -1263,16 +1890,19 @@ impl TerminalWorkspace {
             .flatten()?;
 
         let manager = port_forward_manager(cx);
-        let mapped_running = self.port_forwards.rules.iter().find(|rule| {
-            rule.connection_id == *conn_id
-                && rule.direction == PortForwardDirection::Local
-                && rule.remote_host == service.host
-                && rule.remote_port == service.port
-                && manager
-                    .as_ref()
-                    .and_then(|mgr| mgr.snapshot(&rule.id))
-                    .is_some_and(|snap| snap.status == PortForwardStatus::Running)
-        });
+        let mapped_running = resolve_rules_for_connection(&self.port_forwards.rules, &conn)
+            .into_iter()
+            .filter(|item| item.overridden_by.is_none())
+            .map(|item| item.rule)
+            .find(|rule| {
+                rule.direction == PortForwardDirection::Local
+                    && rule.remote_host == service.host
+                    && rule.remote_port == service.port
+                    && manager
+                        .as_ref()
+                        .and_then(|mgr| mgr.snapshot_for(&rule.id, conn_id))
+                        .is_some_and(|snap| snap.status == PortForwardStatus::Running)
+            });
 
         let host_for_dismiss = service.host.clone();
         let port_for_dismiss = service.port;
@@ -1399,13 +2029,8 @@ impl TerminalWorkspace {
             .read_with(cx, |app, _| app.saved_ssh_connections())
             .unwrap_or_default();
         let manager = port_forward_manager(cx);
-        let rules: Vec<PortForwardRule> = if let Some((conn, _, _)) = &target {
-            self.port_forwards
-                .rules
-                .iter()
-                .filter(|rule| rule.connection_id == conn.id)
-                .cloned()
-                .collect()
+        let resolved_rules: Vec<ResolvedConnectionRule> = if let Some((conn, _, _)) = &target {
+            resolve_rules_for_connection(&self.port_forwards.rules, conn)
         } else {
             Vec::new()
         };
@@ -1419,7 +2044,7 @@ impl TerminalWorkspace {
             Vec::new()
         };
 
-        let rule_count = rules.len();
+        let rule_count = resolved_rules.len();
         let workspace = cx.weak_entity();
         let active_pane_conn_id = self.active_ssh_pane_connection_id(cx).map(|(id, _)| id);
         let live_ids: HashSet<String> = connections
@@ -1428,15 +2053,21 @@ impl TerminalWorkspace {
             .map(|c| c.id.clone())
             .collect();
         let mut rule_counts: HashMap<String, (usize, usize)> = HashMap::new();
-        for rule in &self.port_forwards.rules {
-            let is_running = manager
-                .as_ref()
-                .and_then(|mgr| mgr.snapshot(&rule.id))
-                .is_some_and(|snap| snap.status == PortForwardStatus::Running);
-            let entry = rule_counts.entry(rule.connection_id.clone()).or_insert((0, 0));
-            entry.0 += 1;
-            if is_running {
-                entry.1 += 1;
+        for conn in &connections {
+            let resolved = resolve_rules_for_connection(&self.port_forwards.rules, conn);
+            let total = resolved.len();
+            let running = resolved
+                .iter()
+                .filter(|item| {
+                    item.overridden_by.is_none()
+                        && manager
+                            .as_ref()
+                            .and_then(|mgr| mgr.snapshot_for(&item.rule.id, &conn.id))
+                            .is_some_and(|snap| snap.status == PortForwardStatus::Running)
+                })
+                .count();
+            if total > 0 || running > 0 {
+                rule_counts.insert(conn.id.clone(), (total, running));
             }
         }
 
@@ -1975,14 +2606,19 @@ impl TerminalWorkspace {
                         .gap(px(6.0))
                         .children(detected_entries.into_iter().enumerate().map(|(idx, entry)| {
                     let service = entry.service;
-                    let mapped_rule = rules.iter().find(|r| {
-                        r.direction == PortForwardDirection::Local
-                            && r.remote_host == service.host
-                            && r.remote_port == service.port
-                            && manager
-                                .as_ref()
-                                .and_then(|m| m.snapshot(&r.id))
-                                .is_some_and(|s| s.status == PortForwardStatus::Running)
+                    let mapped_rule = conn.as_ref().and_then(|target_conn| {
+                        resolved_rules.iter().find_map(|item| {
+                            let r = &item.rule;
+                            (item.overridden_by.is_none()
+                                && r.direction == PortForwardDirection::Local
+                                && r.remote_host == service.host
+                                && r.remote_port == service.port
+                                && manager
+                                    .as_ref()
+                                    .and_then(|m| m.snapshot_for(&r.id, &target_conn.id))
+                                    .is_some_and(|s| s.status == PortForwardStatus::Running))
+                            .then_some(r)
+                        })
                     });
                     if let Some(rule) = mapped_rule {
                         let open_host = rule.local_host.clone();
@@ -2240,7 +2876,7 @@ impl TerminalWorkspace {
                     .pb(px(16.0))
                     .flex()
                     .flex_col()
-                    .when(rules.is_empty(), |el| {
+                    .when(resolved_rules.is_empty(), |el| {
                         el.child(
                             div()
                                 .py(px(26.0))
@@ -2286,9 +2922,25 @@ impl TerminalWorkspace {
                                 ),
                         )
                     })
-                    .children(rules.into_iter().map(|rule| {
-                        let snap = manager.as_ref().and_then(|mgr| mgr.snapshot(&rule.id));
-                        let status = if self.port_forwards.starting.contains(&rule.id) {
+                    .children(resolved_rules.into_iter().map(|resolved| {
+                        let target_conn = target.as_ref().map(|(c, _, _)| c.clone());
+                        let target_conn_id = target_conn
+                            .as_ref()
+                            .map(|c| c.id.as_str())
+                            .unwrap_or_default();
+                        let rule = resolved.rule;
+                        let overridden_by = resolved.overridden_by;
+                        let snap = if overridden_by.is_some() {
+                            None
+                        } else {
+                            manager
+                                .as_ref()
+                                .and_then(|mgr| mgr.snapshot_for(&rule.id, target_conn_id))
+                        };
+                        let key = (rule.id.clone(), target_conn_id.to_owned());
+                        let status = if overridden_by.is_some() {
+                            PortForwardStatus::Stopped
+                        } else if self.port_forwards.starting.contains(&key) {
                             PortForwardStatus::Starting
                         } else {
                             snap.as_ref()
@@ -2298,12 +2950,13 @@ impl TerminalWorkspace {
                         let alt_port = match &status {
                             PortForwardStatus::Error {
                                 port_in_use: true, ..
-                            } => self.port_forwards.suggested_ports.get(&rule.id).copied(),
+                            } => self.port_forwards.suggested_ports.get(&key).copied(),
                             _ => None,
                         };
                         self.render_rule_card(
                             rule,
-                            target.as_ref().map(|(c, _, _)| c.clone()),
+                            target_conn,
+                            overridden_by,
                             status,
                             snap,
                             alt_port,
@@ -2320,29 +2973,39 @@ impl TerminalWorkspace {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_rule_card(
         &self,
         rule: PortForwardRule,
         conn: Option<Connection>,
+        overridden_by: Option<String>,
         status: PortForwardStatus,
         snap: Option<PortForwardSnapshot>,
         alt_port: Option<u16>,
         theme: &KunTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let running = matches!(status, PortForwardStatus::Running);
-        let starting = matches!(status, PortForwardStatus::Starting);
-        let is_error = matches!(status, PortForwardStatus::Error { .. });
-        let show_start = matches!(status, PortForwardStatus::Stopped)
-            || matches!(status, PortForwardStatus::Error { port_in_use: false, .. });
+        let overridden = overridden_by.is_some();
+        let running = !overridden && matches!(status, PortForwardStatus::Running);
+        let starting = !overridden && matches!(status, PortForwardStatus::Starting);
+        let is_error = !overridden && matches!(status, PortForwardStatus::Error { .. });
+        let show_start = !overridden
+            && (matches!(status, PortForwardStatus::Stopped)
+                || matches!(status, PortForwardStatus::Error { port_in_use: false, .. }));
         let confirming_delete = self.port_forwards.pending_delete.as_deref() == Some(&rule.id);
 
+        let target_conn_id = conn
+            .as_ref()
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| rule.connection_id.clone());
         let rule_id = rule.id.clone();
         let display_name = translate_forward_text(&rule.name);
         let open_host = rule.local_host.clone();
         let open_port = rule.local_port;
         let stop_rule = rule.clone();
+        let stop_conn_id = target_conn_id.clone();
         let start_rule = rule.clone();
+        let start_conn_id = target_conn_id.clone();
         let (copy_addr, copy_label) = match rule.direction {
             PortForwardDirection::Local => (
                 format!("{}:{}", rule.local_host, rule.local_port),
@@ -2355,134 +3018,211 @@ impl TerminalWorkspace {
         };
         let edit_rule = rule.clone();
         let restart_rule = rule.clone();
+        let restart_conn_id = target_conn_id.clone();
         let delete_rule_id = rule.id.clone();
         let confirm_rule = rule.clone();
+        let confirm_conn_id = conn.as_ref().map(|c| c.id.clone());
         let fix_rule = rule.clone();
+        let fix_conn_id = target_conn_id.clone();
         let workspace = cx.weak_entity();
 
-        let status_line = match &status {
-            PortForwardStatus::Running => {
-                let (secs, up, down, warning) = snap
-                    .map(|s| (s.elapsed_secs, s.bytes_up, s.bytes_down, s.warning))
-                    .unwrap_or((0, 0, 0, None));
-                let en = english();
-                div()
-                    .mt(px(5.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .text_size(px(11.0))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.accent_text())
-                                    .child(if en { "Running" } else { "运行中" }),
-                            )
-                            .child(div().text_color(theme.secondary_text()).child("·"))
-                            .child(
-                                div()
-                                    .text_color(theme.secondary_text())
-                                    .child(format_uptime(secs, en)),
-                            )
-                            .child(div().text_color(theme.secondary_text()).child("·"))
-                            .child(
-                                div()
-                                    .font_family("monospace")
-                                    .text_color(theme.secondary_text())
-                                    .child(format!("↑{} ↓{}", format_bytes(up), format_bytes(down))),
-                            ),
-                    )
-                    .when_some(warning, |el, warn| {
-                        el.child(
-                            div()
-                                .px(px(7.0))
-                                .py(px(4.0))
-                                .rounded(px(5.0))
-                                .bg(theme.warning_soft)
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .text_size(px(11.0))
-                                .text_color(theme.warning_text())
-                                .child(
-                                    Icon::new(IconName::TriangleAlert)
-                                        .size(px(11.5))
-                                        .flex_shrink_0()
-                                        .text_color(theme.warning_text()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(translate_forward_text(&warn)),
-                                ),
-                        )
-                    })
-                    .into_any_element()
-            }
-            PortForwardStatus::Starting => div()
-                .mt(px(5.0))
-                .text_size(px(11.0))
-                .text_color(theme.warning_text())
-                .child(tr("正在启动…"))
-                .into_any_element(),
-            PortForwardStatus::Stopped => div()
-                .mt(px(5.0))
-                .text_size(px(11.0))
+        let scope_badge: AnyElement = match rule.scope {
+            PortForwardScope::Private => div()
+                .flex_shrink_0()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(theme.surface_strong)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.secondary_text())
-                .child(tr("未启动"))
+                .child(tr("私有"))
                 .into_any_element(),
-            PortForwardStatus::Error { message, .. } => {
-                let translated = translate_forward_text(message);
+            PortForwardScope::Shared => {
+                let grp = group_display_label(&rule.group);
+                let shared_label = if english() {
+                    format!("Shared · {grp}")
+                } else {
+                    format!("共享 · {grp}")
+                };
                 div()
-                    .mt(px(5.0))
+                    .flex_shrink_0()
+                    .max_w(px(148.0))
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .bg(theme.primary_soft)
+                    .border_1()
+                    .border_color(theme.primary.opacity(0.22))
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .gap(px(6.0))
-                    .text_size(px(11.0))
-                    .text_color(theme.warning_text())
+                    .gap(px(3.0))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.accent_text())
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(
-                                Icon::new(IconName::TriangleAlert)
-                                    .size(px(12.0))
-                                    .text_color(theme.warning_text()),
-                            )
-                            .child(translated),
+                        Icon::new(IconName::Layers)
+                            .size(px(10.0))
+                            .flex_shrink_0()
+                            .text_color(theme.accent_text()),
                     )
-                    .when_some(alt_port, |el, next_port| {
-                        let label = if english() {
-                            format!("Use {next_port}")
-                        } else {
-                            format!("改用 {next_port}")
-                        };
-                        el.child(
-                            micro_button(
-                                SharedString::from(format!("pf-fix-{}", rule_id)),
-                                label,
-                            )
-                            .h(px(20.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .bg(theme.warning_soft)
-                            .text_color(theme.warning_text())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.fix_port_conflict_and_start(&fix_rule, next_port, window, cx);
-                            })),
-                        )
-                    })
+                    .child(div().min_w_0().truncate().child(shared_label))
                     .into_any_element()
             }
         };
+
+        let mut running_warning: Option<String> = None;
+        let status_primary: AnyElement = if overridden {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.0))
+                .text_color(theme.secondary_text())
+                .child(tr("已被私有规则覆盖"))
+                .into_any_element()
+        } else {
+            match &status {
+                PortForwardStatus::Running => {
+                    let (secs, up, down, warning) = snap
+                        .map(|s| (s.elapsed_secs, s.bytes_up, s.bytes_down, s.warning))
+                        .unwrap_or((0, 0, 0, None));
+                    running_warning = warning;
+                    let en = english();
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .text_size(px(11.0))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent_text())
+                                .child(if en { "Running" } else { "运行中" }),
+                        )
+                        .child(div().flex_shrink_0().text_color(theme.secondary_text()).child("·"))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.secondary_text())
+                                .child(format_uptime(secs, en)),
+                        )
+                        .child(div().flex_shrink_0().text_color(theme.secondary_text()).child("·"))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_family("monospace")
+                                .text_color(theme.secondary_text())
+                                .child(format!("↑{} ↓{}", format_bytes(up), format_bytes(down))),
+                        )
+                        .into_any_element()
+                }
+                PortForwardStatus::Starting => div()
+                    .text_size(px(11.0))
+                    .text_color(theme.warning_text())
+                    .child(tr("正在启动…"))
+                    .into_any_element(),
+                PortForwardStatus::Stopped => div()
+                    .text_size(px(11.0))
+                    .text_color(theme.secondary_text())
+                    .child(tr("未启动"))
+                    .into_any_element(),
+                PortForwardStatus::Error { message, .. } => {
+                    let translated = translate_forward_text(message);
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.warning_text())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    Icon::new(IconName::TriangleAlert)
+                                        .size(px(12.0))
+                                        .text_color(theme.warning_text()),
+                                )
+                                .child(translated),
+                        )
+                        .when_some(alt_port, |el, next_port| {
+                            let label = if english() {
+                                format!("Use {next_port}")
+                            } else {
+                                format!("改用 {next_port}")
+                            };
+                            let fix_cid = fix_conn_id.clone();
+                            el.child(
+                                micro_button(
+                                    SharedString::from(format!("pf-fix-{}", rule_id)),
+                                    label,
+                                )
+                                .h(px(20.0))
+                                .px(px(6.0))
+                                .rounded(px(4.0))
+                                .bg(theme.warning_soft)
+                                .text_color(theme.warning_text())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.fix_port_conflict_and_start(
+                                        &fix_rule,
+                                        &fix_cid,
+                                        next_port,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            )
+                        })
+                        .into_any_element()
+                }
+            }
+        };
+
+        let status_line = div()
+            .mt(px(5.0))
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(div().flex_1().min_w_0().child(status_primary))
+                    .child(scope_badge),
+            )
+            .when_some(running_warning, |el, warn| {
+                el.child(
+                    div()
+                        .px(px(7.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(theme.warning_soft)
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.warning_text())
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(px(11.5))
+                                .flex_shrink_0()
+                                .text_color(theme.warning_text()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(translate_forward_text(&warn)),
+                        ),
+                )
+            });
 
         let menu_theme = theme.clone();
         let trigger_theme = theme.clone();
@@ -2520,6 +3260,7 @@ impl TerminalWorkspace {
                 let edit_rule = edit_rule.clone();
                 let edit_conn = conn.clone();
                 let restart_rule = restart_rule.clone();
+                let restart_cid = restart_conn_id.clone();
                 let del_id = delete_rule_id.clone();
 
                 let edit_item = rule_menu_item(
@@ -2590,20 +3331,23 @@ impl TerminalWorkspace {
                             IconName::RotateCw,
                             tr("重启"),
                             false,
-                            false,
+                            overridden,
                             &menu_theme,
                         )
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            let _ = pop_restart.update(cx, |pop, cx| pop.dismiss(window, cx));
-                            let _ = ws_restart.update(cx, |this, cx| {
-                                this.start_port_forward_rule(
-                                    restart_rule.clone(),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            });
+                        .when(!overridden, |el| {
+                            el.on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                let _ = pop_restart.update(cx, |pop, cx| pop.dismiss(window, cx));
+                                let _ = ws_restart.update(cx, |this, cx| {
+                                    this.start_port_forward_rule(
+                                        restart_rule.clone(),
+                                        &restart_cid,
+                                        false,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            })
                         }),
                     )
                     .child(div().my(px(2.0)).mx(px(6.0)).h(px(1.0)).bg(menu_theme.line_soft))
@@ -2638,13 +3382,18 @@ impl TerminalWorkspace {
             .mb(px(8.0))
             .p(px(10.0))
             .rounded(px(8.0))
-            .bg(theme.canvas)
+            .bg(if overridden {
+                theme.canvas.opacity(0.62)
+            } else {
+                theme.canvas
+            })
             .border_1()
             .border_color(if is_error {
                 theme.danger.opacity(0.4)
             } else {
                 theme.line_soft
             })
+            .when(overridden, |el| el.opacity(0.72))
             .hover(|el| {
                 el.border_color(if is_error {
                     theme.danger.opacity(0.6)
@@ -2743,7 +3492,12 @@ impl TerminalWorkspace {
                                     .text_color(theme.secondary_text())
                                     .tint(theme.danger_soft, theme.error_text())
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.stop_port_forward_rule(&stop_rule, window, cx);
+                                        this.stop_port_forward_rule(
+                                            &stop_rule,
+                                            &stop_conn_id,
+                                            window,
+                                            cx,
+                                        );
                                     })),
                                 )
                             })
@@ -2761,6 +3515,17 @@ impl TerminalWorkspace {
                                         ),
                                 )
                             })
+                            .when(overridden, |el| {
+                                el.child(
+                                    small_icon_button(
+                                        SharedString::from(format!("pf-start-disabled-{}", rule.id)),
+                                        IconName::CirclePlay,
+                                        tr("已被私有规则覆盖"),
+                                    )
+                                    .text_color(theme.secondary_text())
+                                    .disabled(true),
+                                )
+                            })
                             .when(show_start, |el| {
                                 el.child(
                                     small_icon_button(
@@ -2773,6 +3538,7 @@ impl TerminalWorkspace {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.start_port_forward_rule(
                                             start_rule.clone(),
+                                            &start_conn_id,
                                             true,
                                             window,
                                             cx,
@@ -2837,7 +3603,18 @@ impl TerminalWorkspace {
             )
             .child(status_line);
 
-        let confirm_msg = if english() {
+        let confirm_msg = if confirm_rule.is_shared() {
+            let grp = group_display_label(&confirm_rule.group);
+            if english() {
+                format!(
+                    "Delete shared rule “{display_name}”? It will be removed from all connections in group “{grp}”."
+                )
+            } else {
+                format!(
+                    "确定删除共享规则「{display_name}」？分组「{grp}」下的所有连接将同步移除。"
+                )
+            }
+        } else if english() {
             format!("Delete forward rule “{display_name}”?")
         } else {
             format!("确定删除转发规则「{display_name}」？")
@@ -2909,7 +3686,12 @@ impl TerminalWorkspace {
                                     )
                                     .danger()
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.delete_port_forward_rule(&confirm_rule, window, cx);
+                                        this.delete_port_forward_rule(
+                                            &confirm_rule,
+                                            confirm_conn_id.as_deref(),
+                                            window,
+                                            cx,
+                                        );
                                     })),
                                 ),
                         ),
@@ -2923,6 +3705,8 @@ impl TerminalWorkspace {
     pub(crate) fn render_port_forward_modal(
         &self,
         workspace: WeakEntity<Self>,
+        connections: &[Connection],
+        explicit_groups: &[String],
         theme: &KunTheme,
         cx: &App,
     ) -> Option<AnyElement> {
@@ -2943,6 +3727,7 @@ impl TerminalWorkspace {
             if v.is_empty() { "127.0.0.1".to_owned() } else { v }
         };
         let is_remote = modal.direction == PortForwardDirection::Remote;
+        let is_shared = modal.scope == PortForwardScope::Shared;
         let inline_warn: Option<(String, Option<(u16, bool)>)> = if let Some(err) = &modal.error {
             let alt = match modal.port_warning {
                 Some(ModalPortWarning::LocalPortInUse { suggested, .. }) => Some((suggested, false)),
@@ -2977,22 +3762,45 @@ impl TerminalWorkspace {
                 None => None,
             }
         };
+        let override_notice = if inline_warn.is_none() {
+            modal.override_notice.clone()
+        } else {
+            None
+        };
 
-        let label_w = if english() { 68.0 } else { 42.0 };
+        let label_w = if english() { 68.0 } else { 48.0 };
         let indent_w = label_w + 10.0;
+        let control_w = 480.0 - 36.0 - indent_w;
         let modal_conn_live = self.is_connection_live_in_workspace(&modal.connection.id, cx);
+        let available_groups =
+            collect_ssh_groups(connections, explicit_groups, Some(&modal.selected_group));
+        let selected_group_key = modal.selected_group.trim().to_owned();
+        let selected_group_count = available_groups
+            .iter()
+            .find(|(g, _)| g == &selected_group_key)
+            .map(|(_, count)| *count)
+            .unwrap_or(0);
+        let selected_group_label = group_display_label(&selected_group_key);
 
         let is_loopback = matches!(local_host.as_str(), "127.0.0.1" | "localhost" | "::1");
-        let save_label = if editing || !modal.auto_start {
-            tr("保存")
-        } else {
+        let has_modal_conn = !modal.connection.id.is_empty();
+        let will_start_immediately = !editing
+            && modal.auto_start
+            && has_modal_conn
+            && (!is_shared || modal.connection.group.trim() == selected_group_key);
+        let save_label = if will_start_immediately {
             tr("创建并启动")
+        } else {
+            tr("保存")
         };
 
         let ws_close_bg = workspace.clone();
         let ws_close_esc = workspace.clone();
         let ws_close_x = workspace.clone();
         let ws_close_cancel = workspace.clone();
+        let ws_scope_private = workspace.clone();
+        let ws_scope_shared = workspace.clone();
+        let ws_group_select = workspace.clone();
         let ws_dir_local = workspace.clone();
         let ws_dir_remote = workspace.clone();
         let ws_fix = workspace.clone();
@@ -3131,46 +3939,331 @@ impl TerminalWorkspace {
                     .gap(px(12.0))
                     .child(modal_field(
                         theme,
-                        if english() { "Connection" } else { "连接" },
+                        tr("规则域"),
                         label_w,
                         div()
                             .flex_1()
                             .min_w_0()
-                            .px(px(9.0))
-                            .py(px(6.0))
-                            .rounded(px(6.0))
-                            .bg(theme.canvas)
-                            .border_1()
-                            .border_color(theme.line_soft)
                             .flex()
                             .items_center()
-                            .gap(px(7.0))
-                            .child(status_dot(
-                                theme,
-                                if modal_conn_live {
-                                    &PortForwardStatus::Running
-                                } else {
-                                    &PortForwardStatus::Stopped
-                                },
-                            ))
+                            .gap(px(6.0))
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.text)
-                                    .truncate()
-                                    .child(connection_display_name(&modal.connection)),
+                                toggle_button(
+                                    "pf-scope-private",
+                                    tr("私有"),
+                                    !is_shared,
+                                    theme,
+                                )
+                                .flex_1()
+                                .disabled(!has_modal_conn)
+                                .on_click(move |_, _, cx| {
+                                    let _ = ws_scope_private.update(cx, |this, cx| {
+                                        if let Some(modal) = &mut this.port_forwards.modal {
+                                            modal.scope = PortForwardScope::Private;
+                                            modal.error = None;
+                                        }
+                                        this.refresh_modal_port_warning(cx);
+                                        cx.notify();
+                                    });
+                                }),
                             )
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_family("monospace")
-                                    .text_size(px(11.0))
-                                    .text_color(theme.secondary_text())
-                                    .truncate()
-                                    .child(connection_address(&modal.connection)),
+                                toggle_button(
+                                    "pf-scope-shared",
+                                    tr("共享"),
+                                    is_shared,
+                                    theme,
+                                )
+                                .flex_1()
+                                .on_click(move |_, _, cx| {
+                                    let _ = ws_scope_shared.update(cx, |this, cx| {
+                                        if let Some(modal) = &mut this.port_forwards.modal {
+                                            modal.scope = PortForwardScope::Shared;
+                                            modal.error = None;
+                                        }
+                                        this.refresh_modal_port_warning(cx);
+                                        cx.notify();
+                                    });
+                                }),
                             ),
                     ))
+                    .child(if !is_shared {
+                        modal_field(
+                            theme,
+                            if english() { "Connection" } else { "连接" },
+                            label_w,
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(9.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme.canvas)
+                                .border_1()
+                                .border_color(theme.line_soft)
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(status_dot(
+                                    theme,
+                                    if modal_conn_live {
+                                        &PortForwardStatus::Running
+                                    } else {
+                                        &PortForwardStatus::Stopped
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .child(connection_display_name(&modal.connection)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family("monospace")
+                                        .text_size(px(11.0))
+                                        .text_color(theme.secondary_text())
+                                        .truncate()
+                                        .child(connection_address(&modal.connection)),
+                                ),
+                        )
+                    } else {
+                        let trigger_theme = theme.clone();
+                        let panel_theme = theme.clone();
+                        let trigger_label = selected_group_label.clone();
+                        let trigger_count = selected_group_count;
+                        let groups_list = available_groups.clone();
+                        let current_key = selected_group_key.clone();
+                        modal_field(
+                            theme,
+                            tr("分组"),
+                            label_w,
+                            Popover::new("pf-modal-group-picker")
+                                .flex_1()
+                                .min_w_0()
+                                .anchor(Anchor::TopLeft)
+                                .offset(px(4.0))
+                                .trigger_with(move |open, _, _| {
+                                    let count_text = if english() {
+                                        format!("{trigger_count} conn(s)")
+                                    } else {
+                                        format!("{trigger_count} 个连接")
+                                    };
+                                    div()
+                                        .id("pf-modal-group-trigger")
+                                        .w_full()
+                                        .min_h(px(30.0))
+                                        .px(px(9.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(if open {
+                                            trigger_theme.surface_hover
+                                        } else {
+                                            trigger_theme.canvas
+                                        })
+                                        .border_1()
+                                        .border_color(if open {
+                                            trigger_theme.primary
+                                        } else {
+                                            trigger_theme.line
+                                        })
+                                        .cursor_pointer()
+                                        .hover(|el| el.border_color(trigger_theme.primary))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.0))
+                                        .child(
+                                            Icon::new(IconName::Layers)
+                                                .size(px(13.0))
+                                                .flex_shrink_0()
+                                                .text_color(trigger_theme.accent_text()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(trigger_theme.text)
+                                                .child(trigger_label.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(11.0))
+                                                .text_color(trigger_theme.secondary_text())
+                                                .child(count_text),
+                                        )
+                                        .child(
+                                            Icon::new(if open {
+                                                IconName::ChevronUp
+                                            } else {
+                                                IconName::ChevronDown
+                                            })
+                                            .size(px(13.0))
+                                            .flex_shrink_0()
+                                            .text_color(trigger_theme.secondary_text()),
+                                        )
+                                        .into_any_element()
+                                })
+                                .content(move |_, _, cx| {
+                                    let popover = cx.weak_entity();
+                                    let mut rows = div()
+                                        .id("pf-modal-group-list")
+                                        .max_h(px(210.0))
+                                        .overflow_y_scrollbar()
+                                        .p(px(4.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0));
+                                    for (idx, (grp_key, count)) in groups_list.iter().enumerate() {
+                                        let is_selected = grp_key == &current_key;
+                                        let label = group_display_label(grp_key);
+                                        let count_str = if english() {
+                                            format!("{count} conn(s)")
+                                        } else {
+                                            format!("{count} 个连接")
+                                        };
+                                        let next_group = grp_key.clone();
+                                        let pop_click = popover.clone();
+                                        let ws_click = ws_group_select.clone();
+                                        rows = rows.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "pf-modal-group-opt-{idx}"
+                                                )))
+                                                .px(px(8.0))
+                                                .py(px(6.0))
+                                                .rounded(px(5.0))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .when(is_selected, |el| {
+                                                    el.bg(panel_theme.primary_soft)
+                                                })
+                                                .when(!is_selected, |el| {
+                                                    el.hover(|s| s.bg(panel_theme.surface_hover))
+                                                })
+                                                .child(
+                                                    Icon::new(IconName::Layers)
+                                                        .size(px(12.5))
+                                                        .flex_shrink_0()
+                                                        .text_color(if is_selected {
+                                                            panel_theme.accent_text()
+                                                        } else {
+                                                            panel_theme.secondary_text()
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .font_weight(if is_selected {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::NORMAL
+                                                        })
+                                                        .text_color(if is_selected {
+                                                            panel_theme.accent_text()
+                                                        } else {
+                                                            panel_theme.text
+                                                        })
+                                                        .child(label),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_size(px(10.5))
+                                                        .text_color(panel_theme.secondary_text())
+                                                        .child(count_str),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w(px(14.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .when(is_selected, |el| {
+                                                            el.child(
+                                                                Icon::new(IconName::Check)
+                                                                    .size(px(12.5))
+                                                                    .text_color(
+                                                                        panel_theme.accent_text(),
+                                                                    ),
+                                                            )
+                                                        }),
+                                                )
+                                                .on_click(move |_, window, cx| {
+                                                    cx.stop_propagation();
+                                                    let _ = pop_click.update(cx, |pop, cx| {
+                                                        pop.dismiss(window, cx)
+                                                    });
+                                                    let _ = ws_click.update(cx, |this, cx| {
+                                                        if let Some(modal) =
+                                                            &mut this.port_forwards.modal
+                                                        {
+                                                            modal.selected_group =
+                                                                next_group.clone();
+                                                            modal.error = None;
+                                                        }
+                                                        this.refresh_modal_port_warning(cx);
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        );
+                                    }
+
+                                    let panel = div()
+                                        .id("pf-modal-group-panel")
+                                        .occlude()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .w(px(control_w))
+                                        .rounded(px(8.0))
+                                        .bg(panel_theme.surface)
+                                        .border_1()
+                                        .border_color(panel_theme.line)
+                                        .child(rows);
+                                    enter_floating_popover(
+                                        panel,
+                                        "pf-modal-group-panel-enter",
+                                        cx,
+                                    )
+                                }),
+                        )
+                    })
+                    .when(is_shared, |el| {
+                        let scope_hint = if editing {
+                            if english() {
+                                format!(
+                                    "Changes apply to all connections in group “{selected_group_label}”. Private rules take priority on port conflicts."
+                                )
+                            } else {
+                                format!(
+                                    "修改将同步影响分组「{selected_group_label}」下的所有连接；端口冲突时优先使用私有规则。"
+                                )
+                            }
+                        } else {
+                            tr("应用于该分组下所有连接；若与私有规则端口冲突，优先使用私有规则。")
+                                .to_owned()
+                        };
+                        el.child(
+                            div()
+                                .pl(px(indent_w))
+                                .mt(px(-6.0))
+                                .text_size(px(11.0))
+                                .text_color(theme.secondary_text())
+                                .child(scope_hint),
+                        )
+                    })
                     .child(modal_field(
                         theme,
                         tr("方向"),
@@ -3307,6 +4400,29 @@ impl TerminalWorkspace {
                                             }),
                                     )
                                 }),
+                        )
+                    })
+                    .when_some(override_notice, |el, msg| {
+                        el.child(
+                            div()
+                                .ml(px(indent_w))
+                                .mt(px(-4.0))
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme.primary_soft)
+                                .text_xs()
+                                .text_color(theme.accent_text())
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(
+                                    Icon::new(IconName::Info)
+                                        .size(px(13.0))
+                                        .flex_shrink_0()
+                                        .text_color(theme.accent_text()),
+                                )
+                                .child(div().flex_1().min_w_0().child(msg)),
                         )
                     })
                     .child(
@@ -3730,5 +4846,160 @@ mod tests {
         let by_user =
             build_connection_picker_items(&connections, None, &empty_live, &empty_counts, "DEPLOY");
         assert_eq!(by_user.len(), 2);
+    }
+
+    #[test]
+    fn shared_rules_follow_connection_group_and_private_rules_win_on_conflict() {
+        let prod_a = ssh_conn("prod-a", "Prod A", "10.0.0.1", 22, "Prod");
+        let prod_b = ssh_conn("prod-b", "Prod B", "10.0.0.2", 22, "Prod");
+        let dev_a = ssh_conn("dev-a", "Dev A", "10.0.1.1", 22, "Dev");
+        let default_conn = ssh_conn("def-1", "Default Box", "10.0.2.1", 22, "");
+
+        let shared_web = PortForwardRule {
+            id: "shared-web".into(),
+            scope: PortForwardScope::Shared,
+            group: "Prod".into(),
+            name: "Web".into(),
+            direction: PortForwardDirection::Local,
+            local_host: "127.0.0.1".into(),
+            local_port: 3000,
+            remote_host: "127.0.0.1".into(),
+            remote_port: 3000,
+            ..Default::default()
+        };
+        let shared_redis = PortForwardRule {
+            id: "shared-redis".into(),
+            scope: PortForwardScope::Shared,
+            group: "Prod".into(),
+            name: "Redis".into(),
+            direction: PortForwardDirection::Local,
+            local_host: "127.0.0.1".into(),
+            local_port: 6379,
+            remote_host: "127.0.0.1".into(),
+            remote_port: 6379,
+            ..Default::default()
+        };
+        let shared_remote = PortForwardRule {
+            id: "shared-remote".into(),
+            scope: PortForwardScope::Shared,
+            group: "Prod".into(),
+            name: "Webhook".into(),
+            direction: PortForwardDirection::Remote,
+            local_host: "127.0.0.1".into(),
+            local_port: 9000,
+            remote_host: "0.0.0.0".into(),
+            remote_port: 19000,
+            ..Default::default()
+        };
+        let shared_default_group = PortForwardRule {
+            id: "shared-default".into(),
+            scope: PortForwardScope::Shared,
+            group: String::new(),
+            name: "Default App".into(),
+            direction: PortForwardDirection::Local,
+            local_host: "127.0.0.1".into(),
+            local_port: 8080,
+            remote_host: "127.0.0.1".into(),
+            remote_port: 8080,
+            ..Default::default()
+        };
+        // Private rules on prod_a overriding shared_web (via 0.0.0.0 overlap) and shared_remote.
+        let private_web = PortForwardRule {
+            id: "priv-web".into(),
+            scope: PortForwardScope::Private,
+            connection_id: "prod-a".into(),
+            name: "Custom Web".into(),
+            direction: PortForwardDirection::Local,
+            local_host: "0.0.0.0".into(),
+            local_port: 3000,
+            remote_host: "127.0.0.1".into(),
+            remote_port: 3001,
+            ..Default::default()
+        };
+        let private_remote = PortForwardRule {
+            id: "priv-remote".into(),
+            scope: PortForwardScope::Private,
+            connection_id: "prod-a".into(),
+            name: "Custom Webhook".into(),
+            direction: PortForwardDirection::Remote,
+            local_host: "127.0.0.1".into(),
+            local_port: 9001,
+            remote_host: "127.0.0.1".into(),
+            remote_port: 19000,
+            ..Default::default()
+        };
+
+        let all = vec![
+            shared_web,
+            shared_redis,
+            shared_remote,
+            shared_default_group,
+            private_web,
+            private_remote,
+        ];
+
+        // On prod_a: shared_redis, priv_web, priv_remote are effective;
+        // shared_web & shared_remote are overridden and ordered last.
+        let resolved_a = resolve_rules_for_connection(&all, &prod_a);
+        let ids_a: Vec<&str> = resolved_a.iter().map(|r| r.rule.id.as_str()).collect();
+        assert_eq!(
+            ids_a,
+            vec!["shared-redis", "priv-web", "priv-remote", "shared-web", "shared-remote"]
+        );
+        assert_eq!(resolved_a[0].overridden_by, None);
+        assert_eq!(resolved_a[1].overridden_by, None);
+        assert_eq!(resolved_a[2].overridden_by, None);
+        assert_eq!(resolved_a[3].overridden_by.as_deref(), Some("Custom Web"));
+        assert_eq!(
+            resolved_a[4].overridden_by.as_deref(),
+            Some("Custom Webhook")
+        );
+
+        // On prod_b: all 3 Prod shared rules are effective with no overrides.
+        let resolved_b = resolve_rules_for_connection(&all, &prod_b);
+        let ids_b: Vec<&str> = resolved_b.iter().map(|r| r.rule.id.as_str()).collect();
+        assert_eq!(ids_b, vec!["shared-web", "shared-redis", "shared-remote"]);
+        assert!(resolved_b.iter().all(|r| r.overridden_by.is_none()));
+
+        // On dev_a: no rules match Dev group.
+        assert!(resolve_rules_for_connection(&all, &dev_a).is_empty());
+
+        // On default_conn: empty group matches shared_default_group.
+        let resolved_def = resolve_rules_for_connection(&all, &default_conn);
+        assert_eq!(resolved_def.len(), 1);
+        assert_eq!(resolved_def[0].rule.id, "shared-default");
+    }
+
+    #[test]
+    fn collects_ssh_groups_with_counts_and_preserves_missing_selected_group() {
+        let ftp_conn = Connection {
+            id: "ftp-1".into(),
+            name: "FTP".into(),
+            host: "10.0.0.4".into(),
+            port: 21,
+            username: "ftp".into(),
+            group: "FtpOnly".into(),
+            protocol: "ftp".into(),
+            ..Default::default()
+        };
+        let empty_id_conn = ssh_conn("", "NoId", "10.0.0.5", 22, "Ghost");
+        let connections = vec![
+            ssh_conn("a", "A", "10.0.0.1", 22, "Prod"),
+            ssh_conn("b", "B", "10.0.0.2", 22, " Prod "),
+            ssh_conn("c", "C", "10.0.0.3", 22, ""),
+            ftp_conn,
+            empty_id_conn,
+        ];
+        let explicit_groups = vec!["Staging".to_string(), "Prod".to_string()];
+        let groups = collect_ssh_groups(&connections, &explicit_groups, Some("Archived"));
+        assert_eq!(
+            groups,
+            vec![
+                ("".to_string(), 1),
+                ("Archived".to_string(), 0),
+                ("Prod".to_string(), 2),
+                ("Staging".to_string(), 0),
+            ]
+        );
     }
 }

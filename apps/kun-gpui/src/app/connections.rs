@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use async_channel::Receiver;
@@ -6,14 +6,14 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, Window};
 use kun_core::sftp::{Directory, FtpConnection, RemotePath, SftpConnection};
 use kun_core::{CoreError, HostKeyConflict};
-use kun_proto::{Connection, ConnectionTestResult, SessionInfo};
+use kun_proto::{Connection, ConnectionTestResult, PortForwardRule, SessionInfo};
 use kun_terminal::{PtyEvent, TerminalTransport};
 
 use super::sftp::{RemoteClient, Side, endpoint_name};
 use super::{Feedback, KunTerminalApp, MainTab};
 use crate::i18n::{Message, tr};
 use crate::terminal_view::TerminalSessionStatus;
-use crate::views::connections::ConnectionEditor;
+use crate::views::connections::{ConnectionEditor, GroupEditor};
 
 #[derive(Default)]
 pub(crate) struct ConnectedProfiles {
@@ -42,19 +42,37 @@ impl ConnectedProfiles {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ConnectionFilter {
+    #[default]
+    All,
+    Connected,
+    Group(String),
+}
+
 #[derive(Clone)]
 pub(crate) enum ConnectionAction {
-    Filter(Option<String>),
+    Filter(ConnectionFilter),
     OpenLocal,
     New,
+    NewInGroup(String),
     Edit(String),
     Duplicate(String),
     Delete(String),
     Disconnect(String),
+    OpenOrConnect(String),
+    MoveToGroup(String, String),
     Run(String, SshOperation),
     SetKeyAuth(bool),
     TestDraft,
     Save,
+    OpenNewGroup,
+    OpenRenameGroup(String),
+    SaveGroupDialog,
+    DeleteGroup(String),
+    NewSharedForward(String),
+    EditSharedForward(PortForwardRule),
+    DeleteSharedForward(PortForwardRule),
     Confirm,
     Cancel,
 }
@@ -93,6 +111,14 @@ pub(crate) enum ConnectionConfirmation {
         connection: Connection,
         active: bool,
     },
+    DeleteGroup {
+        name: String,
+        connection_count: usize,
+        shared_forward_count: usize,
+    },
+    DeleteSharedForward {
+        rule: PortForwardRule,
+    },
     HostKey {
         request: Box<SshRequest>,
         conflict: HostKeyConflict,
@@ -101,8 +127,9 @@ pub(crate) enum ConnectionConfirmation {
 
 pub(crate) struct ConnectionUi {
     pub search: Entity<InputState>,
-    pub group: Option<String>,
+    pub filter: ConnectionFilter,
     pub editor: Option<ConnectionEditor>,
+    pub group_editor: Option<GroupEditor>,
     pub confirmation: Option<ConnectionConfirmation>,
     pub modal_focus: FocusHandle,
     pub progress: Option<&'static str>,
@@ -123,14 +150,22 @@ impl ConnectionUi {
         .detach();
         Self {
             search,
-            group: None,
+            filter: ConnectionFilter::All,
             editor: None,
+            group_editor: None,
             confirmation: None,
             modal_focus: cx.focus_handle(),
             progress: None,
             feedback: None,
             pending_host_keys: HashMap::new(),
             return_focus: None,
+        }
+    }
+
+    pub(crate) fn selected_group(&self) -> Option<&str> {
+        match &self.filter {
+            ConnectionFilter::Group(name) => Some(name.as_str()),
+            _ => None,
         }
     }
 }
@@ -146,6 +181,12 @@ pub(crate) fn group_name(conn: &Connection) -> &str {
 }
 
 impl KunTerminalApp {
+    pub(crate) fn clear_group_editor_error(&mut self) {
+        if let Some(editor) = &mut self.connection_ui.group_editor {
+            editor.error = None;
+        }
+    }
+
     pub(crate) fn handle_connection_action(
         &mut self,
         action: ConnectionAction,
@@ -162,16 +203,34 @@ impl KunTerminalApp {
         }
 
         match action {
-            ConnectionAction::Filter(group) => self.connection_ui.group = group,
+            ConnectionAction::Filter(filter) => self.connection_ui.filter = filter,
             ConnectionAction::OpenLocal => {
                 self.current_tab = MainTab::Terminal;
                 self.terminal_workspace
                     .update(cx, |ws, cx| ws.open_new_local_tab(window, cx));
             }
-            ConnectionAction::New => self.open_connection_editor(
+            ConnectionAction::New => {
+                let default_group = self
+                    .connection_ui
+                    .selected_group()
+                    .unwrap_or_default()
+                    .to_owned();
+                self.open_connection_editor(
+                    Connection {
+                        port: 22,
+                        protocol: "ssh".into(),
+                        group: default_group,
+                        ..Connection::default()
+                    },
+                    window,
+                    cx,
+                );
+            }
+            ConnectionAction::NewInGroup(group) => self.open_connection_editor(
                 Connection {
                     port: 22,
                     protocol: "ssh".into(),
+                    group,
                     ..Connection::default()
                 },
                 window,
@@ -218,6 +277,39 @@ impl KunTerminalApp {
                     self.close_sftp_profile(&id, cx);
                     self.report_connection_result(true, Message::Named("已断开", name), false, cx);
                 }
+            }
+            ConnectionAction::OpenOrConnect(id) => {
+                if let Some(conn) = self.saved_connection(&id).cloned() {
+                    if is_ftp(&conn) {
+                        if !self.sftp.can_choose_server(Side::Right) {
+                            return;
+                        }
+                        self.open_sftp_page(window, cx);
+                        self.current_tab = MainTab::Sftp;
+                        self.run_ssh(
+                            SshRequest {
+                                conn,
+                                operation: SshOperation::Sftp(Side::Right),
+                                origin: SshOrigin::List,
+                            },
+                            None,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        let focused = self.terminal_workspace.update(cx, |ws, cx| {
+                            ws.focus_existing_session(Some(&id), window, cx)
+                        });
+                        if focused {
+                            self.current_tab = MainTab::Terminal;
+                        } else {
+                            self.connect_in_new_tab(conn, window, cx);
+                        }
+                    }
+                }
+            }
+            ConnectionAction::MoveToGroup(id, target_group) => {
+                self.move_connection_to_group(id, target_group, cx);
             }
             ConnectionAction::Run(id, operation) => {
                 if let Some(conn) = self.saved_connection(&id).cloned() {
@@ -272,6 +364,75 @@ impl KunTerminalApp {
                     Err(message) => self.report_connection_result(false, message.into(), true, cx),
                 }
             }
+            ConnectionAction::OpenNewGroup => self.open_group_editor(None, window, cx),
+            ConnectionAction::OpenRenameGroup(old_name) => {
+                let trimmed = old_name.trim().to_owned();
+                if !trimmed.is_empty() {
+                    self.open_group_editor(Some(trimmed), window, cx);
+                }
+            }
+            ConnectionAction::SaveGroupDialog => self.save_group_dialog(window, cx),
+            ConnectionAction::DeleteGroup(name) => {
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    return;
+                }
+                let connection_count = self
+                    .config_info
+                    .state
+                    .connections
+                    .iter()
+                    .filter(|conn| group_name(conn) == name)
+                    .count();
+                let shared_forward_count = self
+                    .config_info
+                    .state
+                    .port_forwards
+                    .iter()
+                    .filter(|rule| rule.is_shared() && rule.group.trim() == name)
+                    .count();
+                self.show_connection_confirmation(
+                    ConnectionConfirmation::DeleteGroup {
+                        name,
+                        connection_count,
+                        shared_forward_count,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            ConnectionAction::NewSharedForward(group) => {
+                let fallback_conn = self.ssh_fallback_for_group(&group);
+                let ws = self.terminal_workspace.clone();
+                window.defer(cx, move |window, cx| {
+                    ws.update(cx, |ws, cx| {
+                        ws.open_shared_port_forward_modal(group, None, fallback_conn, window, cx);
+                    });
+                });
+            }
+            ConnectionAction::EditSharedForward(rule) => {
+                let group = rule.group.trim().to_owned();
+                let fallback_conn = self.ssh_fallback_for_group(&group);
+                let ws = self.terminal_workspace.clone();
+                window.defer(cx, move |window, cx| {
+                    ws.update(cx, |ws, cx| {
+                        ws.open_shared_port_forward_modal(
+                            group,
+                            Some(rule),
+                            fallback_conn,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+            }
+            ConnectionAction::DeleteSharedForward(rule) => {
+                self.show_connection_confirmation(
+                    ConnectionConfirmation::DeleteSharedForward { rule },
+                    window,
+                    cx,
+                );
+            }
             ConnectionAction::Confirm => self.confirm_connection_action(window, cx),
             ConnectionAction::Cancel => {
                 if let Some(confirmation) = self.connection_ui.confirmation.take() {
@@ -283,6 +444,8 @@ impl KunTerminalApp {
                             cx,
                         );
                     }
+                } else if self.connection_ui.group_editor.is_some() {
+                    self.connection_ui.group_editor = None;
                 } else {
                     self.connection_ui.editor = None;
                 }
@@ -440,6 +603,49 @@ impl KunTerminalApp {
         }
     }
 
+    pub(crate) fn all_connection_group_names(&self) -> Vec<String> {
+        let mut groups = BTreeSet::new();
+        for g in &self.config_info.state.connection_groups {
+            let trimmed = g.trim();
+            if !trimmed.is_empty() {
+                groups.insert(trimmed.to_owned());
+            }
+        }
+        for conn in &self.config_info.state.connections {
+            let trimmed = conn.group.trim();
+            if !trimmed.is_empty() {
+                groups.insert(trimmed.to_owned());
+            }
+        }
+        for rule in &self.config_info.state.port_forwards {
+            if rule.is_shared() {
+                let trimmed = rule.group.trim();
+                if !trimmed.is_empty() {
+                    groups.insert(trimmed.to_owned());
+                }
+            }
+        }
+        groups.into_iter().collect()
+    }
+
+    fn ssh_fallback_for_group(&self, group: &str) -> Connection {
+        let target = group.trim();
+        self.config_info
+            .state
+            .connections
+            .iter()
+            .find(|conn| !conn.id.is_empty() && !is_ftp(conn) && conn.group.trim() == target)
+            .or_else(|| {
+                self.config_info
+                    .state
+                    .connections
+                    .iter()
+                    .find(|conn| !conn.id.is_empty() && !is_ftp(conn))
+            })
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn open_connection_editor(
         &mut self,
         connection: Connection,
@@ -452,13 +658,102 @@ impl KunTerminalApp {
         self.connection_ui.editor = Some(editor);
     }
 
+    fn open_group_editor(
+        &mut self,
+        renaming: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.connection_ui.return_focus = window.focused(cx);
+        let editor = GroupEditor::new(renaming, window, cx);
+        editor.focus(window, cx);
+        self.connection_ui.group_editor = Some(editor);
+    }
+
+    fn save_group_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((renaming, raw_name)) = self
+            .connection_ui
+            .group_editor
+            .as_ref()
+            .map(|editor| (editor.renaming.clone(), editor.name.read(cx).value().trim().to_owned()))
+        else {
+            return;
+        };
+        if raw_name.is_empty() {
+            if let Some(editor) = &mut self.connection_ui.group_editor {
+                editor.error = Some("分组名称不能为空。".into());
+            }
+            return;
+        }
+        match renaming {
+            None => match self.config_store.add_connection_group(&raw_name) {
+                Ok(groups) => {
+                    self.config_info.state.connection_groups = groups;
+                    self.config_info.loaded_from_disk = true;
+                    self.config_info.warning = None;
+                    self.connection_ui.group_editor = None;
+                    self.connection_ui.filter = ConnectionFilter::Group(raw_name.clone());
+                    self.restore_connection_focus(window, cx);
+                    self.report_connection_result(
+                        true,
+                        Message::Named("已新建分组", raw_name),
+                        false,
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    if let Some(editor) = &mut self.connection_ui.group_editor {
+                        editor.error = Some(err.to_string());
+                    }
+                }
+            },
+            Some(old_name) => {
+                if old_name == raw_name {
+                    self.connection_ui.group_editor = None;
+                    self.restore_connection_focus(window, cx);
+                    return;
+                }
+                match self.config_store.rename_connection_group(&old_name, &raw_name) {
+                    Ok(result) => {
+                        self.config_info.state.connection_groups = result.groups;
+                        self.config_info.state.connections = result.connections;
+                        self.config_info.state.port_forwards = result.port_forwards.clone();
+                        self.config_info.loaded_from_disk = true;
+                        self.config_info.warning = None;
+                        self.terminal_workspace
+                            .update(cx, |ws, cx| ws.sync_port_forwards(result.port_forwards, &[], cx));
+                        if matches!(
+                            &self.connection_ui.filter,
+                            ConnectionFilter::Group(active) if active == &old_name
+                        ) {
+                            self.connection_ui.filter = ConnectionFilter::Group(raw_name.clone());
+                        }
+                        self.connection_ui.group_editor = None;
+                        self.restore_connection_focus(window, cx);
+                        self.report_connection_result(
+                            true,
+                            Message::Named("已重命名分组", raw_name),
+                            false,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        if let Some(editor) = &mut self.connection_ui.group_editor {
+                            editor.error = Some(err.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn show_connection_confirmation(
         &mut self,
         confirmation: ConnectionConfirmation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.connection_ui.editor.is_none() {
+        if self.connection_ui.editor.is_none() && self.connection_ui.group_editor.is_none() {
             self.connection_ui.return_focus = window.focused(cx);
         }
         self.connection_ui.confirmation = Some(confirmation);
@@ -487,7 +782,9 @@ impl KunTerminalApp {
     }
 
     fn restore_connection_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &self.connection_ui.editor {
+        if let Some(group_editor) = &self.connection_ui.group_editor {
+            group_editor.focus(window, cx);
+        } else if let Some(editor) = &self.connection_ui.editor {
             editor.focus(window, cx);
         } else if let Some(focus) = self.connection_ui.return_focus.take() {
             window.focus(&focus, cx);
@@ -520,16 +817,91 @@ impl KunTerminalApp {
         self.report_connection_result(true, message, false, cx);
     }
 
+    fn move_connection_to_group(
+        &mut self,
+        id: String,
+        target_group: String,
+        cx: &mut Context<Self>,
+    ) {
+        let target_group = target_group.trim().to_owned();
+        if self
+            .saved_connection(&id)
+            .is_none_or(|conn| group_name(conn) == target_group)
+        {
+            return;
+        }
+        let moved = match self.config_store.move_connection_to_group(&id, &target_group) {
+            Ok(moved) => moved,
+            Err(err) => {
+                self.report_connection_result(
+                    false,
+                    Message::Failure("移动失败。", err.to_string()),
+                    false,
+                    cx,
+                );
+                return;
+            }
+        };
+        if let Some(slot) = self
+            .config_info
+            .state
+            .connections
+            .iter_mut()
+            .find(|conn| conn.id == moved.id)
+        {
+            *slot = moved.clone();
+        }
+        self.config_info.loaded_from_disk = true;
+        self.config_info.warning = None;
+
+        let manager = &cx.global::<crate::persistence::DesktopRuntime>().port_forwards;
+        for rule in &self.config_info.state.port_forwards {
+            if rule.is_shared() && !rule.applies_to(&moved) {
+                manager.clear_state_for_connection(&rule.id, &moved.id);
+            }
+        }
+        self.terminal_workspace.update(cx, |ws, cx| {
+            ws.sync_port_forward_ticker(cx);
+            cx.notify();
+        });
+
+        self.reset_missing_connection_group();
+        let display_group = if target_group.is_empty() {
+            tr("默认")
+        } else {
+            target_group.as_str()
+        };
+        self.report_connection_result(
+            true,
+            Message::Named("已移动到分组", format!("{} → {}", moved.name, display_group)),
+            false,
+            cx,
+        );
+    }
+
     fn reset_missing_connection_group(&mut self) {
-        if let Some(group) = &self.connection_ui.group
-            && !self
+        if let ConnectionFilter::Group(group) = &self.connection_ui.filter {
+            let exists = self
                 .config_info
                 .state
-                .connections
+                .connection_groups
                 .iter()
-                .any(|conn| group_name(conn) == group)
-        {
-            self.connection_ui.group = None;
+                .any(|g| g.trim() == group)
+                || self
+                    .config_info
+                    .state
+                    .connections
+                    .iter()
+                    .any(|conn| group_name(conn) == group)
+                || self
+                    .config_info
+                    .state
+                    .port_forwards
+                    .iter()
+                    .any(|rule| rule.is_shared() && rule.group.trim() == group);
+            if !exists {
+                self.connection_ui.filter = ConnectionFilter::All;
+            }
         }
     }
 
@@ -553,7 +925,7 @@ impl KunTerminalApp {
                         self.config_info
                             .state
                             .port_forwards
-                            .retain(|rule| rule.connection_id != id);
+                            .retain(|rule| rule.is_shared() || rule.connection_id != id);
                         self.backend.close_by_connection_id(&id);
                         cx.global::<crate::persistence::DesktopRuntime>()
                             .port_forwards
@@ -572,6 +944,79 @@ impl KunTerminalApp {
                     }
                     Err(err) => {
                         self.report_connection_result(false, Message::Failure("删除失败。", err.to_string()), false, cx)
+                    }
+                }
+            }
+            ConnectionConfirmation::DeleteGroup { name, .. } => {
+                let removed_ids: Vec<String> = self
+                    .config_info
+                    .state
+                    .port_forwards
+                    .iter()
+                    .filter(|rule| rule.is_shared() && rule.group.trim() == name)
+                    .map(|rule| rule.id.clone())
+                    .collect();
+                match self.config_store.delete_connection_group(&name) {
+                    Ok(result) => {
+                        self.config_info.state.connection_groups = result.groups;
+                        self.config_info.state.connections = result.connections;
+                        self.config_info.state.port_forwards = result.port_forwards.clone();
+                        self.config_info.loaded_from_disk = true;
+                        self.config_info.warning = None;
+                        self.terminal_workspace.update(cx, |ws, cx| {
+                            ws.sync_port_forwards(result.port_forwards, &removed_ids, cx);
+                        });
+                        if matches!(
+                            &self.connection_ui.filter,
+                            ConnectionFilter::Group(active) if active == &name
+                        ) {
+                            self.connection_ui.filter = ConnectionFilter::All;
+                        }
+                        self.report_connection_result(
+                            true,
+                            Message::Named("已删除分组", name),
+                            false,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        self.report_connection_result(
+                            false,
+                            Message::Failure("删除失败。", err.to_string()),
+                            false,
+                            cx,
+                        );
+                    }
+                }
+            }
+            ConnectionConfirmation::DeleteSharedForward { rule } => {
+                let rule_id = rule.id.clone();
+                match self
+                    .config_store
+                    .update_port_forwards(|list| list.retain(|item| item.id != rule_id))
+                {
+                    Ok(rules) => {
+                        self.config_info.state.port_forwards = rules.clone();
+                        self.config_info.loaded_from_disk = true;
+                        self.config_info.warning = None;
+                        let removed = [rule_id];
+                        self.terminal_workspace.update(cx, |ws, cx| {
+                            ws.sync_port_forwards(rules, &removed, cx);
+                        });
+                        self.report_connection_result(
+                            true,
+                            Message::Named("已删除共享转发", rule.name),
+                            false,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        self.report_connection_result(
+                            false,
+                            Message::Failure("删除失败。", err.to_string()),
+                            false,
+                            cx,
+                        );
                     }
                 }
             }

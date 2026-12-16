@@ -88,6 +88,13 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "复制本地地址" => "Copy local address",
         "复制远端地址" => "Copy remote address",
         "方向" => "Direction",
+        "规则域" => "Scope",
+        "私有" => "Private",
+        "共享" => "Shared",
+        "已被私有规则覆盖" => "Overridden by private rule",
+        "应用于该分组下所有连接；若与私有规则端口冲突，优先使用私有规则。" => {
+            "Applies to all connections in this group; private rules take priority on port conflicts."
+        }
         "本地转发 (-L)" => "Local (-L)",
         "远端转发 (-R)" => "Remote (-R)",
         "远端服务 → 本地访问" => "Remote service → Local access",

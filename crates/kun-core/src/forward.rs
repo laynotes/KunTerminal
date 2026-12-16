@@ -51,6 +51,13 @@ pub struct PortForwardSnapshot {
     pub active_connections: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortForwardRuleSummary {
+    pub running: usize,
+    pub starting: usize,
+    pub error: usize,
+}
+
 struct PooledSshHandle {
     generation: u64,
     handle: Arc<client::Handle<SshClientHandler>>,
@@ -104,13 +111,15 @@ impl Drop for ActiveConnGuard {
     }
 }
 
+type ForwardInstanceKey = (String, String);
+
 pub struct PortForwardManager {
     known_hosts_path: PathBuf,
     next_generation: AtomicU64,
     next_ssh_generation: AtomicU64,
-    entries: Arc<Mutex<HashMap<String, ActiveEntry>>>,
+    entries: Arc<Mutex<HashMap<ForwardInstanceKey, ActiveEntry>>>,
     ssh_pool: Arc<AsyncMutex<HashMap<String, PooledSshHandle>>>,
-    remote_routes: Arc<Mutex<HashMap<String, RemoteForwardRoute>>>,
+    remote_routes: Arc<Mutex<HashMap<ForwardInstanceKey, RemoteForwardRoute>>>,
 }
 
 impl Default for PortForwardManager {
@@ -166,14 +175,15 @@ impl PortForwardManager {
         let direction = rule.direction;
         let local_port = rule.local_port;
         let remote_port = rule.remote_port;
-        let connection_id = if !rule.connection_id.trim().is_empty() {
-            rule.connection_id.trim().to_owned()
-        } else {
+        let connection_id = if !conn.id.trim().is_empty() {
             conn.id.trim().to_owned()
+        } else {
+            rule.connection_id.trim().to_owned()
         };
+        let entry_key = (rule_id.clone(), connection_id.clone());
 
-        // Ensure any previous listener for the same rule drops before rebinding.
-        self.stop_inner(&rule_id, false);
+        // Ensure any previous listener for the same rule on this connection drops before rebinding.
+        self.stop_inner(&entry_key, false);
 
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let bytes_up = Arc::new(AtomicU64::new(0));
@@ -186,8 +196,8 @@ impl PortForwardManager {
                 .lock()
                 .map_err(|_| CoreError::Internal("端口转发状态锁不可用".into()))?;
             let dup = direction == PortForwardDirection::Remote
-                && entries.iter().any(|(id, existing)| {
-                    id != &rule_id
+                && entries.iter().any(|(key, existing)| {
+                    key != &entry_key
                         && existing.connection_id == connection_id
                         && existing.direction == PortForwardDirection::Remote
                         && matches!(
@@ -198,7 +208,7 @@ impl PortForwardManager {
                         && bind_hosts_overlap(&existing.remote_host, &remote_host)
                 });
             entries.insert(
-                rule_id.clone(),
+                entry_key.clone(),
                 ActiveEntry {
                     connection_id: connection_id.clone(),
                     direction,
@@ -224,21 +234,21 @@ impl PortForwardManager {
 
         if duplicate_remote {
             let msg = format!("远端端口 {remote_port} 被占用或服务器拒绝转发");
-            self.record_error(&rule_id, generation, msg.clone(), true);
+            self.record_error(&entry_key, generation, msg.clone(), true);
             return Err(CoreError::Validation(msg));
         }
 
         let rt = match ssh_runtime() {
             Ok(rt) => rt,
             Err(err) => {
-                self.record_error(&rule_id, generation, err.to_string(), false);
+                self.record_error(&entry_key, generation, err.to_string(), false);
                 return Err(err);
             }
         };
 
         if direction == PortForwardDirection::Remote {
             return self.start_remote(
-                rule_id,
+                entry_key,
                 connection_id,
                 local_host,
                 local_port,
@@ -280,7 +290,7 @@ impl PortForwardManager {
         let (listener, ssh_gen, handle) = match setup_result {
             Ok(tuple) => tuple,
             Err((err, port_in_use)) => {
-                self.record_error(&rule_id, generation, err.to_string(), port_in_use);
+                self.record_error(&entry_key, generation, err.to_string(), port_in_use);
                 return Err(err);
             }
         };
@@ -293,7 +303,7 @@ impl PortForwardManager {
                 .entries
                 .lock()
                 .map_err(|_| CoreError::Internal("端口转发状态锁不可用".into()))?;
-            match entries.get_mut(&rule_id) {
+            match entries.get_mut(&entry_key) {
                 Some(entry) if entry.generation == generation => {
                     entry.status = PortForwardStatus::Running;
                     entry.started_at = Some(Instant::now());
@@ -378,7 +388,7 @@ impl PortForwardManager {
             drop(listener);
             if let Some(message) = unexpected_error {
                 if let Ok(mut guard) = entries_ref.lock()
-                    && let Some(entry) = guard.get_mut(&rule_id)
+                    && let Some(entry) = guard.get_mut(&entry_key)
                     && entry.generation == generation
                 {
                     entry.status = PortForwardStatus::Error {
@@ -407,7 +417,7 @@ impl PortForwardManager {
     #[allow(clippy::too_many_arguments)]
     fn start_remote(
         &self,
-        rule_id: String,
+        entry_key: ForwardInstanceKey,
         connection_id: String,
         local_host: String,
         local_port: u16,
@@ -437,7 +447,7 @@ impl PortForwardManager {
                     (CoreError::Internal("远端转发路由锁不可用".into()), false)
                 })?;
                 routes.insert(
-                    rule_id.clone(),
+                    entry_key.clone(),
                     RemoteForwardRoute {
                         connection_id: connection_id.clone(),
                         ssh_generation: ssh_gen,
@@ -474,7 +484,7 @@ impl PortForwardManager {
                 }
                 Ok(Err(russh::Error::RequestDenied)) => {
                     if let Ok(mut routes) = self.remote_routes.lock() {
-                        routes.remove(&rule_id);
+                        routes.remove(&entry_key);
                     }
                     let cmd = build_remote_denied_probe_cmd(remote_port);
                     let probe =
@@ -483,7 +493,7 @@ impl PortForwardManager {
                 }
                 Ok(Err(err)) => {
                     if let Ok(mut routes) = self.remote_routes.lock() {
-                        routes.remove(&rule_id);
+                        routes.remove(&entry_key);
                     }
                     Err((
                         CoreError::Ssh(format!("远端端口转发失败：{err}")),
@@ -492,7 +502,7 @@ impl PortForwardManager {
                 }
                 Err(_) => {
                     if let Ok(mut routes) = self.remote_routes.lock() {
-                        routes.remove(&rule_id);
+                        routes.remove(&entry_key);
                     }
                     Err((
                         CoreError::Ssh(format!(
@@ -507,7 +517,7 @@ impl PortForwardManager {
         let (ssh_gen, handle, warning) = match setup_result {
             Ok(tuple) => tuple,
             Err((err, port_in_use)) => {
-                self.record_error(&rule_id, generation, err.to_string(), port_in_use);
+                self.record_error(&entry_key, generation, err.to_string(), port_in_use);
                 return Err(err);
             }
         };
@@ -517,7 +527,7 @@ impl PortForwardManager {
                 .entries
                 .lock()
                 .map_err(|_| CoreError::Internal("端口转发状态锁不可用".into()))?;
-            match entries.get_mut(&rule_id) {
+            match entries.get_mut(&entry_key) {
                 Some(entry) if entry.generation == generation => {
                     entry.status = PortForwardStatus::Running;
                     entry.warning = warning;
@@ -537,7 +547,7 @@ impl PortForwardManager {
 
         if !should_run {
             if let Ok(mut routes) = self.remote_routes.lock() {
-                routes.remove(&rule_id);
+                routes.remove(&entry_key);
             }
             let _ = shutdown_tx.send(true);
             rt.block_on(async {
@@ -553,35 +563,52 @@ impl PortForwardManager {
     }
 
     pub fn stop(&self, rule_id: &str) {
-        self.stop_inner(rule_id, true);
+        let keys: Vec<ForwardInstanceKey> = {
+            let Ok(entries) = self.entries.lock() else {
+                return;
+            };
+            entries
+                .keys()
+                .filter(|(id, _)| id == rule_id)
+                .cloned()
+                .collect()
+        };
+        for key in keys {
+            self.stop_inner(&key, true);
+        }
+    }
+
+    pub fn stop_for_rule_on_connection(&self, rule_id: &str, connection_id: &str) {
+        let key = (rule_id.to_owned(), connection_id.to_owned());
+        self.stop_inner(&key, true);
     }
 
     pub fn stop_for_connection(&self, connection_id: &str) {
-        let rule_ids: Vec<String> = {
+        let keys: Vec<ForwardInstanceKey> = {
             let Ok(entries) = self.entries.lock() else {
                 return;
             };
             entries
                 .iter()
                 .filter(|(_, entry)| entry.connection_id == connection_id)
-                .map(|(id, _)| id.clone())
+                .map(|(key, _)| key.clone())
                 .collect()
         };
-        for id in rule_ids {
-            self.stop_inner(&id, false);
+        for key in keys {
+            self.stop_inner(&key, false);
         }
         self.disconnect_pool_connection(connection_id);
     }
 
     pub fn stop_all(&self) {
-        let rule_ids: Vec<String> = {
+        let keys: Vec<ForwardInstanceKey> = {
             let Ok(entries) = self.entries.lock() else {
                 return;
             };
             entries.keys().cloned().collect()
         };
-        for id in rule_ids {
-            self.stop_inner(&id, false);
+        for key in keys {
+            self.stop_inner(&key, false);
         }
         if let Ok(mut routes) = self.remote_routes.lock() {
             routes.clear();
@@ -606,14 +633,76 @@ impl PortForwardManager {
     pub fn clear_state(&self, rule_id: &str) {
         self.stop(rule_id);
         if let Ok(mut entries) = self.entries.lock() {
-            entries.remove(rule_id);
+            entries.retain(|(id, _), _| id != rule_id);
+        }
+    }
+
+    pub fn clear_state_for_connection(&self, rule_id: &str, connection_id: &str) {
+        let key = (rule_id.to_owned(), connection_id.to_owned());
+        self.stop_inner(&key, true);
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.remove(&key);
         }
     }
 
     pub fn snapshot(&self, rule_id: &str) -> Option<PortForwardSnapshot> {
         let entries = self.entries.lock().ok()?;
-        let entry = entries.get(rule_id)?;
+        let ((id, _), entry) = entries.iter().find(|((id, _), _)| id == rule_id)?;
+        Some(snapshot_from_entry(id, entry))
+    }
+
+    pub fn snapshot_for(&self, rule_id: &str, connection_id: &str) -> Option<PortForwardSnapshot> {
+        let entries = self.entries.lock().ok()?;
+        let key = (rule_id.to_owned(), connection_id.to_owned());
+        let entry = entries.get(&key)?;
         Some(snapshot_from_entry(rule_id, entry))
+    }
+
+    pub fn active_connection_ids_for_rule(&self, rule_id: &str) -> Vec<String> {
+        let Ok(entries) = self.entries.lock() else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .filter(|((id, _), entry)| {
+                id == rule_id
+                    && matches!(
+                        entry.status,
+                        PortForwardStatus::Starting | PortForwardStatus::Running
+                    )
+            })
+            .map(|((_, conn_id), _)| conn_id.clone())
+            .collect()
+    }
+
+    pub fn has_any_active(&self) -> bool {
+        let Ok(entries) = self.entries.lock() else {
+            return false;
+        };
+        entries.values().any(|entry| {
+            matches!(
+                entry.status,
+                PortForwardStatus::Starting | PortForwardStatus::Running
+            )
+        })
+    }
+
+    pub fn rule_summary(&self, rule_id: &str) -> PortForwardRuleSummary {
+        let Ok(entries) = self.entries.lock() else {
+            return PortForwardRuleSummary::default();
+        };
+        let mut summary = PortForwardRuleSummary::default();
+        for ((id, _), entry) in entries.iter() {
+            if id == rule_id {
+                match entry.status {
+                    PortForwardStatus::Running => summary.running += 1,
+                    PortForwardStatus::Starting => summary.starting += 1,
+                    PortForwardStatus::Error { .. } => summary.error += 1,
+                    PortForwardStatus::Stopped => {}
+                }
+            }
+        }
+        summary
     }
 
     pub fn snapshots_for_connection(&self, connection_id: &str) -> Vec<PortForwardSnapshot> {
@@ -623,7 +712,7 @@ impl PortForwardManager {
         entries
             .iter()
             .filter(|(_, entry)| entry.connection_id == connection_id)
-            .map(|(id, entry)| snapshot_from_entry(id, entry))
+            .map(|((id, _), entry)| snapshot_from_entry(id, entry))
             .collect()
     }
 
@@ -821,9 +910,15 @@ impl PortForwardManager {
         Ok((ssh_gen, arc))
     }
 
-    fn record_error(&self, rule_id: &str, generation: u64, message: String, port_in_use: bool) {
+    fn record_error(
+        &self,
+        entry_key: &ForwardInstanceKey,
+        generation: u64,
+        message: String,
+        port_in_use: bool,
+    ) {
         if let Ok(mut entries) = self.entries.lock()
-            && let Some(entry) = entries.get_mut(rule_id)
+            && let Some(entry) = entries.get_mut(entry_key)
             && entry.generation == generation
         {
             entry.status = PortForwardStatus::Error {
@@ -839,12 +934,12 @@ impl PortForwardManager {
         }
     }
 
-    fn stop_inner(&self, rule_id: &str, maybe_prune_pool: bool) {
+    fn stop_inner(&self, entry_key: &ForwardInstanceKey, maybe_prune_pool: bool) {
         let (shutdown, done, remote_cancel, conn_id) = {
             let Ok(mut entries) = self.entries.lock() else {
                 return;
             };
-            let Some(entry) = entries.get_mut(rule_id) else {
+            let Some(entry) = entries.get_mut(entry_key) else {
                 return;
             };
             entry.generation = entry.generation.saturating_add(1);
@@ -861,7 +956,7 @@ impl PortForwardManager {
         };
 
         if let Ok(mut routes) = self.remote_routes.lock() {
-            routes.remove(rule_id);
+            routes.remove(entry_key);
         }
         if let Some(tx) = shutdown {
             let _ = tx.send(true);
@@ -937,14 +1032,14 @@ fn normalize_bind_host(host: &str) -> BindScope {
     }
 }
 
-fn bind_hosts_overlap(a: &str, b: &str) -> bool {
+pub fn bind_hosts_overlap(a: &str, b: &str) -> bool {
     let na = normalize_bind_host(a);
     let nb = normalize_bind_host(b);
     na == BindScope::Any || nb == BindScope::Any || na == nb
 }
 
 fn find_remote_route(
-    routes: &HashMap<String, RemoteForwardRoute>,
+    routes: &HashMap<ForwardInstanceKey, RemoteForwardRoute>,
     connection_id: &str,
     ssh_generation: u64,
     connected_address: &str,
@@ -1701,6 +1796,7 @@ sJWR7W+cGvJ/vLsw==
             remote_port: echo_port,
             auto_start: false,
             open_browser: false,
+            ..Default::default()
         };
 
         manager.start(&rule, &conn, 30).unwrap();
@@ -1794,6 +1890,7 @@ sJWR7W+cGvJ/vLsw==
             remote_port,
             auto_start: false,
             open_browser: false,
+            ..Default::default()
         };
 
         manager.start(&rule, &conn, 30).unwrap();
@@ -1841,6 +1938,7 @@ sJWR7W+cGvJ/vLsw==
             remote_port: busy_remote_port,
             auto_start: false,
             open_browser: false,
+            ..Default::default()
         };
         let err = manager.start(&busy_rule, &conn, 30).unwrap_err();
         assert!(err.to_string().contains(&busy_remote_port.to_string()));
@@ -2058,6 +2156,7 @@ PROC6 00000000000000000000000000000000:0BB8
             remote_port: 13000,
             auto_start: false,
             open_browser: false,
+            ..Default::default()
         };
         let err = mgr_a.start(&rule_a, &conn_a, 30).unwrap_err();
         assert!(err.to_string().contains("AllowTcpForwarding=no"));
@@ -2094,6 +2193,7 @@ PROC6 00000000000000000000000000000000:0BB8
             remote_port,
             auto_start: false,
             open_browser: false,
+            ..Default::default()
         };
         mgr_b.start(&rule_b, &conn_b, 30).unwrap();
         let snap_b = mgr_b.snapshot("rule-gateway-warn").unwrap();
@@ -2105,6 +2205,110 @@ PROC6 00000000000000000000000000000000:0BB8
                 .is_some_and(|w| w.contains("GatewayPorts"))
         );
         mgr_b.stop_all();
+        task_b.abort();
+    }
+
+    #[test]
+    fn isolates_shared_rule_runtime_state_per_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let kh_path = dir.path().join("known_hosts");
+        let (mut conn_a, task_a) = start_test_ssh_server(&kh_path);
+        conn_a.id = "conn-a".into();
+        let (mut conn_b, task_b) = start_test_ssh_server(&kh_path);
+        conn_b.id = "conn-b".into();
+
+        let local_port = reserve_free_port();
+        let manager = PortForwardManager::with_known_hosts_path(&kh_path);
+        let shared_rule = PortForwardRule {
+            id: "pf-shared-1".into(),
+            scope: kun_proto::PortForwardScope::Shared,
+            connection_id: String::new(),
+            group: "Cluster".into(),
+            name: "App".into(),
+            direction: PortForwardDirection::Local,
+            local_host: "127.0.0.1".into(),
+            local_port,
+            remote_host: "127.0.0.1".into(),
+            remote_port: 8080,
+            auto_start: false,
+            open_browser: false,
+        };
+
+        manager.start(&shared_rule, &conn_a, 30).unwrap();
+        assert_eq!(
+            manager.snapshot_for("pf-shared-1", "conn-a").unwrap().status,
+            PortForwardStatus::Running
+        );
+        assert!(manager.snapshot_for("pf-shared-1", "conn-b").is_none());
+        assert_eq!(manager.running_count_for_connection("conn-a"), 1);
+        assert_eq!(manager.running_count_for_connection("conn-b"), 0);
+        assert_eq!(
+            manager.rule_summary("pf-shared-1"),
+            PortForwardRuleSummary {
+                running: 1,
+                starting: 0,
+                error: 0,
+            }
+        );
+
+        // Starting the same local-port shared rule on conn-b fails with port-in-use
+        // without clobbering conn-a's running state.
+        let err = manager.start(&shared_rule, &conn_b, 30).unwrap_err();
+        assert!(err.to_string().contains(&local_port.to_string()));
+        assert_eq!(
+            manager.snapshot_for("pf-shared-1", "conn-a").unwrap().status,
+            PortForwardStatus::Running
+        );
+        assert!(matches!(
+            manager.snapshot_for("pf-shared-1", "conn-b").unwrap().status,
+            PortForwardStatus::Error {
+                port_in_use: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            manager.rule_summary("pf-shared-1"),
+            PortForwardRuleSummary {
+                running: 1,
+                starting: 0,
+                error: 1,
+            }
+        );
+
+        manager.stop_for_rule_on_connection("pf-shared-1", "conn-a");
+        assert_eq!(
+            manager.snapshot_for("pf-shared-1", "conn-a").unwrap().status,
+            PortForwardStatus::Stopped
+        );
+        assert_eq!(
+            manager.rule_summary("pf-shared-1"),
+            PortForwardRuleSummary {
+                running: 0,
+                starting: 0,
+                error: 1,
+            }
+        );
+        // Now conn-b can start the shared rule cleanly.
+        manager.start(&shared_rule, &conn_b, 30).unwrap();
+        assert_eq!(
+            manager.snapshot_for("pf-shared-1", "conn-b").unwrap().status,
+            PortForwardStatus::Running
+        );
+        assert_eq!(
+            manager.active_connection_ids_for_rule("pf-shared-1"),
+            vec!["conn-b".to_string()]
+        );
+        assert_eq!(
+            manager.rule_summary("pf-shared-1"),
+            PortForwardRuleSummary {
+                running: 1,
+                starting: 0,
+                error: 0,
+            }
+        );
+
+        manager.stop_all();
+        task_a.abort();
         task_b.abort();
     }
 

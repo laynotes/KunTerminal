@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use kun_proto::{
     AIProviderSettings, AiApiProvider, CommandState, Connection, LegacyConfigState,
-    PortForwardDirection, PortForwardRule, Settings,
+    PortForwardDirection, PortForwardRule, PortForwardScope, Settings,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -20,6 +20,13 @@ static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock_config() -> Result<MutexGuard<'static, ()>, CoreError> {
     CONFIG_WRITE_LOCK.lock().map_err(|_| CoreError::Internal("配置写入锁不可用".into()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupMutationResult {
+    pub groups: Vec<String>,
+    pub connections: Vec<Connection>,
+    pub port_forwards: Vec<PortForwardRule>,
 }
 
 #[derive(Debug, Clone)]
@@ -273,6 +280,11 @@ impl ConfigStore {
         for rule in &mut rules {
             rule.id = rule.id.trim().to_string();
             rule.connection_id = rule.connection_id.trim().to_string();
+            rule.group = rule.group.trim().to_string();
+            match rule.scope {
+                PortForwardScope::Private => rule.group.clear(),
+                PortForwardScope::Shared => rule.connection_id.clear(),
+            }
             rule.name = rule.name.trim().to_string();
             rule.local_host = rule.local_host.trim().to_string();
             if rule.local_host.is_empty() {
@@ -531,6 +543,146 @@ impl ConfigStore {
         Ok(redact_connection(conn))
     }
 
+    pub fn add_connection_group(&self, name: &str) -> Result<Vec<String>, CoreError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(CoreError::Validation("分组名称不能为空".into()));
+        }
+        let _lock = lock_config()?;
+        let mut state = self.read_raw_state_or_default()?;
+        let mut groups = read_connection_groups(&state);
+        if !groups.iter().any(|group| group == name) {
+            groups.push(name.to_owned());
+            write_connection_groups(&mut state, &groups);
+            self.write_raw_state(&state)?;
+        }
+        Ok(groups)
+    }
+
+    pub fn rename_connection_group(
+        &self,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<GroupMutationResult, CoreError> {
+        let old_name = old_name.trim();
+        let new_name = new_name.trim();
+        if old_name.is_empty() {
+            return Err(CoreError::Validation("默认分组不能重命名".into()));
+        }
+        if new_name.is_empty() {
+            return Err(CoreError::Validation("分组名称不能为空".into()));
+        }
+        let _lock = lock_config()?;
+        let mut state = self.read_raw_state_or_default()?;
+        let mut groups = Vec::new();
+        for existing in read_connection_groups(&state) {
+            let next = if existing == old_name {
+                new_name.to_owned()
+            } else {
+                existing
+            };
+            if !groups.iter().any(|item| item == &next) {
+                groups.push(next);
+            }
+        }
+        if !groups.iter().any(|item| item == new_name) {
+            groups.push(new_name.to_owned());
+        }
+        write_connection_groups(&mut state, &groups);
+
+        for conn in raw_connections(&mut state)? {
+            if let Some(obj) = conn.as_object_mut()
+                && obj.get("group").and_then(Value::as_str).map(str::trim) == Some(old_name)
+            {
+                obj.insert("group".to_string(), Value::String(new_name.to_owned()));
+            }
+        }
+        if let Some(forwards) = state.get_mut("portForwards").and_then(Value::as_array_mut) {
+            for rule in forwards {
+                if let Some(obj) = rule.as_object_mut()
+                    && obj.get("scope").and_then(Value::as_str) == Some("shared")
+                    && obj.get("group").and_then(Value::as_str).map(str::trim) == Some(old_name)
+                {
+                    obj.insert("group".to_string(), Value::String(new_name.to_owned()));
+                }
+            }
+        }
+
+        self.write_raw_state(&state)?;
+        let parsed: LegacyConfigState = serde_json::from_value(Value::Object(state))
+            .map_err(|err| CoreError::Internal(format!("读取分组变更失败: {err}")))?;
+        Ok(GroupMutationResult {
+            groups,
+            connections: parsed.connections.into_iter().map(redact_connection).collect(),
+            port_forwards: parsed.port_forwards,
+        })
+    }
+
+    pub fn delete_connection_group(&self, name: &str) -> Result<GroupMutationResult, CoreError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(CoreError::Validation("默认分组不能删除".into()));
+        }
+        let _lock = lock_config()?;
+        let mut state = self.read_raw_state_or_default()?;
+        let mut groups = read_connection_groups(&state);
+        groups.retain(|group| group != name);
+        write_connection_groups(&mut state, &groups);
+
+        for conn in raw_connections(&mut state)? {
+            if let Some(obj) = conn.as_object_mut()
+                && obj.get("group").and_then(Value::as_str).map(str::trim) == Some(name)
+            {
+                obj.insert("group".to_string(), Value::String(String::new()));
+            }
+        }
+        if let Some(forwards) = state.get_mut("portForwards").and_then(Value::as_array_mut) {
+            forwards.retain(|rule| {
+                let is_shared = rule.get("scope").and_then(Value::as_str) == Some("shared");
+                let same_group =
+                    rule.get("group").and_then(Value::as_str).map(str::trim) == Some(name);
+                !(is_shared && same_group)
+            });
+            if forwards.is_empty() {
+                state.remove("portForwards");
+            }
+        }
+
+        self.write_raw_state(&state)?;
+        let parsed: LegacyConfigState = serde_json::from_value(Value::Object(state))
+            .map_err(|err| CoreError::Internal(format!("读取分组变更失败: {err}")))?;
+        Ok(GroupMutationResult {
+            groups,
+            connections: parsed.connections.into_iter().map(redact_connection).collect(),
+            port_forwards: parsed.port_forwards,
+        })
+    }
+
+    pub fn move_connection_to_group(&self, id: &str, group: &str) -> Result<Connection, CoreError> {
+        let id = id.trim();
+        let target_group = group.trim().to_owned();
+        if id.is_empty() {
+            return Err(CoreError::Validation("找不到指定的连接配置".into()));
+        }
+        let _lock = lock_config()?;
+        let mut state = self.read_raw_state_or_default()?;
+        let updated = {
+            let connections = raw_connections(&mut state)?;
+            let Some(entry) = connections
+                .iter_mut()
+                .find(|conn| connection_id(conn) == Some(id))
+                .and_then(Value::as_object_mut)
+            else {
+                return Err(CoreError::Validation("找不到指定的连接配置".into()));
+            };
+            entry.insert("group".to_string(), Value::String(target_group));
+            serde_json::from_value::<Connection>(Value::Object(entry.clone()))
+                .map_err(|err| CoreError::Internal(format!("读取连接配置失败: {err}")))?
+        };
+        self.write_raw_state(&state)?;
+        Ok(redact_connection(updated))
+    }
+
     pub fn delete_connection(&self, id: &str) -> Result<(), CoreError> {
         let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
@@ -540,7 +692,10 @@ impl ConfigStore {
         let mut changed = connections.len() != before;
         if let Some(forwards) = state.get_mut("portForwards").and_then(Value::as_array_mut) {
             let before_forwards = forwards.len();
-            forwards.retain(|rule| rule.get("connectionId").and_then(Value::as_str) != Some(id));
+            forwards.retain(|rule| {
+                let is_shared = rule.get("scope").and_then(Value::as_str) == Some("shared");
+                is_shared || rule.get("connectionId").and_then(Value::as_str) != Some(id)
+            });
             if forwards.len() != before_forwards {
                 changed = true;
             }
@@ -613,6 +768,38 @@ fn raw_connections(state: &mut Map<String, Value>) -> Result<&mut Vec<Value>, Co
 
 fn connection_id(value: &Value) -> Option<&str> {
     value.get("id").and_then(Value::as_str)
+}
+
+fn read_connection_groups(state: &Map<String, Value>) -> Vec<String> {
+    let mut groups = Vec::new();
+    if let Some(items) = state.get("connectionGroups").and_then(Value::as_array) {
+        for item in items {
+            if let Some(name) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                && !groups.iter().any(|existing| existing == name)
+            {
+                groups.push(name.to_owned());
+            }
+        }
+    }
+    groups
+}
+
+fn write_connection_groups(state: &mut Map<String, Value>, groups: &[String]) {
+    let mut normalized = Vec::new();
+    for group in groups {
+        let trimmed = group.trim();
+        if !trimmed.is_empty() && !normalized.iter().any(|existing| existing == trimmed) {
+            normalized.push(trimmed.to_owned());
+        }
+    }
+    if normalized.is_empty() {
+        state.remove("connectionGroups");
+    } else {
+        state.insert(
+            "connectionGroups".to_string(),
+            Value::Array(normalized.into_iter().map(Value::String).collect()),
+        );
+    }
 }
 
 pub fn normalize_settings(mut settings: Settings) -> Settings {
@@ -1014,7 +1201,9 @@ mod tests {
             .update_port_forwards(|list| {
                 list.push(PortForwardRule {
                     id: "pf-1".into(),
+                    scope: PortForwardScope::Private,
                     connection_id: "c1".into(),
+                    group: "ignored".into(),
                     name: " MySQL ".into(),
                     direction: PortForwardDirection::Local,
                     local_host: String::new(),
@@ -1026,7 +1215,9 @@ mod tests {
                 });
                 list.push(PortForwardRule {
                     id: "pf-2".into(),
+                    scope: PortForwardScope::Private,
                     connection_id: "c1".into(),
+                    group: String::new(),
                     name: " Webhook ".into(),
                     direction: PortForwardDirection::Remote,
                     local_host: "127.0.0.1".into(),
@@ -1036,25 +1227,246 @@ mod tests {
                     auto_start: false,
                     open_browser: true,
                 });
+                list.push(PortForwardRule {
+                    id: "pf-shared".into(),
+                    scope: PortForwardScope::Shared,
+                    connection_id: "c1".into(),
+                    group: " 生产环境 ".into(),
+                    name: " Redis ".into(),
+                    direction: PortForwardDirection::Local,
+                    local_host: "127.0.0.1".into(),
+                    local_port: 6379,
+                    remote_host: "127.0.0.1".into(),
+                    remote_port: 6379,
+                    auto_start: true,
+                    open_browser: false,
+                });
             })
             .unwrap();
-        assert_eq!(rules.len(), 2);
+        assert_eq!(rules.len(), 3);
         assert_eq!(rules[0].name, "MySQL");
+        assert!(rules[0].group.is_empty());
         assert_eq!(rules[0].direction, PortForwardDirection::Local);
         assert_eq!(rules[0].local_host, "127.0.0.1");
         assert_eq!(rules[1].name, "Webhook");
         assert_eq!(rules[1].direction, PortForwardDirection::Remote);
         assert_eq!(rules[1].remote_host, "127.0.0.1");
         assert!(!rules[1].open_browser);
+        assert_eq!(rules[2].scope, PortForwardScope::Shared);
+        assert!(rules[2].connection_id.is_empty());
+        assert_eq!(rules[2].group, "生产环境");
 
         let loaded = store.load_readonly();
         assert_eq!(loaded.state.port_forwards, rules);
 
+        // Deleting c1 removes private rules for c1 while preserving shared group rules.
         store.delete_connection("c1").unwrap();
+        let remaining = store.load_readonly().state.port_forwards;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "pf-shared");
+
+        store.update_port_forwards(|list| list.clear()).unwrap();
         assert!(store.load_readonly().state.port_forwards.is_empty());
 
         let raw: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
         assert!(raw.get("portForwards").is_none());
         assert_eq!(raw["legacyExtension"]["version"], 7);
+    }
+
+    #[test]
+    fn adds_renames_and_deletes_connection_groups_preserving_secrets_and_updating_shared_forwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let store = ConfigStore::at(&config_path);
+
+        let groups = store.add_connection_group(" Staging ").unwrap();
+        assert_eq!(groups, vec!["Staging".to_string()]);
+        assert_eq!(
+            store.load_readonly().state.connection_groups,
+            vec!["Staging".to_string()]
+        );
+        assert!(store.add_connection_group("   ").is_err());
+
+        let saved_conn = store
+            .save_connection(Connection {
+                name: "API".into(),
+                host: "10.0.0.10".into(),
+                port: 22,
+                username: "ops".into(),
+                password: "secret-pw".into(),
+                auth_type: "password".into(),
+                group: "Staging".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let other_conn = store
+            .save_connection(Connection {
+                name: "DB".into(),
+                host: "10.0.0.11".into(),
+                port: 22,
+                username: "ops".into(),
+                password: "db-pw".into(),
+                auth_type: "password".into(),
+                group: "Prod".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        store
+            .update_port_forwards(|list| {
+                list.push(PortForwardRule {
+                    id: "pf-shared-stage".into(),
+                    scope: PortForwardScope::Shared,
+                    group: "Staging".into(),
+                    name: "App".into(),
+                    local_port: 3000,
+                    remote_port: 3000,
+                    ..Default::default()
+                });
+                list.push(PortForwardRule {
+                    id: "pf-private-stage".into(),
+                    scope: PortForwardScope::Private,
+                    connection_id: saved_conn.id.clone(),
+                    name: "Private".into(),
+                    local_port: 4000,
+                    remote_port: 4000,
+                    ..Default::default()
+                });
+                list.push(PortForwardRule {
+                    id: "pf-shared-prod".into(),
+                    scope: PortForwardScope::Shared,
+                    group: "Prod".into(),
+                    name: "Prod Redis".into(),
+                    local_port: 6379,
+                    remote_port: 6379,
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+
+        let renamed = store.rename_connection_group("Staging", "QA").unwrap();
+        assert_eq!(renamed.groups, vec!["QA".to_string()]);
+        assert_eq!(
+            renamed
+                .connections
+                .iter()
+                .find(|c| c.id == saved_conn.id)
+                .unwrap()
+                .group,
+            "QA"
+        );
+        assert_eq!(
+            renamed
+                .port_forwards
+                .iter()
+                .find(|r| r.id == "pf-shared-stage")
+                .unwrap()
+                .group,
+            "QA"
+        );
+        assert_eq!(
+            renamed
+                .port_forwards
+                .iter()
+                .find(|r| r.id == "pf-private-stage")
+                .unwrap()
+                .connection_id,
+            saved_conn.id
+        );
+        assert_eq!(
+            store
+                .read_connection_with_secrets(&saved_conn.id)
+                .unwrap()
+                .password,
+            "secret-pw"
+        );
+
+        let deleted = store.delete_connection_group("QA").unwrap();
+        assert!(deleted.groups.is_empty());
+        assert_eq!(
+            deleted
+                .connections
+                .iter()
+                .find(|c| c.id == saved_conn.id)
+                .unwrap()
+                .group,
+            ""
+        );
+        assert_eq!(
+            deleted
+                .connections
+                .iter()
+                .find(|c| c.id == other_conn.id)
+                .unwrap()
+                .group,
+            "Prod"
+        );
+        let remaining_ids: Vec<&str> = deleted
+            .port_forwards
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(remaining_ids, vec!["pf-private-stage", "pf-shared-prod"]);
+        assert_eq!(
+            store
+                .read_connection_with_secrets(&saved_conn.id)
+                .unwrap()
+                .password,
+            "secret-pw"
+        );
+    }
+
+    #[test]
+    fn moves_connection_between_groups_preserving_secrets_and_opaque_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let store = ConfigStore::at(&config_path);
+
+        store.add_connection_group("Prod").unwrap();
+        let saved = store
+            .save_connection(Connection {
+                name: "Gateway".into(),
+                host: "10.0.0.20".into(),
+                port: 22,
+                username: "ops".into(),
+                password: "gateway-secret".into(),
+                auth_type: "password".into(),
+                group: "Staging".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mut raw: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+        raw["connections"][0]
+            .as_object_mut()
+            .unwrap()
+            .insert("customTag".into(), Value::String("keep-me".into()));
+        fs::write(&config_path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+
+        let moved_to_prod = store.move_connection_to_group(&saved.id, " Prod ").unwrap();
+        assert_eq!(moved_to_prod.group, "Prod");
+        assert!(moved_to_prod.password.is_empty());
+        assert_eq!(
+            store
+                .read_connection_with_secrets(&saved.id)
+                .unwrap()
+                .password,
+            "gateway-secret"
+        );
+
+        let moved_to_default = store.move_connection_to_group(&saved.id, "   ").unwrap();
+        assert_eq!(moved_to_default.group, "");
+        assert_eq!(
+            store
+                .read_connection_with_secrets(&saved.id)
+                .unwrap()
+                .password,
+            "gateway-secret"
+        );
+
+        let raw_after: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+        assert_eq!(raw_after["connections"][0]["customTag"], "keep-me");
+        assert_eq!(raw_after["connectionGroups"], serde_json::json!(["Prod"]));
+        assert!(store.move_connection_to_group("missing-id", "Prod").is_err());
     }
 }

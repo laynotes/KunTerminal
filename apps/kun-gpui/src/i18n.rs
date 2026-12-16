@@ -354,6 +354,35 @@ pub fn tr(label: &str) -> &str {
         "暂无保存的连接" => "No saved connections",
         "没有符合筛选条件的连接" => "No matching connections",
         "打开本地终端" => "Open local terminal",
+        "全部连接" => "All connections",
+        "连接分组" => "Groups",
+        "分组操作" => "Group actions",
+        "重命名分组" => "Rename group",
+        "删除分组" => "Delete group",
+        "在此分组新建连接" => "New connection in group",
+        "分组共享转发" => "Shared forwards",
+        "新建共享转发" => "New shared forward",
+        "删除共享转发" => "Delete shared forward",
+        "暂无共享规则，创建后将自动应用于此分组下的 SSH 连接" => {
+            "No shared rules yet. New rules apply to all SSH connections in this group."
+        }
+        "当前没有活动连接" => "No active connections",
+        "该分组暂无连接" => "No connections in this group",
+        "重命名后，分组内所有连接和绑定的共享端口转发规则将自动同步更新。" => {
+            "All connections and shared port forwards in this group will be updated automatically."
+        }
+        "分组名称不能为空" | "分组名称不能为空。" => "Group name cannot be empty.",
+        "默认分组不能重命名" => "The default group cannot be renamed.",
+        "默认分组不能删除" => "The default group cannot be deleted.",
+        "已新建分组" => "Created group",
+        "已重命名分组" => "Renamed group",
+        "已删除分组" => "Deleted group",
+        "已删除共享转发" => "Deleted shared forward",
+        "移动到分组" => "Move to group",
+        "已移动到分组" => "Moved to group",
+        "移动失败。" => "Could not move.",
+        "找不到指定的连接配置" => "Connection profile not found.",
+        "例如 生产环境" => "e.g. Production",
         "该配置的活动会话也会断开。" => {
             "Active sessions for this profile will disconnect."
         }
