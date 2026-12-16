@@ -1889,6 +1889,7 @@ impl TerminalWorkspace {
                         .into_any_element()
                 } else {
                     div()
+                        .flex_shrink_0()
                         .mx(px(12.0))
                         .mt(px(10.0))
                         .mb(px(2.0))
@@ -1925,6 +1926,7 @@ impl TerminalWorkspace {
                 }
             }
             None => div()
+                .flex_shrink_0()
                 .mx(px(12.0))
                 .mt(px(10.0))
                 .mb(px(2.0))
@@ -1943,12 +1945,14 @@ impl TerminalWorkspace {
         let detected_section = (!detected_entries.is_empty()).then(|| {
             let conn = target.as_ref().map(|(c, _, _)| c.clone());
             div()
+                .flex_shrink_0()
+                .px(px(12.0))
+                .pt(px(10.0))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
                 .child(
                     div()
-                        .mt(px(12.0))
                         .flex()
                         .items_center()
                         .gap(px(6.0))
@@ -1961,7 +1965,15 @@ impl TerminalWorkspace {
                         )
                         .child(count_badge(theme, detected_entries.len())),
                 )
-                .children(detected_entries.into_iter().enumerate().map(|(idx, entry)| {
+                .child(
+                    div()
+                        .id("pf-detected-scroll")
+                        .max_h(px(156.0))
+                        .overflow_y_scrollbar()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .children(detected_entries.into_iter().enumerate().map(|(idx, entry)| {
                     let service = entry.service;
                     let mapped_rule = rules.iter().find(|r| {
                         r.direction == PortForwardDirection::Local
@@ -2128,7 +2140,8 @@ impl TerminalWorkspace {
                             )
                             .into_any_element()
                     }
-                }))
+                })),
+                )
         });
 
         let new_rule_conn = target.as_ref().map(|(c, _, _)| c.clone());
@@ -2185,46 +2198,48 @@ impl TerminalWorkspace {
                     ),
             )
             .child(conn_strip)
+            .children(detected_section)
             .child(
                 div()
-                    .id("pf-drawer-scroll")
+                    .flex_shrink_0()
+                    .px(px(12.0))
+                    .pt(px(12.0))
+                    .pb(px(8.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.secondary_text())
+                            .child(tr("转发规则")),
+                    )
+                    .child(
+                        soft_primary_button("pf-new-rule", tr("+ 新建"), theme)
+                            .disabled(new_rule_conn.is_none())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(conn) = &new_rule_conn {
+                                    this.open_new_port_forward_modal(
+                                        conn.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("pf-rules-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
                     .px(px(12.0))
-                    .pt(px(4.0))
-                    .pb(px(18.0))
+                    .pt(px(2.0))
+                    .pb(px(16.0))
                     .flex()
                     .flex_col()
-                    .children(detected_section)
-                    .child(
-                        div()
-                            .mt(px(14.0))
-                            .mb(px(8.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.secondary_text())
-                                    .child(tr("转发规则")),
-                            )
-                            .child(
-                                soft_primary_button("pf-new-rule", tr("+ 新建"), theme)
-                                    .disabled(new_rule_conn.is_none())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(conn) = &new_rule_conn {
-                                            this.open_new_port_forward_modal(
-                                                conn.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            ),
-                    )
                     .when(rules.is_empty(), |el| {
                         el.child(
                             div()
