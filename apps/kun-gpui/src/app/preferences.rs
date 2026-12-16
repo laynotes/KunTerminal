@@ -1,9 +1,13 @@
 mod fonts;
 
+use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::notification::NotificationType;
 use gpui_kit::{AppContext, Context, Entity, Task, Window};
+use kun_core::daemon::{DaemonBackend, DaemonStatus};
 use kun_proto::Settings;
 
+use super::connections::ConnectedProfiles;
 use super::{Appearance, KunTerminalApp};
 
 pub(crate) struct PreferenceInputs {
@@ -11,6 +15,10 @@ pub(crate) struct PreferenceInputs {
     pub transfers: Entity<InputState>,
     pub font: Option<fonts::FontPicker>,
     font_scan: Option<Task<()>>,
+    pub daemon_status: DaemonStatus,
+    pub daemon_stopping: bool,
+    pub daemon_error: Option<String>,
+    daemon_probe: Option<Task<()>>,
     pub error: Option<String>,
     pub saved_group: Option<bool>,
     pub font_license: Option<usize>,
@@ -45,6 +53,10 @@ impl PreferenceInputs {
             transfers,
             font: None,
             font_scan: None,
+            daemon_status: DaemonStatus::default(),
+            daemon_stopping: false,
+            daemon_error: None,
+            daemon_probe: None,
             error: None,
             saved_group: None,
             font_license: None,
@@ -126,6 +138,96 @@ impl KunTerminalApp {
         let mut settings = self.config_info.state.settings.clone();
         settings.enable_animate = enabled;
         self.save_preferences(settings, &["enableAnimate"], cx);
+    }
+
+    pub(crate) fn refresh_daemon_status(&mut self, cx: &mut Context<Self>) {
+        let dir = self.config_store.config_dir().join("run");
+        let work = cx.background_executor().spawn(async move { DaemonBackend::status(&dir) });
+        self.preferences.daemon_probe = Some(cx.spawn(async move |this, cx| {
+            let status = work.await;
+            let _ = this.update(cx, |app, cx| {
+                app.preferences.daemon_status = status;
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn set_background_session_service(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = self.config_info.state.settings.clone();
+        if settings.background_session_service == enabled {
+            return;
+        }
+        settings.background_session_service = enabled;
+        if self.save_preferences(settings, &["backgroundSessionService"], cx) {
+            self.preferences.daemon_error = None;
+            let message = if enabled != self.backend.is_daemon() {
+                crate::i18n::tr("已保存，重启应用后生效。")
+            } else {
+                crate::i18n::tr("已保存")
+            };
+            window.push_notification((NotificationType::Info, message), cx);
+            self.refresh_daemon_status(cx);
+        }
+    }
+
+    pub(crate) fn stop_background_session_service(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preferences.daemon_stopping {
+            return;
+        }
+        self.preferences.daemon_stopping = true;
+        self.preferences.daemon_error = None;
+        cx.notify();
+        let dir = self.config_store.config_dir().join("run");
+        let work = cx.background_executor().spawn(async move { DaemonBackend::shutdown(&dir) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.preferences.daemon_stopping = false;
+                match result {
+                    Ok(true) => {
+                        app.preferences.daemon_status = DaemonStatus::default();
+                        app.preferences.daemon_error = None;
+                        ConnectedProfiles::refresh(cx);
+                        window.push_notification(
+                            (NotificationType::Success, crate::i18n::tr("已停止后台会话服务")),
+                            cx,
+                        );
+                        app.push_log("info", "已停止后台会话服务", cx);
+                    }
+                    Ok(false) => {
+                        app.preferences.daemon_status = DaemonStatus::default();
+                        app.preferences.daemon_error = None;
+                        window.push_notification(
+                            (
+                                NotificationType::Info,
+                                crate::i18n::tr("当前没有运行中的后台会话服务"),
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        let detail = err.to_string();
+                        app.preferences.daemon_error = Some(detail.clone());
+                        let message =
+                            crate::i18n::Message::Failure("停止后台服务失败。", detail);
+                        window.push_notification((NotificationType::Error, message.text()), cx);
+                        app.push_log("warning", message, cx);
+                        app.refresh_daemon_status(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn save_preferences(

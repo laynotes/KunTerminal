@@ -340,6 +340,9 @@ impl KunTerminalApp {
             );
             terminal.start_output(rx, false, cx);
             terminal.set_font_family(&font, cx);
+            if !backend.is_daemon() {
+                terminal.set_close_on_drop(Arc::clone(&backend));
+            }
             terminal.set_on_state_change(move |session, cx| {
                 let _ = backend.close_session(session);
                 ConnectedProfiles::refresh(cx);

@@ -2,8 +2,9 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,6 +34,14 @@ struct Endpoint {
     address: SocketAddr,
     token: String,
     version: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pid: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DaemonStatus {
+    pub running: bool,
+    pub sessions: usize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,6 +63,7 @@ enum Request {
     Close(String),
     CloseProfile(String),
     List,
+    Shutdown,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -133,6 +143,49 @@ impl DaemonBackend {
         };
         expect_ok(client.rpc(Request::Hello(PROTOCOL_VERSION), None)?)?;
         Ok(client)
+    }
+
+    pub fn status(dir: &Path) -> DaemonStatus {
+        let Ok(client) = Self::connect(dir) else {
+            return DaemonStatus::default();
+        };
+        DaemonStatus {
+            running: true,
+            sessions: client.list_sessions().len(),
+        }
+    }
+
+    pub fn shutdown(dir: &Path) -> Result<bool, CoreError> {
+        let Ok(client) = Self::connect(dir) else {
+            return Ok(false);
+        };
+        match client.rpc(Request::Shutdown, None) {
+            Ok(Reply::Ok) => {
+                let deadline = Instant::now() + Duration::from_millis(1500);
+                while Instant::now() < deadline {
+                    if TcpStream::connect_timeout(
+                        &client.endpoint.address,
+                        Duration::from_millis(50),
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Ok(true)
+            }
+            Ok(_) => Err(unexpected()),
+            Err(err) => {
+                if Self::connect(dir).is_ok() {
+                    Err(CoreError::Validation(
+                        "当前后台运行的旧版会话服务不支持远程停止，请手动结束 KunTerminal --core-daemon 进程后重启。".into(),
+                    ))
+                } else {
+                    Err(err)
+                }
+            }
+        }
     }
 
     fn socket(&self) -> Result<TcpStream, CoreError> {
@@ -528,11 +581,28 @@ impl OutputHub {
 
 struct Server {
     token: String,
+    address: SocketAddr,
+    endpoint_file: PathBuf,
+    shutdown: Arc<AtomicBool>,
     backend: InProcessBackend,
     hubs: Mutex<HashMap<String, (SessionInfo, Arc<OutputHub>)>>,
 }
 
 impl Server {
+    fn close_all(&self) {
+        let hubs = self
+            .hubs
+            .lock()
+            .map(|mut guard| guard.drain().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for (id, (_, hub)) in hubs {
+            hub.publish(PtyEvent::Exit("会话服务已停止".into()));
+            let _ = self.backend.close_session(&id);
+        }
+        for session in self.backend.list_sessions() {
+            let _ = self.backend.close_session(&session.id);
+        }
+    }
     fn track(
         &self,
         (info, _, events): AttachedTerminal,
@@ -622,7 +692,7 @@ impl Server {
                 Ok(Reply::Count(removed))
             }
             Request::List => Ok(Reply::Sessions(self.backend.list_sessions())),
-            Request::Attach(..) => Err(unexpected()),
+            Request::Attach(..) | Request::Shutdown => Err(unexpected()),
         }
     }
 
@@ -639,6 +709,15 @@ impl Server {
         let Envelope { token, request } = serde_json::from_slice(&bytes).map_err(ipc_error)?;
         if token != self.token {
             return Err(CoreError::Auth("会话服务令牌无效".into()));
+        }
+        if matches!(request, Request::Shutdown) {
+            self.shutdown.store(true, Ordering::SeqCst);
+            self.close_all();
+            let _ = fs::remove_file(&self.endpoint_file);
+            let reply_result =
+                write_json(&mut stream, &Reply::Ok).and_then(|()| stream.flush().map_err(ipc_error));
+            let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(200));
+            return reply_result;
         }
         if let Request::Attach(session_id, seq) = request {
             let record = self
@@ -685,29 +764,44 @@ pub fn serve(dir: &Path) -> Result<(), CoreError> {
         Err(err) => return Err(ipc_error(err)),
     }
     let listener = TcpListener::bind((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).map_err(ipc_error)?;
+    let address = listener.local_addr().map_err(ipc_error)?;
     let mut secret = [0u8; 32];
     OsRng.fill_bytes(&mut secret);
     let endpoint = Endpoint {
-        address: listener.local_addr().map_err(ipc_error)?,
+        address,
         token: URL_SAFE_NO_PAD.encode(secret),
         version: PROTOCOL_VERSION,
+        pid: Some(std::process::id()),
     };
+    let endpoint_file = dir.join("core.json");
     let mut ready = tempfile::NamedTempFile::new_in(dir).map_err(ipc_error)?;
     serde_json::to_writer(&mut ready, &endpoint).map_err(ipc_error)?;
     ready.flush().map_err(ipc_error)?;
-    ready.persist(dir.join("core.json")).map_err(ipc_error)?;
+    ready.persist(&endpoint_file).map_err(ipc_error)?;
+    let shutdown = Arc::new(AtomicBool::new(false));
     let server = Arc::new(Server {
         token: endpoint.token,
+        address,
+        endpoint_file: endpoint_file.clone(),
+        shutdown,
         backend: InProcessBackend::new(),
         hubs: Mutex::new(HashMap::new()),
     });
     for connection in listener.incoming() {
+        if server.shutdown.load(Ordering::SeqCst) {
+            break;
+        }
         let stream = connection.map_err(ipc_error)?;
+        if server.shutdown.load(Ordering::SeqCst) {
+            break;
+        }
         let server = server.clone();
         thread::spawn(move || {
             let _ = server.handle(stream);
         });
     }
+    server.close_all();
+    let _ = fs::remove_file(&endpoint_file);
     Ok(())
 }
 
@@ -771,8 +865,6 @@ fn ipc_error(error: impl std::fmt::Display) -> CoreError {
 
 #[cfg(test)]
 pub(crate) fn with_test_backend(backend: InProcessBackend, test: impl FnOnce(DaemonBackend)) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     struct Stop(Arc<AtomicBool>);
     impl Drop for Stop {
         fn drop(&mut self) {
@@ -782,13 +874,18 @@ pub(crate) fn with_test_backend(backend: InProcessBackend, test: impl FnOnce(Dae
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
     let endpoint = Endpoint {
-        address: listener.local_addr().unwrap(),
+        address,
         token: "isolated-test-token".into(),
         version: PROTOCOL_VERSION,
+        pid: None,
     };
     let server = Arc::new(Server {
         token: endpoint.token.clone(),
+        address,
+        endpoint_file: PathBuf::new(),
+        shutdown: Arc::new(AtomicBool::new(false)),
         backend,
         hubs: Mutex::new(HashMap::new()),
     });
@@ -957,5 +1054,39 @@ mod tests {
         assert!(
             matches!(read_event(&mut bytes.as_slice()).unwrap(), PtyEvent::Data(data) if data == b"raw")
         );
+    }
+
+    #[test]
+    fn shutdown_returns_false_when_no_daemon_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(DaemonBackend::status(dir.path()), DaemonStatus::default());
+        assert!(!DaemonBackend::shutdown(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn serve_and_shutdown_stops_listener_and_cleans_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let serve_dir = dir.path().to_path_buf();
+        let handle = thread::spawn(move || serve(&serve_dir));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !DaemonBackend::status(dir.path()).running {
+            assert!(Instant::now() < deadline, "daemon did not start in time");
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        assert!(dir.path().join("core.json").exists());
+        assert_eq!(
+            DaemonBackend::status(dir.path()),
+            DaemonStatus {
+                running: true,
+                sessions: 0,
+            }
+        );
+
+        assert!(DaemonBackend::shutdown(dir.path()).unwrap());
+        handle.join().unwrap().unwrap();
+        assert!(!dir.path().join("core.json").exists());
+        assert_eq!(DaemonBackend::status(dir.path()), DaemonStatus::default());
     }
 }

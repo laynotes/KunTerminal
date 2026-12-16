@@ -17,6 +17,12 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "命令操作" => "Command actions",
         "隐藏内置命令" => "Hide built-in command",
         "删除自定义命令" => "Delete custom command",
+        "在此分组新建命令" => "New command in this group",
+        "删除分组" => "Delete group",
+        "已删除分组" => "Deleted group",
+        "已删除命令" => "Deleted command",
+        "该分组暂无命令" => "No commands in this group yet",
+        "添加命令" => "Add command",
         "终端未返回有效退出码。" => "The terminal did not return a valid exit code.",
         "命令输出超过 1 MiB，可在终端查看完整输出。" => {
             "Command output exceeded 1 MiB. View the full output in the terminal."

@@ -81,6 +81,7 @@ pub struct TerminalView {
     on_first_layout: Option<FirstLayout>,
     pending_local_input: Option<Vec<u8>>,
     transport: Arc<dyn TerminalTransport>,
+    close_on_drop: Option<Arc<dyn kun_core::SessionBackend>>,
     theme_skin: ThemeSkin,
     font_size: f32,
     font_family: Option<SharedString>,
@@ -191,6 +192,7 @@ impl TerminalView {
             on_first_layout: None,
             pending_local_input,
             transport,
+            close_on_drop: None,
             theme_skin: theme_skin.into(),
             font_size: font_size.clamp(10.0, 32.0),
             font_family: None,
@@ -222,6 +224,10 @@ impl TerminalView {
         self.output.viewport
     }
 
+    pub fn set_close_on_drop(&mut self, backend: Arc<dyn kun_core::SessionBackend>) {
+        self.close_on_drop = Some(backend);
+    }
+
     pub fn attach_session(
         &mut self,
         session_id: String,
@@ -231,6 +237,12 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         let first_connection = self.session_id.is_empty();
+        if !first_connection
+            && self.session_id != session_id
+            && let Some(backend) = &self.close_on_drop
+        {
+            let _ = backend.close_session(&self.session_id);
+        }
         self.session_id = session_id;
         self.shell_os = shell_os;
         self.transport = transport;
@@ -1361,6 +1373,16 @@ impl Render for TerminalView {
                 .px(px(7.0)).py(px(4.0)).rounded(px(4.0)).bg(theme.surface).border_1().border_color(theme.line)
                 .text_xs().text_color(theme.secondary_text())
                 .child(crate::i18n::tr(if cfg!(target_os = "macos") { "⌘ + 单击打开链接" } else { "Ctrl + 单击打开链接" }))))
+    }
+}
+
+impl Drop for TerminalView {
+    fn drop(&mut self) {
+        if !self.session_id.is_empty()
+            && let Some(backend) = &self.close_on_drop
+        {
+            let _ = backend.close_session(&self.session_id);
+        }
     }
 }
 

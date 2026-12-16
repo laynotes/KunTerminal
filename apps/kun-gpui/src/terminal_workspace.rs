@@ -576,6 +576,9 @@ impl TerminalWorkspace {
             }
             view.set_font_family(&self.font_family, cx);
             view.shell_os = info.os_type;
+            if !self.backend.is_daemon() {
+                view.set_close_on_drop(Arc::clone(&self.backend));
+            }
             view.set_on_state_change(move |session_id, cx| {
                 if let Some(ws) = workspace_entity.upgrade() {
                     ws.update(cx, |ws, cx| {
@@ -609,6 +612,10 @@ impl TerminalWorkspace {
 
     pub(crate) fn restore(&mut self, saved: SavedWindow, window: &mut Window, cx: &mut Context<Self>) {
         self.ai_width = saved.ai_width.clamp(300.0, 640.0);
+        if !self.backend.is_daemon() {
+            cx.notify();
+            return;
+        }
         for item in saved.tabs {
             let mut tab = TerminalTab { id: item.id, title: item.title, layout: item.layout, focused_pane_id: item.focused_pane_id };
             for id in tab.layout.pane_ids() {

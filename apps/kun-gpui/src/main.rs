@@ -49,9 +49,17 @@ fn main() {
         cx.bind_keys(terminal_view::key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_app_quit(|cx| {
-            let runtime = cx.global_mut::<persistence::DesktopRuntime>();
-            runtime.quitting = true;
-            let _ = runtime.flush();
+            let backend = {
+                let runtime = cx.global_mut::<persistence::DesktopRuntime>();
+                runtime.quitting = true;
+                let _ = runtime.flush();
+                (!runtime.backend.is_daemon()).then(|| runtime.backend.clone())
+            };
+            if let Some(backend) = backend {
+                for session in backend.list_sessions() {
+                    let _ = backend.close_session(&session.id);
+                }
+            }
             std::future::ready(())
         })
         .detach();
@@ -59,8 +67,12 @@ fn main() {
 
         cx.on_window_closed(|cx, window| {
             let keep = cx.windows().is_empty();
+            let in_process = !cx.global::<persistence::DesktopRuntime>().backend.is_daemon();
             cx.global_mut::<persistence::DesktopRuntime>()
                 .closed(window, keep);
+            if in_process {
+                cx.defer(|cx| app::refresh_connected_profiles(cx));
+            }
         })
         .detach();
         reopen_windows(cx);

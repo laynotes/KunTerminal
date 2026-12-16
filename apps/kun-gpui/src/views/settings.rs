@@ -65,7 +65,7 @@ pub fn render_settings_view(
         (
             SettingsTab::Basic,
             crate::i18n::tr("基础设置"),
-            crate::i18n::tr("主题、语言、连接和传输"),
+            crate::i18n::tr("主题、语言、连接与会话服务"),
             IconName::SlidersHorizontal,
         ),
         (
@@ -227,9 +227,16 @@ pub fn render_settings_view(
                                         theme,
                                         config_info,
                                         preferences,
-                                        app,
+                                        app.clone(),
                                         true,
                                         cx,
+                                    ))
+                                    .child(render_session_service_card(
+                                        theme,
+                                        config_info,
+                                        daemon_running,
+                                        preferences,
+                                        app,
                                     ))
                                     .into_any_element(),
                                 SettingsTab::Terminal => div()
@@ -503,6 +510,131 @@ fn setting_card(theme: &KunTheme, title: &'static str, content: AnyElement) -> A
         )
         .child(content)
         .into_any_element()
+}
+
+fn render_session_service_card(
+    theme: &KunTheme,
+    config_info: &ConfigLoadResult,
+    daemon_running: bool,
+    preferences: &PreferenceInputs,
+    app: WeakEntity<KunTerminalApp>,
+) -> AnyElement {
+    let saved_enabled = config_info.state.settings.background_session_service;
+    let restart_pending = saved_enabled != daemon_running;
+    let status_summary = if preferences.daemon_status.running {
+        if crate::i18n::english() {
+            let n = preferences.daemon_status.sessions;
+            let noun = if n == 1 { "session" } else { "sessions" };
+            format!("{} · {n} {noun}", tr("后台服务运行中"))
+        } else {
+            format!(
+                "{} · {} 个会话",
+                tr("后台服务运行中"),
+                preferences.daemon_status.sessions
+            )
+        }
+    } else {
+        tr("未检测到运行中的后台服务").to_owned()
+    };
+
+    setting_card(
+        theme,
+        "会话服务",
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(setting_row(
+                theme,
+                tr("后台会话常驻"),
+                Switch::new("background-session-service")
+                    .small()
+                    .checked(saved_enabled)
+                    .on_change({
+                        let app = app.clone();
+                        move |enabled, window, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                app.set_background_session_service(*enabled, window, cx);
+                            });
+                        }
+                    }),
+            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.secondary_text())
+                    .child(tr("开启后会在后台保留本地和 SSH 会话，关闭窗口或重启后可恢复并回放输出；默认关闭以在同进程运行，不残留后台进程。")),
+            )
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(theme.canvas)
+                    .border_1()
+                    .border_color(theme.line_soft)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .text_xs()
+                            .child(
+                                div()
+                                    .text_color(theme.text)
+                                    .child(if daemon_running {
+                                        tr("当前运行模式：独立会话服务")
+                                    } else {
+                                        tr("当前运行模式：进程内会话")
+                                    }),
+                            )
+                            .when(restart_pending, |el| {
+                                el.child(
+                                    div()
+                                        .text_color(theme.warning_text())
+                                        .child(tr("配置已更改，重启应用后生效")),
+                                )
+                            })
+                            .when(preferences.daemon_status.running || !daemon_running, |el| {
+                                el.child(
+                                    div()
+                                        .text_color(theme.secondary_text())
+                                        .child(status_summary),
+                                )
+                            }),
+                    )
+                    .when(preferences.daemon_status.running, |el| {
+                        el.child(
+                            compact_button("stop-session-daemon-btn", tr("停止后台服务"))
+                                .danger()
+                                .loading(preferences.daemon_stopping)
+                                .tooltip(tr("停止仍在后台运行的独立会话服务及其终端会话"))
+                                .on_click(move |_, window, cx| {
+                                    let _ = app.update(cx, |app, cx| {
+                                        app.stop_background_session_service(window, cx);
+                                    });
+                                }),
+                        )
+                    }),
+            )
+            .when_some(preferences.daemon_error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .rounded(px(4.0))
+                        .p(px(7.0))
+                        .bg(theme.danger_soft)
+                        .text_xs()
+                        .text_color(theme.error_text())
+                        .child(crate::i18n::error(&error)),
+                )
+            })
+            .into_any_element(),
+    )
 }
 
 fn render_basic_panel(
@@ -932,6 +1064,16 @@ fn render_about_panel(
             } else {
                 tr("当前运行模式：进程内会话")
             })
+            .when(
+                config_info.state.settings.background_session_service != daemon_running,
+                |el| {
+                    el.child(
+                        div()
+                            .text_color(theme.warning_text())
+                            .child(tr("配置已更改，重启应用后生效")),
+                    )
+                },
+            )
             .child(format!(
                 "{}: {}  ·  {}: {}",
                 tr("已识别旧配置命令数"),

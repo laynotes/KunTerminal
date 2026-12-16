@@ -241,6 +241,8 @@ pub struct Settings {
     #[serde(default = "default_language")]
     pub language: String,
     #[serde(default)]
+    pub background_session_service: bool,
+    #[serde(default)]
     pub ai: AIProviderSettings,
 }
 
@@ -257,6 +259,7 @@ impl Default for Settings {
             light_skin: String::new(),
             dark_skin: String::new(),
             language: default_language(),
+            background_session_service: false,
             ai: AIProviderSettings::default(),
         }
     }
@@ -500,5 +503,23 @@ mod tests {
         assert_eq!(legacy.theme, "light");
         assert!(legacy.light_skin.is_empty());
         assert!(legacy.dark_skin.is_empty());
+        assert!(!legacy.background_session_service);
+    }
+
+    #[test]
+    fn roundtrips_background_session_service_preference_and_defaults_false() {
+        let defaults = Settings::default();
+        assert!(!defaults.background_session_service);
+
+        for enabled in [true, false] {
+            let settings = Settings {
+                background_session_service: enabled,
+                ..Settings::default()
+            };
+            let value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(value["backgroundSessionService"], enabled);
+            let decoded: Settings = serde_json::from_value(value).unwrap();
+            assert_eq!(decoded.background_session_service, enabled);
+        }
     }
 }

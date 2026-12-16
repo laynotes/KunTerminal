@@ -74,6 +74,29 @@ pub fn tr(label: &str) -> &str {
         "终端引擎" => "Terminal engine",
         "当前运行模式：独立会话服务" => "Runtime: standalone session service",
         "当前运行模式：进程内会话" => "Runtime: in-process sessions",
+        "主题、语言、连接与会话服务" => {
+            "Theme, language, connections and session service"
+        }
+        "会话服务" => "Session service",
+        "后台会话常驻" => "Background session service",
+        "开启后会在后台保留本地和 SSH 会话，关闭窗口或重启后可恢复并回放输出；默认关闭以在同进程运行，不残留后台进程。" => {
+            "Keep local and SSH sessions alive in a background daemon across window closes and restarts. Off by default for zero background processes."
+        }
+        "配置已更改，重启应用后生效" => "Setting changed — restart the app to apply",
+        "已保存，重启应用后生效。" => "Saved. Restart the app to apply.",
+        "后台服务运行中" => "Background service running",
+        "未检测到运行中的后台服务" => "No background service running",
+        "停止后台服务" => "Stop background service",
+        "停止仍在后台运行的独立会话服务及其终端会话" => {
+            "Stop the running background session service and close its sessions"
+        }
+        "已停止后台会话服务" => "Background session service stopped",
+        "当前没有运行中的后台会话服务" => "No background session service is currently running",
+        "停止后台服务失败。" => "Could not stop the background session service.",
+        "会话服务已停止" => "Session service stopped",
+        "当前后台运行的旧版会话服务不支持远程停止，请手动结束 KunTerminal --core-daemon 进程后重启。" => {
+            "The running legacy background session service does not support remote shutdown. Quit the KunTerminal --core-daemon process manually and restart."
+        }
         "心跳维持网络连接，无法延长 Shell 的输入时限。新间隔对新建的 SSH 和 SFTP 连接生效。" => {
             "Keepalives maintain the connection without resetting the shell's idle timer. Changes apply to new SSH and SFTP connections."
         }
@@ -459,6 +482,14 @@ mod tests {
             ("默认模型", "Default model"),
             ("搜索模型或提供商", "Search models or providers"),
             ("该 CLI 不支持推理强度", "This CLI does not support reasoning effort"),
+            ("后台会话常驻", "Background session service"),
+            ("停止后台服务", "Stop background service"),
+            ("已保存，重启应用后生效。", "Saved. Restart the app to apply."),
+            ("删除分组", "Delete group"),
+            ("已删除分组", "Deleted group"),
+            ("已删除命令", "Deleted command"),
+            ("在此分组新建命令", "New command in this group"),
+            ("该分组暂无命令", "No commands in this group yet"),
         ];
         for en in [false, true, false] {
             ENGLISH.set(en);

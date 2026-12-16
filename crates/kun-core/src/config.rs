@@ -828,6 +828,53 @@ mod tests {
     }
 
     #[test]
+    fn saves_background_session_service_preserving_unrelated_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let seed = serde_json::json!({
+            "connections": [{"id": "c1"}],
+            "settings": {
+                "theme": "light",
+                "terminalFontSize": 17,
+                "legacyExtension": {"enabled": true}
+            },
+            "legacyExtension": {"version": 3}
+        });
+        fs::write(store.path(), serde_json::to_vec(&seed).unwrap()).unwrap();
+
+        let saved_on = store
+            .save_preferences(
+                &Settings {
+                    background_session_service: true,
+                    ..Settings::default()
+                },
+                &["backgroundSessionService"],
+            )
+            .unwrap();
+        assert!(saved_on.background_session_service);
+        assert_eq!(saved_on.theme, "light");
+        assert_eq!(saved_on.terminal_font_size, 17);
+
+        let saved_off = store
+            .save_preferences(
+                &Settings {
+                    background_session_service: false,
+                    ..Settings::default()
+                },
+                &["backgroundSessionService"],
+            )
+            .unwrap();
+        assert!(!saved_off.background_session_service);
+        assert_eq!(saved_off.theme, "light");
+        assert_eq!(saved_off.terminal_font_size, 17);
+
+        let raw: Value = serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+        assert_eq!(raw["settings"]["backgroundSessionService"], false);
+        assert_eq!(raw["legacyExtension"]["version"], 3);
+        assert_eq!(raw["settings"]["legacyExtension"]["enabled"], true);
+    }
+
+    #[test]
     fn saves_edits_and_deletes_connections_while_preserving_ai_data() {
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.json");

@@ -60,11 +60,15 @@ impl Global for DesktopRuntime {}
 impl DesktopRuntime {
     pub fn new() -> Self {
         let config = ConfigStore::default_store();
-        let (backend, startup_error): (Arc<dyn SessionBackend>, _) =
+        let use_daemon = config.load_readonly().state.settings.background_session_service;
+        let (backend, startup_error): (Arc<dyn SessionBackend>, _) = if use_daemon {
             match DaemonBackend::connect_or_start(&config.config_dir().join("run")) {
                 Ok(daemon) => (Arc::new(daemon), None),
                 Err(err) => (Arc::new(InProcessBackend::new()), Some(err.to_string())),
-            };
+            }
+        } else {
+            (Arc::new(InProcessBackend::new()), None)
+        };
         let path = config.config_dir().join("layout.json");
         let layout = fs::read(&path)
             .ok()
@@ -86,7 +90,22 @@ impl DesktopRuntime {
     }
 
     pub fn windows(&self) -> Vec<SavedWindow> {
-        self.layout.windows.clone()
+        if self.backend.is_daemon() {
+            self.layout.windows.clone()
+        } else {
+            self.layout
+                .windows
+                .first()
+                .map(|saved| SavedWindow {
+                    id: saved.id.clone(),
+                    bounds: saved.bounds,
+                    tabs: Vec::new(),
+                    active: None,
+                    ai_width: saved.ai_width,
+                })
+                .into_iter()
+                .collect()
+        }
     }
 
     pub fn record(&mut self, window: WindowId, state: SavedWindow) -> bool {
@@ -194,5 +213,56 @@ mod tests {
         runtime.closed(window_id, true);
         let restored: SavedLayout = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(restored.windows, vec![state]);
+    }
+
+    #[test]
+    fn in_process_windows_keep_bounds_without_restoring_tabs() {
+        let window = SavedWindow {
+            id: "w1".into(),
+            bounds: Some(SavedBounds {
+                x: 24.0,
+                y: 36.0,
+                width: 1180.0,
+                height: 760.0,
+            }),
+            tabs: vec![SavedTab {
+                id: "t1".into(),
+                title: "Shell".into(),
+                layout: LayoutNode::terminal_pane("p1", "s1", "Shell"),
+                focused_pane_id: "p1".into(),
+            }],
+            active: Some("t1".into()),
+            ai_width: 440.0,
+        };
+        let mut second = window.clone();
+        second.id = "w2".into();
+        let runtime = DesktopRuntime {
+            backend: Arc::new(InProcessBackend::new()),
+            startup_error: None,
+            quitting: false,
+            path: PathBuf::new(),
+            layout: SavedLayout {
+                version: 1,
+                windows: vec![window, second],
+            },
+            window_ids: HashMap::new(),
+            dirty: false,
+        };
+
+        let restored = runtime.windows();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, "w1");
+        assert_eq!(
+            restored[0].bounds,
+            Some(SavedBounds {
+                x: 24.0,
+                y: 36.0,
+                width: 1180.0,
+                height: 760.0,
+            })
+        );
+        assert!(restored[0].tabs.is_empty());
+        assert!(restored[0].active.is_none());
+        assert_eq!(restored[0].ai_width, 440.0);
     }
 }

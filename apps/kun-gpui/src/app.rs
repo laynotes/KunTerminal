@@ -35,6 +35,12 @@ use crate::views::sftp::{render_file_operation, render_sftp_view, render_transfe
 
 pub(crate) const SIDEBAR_WIDTH: f32 = 56.0;
 
+pub(crate) fn refresh_connected_profiles(cx: &mut App) {
+    if cx.has_global::<ConnectedProfiles>() {
+        ConnectedProfiles::refresh(cx);
+    }
+}
+
 struct Appearance {
     choice: ThemeChoice,
     system_mode: ThemeMode,
@@ -289,13 +295,12 @@ impl KunTerminalApp {
                 ws_init.update(cx, |ws, cx| ws.restore(layout, window, cx));
             } else if let Some(id) = initial_connection {
                 let _ = init_app.update(cx, |app, cx| app.duplicate_terminal(&id, window, cx));
-            } else {
-                ws_init.update(cx, |ws, cx| {
-                    if ws.tab_count() == 0 {
-                        ws.open_new_local_tab(window, cx);
-                    }
-                });
             }
+            ws_init.update(cx, |ws, cx| {
+                if ws.tab_count() == 0 {
+                    ws.open_new_local_tab(window, cx);
+                }
+            });
             let _ = init_app.update(cx, |app, cx| {
                 app.layout_ready = true;
                 app.record_layout(cx);
@@ -324,7 +329,11 @@ impl KunTerminalApp {
 
     fn record_layout(&mut self, cx: &mut Context<Self>) {
         if !self.layout_ready { return; }
-        let state = self.terminal_workspace.read(cx).layout(self.layout_id.clone(), self.layout_bounds);
+        let mut state = self.terminal_workspace.read(cx).layout(self.layout_id.clone(), self.layout_bounds);
+        if !self.backend.is_daemon() {
+            state.tabs.clear();
+            state.active = None;
+        }
         if cx.global_mut::<DesktopRuntime>().record(self.window_id, state) {
             self.pending_layout_save = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
@@ -484,6 +493,9 @@ impl KunTerminalApp {
         }
         if tab == MainTab::Sftp {
             self.open_sftp_page(window, cx);
+        }
+        if tab == MainTab::Settings {
+            self.refresh_daemon_status(cx);
         }
         cx.notify();
     }
@@ -1054,6 +1066,8 @@ impl Render for KunTerminalApp {
                                 this.settings_tab = tab;
                                 if tab == SettingsTab::Terminal {
                                     this.load_terminal_fonts(window, cx);
+                                } else if matches!(tab, SettingsTab::Basic | SettingsTab::About) {
+                                    this.refresh_daemon_status(cx);
                                 }
                                 cx.notify();
                             });

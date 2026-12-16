@@ -81,7 +81,7 @@
 ### 会话与布局恢复
 
 - [x] 提供可序列化的布局模型和混合帧编解码。 [布局模型](../crates/kun-layout/src/lib.rs) · [帧编解码](../crates/kun-proto/src/frame.rs)
-- [x] 独立会话服务常驻后台，支持通过本机 IPC 附着、分离和回放终端输出。关闭窗口会脱离会话，关闭标签或窗格会结束该会话。 [会话服务](../crates/kun-core/src/daemon.rs)
+- [x] 默认采用同进程会话模式，不向后台常驻进程；可在设置中按需开启「后台会话常驻」，启用后通过独立会话服务和本机 IPC 附着、分离、回放终端输出并支持在设置中停止后台服务。 [会话服务](../crates/kun-core/src/daemon.rs) · [设置页](../apps/kun-gpui/src/views/settings.rs)
 - [x] 新建本地和 SSH 终端标签或分屏时，先测量窗格再启动会话。重新附着时按输出时的行列数回放，再适配当前窗格。旧服务没有记录尺寸，使用首次显示时的窗格尺寸回放。 [终端回放](../apps/kun-gpui/src/terminal_view/output.rs)
 - [x] 在 `layout.json` 保存窗口尺寸、标签、分屏比例和焦点窗格，重新打开桌面端时恢复布局并重新附着后台的本地／SSH 会话。 [布局持久化](../apps/kun-gpui/src/persistence.rs)
 
