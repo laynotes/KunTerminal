@@ -34,10 +34,14 @@ use crate::views::controls::{
     warning_notification,
 };
 
-#[derive(Clone)]
-struct DetectedEntry {
-    service: DetectedService,
-    dismissed: bool,
+const DETECTED_PILL_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_DETECTED_PILLS: usize = 3;
+
+#[derive(Default)]
+struct DetectedServices {
+    // Services are append-only. Their indices stay stable when a pill is closed.
+    services: Vec<DetectedService>,
+    pills: BTreeMap<usize, Task<()>>,
 }
 
 #[derive(Clone, Copy)]
@@ -70,7 +74,7 @@ pub(super) struct PortForwardModal {
 pub(super) struct PortForwardPanel {
     rules: Vec<PortForwardRule>,
     selected_connection_id: Option<String>,
-    detected: HashMap<String, Vec<DetectedEntry>>,
+    detected: HashMap<String, DetectedServices>,
     suggested_ports: HashMap<(String, String), u16>,
     starting: HashSet<(String, String)>,
     pending_delete: Option<String>,
@@ -406,17 +410,32 @@ impl TerminalWorkspace {
             .detected
             .entry(event.connection_id.clone())
             .or_default();
-        if entries.iter().any(|existing| {
-            existing.service.host == event.service.host
-                && existing.service.port == event.service.port
+        if entries.services.iter().any(|existing| {
+            existing.host == event.service.host && existing.port == event.service.port
         }) {
             return;
         }
-        entries.push(DetectedEntry {
-            service: event.service.clone(),
-            dismissed: false,
+        let index = entries.services.len();
+        entries.services.push(event.service.clone());
+        let conn_id = event.connection_id.clone();
+        let timer = cx.background_executor().timer(DETECTED_PILL_TIMEOUT);
+        let task = cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |ws, cx| ws.dismiss_detected_pill(&conn_id, index, cx));
         });
+        entries.pills.insert(index, task);
+        if entries.pills.len() > MAX_DETECTED_PILLS {
+            entries.pills.pop_first();
+        }
         cx.notify();
+    }
+
+    fn dismiss_detected_pill(&mut self, conn_id: &str, index: usize, cx: &mut Context<Self>) {
+        if let Some(entries) = self.port_forwards.detected.get_mut(conn_id)
+            && entries.pills.remove(&index).is_some()
+        {
+            cx.notify();
+        }
     }
 
     pub(crate) fn auto_start_port_forwards(
@@ -814,15 +833,12 @@ impl TerminalWorkspace {
             };
             if rule.direction == PortForwardDirection::Local
                 && let Some(cid) = dismiss_conn_id
-                && let Some(entries) = self.port_forwards.detected.get_mut(cid)
+                && let Some(entries) = self.port_forwards.detected.get(cid)
+                && let Some(index) = entries.services.iter().position(|service| {
+                    service.host == rule.remote_host && service.port == rule.remote_port
+                })
             {
-                for entry in entries {
-                    if entry.service.host == rule.remote_host
-                        && entry.service.port == rule.remote_port
-                    {
-                        entry.dismissed = true;
-                    }
-                }
+                self.dismiss_detected_pill(cid, index, cx);
             }
             let msg = if english() {
                 format!("Deleted {}", rule.name)
@@ -987,13 +1003,6 @@ impl TerminalWorkspace {
         self.stop_overridden_shared_rules_on_connection(&new_rule, connection, cx);
         let rule_for_save = new_rule.clone();
         if self.persist_port_forwards(|list| list.push(rule_for_save), cx) {
-            if let Some(entries) = self.port_forwards.detected.get_mut(&connection.id) {
-                for entry in entries {
-                    if entry.service.host == service.host && entry.service.port == service.port {
-                        entry.dismissed = false;
-                    }
-                }
-            }
             self.start_port_forward_rule(new_rule, &connection.id, service.web, window, cx);
         }
     }
@@ -1890,15 +1899,20 @@ impl TerminalWorkspace {
         cx.notify();
     }
 
-    pub(super) fn render_detected_pill(&self, theme: &KunTheme, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_detected_pills(
+        &self,
+        theme: &KunTheme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let pane = self.focused_pane_entity()?.read(cx);
         if pane.status != TerminalSessionStatus::Active {
             return None;
         }
         let conn_id = pane.connection_id.as_ref().filter(|id| !id.is_empty())?;
         let entries = self.port_forwards.detected.get(conn_id)?;
-        let entry = entries.iter().rev().find(|entry| !entry.dismissed)?;
-        let service = entry.service.clone();
+        if entries.pills.is_empty() {
+            return None;
+        }
         let conn = self
             .app
             .read_with(cx, |app, _| app.saved_ssh_connection(conn_id))
@@ -1906,23 +1920,35 @@ impl TerminalWorkspace {
             .flatten()?;
 
         let manager = port_forward_manager(cx);
-        let mapped_running = resolve_rules_for_connection(&self.port_forwards.rules, &conn)
-            .into_iter()
-            .filter(|item| item.overridden_by.is_none())
-            .map(|item| item.rule)
-            .find(|rule| {
-                rule.direction == PortForwardDirection::Local
-                    && rule.remote_host == service.host
-                    && rule.remote_port == service.port
-                    && manager
-                        .as_ref()
-                        .and_then(|mgr| mgr.snapshot_for(&rule.id, conn_id))
-                        .is_some_and(|snap| snap.status == PortForwardStatus::Running)
-            });
+        let rules = resolve_rules_for_connection(&self.port_forwards.rules, &conn);
+        let pills = entries.pills.keys().map(|&index| {
+            let service = &entries.services[index];
+            let mapped = running_local_rule(&rules, &conn.id, service, manager.as_deref());
+            Self::detected_pill(&conn, index, service, mapped, theme, cx)
+        });
+        Some(
+            div()
+                .absolute()
+                .right(px(16.0))
+                .bottom(px(16.0))
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(8.0))
+                .children(pills)
+                .into_any_element(),
+        )
+    }
 
-        let host_for_dismiss = service.host.clone();
-        let port_for_dismiss = service.port;
-        let conn_id_dismiss = conn_id.clone();
+    fn detected_pill(
+        conn: &Connection,
+        index: usize,
+        service: &DetectedService,
+        mapped_running: Option<&PortForwardRule>,
+        theme: &KunTheme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let conn_id = conn.id.clone();
 
         let body = if let Some(rule) = mapped_running {
             let open_host = rule.local_host.clone();
@@ -1986,9 +2012,9 @@ impl TerminalWorkspace {
                 )
         };
 
-        let pill_id = SharedString::from(format!("pf-pill-{}-{}", service.host, service.port));
+        let pill_id = SharedString::from(format!("pf-pill-{conn_id}-{index}"));
         let pill = div()
-            .id("detected-service-pill")
+            .id(pill_id.clone())
             .occlude()
             .px(px(10.0))
             .py(px(6.0))
@@ -2007,29 +2033,11 @@ impl TerminalWorkspace {
                     .size(px(20.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        if let Some(entries) =
-                            this.port_forwards.detected.get_mut(&conn_id_dismiss)
-                        {
-                            for item in entries {
-                                if item.service.host == host_for_dismiss
-                                    && item.service.port == port_for_dismiss
-                                {
-                                    item.dismissed = true;
-                                }
-                            }
-                        }
-                        cx.notify();
+                        this.dismiss_detected_pill(&conn_id, index, cx);
                     })),
             );
 
-        Some(
-            div()
-                .absolute()
-                .right(px(16.0))
-                .bottom(px(16.0))
-                .child(enter_floating_popover_above(pill, pill_id, cx))
-                .into_any_element(),
-        )
+        enter_floating_popover_above(pill, pill_id, cx)
     }
 
     pub(super) fn render_port_forward_panel(
@@ -2050,15 +2058,11 @@ impl TerminalWorkspace {
         } else {
             Vec::new()
         };
-        let detected_entries: Vec<DetectedEntry> = if let Some((conn, _, _)) = &target {
-            self.port_forwards
-                .detected
-                .get(&conn.id)
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let detected_entries = target
+            .as_ref()
+            .and_then(|(conn, _, _)| self.port_forwards.detected.get(&conn.id))
+            .map(|entries| entries.services.as_slice())
+            .unwrap_or_default();
 
         let rule_count = resolved_rules.len();
         let workspace = cx.weak_entity();
@@ -2668,21 +2672,9 @@ impl TerminalWorkspace {
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
-                        .children(detected_entries.into_iter().enumerate().map(|(idx, entry)| {
-                    let service = entry.service;
+                        .children(detected_entries.iter().enumerate().map(|(idx, service)| {
                     let mapped_rule = conn.as_ref().and_then(|target_conn| {
-                        resolved_rules.iter().find_map(|item| {
-                            let r = &item.rule;
-                            (item.overridden_by.is_none()
-                                && r.direction == PortForwardDirection::Local
-                                && r.remote_host == service.host
-                                && r.remote_port == service.port
-                                && manager
-                                    .as_ref()
-                                    .and_then(|m| m.snapshot_for(&r.id, &target_conn.id))
-                                    .is_some_and(|s| s.status == PortForwardStatus::Running))
-                            .then_some(r)
-                        })
+                        running_local_rule(&resolved_rules, &target_conn.id, service, manager.as_deref())
                     });
                     if let Some(rule) = mapped_rule {
                         let open_host = rule.local_host.clone();
@@ -4613,6 +4605,26 @@ impl TerminalWorkspace {
     }
 }
 
+fn running_local_rule<'a>(
+    rules: &'a [ResolvedConnectionRule],
+    conn_id: &str,
+    service: &DetectedService,
+    manager: Option<&PortForwardManager>,
+) -> Option<&'a PortForwardRule> {
+    let manager = manager?;
+    rules.iter().find_map(|item| {
+        let rule = &item.rule;
+        (item.overridden_by.is_none()
+            && rule.direction == PortForwardDirection::Local
+            && rule.remote_host == service.host
+            && rule.remote_port == service.port
+            && manager
+                .snapshot_for(&rule.id, conn_id)
+                .is_some_and(|snap| snap.status == PortForwardStatus::Running))
+        .then_some(rule)
+    })
+}
+
 fn port_forward_manager(cx: &App) -> Option<std::sync::Arc<PortForwardManager>> {
     cx.try_global::<DesktopRuntime>()
         .map(|rt| rt.port_forwards.clone())
@@ -4846,6 +4858,95 @@ fn translate_forward_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::TestAppContext;
+
+    fn test_workspace(cx: &mut TestAppContext) -> Entity<TerminalWorkspace> {
+        cx.update(gpui_kit::init);
+        cx.add_empty_window().update(|window, cx| {
+            cx.new(|cx| {
+                TerminalWorkspace::new(
+                    std::sync::Arc::new(kun_core::InProcessBackend::new()),
+                    crate::theme::ThemeMode::Light,
+                    14.,
+                    Default::default(),
+                    WeakEntity::new_invalid(),
+                    window,
+                    cx,
+                )
+            })
+        })
+    }
+
+    fn detected_port(port: u16) -> DetectedPortEvent {
+        DetectedPortEvent {
+            connection_id: "test".into(),
+            service: DetectedService {
+                host: "127.0.0.1".into(),
+                port,
+                url: format!("http://127.0.0.1:{port}"),
+                web: true,
+                suggested_name: format!("Web {port}"),
+            },
+        }
+    }
+
+    #[gpui_kit::test]
+    fn detected_pills_expire_independently_and_keep_panel_history(cx: &mut TestAppContext) {
+        let ws = test_workspace(cx);
+        ws.update(cx, |ws, cx| ws.record_detected_port(&detected_port(3000), cx));
+        cx.executor().advance_clock(Duration::from_secs(10));
+        ws.update(cx, |ws, cx| {
+            ws.record_detected_port(&detected_port(3000), cx);
+            ws.record_detected_port(&detected_port(5173), cx);
+        });
+        cx.executor().advance_clock(Duration::from_millis(19_999));
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.port_forwards.detected["test"].pills.len(), 2);
+        });
+        cx.executor().advance_clock(Duration::from_millis(1));
+        ws.read_with(cx, |ws, _| {
+            let entries = &ws.port_forwards.detected["test"];
+            assert!(entries.pills.keys().copied().eq([1]));
+            assert_eq!(entries.services[1].port, 5173);
+        });
+        cx.executor().advance_clock(Duration::from_secs(10));
+        ws.read_with(cx, |ws, _| {
+            let entries = &ws.port_forwards.detected["test"];
+            assert!(entries.pills.is_empty());
+            assert_eq!(entries.services.len(), 2);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn closing_a_pill_does_not_resurface_older_services(cx: &mut TestAppContext) {
+        let ws = test_workspace(cx);
+        ws.update(cx, |ws, cx| {
+            for port in 3000..3004 {
+                ws.record_detected_port(&detected_port(port), cx);
+            }
+            assert_eq!(ws.port_forwards.detected["test"].pills.len(), 3);
+            ws.dismiss_detected_pill("test", 2, cx);
+            let entries = &ws.port_forwards.detected["test"];
+            assert_eq!(entries.services.len(), 4);
+            assert!(entries.pills.keys().copied().eq([1, 3]));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn removing_a_connection_cancels_its_old_pill_timers(cx: &mut TestAppContext) {
+        let ws = test_workspace(cx);
+        let event = detected_port(8080);
+        ws.update(cx, |ws, cx| ws.record_detected_port(&event, cx));
+        cx.executor().advance_clock(Duration::from_secs(15));
+        ws.update(cx, |ws, cx| {
+            ws.remove_connection_port_forwards(&event.connection_id, cx);
+            ws.record_detected_port(&event, cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(15));
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.port_forwards.detected["test"].pills.len(), 1);
+        });
+    }
 
     fn ssh_conn(id: &str, name: &str, host: &str, port: i32, group: &str) -> Connection {
         Connection {

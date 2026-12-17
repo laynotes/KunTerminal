@@ -1549,7 +1549,7 @@ impl Render for TerminalWorkspace {
                             .min_h_0()
                             .flex()
                             .child(content)
-                            .children(self.render_detected_pill(&theme, cx)),
+                            .children(self.render_detected_pills(&theme, cx)),
                     )
                     .when(self.is_port_forward_open, |el| {
                         el.child(self.render_port_forward_panel(&theme, true, window, cx))
