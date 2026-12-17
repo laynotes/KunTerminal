@@ -1222,6 +1222,20 @@ mod tests {
         assert!(!res.loaded_from_disk);
         assert_eq!(res.state.settings.theme, "dark");
         assert_eq!(res.state.settings.terminal_font_size, 14);
+        assert!(res.state.settings.enable_animate);
+    }
+
+    #[test]
+    fn interface_animations_default_to_on_and_remember_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        fs::write(store.path(), r#"{"settings":{"theme":"light"}}"#).unwrap();
+        let mut settings = store.load_readonly().state.settings;
+        assert!(settings.enable_animate);
+
+        settings.enable_animate = false;
+        store.save_preferences(&settings, &["enableAnimate"]).unwrap();
+        assert!(!store.load_readonly().state.settings.enable_animate);
     }
 
     #[test]
