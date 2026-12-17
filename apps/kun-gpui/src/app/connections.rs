@@ -701,8 +701,10 @@ impl KunTerminalApp {
         cx: &mut Context<Self>,
     ) {
         self.current_tab = MainTab::Terminal;
+        // The workspace cannot read this app entity during its GPUI update.
+        let jump_notice = self.resolved_jump_connecting_notice(&conn);
         self.terminal_workspace
-            .update(cx, |ws, cx| ws.open_connecting_ssh(conn, window, cx));
+            .update(cx, |ws, cx| ws.open_connecting_ssh(conn, jump_notice, window, cx));
     }
 
     pub(crate) fn connect_ssh_pane(
@@ -734,13 +736,17 @@ impl KunTerminalApp {
         if self.connection_ui.confirmation.is_some() {
             return;
         }
-        let started = self
-            .terminal_workspace
-            .update(cx, |ws, cx| ws.start_reconnect(&pane_id, connection_id, cx));
+        let conn = self.saved_ssh_connection(connection_id);
+        let jump_notice = conn
+            .as_ref()
+            .and_then(|conn| self.resolved_jump_connecting_notice(conn));
+        let started = self.terminal_workspace.update(cx, |ws, cx| {
+            ws.start_reconnect(&pane_id, connection_id, jump_notice.as_deref(), cx)
+        });
         if !started {
             return;
         }
-        if let Some(conn) = self.saved_ssh_connection(connection_id) {
+        if let Some(conn) = conn {
             self.connect_ssh_pane(pane_id, conn, window, cx);
         } else {
             self.terminal_workspace.update(cx, |ws, cx| {

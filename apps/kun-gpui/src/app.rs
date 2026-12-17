@@ -153,7 +153,7 @@ pub struct KunTerminalApp {
 
 impl KunTerminalApp {
     pub fn new(initial_connection: Option<String>, saved: Option<SavedWindow>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let config_store = ConfigStore::default_store();
+        let config_store = cx.global::<DesktopRuntime>().config.clone();
         let mut config_info = config_store.load_readonly();
         if let Some(language) = cx.try_global::<crate::i18n::Language>() {
             config_info.state.settings.language = language.0.into();
@@ -1200,6 +1200,59 @@ fn saved_bounds(window: &Window) -> SavedBounds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal_view::TerminalSessionStatus;
+    use gpui_kit::{TestAppContext, base::Root, test::TestWindowExt};
+
+    #[gpui_kit::test]
+    fn ssh_connect_button_and_reconnect_use_the_same_pane(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = ConfigStore::at(dir.path().join("config.json"));
+        cx.update(|cx| {
+            cx.set_global(DesktopRuntime::with_config(config));
+            cx.set_global(ai_settings::AiProviders::default());
+            gpui_kit::init(cx);
+        });
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = KunTerminalApp::new(None, None, window, cx);
+                view.current_tab = MainTab::Connections;
+                // An empty username fails validation before any network I/O.
+                view.config_info.state.connections.push(kun_proto::Connection {
+                    id: "direct".into(),
+                    host: "127.0.0.1".into(),
+                    protocol: "ssh".into(),
+                    ..Default::default()
+                });
+                view
+            });
+            app = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let pane = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("connect", cx);
+            let app = app.read(cx);
+            assert_eq!(app.current_tab, MainTab::Terminal);
+            let ws = app.terminal_workspace.read(cx);
+            let id = ws.active_pane_id().unwrap();
+            assert!(ws.is_connecting(id, cx));
+            id.to_owned()
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let ws = app.read(cx).terminal_workspace.read(cx);
+            assert_eq!(ws.ssh_profiles(TerminalSessionStatus::Closed, cx), ["direct"]);
+            window.press("enter", cx);
+        });
+        cx.update(|_, cx| {
+            let ws = app.read(cx).terminal_workspace.read(cx);
+            assert_eq!(ws.active_pane_id(), Some(pane.as_str()));
+            assert!(ws.is_connecting(&pane, cx));
+        });
+    }
 
     #[test]
     fn component_palette_syncs_semantic_and_surface_tokens_across_themes() {

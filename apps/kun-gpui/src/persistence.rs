@@ -46,6 +46,7 @@ struct SavedLayout {
 }
 
 pub(crate) struct DesktopRuntime {
+    pub config: ConfigStore,
     pub backend: Arc<dyn SessionBackend>,
     pub port_forwards: Arc<kun_core::forward::PortForwardManager>,
     pub startup_error: Option<String>,
@@ -60,8 +61,15 @@ impl Global for DesktopRuntime {}
 
 impl DesktopRuntime {
     pub fn new() -> Self {
-        let config = ConfigStore::default_store();
-        let use_daemon = config.load_readonly().state.settings.background_session_service;
+        Self::with_config(ConfigStore::default_store())
+    }
+
+    pub fn with_config(config: ConfigStore) -> Self {
+        let use_daemon = config
+            .load_readonly()
+            .state
+            .settings
+            .background_session_service;
         let (backend, startup_error): (Arc<dyn SessionBackend>, _) = if use_daemon {
             match DaemonBackend::connect_or_start(&config.config_dir().join("run")) {
                 Ok(daemon) => (Arc::new(daemon), None),
@@ -80,6 +88,7 @@ impl DesktopRuntime {
                 windows: Vec::new(),
             });
         Self {
+            config,
             backend,
             port_forwards: Arc::new(kun_core::forward::PortForwardManager::new()),
             startup_error,
@@ -175,19 +184,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("layout.json");
         let window_id = WindowId::from(1);
-        let mut runtime = DesktopRuntime {
-            backend: Arc::new(InProcessBackend::new()),
-            port_forwards: Arc::new(kun_core::forward::PortForwardManager::new()),
-            startup_error: None,
-            quitting: false,
-            path: path.clone(),
-            layout: SavedLayout {
-                version: 1,
-                windows: Vec::new(),
-            },
-            window_ids: HashMap::new(),
-            dirty: false,
-        };
+        let mut runtime =
+            DesktopRuntime::with_config(ConfigStore::at(directory.path().join("config.json")));
         let mut node = LayoutNode::terminal_pane("local-pane", "local-session", "Shell");
         let mut ssh = LayoutNode::terminal_pane("ssh-pane", "ssh-session", "Remote");
         if let LayoutNode::Pane { connection_id, .. } = &mut ssh {
@@ -239,19 +237,10 @@ mod tests {
         };
         let mut second = window.clone();
         second.id = "w2".into();
-        let runtime = DesktopRuntime {
-            backend: Arc::new(InProcessBackend::new()),
-            port_forwards: Arc::new(kun_core::forward::PortForwardManager::new()),
-            startup_error: None,
-            quitting: false,
-            path: PathBuf::new(),
-            layout: SavedLayout {
-                version: 1,
-                windows: vec![window, second],
-            },
-            window_ids: HashMap::new(),
-            dirty: false,
-        };
+        let directory = tempfile::tempdir().unwrap();
+        let mut runtime =
+            DesktopRuntime::with_config(ConfigStore::at(directory.path().join("config.json")));
+        runtime.layout.windows = vec![window, second];
 
         let restored = runtime.windows();
         assert_eq!(restored.len(), 1);

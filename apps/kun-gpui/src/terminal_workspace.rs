@@ -273,10 +273,11 @@ impl TerminalWorkspace {
     pub(crate) fn open_connecting_ssh(
         &mut self,
         connection: Connection,
+        jump_notice: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (pane_id, pane) = self.spawn_connecting_ssh(connection, cx);
+        let (pane_id, pane) = self.spawn_connecting_ssh(connection, jump_notice, cx);
         let title = pane.read(cx).title.to_string();
         self.insert_tab(pane_id, pane, title, window, cx);
     }
@@ -284,6 +285,7 @@ impl TerminalWorkspace {
     fn spawn_connecting_ssh(
         &self,
         connection: Connection,
+        jump_notice: Option<String>,
         cx: &mut Context<Self>,
     ) -> (String, Entity<TerminalView>) {
         let address = format!("{}@{}", connection.username, connection.host);
@@ -300,11 +302,6 @@ impl TerminalWorkspace {
         };
         let pane_id = format!("pane-{}", Uuid::new_v4());
         let pane = self.mount_pane(pane_id.clone(), info, Arc::new(DetachedTerminal), None, cx);
-        let jump_notice = self
-            .app
-            .read_with(cx, |app, _| app.resolved_jump_connecting_notice(&connection))
-            .ok()
-            .flatten();
         let app = self.app.clone();
         let id = pane_id.clone();
         pane.update(cx, |view, cx| {
@@ -447,6 +444,7 @@ impl TerminalWorkspace {
         &self,
         pane_id: &str,
         connection_id: &str,
+        jump_notice: Option<&str>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(pane) = self.panes.get(pane_id) else {
@@ -459,20 +457,10 @@ impl TerminalWorkspace {
         {
             return false;
         }
-        let jump_notice = self
-            .app
-            .read_with(cx, |app, _| {
-                app.saved_ssh_connection(connection_id)
-                    .and_then(|conn| app.resolved_jump_connecting_notice(&conn))
-            })
-            .ok()
-            .flatten();
         pane.update(cx, |view, cx| {
             view.status = TerminalSessionStatus::Connecting;
             view.exit_reason = None;
-            let notice = jump_notice
-                .as_deref()
-                .unwrap_or_else(|| crate::i18n::tr("正在重新连接 SSH…"));
+            let notice = jump_notice.unwrap_or_else(|| crate::i18n::tr("正在重新连接 SSH…"));
             view.notice(notice, cx);
         });
         cx.notify();
@@ -725,8 +713,11 @@ impl TerminalWorkspace {
         // Older layouts may contain local and remote panes in the same tab.
         let connection = match source.read(cx).connection_id.as_deref() {
             Some(id) => {
-                let Ok(Some(conn)) = self.app.read_with(cx, |app, _| app.saved_ssh_connection(id))
-                else {
+                let Ok(Some(connection)) = self.app.read_with(cx, |app, _| {
+                    let conn = app.saved_ssh_connection(id)?;
+                    let jump_notice = app.resolved_jump_connecting_notice(&conn);
+                    Some((conn, jump_notice))
+                }) else {
                     window.push_notification(
                         warning_notification(
                             crate::i18n::tr("找不到当前窗格的 SSH 连接配置，无法分屏。"),
@@ -736,12 +727,12 @@ impl TerminalWorkspace {
                     );
                     return;
                 };
-                Some(conn)
+                Some(connection)
             }
             None => None,
         };
         let (pane_id, entity) = match connection {
-            Some(conn) => self.spawn_connecting_ssh(conn, cx),
+            Some((conn, jump_notice)) => self.spawn_connecting_ssh(conn, jump_notice, cx),
             None => self.spawn_local_pane(cx),
         };
         let pane = entity.read(cx);
