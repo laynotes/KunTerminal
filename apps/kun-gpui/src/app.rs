@@ -988,6 +988,7 @@ fn apply_component_palette(theme: &mut ComponentTheme, palette: &KunTheme) {
     colors.yellow_light = palette.warning;
 
     theme.notification.placement = gpui_kit::Anchor::BottomCenter;
+    // Each toast sizes to its content within this centered stack.
     theme.notification.width = px(280.0);
     theme.notification.margins = gpui_kit::component::Edges {
         top: px(52.0),
@@ -1202,6 +1203,52 @@ mod tests {
     use super::*;
     use crate::terminal_view::TerminalSessionStatus;
     use gpui_kit::{TestAppContext, base::Root, test::TestWindowExt};
+
+    #[gpui_kit::test]
+    fn notifications_fit_each_message_and_wrap_at_the_stack_width(cx: &mut TestAppContext) {
+        use crate::views::controls::{error_notification, notice_notification, warning_notification};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ComponentTheme::update(cx, |theme| apply_component_palette(theme, &KunTheme::light()));
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| gpui_kit::EmptyView);
+            Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| {
+            window.push_notification(warning_notification("已断开", cx), cx);
+            window.push_notification(notice_notification("已启动 dsc-数据库", cx), cx);
+            window.push_notification(
+                error_notification("Port forwarding failed. ".repeat(5), cx),
+                cx,
+            );
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let mut cards: Vec<_> = window
+                .find_all("notification")
+                .into_iter()
+                .map(|card| card.bounds())
+                .collect();
+            cards.sort_by_key(|card| card.size.width);
+            let [short, mixed, long] = cards[..] else {
+                panic!("expected three notifications");
+            };
+            assert!(short.size.width < mixed.size.width);
+            assert!(mixed.size.width < long.size.width);
+            assert_eq!(long.size.width, cx.theme().notification.width);
+            assert_eq!(short.size.height, mixed.size.height);
+            assert!(long.size.height > mixed.size.height);
+            let center = window.fully_visible_bounds().center().x;
+            for card in cards {
+                assert!((card.center().x - center).abs() <= px(1.));
+            }
+        });
+    }
 
     #[gpui_kit::test]
     fn ssh_connect_button_and_reconnect_use_the_same_pane(cx: &mut TestAppContext) {

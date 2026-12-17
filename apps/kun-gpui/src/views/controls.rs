@@ -9,8 +9,8 @@ use gpui_kit::component::button::{Button as NativeButton, ButtonVariants};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable};
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, FontWeight, Hsla,
-    Pixels, SharedString, Styled, div, hsla, prelude::*, px,
+    Animation, AnimationExt, AnyElement, App, AvailableSpace, BoxShadow, Div, ElementId, FontWeight,
+    Hsla, Pixels, SharedString, Styled, div, hsla, prelude::*, px, size,
 };
 
 use crate::brand::Brand;
@@ -386,41 +386,59 @@ fn styled_toast(
     border: Hsla,
 ) -> Notification {
     let message = message.into();
+    let padding = px(11.0);
     Notification::new()
+        .max_w_full()
+        .mx_auto()
         .py(px(8.0))
-        .px(px(11.0))
+        .px(padding)
         .rounded(px(9.0))
         .gap(px(0.0))
         .items_center()
         .border_color(border)
-        .content(move |_, _, cx| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .pr(px(16.0))
-                .child(
-                    div()
-                        .size(px(20.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(accent.opacity(0.14))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(icon).size(px(13.0)).text_color(accent)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .line_height(px(16.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(cx.theme().foreground)
-                        .child(message.clone()),
-                )
-                .into_any_element()
+        .content(move |toast, window, cx| {
+            let foreground = cx.theme().foreground;
+            let content = || {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pr(px(16.0))
+                    .child(
+                        div()
+                            .size(px(20.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(accent.opacity(0.14))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(icon).size(px(13.0)).text_color(accent)),
+                    )
+                    .child(
+                        div()
+                            .flex_auto()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_xs()
+                            .line_height(px(16.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(foreground)
+                            .child(message.clone()),
+                    )
+                    .into_any_element()
+            };
+            // Measure the whole row, including the space reserved for the hover close button.
+            let natural = content().layout_as_root(
+                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                window,
+                cx,
+            );
+            let width = natural.width + (padding + px(1.0)) * 2.0;
+            let margins = &cx.theme().notification.margins;
+            let available = window.fully_visible_bounds().size.width - margins.left - margins.right;
+            toast.style().size.width = Some(width.min(available.max(px(0.0))).into());
+            content()
         })
 }
 

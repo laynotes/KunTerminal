@@ -545,16 +545,7 @@ pub(crate) fn render_connections_view(
                 .child(
                     sidebar_nav_item(
                         "connection-nav-connected",
-                        div()
-                            .size(px(14.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(div().size(px(7.0)).rounded_full().bg(if active_count > 0 {
-                                theme.success
-                            } else {
-                                theme.muted
-                            })),
+                        Icon::new(IconName::Activity).size(px(14.0)),
                         tr("已连接"),
                         active_count,
                         matches!(state.filter, ConnectionFilter::Connected),
@@ -3589,7 +3580,15 @@ fn host_key_details(conflict: &HostKeyConflict, theme: &KunTheme) -> impl IntoEl
     } else {
         theme.warning_text()
     };
+    let warning = if changed {
+        tr("服务器提供的指纹与已保存的指纹不同。仅在通过可信渠道核实新指纹后继续。")
+    } else {
+        tr("这是此主机首次提供的指纹。请通过可信渠道核对后继续。")
+    };
     div()
+        .w_full()
+        .min_w_0()
+        .whitespace_normal()
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -3608,14 +3607,11 @@ fn host_key_details(conflict: &HostKeyConflict, theme: &KunTheme) -> impl IntoEl
                 .child(
                     div()
                         .flex_shrink_0()
+                        .mt(px(2.0))
                         .text_color(icon_color)
                         .child(Icon::new(IconName::TriangleAlert).size(px(16.0))),
                 )
-                .child(if changed {
-                    crate::i18n::tr("服务器提供的指纹与已保存的指纹不同。仅在通过可信渠道核实新指纹后继续。")
-                } else {
-                    crate::i18n::tr("这是此主机首次提供的指纹。请通过可信渠道核对后继续。")
-                }),
+                .child(div().flex_1().min_w_0().line_height(px(20.0)).child(warning)),
         )
         .child(
             div()
@@ -3748,6 +3744,63 @@ fn dispatch_button(
 #[cfg(test)]
 mod locale_tests {
     use super::*;
+    use gpui_kit::{Render, TestAppContext, test::TestWindowExt};
+
+    #[gpui_kit::test]
+    fn host_key_warning_and_long_host_wrap_inside_the_dialog(cx: &mut TestAppContext) {
+        struct Panel(f32);
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let conflict = HostKeyConflict {
+                    kind: HostKeyConflictKind::Mismatch,
+                    host: format!("{}.example.test", "a".repeat(60)),
+                    port: 8320,
+                    key_type: "ssh-ed25519".into(),
+                    fingerprint: format!("SHA256:{}", "A".repeat(43)),
+                    message: String::new(),
+                    node_name: String::new(),
+                    hop_index: None,
+                    total_hops: None,
+                };
+                div()
+                    .w(px(self.0))
+                    .text_sm()
+                    .child(host_key_details(&conflict, &KunTheme::light()))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let (panel, cx) = cx.add_window_view(|_, _| Panel(502.0));
+        let scale = cx.update(|window, _| window.scale_factor());
+        for language in ["en", "zh"] {
+            let mut heights = |width| {
+                cx.update(|window, app| {
+                    crate::i18n::set_language(language, app);
+                    panel.update(app, |panel, _| panel.0 = width);
+                    window.render_frame(app);
+                    let theme = KunTheme::light();
+                    let quads = window.painted_quads();
+                    [theme.danger_soft, theme.canvas].map(|color| {
+                        let bounds = quads
+                            .iter()
+                            .find(|quad| quad.background.as_solid() == Some(color))
+                            .expect("host key warning and details backgrounds")
+                            .bounds;
+                        assert_eq!(bounds.size.width, px(width).scale(scale));
+                        bounds.size.height
+                    })
+                })
+            };
+            let wide = heights(1024.0);
+            let normal = heights(502.0);
+            let narrow = heights(160.0);
+            // A single line plus padding when both sentences fit.
+            assert_eq!(wide[0], px(40.0).scale(scale));
+            assert!(normal[0] >= wide[0]);
+            assert!(narrow[0] > normal[0], "{language} warning should wrap");
+            assert!(narrow[1] > normal[1], "host and fingerprint should wrap");
+        }
+    }
 
     #[test]
     fn filtering_uses_the_stored_group_instead_of_a_translated_label() {
