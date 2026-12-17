@@ -14,11 +14,12 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use uuid::Uuid;
 
+use crate::jump::JumpConnectStage;
 use crate::known_hosts::{
     HostKeyCheckResult, accept_known_host_at, check_known_host_at, format_fingerprint,
     normalize_fingerprint,
 };
-use crate::session::{CoreError, HostKeyConflict, HostKeyConflictKind};
+use crate::session::{CoreError, HopProgressCallback, HostKeyConflict, HostKeyConflictKind};
 
 static SSH_RUNTIME: OnceLock<Runtime> = OnceLock::new();
 pub(crate) const SSH_SETUP_TIMEOUT: Duration = Duration::from_secs(12);
@@ -100,6 +101,9 @@ pub(crate) struct SshForwardHooks {
 pub(crate) struct SshClientHandler {
     host: String,
     port: u16,
+    node_name: String,
+    hop_index: Option<usize>,
+    total_hops: Option<usize>,
     known_hosts_path: PathBuf,
     accept_fingerprint: Option<String>,
     conflict: Arc<Mutex<Option<HostKeyConflict>>>,
@@ -131,6 +135,9 @@ impl client::Handler for SshClientHandler {
                             "knownhosts: fingerprint mismatch for {}:{} (got {}, want {})",
                             self.host, self.port, fingerprint, expected_fp
                         ),
+                        node_name: self.node_name.clone(),
+                        hop_index: self.hop_index,
+                        total_hops: self.total_hops,
                     });
                 }
                 return Ok(false);
@@ -162,6 +169,9 @@ impl client::Handler for SshClientHandler {
                         port,
                         key_type,
                         fingerprint,
+                        node_name: self.node_name.clone(),
+                        hop_index: self.hop_index,
+                        total_hops: self.total_hops,
                     });
                 }
                 Ok(false)
@@ -183,6 +193,9 @@ impl client::Handler for SshClientHandler {
                         port,
                         key_type,
                         fingerprint,
+                        node_name: self.node_name.clone(),
+                        hop_index: self.hop_index,
+                        total_hops: self.total_hops,
                     });
                 }
                 Ok(false)
@@ -294,26 +307,35 @@ fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
-async fn dial_handle(
-    host: &str,
-    port: u16,
-    keepalive_secs: i32,
-    known_hosts_path: &Path,
-    accept_fingerprint: Option<String>,
-    forward_hooks: SshForwardHooks,
-) -> Result<(client::Handle<SshClientHandler>, Arc<AtomicBool>), CoreError> {
-    let conflict = Arc::new(Mutex::new(None));
-    let accepted = Arc::new(AtomicBool::new(false));
-    let handler = SshClientHandler {
-        host: host.to_string(),
-        port,
-        known_hosts_path: known_hosts_path.to_path_buf(),
-        accept_fingerprint,
-        conflict: Arc::clone(&conflict),
-        accepted: Arc::clone(&accepted),
-        forward_hooks,
-    };
+fn node_display_name(conn: &Connection, host: &str) -> String {
+    let name = conn.name.trim();
+    if !name.is_empty() {
+        name.to_owned()
+    } else {
+        host.to_owned()
+    }
+}
 
+pub(crate) struct AuthenticatedSsh {
+    pub handle: client::Handle<SshClientHandler>,
+    pub jump_handles: Vec<client::Handle<SshClientHandler>>,
+    pub host: String,
+    pub username: String,
+}
+
+pub(crate) async fn disconnect_jump_handles(jump_handles: Vec<client::Handle<SshClientHandler>>) {
+    for handle in jump_handles.into_iter().rev() {
+        if !handle.is_closed() {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(400),
+                handle.disconnect(Disconnect::ByApplication, "tunnel closed", "en"),
+            )
+            .await;
+        }
+    }
+}
+
+fn build_ssh_config(keepalive_secs: i32) -> Arc<client::Config> {
     let mut config = client::Config::default();
     config.nodelay = true;
     config.inactivity_timeout = None;
@@ -321,13 +343,53 @@ async fn dial_handle(
         config.keepalive_interval = Some(Duration::from_secs(keepalive_secs as u64));
         config.keepalive_max = 3;
     }
+    Arc::new(config)
+}
 
-    let connect_res = tokio::time::timeout(
-        SSH_SETUP_TIMEOUT,
-        client::connect(Arc::new(config), (host, port), handler),
-    )
-    .await;
+fn build_handler(
+    host: &str,
+    port: u16,
+    node_name: String,
+    hop_meta: Option<(usize, usize)>,
+    known_hosts_path: &Path,
+    accept_fingerprint: Option<String>,
+    forward_hooks: SshForwardHooks,
+) -> (
+    SshClientHandler,
+    Arc<Mutex<Option<HostKeyConflict>>>,
+    Arc<AtomicBool>,
+) {
+    let conflict = Arc::new(Mutex::new(None));
+    let accepted = Arc::new(AtomicBool::new(false));
+    let (hop_index, total_hops) = match hop_meta {
+        Some((idx, total)) => (Some(idx), Some(total)),
+        None => (None, None),
+    };
+    let handler = SshClientHandler {
+        host: host.to_string(),
+        port,
+        node_name,
+        hop_index,
+        total_hops,
+        known_hosts_path: known_hosts_path.to_path_buf(),
+        accept_fingerprint,
+        conflict: Arc::clone(&conflict),
+        accepted: Arc::clone(&accepted),
+        forward_hooks,
+    };
+    (handler, conflict, accepted)
+}
 
+fn finish_dial_result(
+    connect_res: Result<
+        Result<client::Handle<SshClientHandler>, russh::Error>,
+        tokio::time::error::Elapsed,
+    >,
+    host: &str,
+    port: u16,
+    conflict: &Arc<Mutex<Option<HostKeyConflict>>>,
+    accepted: Arc<AtomicBool>,
+) -> Result<(client::Handle<SshClientHandler>, Arc<AtomicBool>), CoreError> {
     if let Ok(mut guard) = conflict.lock()
         && let Some(c) = guard.take()
     {
@@ -338,6 +400,110 @@ async fn dial_handle(
         Ok(Ok(handle)) => Ok((handle, accepted)),
         Ok(Err(err)) => Err(CoreError::Ssh(format!("SSH 握手失败: {err}"))),
         Err(_) => Err(CoreError::Ssh(format!("连接超时 (12s): {host}:{port}"))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dial_direct_handle(
+    host: &str,
+    port: u16,
+    node_name: String,
+    hop_meta: Option<(usize, usize)>,
+    keepalive_secs: i32,
+    known_hosts_path: &Path,
+    accept_fingerprint: Option<String>,
+    forward_hooks: SshForwardHooks,
+) -> Result<(client::Handle<SshClientHandler>, Arc<AtomicBool>), CoreError> {
+    let (handler, conflict, accepted) = build_handler(
+        host,
+        port,
+        node_name,
+        hop_meta,
+        known_hosts_path,
+        accept_fingerprint,
+        forward_hooks,
+    );
+    let config = build_ssh_config(keepalive_secs);
+    let connect_res = tokio::time::timeout(
+        SSH_SETUP_TIMEOUT,
+        client::connect(config, (host, port), handler),
+    )
+    .await;
+    finish_dial_result(connect_res, host, port, &conflict, accepted)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dial_stream_handle<R>(
+    stream: R,
+    host: &str,
+    port: u16,
+    node_name: String,
+    hop_meta: Option<(usize, usize)>,
+    keepalive_secs: i32,
+    known_hosts_path: &Path,
+    accept_fingerprint: Option<String>,
+    forward_hooks: SshForwardHooks,
+) -> Result<(client::Handle<SshClientHandler>, Arc<AtomicBool>), CoreError>
+where
+    R: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (handler, conflict, accepted) = build_handler(
+        host,
+        port,
+        node_name,
+        hop_meta,
+        known_hosts_path,
+        accept_fingerprint,
+        forward_hooks,
+    );
+    let config = build_ssh_config(keepalive_secs);
+    let connect_res = tokio::time::timeout(
+        SSH_SETUP_TIMEOUT,
+        client::connect_stream(config, stream, handler),
+    )
+    .await;
+    finish_dial_result(connect_res, host, port, &conflict, accepted)
+}
+
+async fn open_hop_tcpip(
+    jump_handle: &client::Handle<SshClientHandler>,
+    prev_hop_name: &str,
+    next_host: &str,
+    next_port: u16,
+) -> Result<Channel<client::Msg>, CoreError> {
+    let res = tokio::time::timeout(
+        SSH_SETUP_TIMEOUT,
+        jump_handle.channel_open_direct_tcpip(next_host, u32::from(next_port), "127.0.0.1", 0),
+    )
+    .await;
+    match res {
+        Ok(Ok(ch)) => Ok(ch),
+        Ok(Err(russh::Error::ChannelOpenFailure(
+            ChannelOpenFailure::AdministrativelyProhibited,
+        ))) => Err(CoreError::Ssh(format!(
+            "跳板机「{prev_hop_name}」拒绝转发到 {next_host}:{next_port}（AdministrativelyProhibited），请检查跳板机 sshd_config 的 AllowTcpForwarding 配置"
+        ))),
+        Ok(Err(russh::Error::ChannelOpenFailure(ChannelOpenFailure::ConnectFailed))) => {
+            Err(CoreError::Ssh(format!(
+                "跳板机「{prev_hop_name}」无法连接到 {next_host}:{next_port}（ConnectFailed），请检查目标地址、端口或防火墙"
+            )))
+        }
+        Ok(Err(err)) => Err(CoreError::Ssh(format!(
+            "经由跳板机「{prev_hop_name}」建立转发通道失败 ({next_host}:{next_port}): {err}"
+        ))),
+        Err(_) => Err(CoreError::Ssh(format!(
+            "经由跳板机「{prev_hop_name}」连接 {next_host}:{next_port} 超时 (12s)"
+        ))),
+    }
+}
+
+fn prefix_hop_error(hop_name: &str, err: CoreError) -> CoreError {
+    match err {
+        CoreError::HostKeyConflict(c) => CoreError::HostKeyConflict(c),
+        CoreError::Validation(m) => CoreError::Validation(format!("跳板机「{hop_name}」：{m}")),
+        CoreError::Auth(m) => CoreError::Auth(format!("跳板机「{hop_name}」：{m}")),
+        CoreError::Ssh(m) => CoreError::Ssh(format!("跳板机「{hop_name}」：{m}")),
+        other => CoreError::Ssh(format!("跳板机「{hop_name}」：{other}")),
     }
 }
 
@@ -434,43 +600,177 @@ async fn authenticate_with_timeout(
     .map_err(|_| CoreError::Ssh("SSH 用户认证超时".to_string()))?
 }
 
-pub(crate) async fn connect_authenticated_with_hooks(
+async fn dial_and_auth_hops(
+    hops: &[Connection],
+    total_nodes: usize,
+    keepalive_secs: i32,
+    known_hosts_path: &Path,
+    on_progress: Option<&HopProgressCallback>,
+) -> Result<(Vec<client::Handle<SshClientHandler>>, String), CoreError> {
+    let mut jump_handles: Vec<client::Handle<SshClientHandler>> = Vec::with_capacity(hops.len());
+    let mut prev_name = String::new();
+
+    for (idx, hop) in hops.iter().enumerate() {
+        let (hop_host, hop_port, hop_user) = match normalized_host_port(hop) {
+            Ok(vals) => vals,
+            Err(err) => {
+                let hop_label = node_display_name(hop, hop.host.trim());
+                disconnect_jump_handles(jump_handles).await;
+                return Err(prefix_hop_error(&hop_label, err));
+            }
+        };
+        let hop_name = node_display_name(hop, &hop_host);
+        if let Some(cb) = on_progress {
+            cb(JumpConnectStage {
+                step: idx + 1,
+                total: total_nodes,
+                node_name: hop_name.clone(),
+                endpoint: format!("{hop_user}@{hop_host}:{hop_port}"),
+                is_target: false,
+            });
+        }
+
+        let dial_res = if let Some(prev) = jump_handles.last() {
+            match open_hop_tcpip(prev, &prev_name, &hop_host, hop_port).await {
+                Ok(ch) => {
+                    dial_stream_handle(
+                        ch.into_stream(),
+                        &hop_host,
+                        hop_port,
+                        hop_name.clone(),
+                        Some((idx, total_nodes)),
+                        keepalive_secs,
+                        known_hosts_path,
+                        None,
+                        SshForwardHooks::default(),
+                    )
+                    .await
+                }
+                Err(err) => Err(err),
+            }
+        } else {
+            dial_direct_handle(
+                &hop_host,
+                hop_port,
+                hop_name.clone(),
+                Some((idx, total_nodes)),
+                keepalive_secs,
+                known_hosts_path,
+                None,
+                SshForwardHooks::default(),
+            )
+            .await
+        };
+
+        let (mut handle, _) = match dial_res {
+            Ok(tuple) => tuple,
+            Err(err) => {
+                disconnect_jump_handles(jump_handles).await;
+                return Err(prefix_hop_error(&hop_name, err));
+            }
+        };
+
+        if let Err(err) = authenticate_with_timeout(&mut handle, hop, &hop_user).await {
+            let _ = handle
+                .disconnect(Disconnect::ByApplication, "auth failed", "en")
+                .await;
+            disconnect_jump_handles(jump_handles).await;
+            return Err(prefix_hop_error(&hop_name, err));
+        }
+
+        prev_name = hop_name;
+        jump_handles.push(handle);
+    }
+
+    Ok((jump_handles, prev_name))
+}
+
+pub(crate) async fn connect_authenticated_with_hops(
     conn: &Connection,
+    hops: &[Connection],
     keepalive_secs: i32,
     known_hosts_path: &Path,
     forward_hooks: SshForwardHooks,
-) -> Result<(client::Handle<SshClientHandler>, String, String), CoreError> {
+    on_progress: Option<HopProgressCallback>,
+) -> Result<AuthenticatedSsh, CoreError> {
     let (host, port, username) = normalized_host_port(conn)?;
-    let (mut handle, _) = dial_handle(
-        &host,
-        port,
+    let total_nodes = hops.len() + 1;
+    let target_name = node_display_name(conn, &host);
+    let hop_meta = (!hops.is_empty()).then_some((hops.len(), total_nodes));
+
+    let (jump_handles, prev_name) = dial_and_auth_hops(
+        hops,
+        total_nodes,
         keepalive_secs,
         known_hosts_path,
-        None,
-        forward_hooks,
+        on_progress.as_ref(),
     )
     .await?;
+
+    if let Some(cb) = on_progress.as_ref() {
+        cb(JumpConnectStage {
+            step: total_nodes,
+            total: total_nodes,
+            node_name: target_name.clone(),
+            endpoint: format!("{username}@{host}:{port}"),
+            is_target: true,
+        });
+    }
+
+    let dial_res = if let Some(prev) = jump_handles.last() {
+        match open_hop_tcpip(prev, &prev_name, &host, port).await {
+            Ok(ch) => {
+                dial_stream_handle(
+                    ch.into_stream(),
+                    &host,
+                    port,
+                    target_name,
+                    hop_meta,
+                    keepalive_secs,
+                    known_hosts_path,
+                    None,
+                    forward_hooks,
+                )
+                .await
+            }
+            Err(err) => Err(err),
+        }
+    } else {
+        dial_direct_handle(
+            &host,
+            port,
+            target_name,
+            hop_meta,
+            keepalive_secs,
+            known_hosts_path,
+            None,
+            forward_hooks,
+        )
+        .await
+    };
+
+    let (mut handle, _) = match dial_res {
+        Ok(tuple) => tuple,
+        Err(err) => {
+            disconnect_jump_handles(jump_handles).await;
+            return Err(err);
+        }
+    };
+
     if let Err(err) = authenticate_with_timeout(&mut handle, conn, &username).await {
         let _ = handle
             .disconnect(Disconnect::ByApplication, "auth failed", "en")
             .await;
+        disconnect_jump_handles(jump_handles).await;
         return Err(err);
     }
-    Ok((handle, host, username))
-}
 
-pub(crate) async fn connect_authenticated(
-    conn: &Connection,
-    keepalive_secs: i32,
-    known_hosts_path: &Path,
-) -> Result<(client::Handle<SshClientHandler>, String, String), CoreError> {
-    connect_authenticated_with_hooks(
-        conn,
-        keepalive_secs,
-        known_hosts_path,
-        SshForwardHooks::default(),
-    )
-    .await
+    Ok(AuthenticatedSsh {
+        handle,
+        jump_handles,
+        host,
+        username,
+    })
 }
 
 async fn wait_for_channel_reply(
@@ -581,29 +881,78 @@ async fn remote_environment(handle: &client::Handle<SshClientHandler>, configure
     (os, home)
 }
 
-pub fn accept_known_host(
+pub fn accept_known_host_with_hops(
     conn: &Connection,
+    hops: &[Connection],
+    hop_index: Option<usize>,
     fingerprint: &str,
     known_hosts_path: &Path,
 ) -> Result<(), CoreError> {
     if normalize_fingerprint(fingerprint).is_empty() {
         return Err(CoreError::Validation("缺少主机指纹".to_string()));
     }
-    let (host, port, _) = normalized_host_port(conn)?;
+    let target_idx = hop_index.unwrap_or(hops.len());
+    if target_idx > hops.len() {
+        return Err(CoreError::Validation("跳板索引超出链路范围".to_string()));
+    }
+    let node = if target_idx < hops.len() {
+        &hops[target_idx]
+    } else {
+        conn
+    };
+    let (host, port, _) = normalized_host_port(node)?;
+    let total_nodes = hops.len() + 1;
+    let hop_meta = (!hops.is_empty()).then_some((target_idx, total_nodes));
+    let node_name = node_display_name(node, &host);
     let rt = ssh_runtime()?;
     rt.block_on(async {
-        let (handle, accepted) = dial_handle(
-            &host,
-            port,
-            0,
-            known_hosts_path,
-            Some(fingerprint.to_string()),
-            SshForwardHooks::default(),
+        let (jump_handles, prev_name) =
+            dial_and_auth_hops(&hops[..target_idx], total_nodes, 0, known_hosts_path, None).await?;
+        let dial_res = if let Some(prev) = jump_handles.last() {
+            match open_hop_tcpip(prev, &prev_name, &host, port).await {
+                Ok(ch) => {
+                    dial_stream_handle(
+                        ch.into_stream(),
+                        &host,
+                        port,
+                        node_name,
+                        hop_meta,
+                        0,
+                        known_hosts_path,
+                        Some(fingerprint.to_string()),
+                        SshForwardHooks::default(),
+                    )
+                    .await
+                }
+                Err(err) => Err(err),
+            }
+        } else {
+            dial_direct_handle(
+                &host,
+                port,
+                node_name,
+                hop_meta,
+                0,
+                known_hosts_path,
+                Some(fingerprint.to_string()),
+                SshForwardHooks::default(),
+            )
+            .await
+        };
+
+        let (handle, accepted) = match dial_res {
+            Ok(tuple) => tuple,
+            Err(err) => {
+                disconnect_jump_handles(jump_handles).await;
+                return Err(err);
+            }
+        };
+        let _ = tokio::time::timeout(
+            Duration::from_millis(400),
+            handle.disconnect(Disconnect::ByApplication, "host key accepted", "en"),
         )
-        .await?;
-        let _ = handle
-            .disconnect(Disconnect::ByApplication, "host key accepted", "en")
-            .await;
+        .await;
+        disconnect_jump_handles(jump_handles).await;
         if accepted.load(Ordering::SeqCst) {
             Ok(())
         } else {
@@ -612,37 +961,68 @@ pub fn accept_known_host(
     })
 }
 
-pub fn test_ssh_connection(
+pub fn accept_known_host(
     conn: &Connection,
+    fingerprint: &str,
+    known_hosts_path: &Path,
+) -> Result<(), CoreError> {
+    accept_known_host_with_hops(conn, &[], None, fingerprint, known_hosts_path)
+}
+
+pub fn test_ssh_connection_with_hops(
+    conn: &Connection,
+    hops: &[Connection],
     known_hosts_path: &Path,
 ) -> Result<ConnectionTestResult, CoreError> {
-    let (host, port, username) = normalized_host_port(conn)?;
     let rt = ssh_runtime()?;
     let started = Instant::now();
 
     rt.block_on(async {
-        let (mut handle, _) = dial_handle(
-            &host,
-            port,
+        let auth = connect_authenticated_with_hops(
+            conn,
+            hops,
             0,
             known_hosts_path,
-            None,
             SshForwardHooks::default(),
+            None,
         )
         .await?;
-        let auth_res = authenticate_with_timeout(&mut handle, conn, &username).await;
-        let _ = handle
-            .disconnect(Disconnect::ByApplication, "test complete", "en")
-            .await;
-        auth_res?;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(400),
+            auth.handle
+                .disconnect(Disconnect::ByApplication, "test complete", "en"),
+        )
+        .await;
+        disconnect_jump_handles(auth.jump_handles).await;
         let ms = started.elapsed().as_millis();
+        let message = if hops.is_empty() {
+            format!("SSH 连接测试成功 ({}@{}:{})", auth.username, auth.host, conn.port.max(1))
+        } else {
+            let route: Vec<String> = hops
+                .iter()
+                .map(|h| node_display_name(h, h.host.trim()))
+                .collect();
+            format!(
+                "SSH 连接测试成功 ({}@{}, 经由 {})",
+                auth.username,
+                auth.host,
+                route.join(" → ")
+            )
+        };
         Ok(ConnectionTestResult {
             ok: true,
-            message: format!("SSH 连接测试成功 ({}@{}:{})", username, host, port),
+            message,
             latency: format!("{ms}ms"),
             protocol: "ssh".to_string(),
         })
     })
+}
+
+pub fn test_ssh_connection(
+    conn: &Connection,
+    known_hosts_path: &Path,
+) -> Result<ConnectionTestResult, CoreError> {
+    test_ssh_connection_with_hops(conn, &[], known_hosts_path)
 }
 
 fn transport_exit(err: &russh::Error) -> &'static str {
@@ -668,46 +1048,85 @@ fn transport_exit(err: &russh::Error) -> &'static str {
     }
 }
 
-pub fn connect_ssh_session(
+pub fn connect_ssh_session_with_hops(
     conn: &Connection,
+    hops: &[Connection],
     keepalive_secs: i32,
     cols: u16,
     rows: u16,
     known_hosts_path: &Path,
+    on_progress: Option<HopProgressCallback>,
 ) -> Result<(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>), CoreError> {
     let cols = cols.max(2);
     let rows = rows.max(1);
     let rt = ssh_runtime()?;
     let (event_tx, event_rx) = async_channel::bounded::<PtyEvent>(512);
 
-    let (handle, mut channel, host, username, os_type, remote_home) = rt.block_on(async {
-        let (handle, host, username) =
-            connect_authenticated(conn, keepalive_secs, known_hosts_path).await?;
-        let (os_type, remote_home) = remote_environment(&handle, &conn.os_type).await;
+    let (handle, jump_handles, mut channel, host, username, os_type, remote_home) =
+        rt.block_on(async {
+            let auth = connect_authenticated_with_hops(
+                conn,
+                hops,
+                keepalive_secs,
+                known_hosts_path,
+                SshForwardHooks::default(),
+                on_progress,
+            )
+            .await?;
+            let (os_type, remote_home) = remote_environment(&auth.handle, &conn.os_type).await;
 
-        let channel = tokio::time::timeout(SSH_SETUP_TIMEOUT, async {
-            let mut channel = handle
-                .channel_open_session()
-                .await
-                .map_err(|err| CoreError::Ssh(format!("打开 SSH 会话通道失败: {err}")))?;
-            channel
-                .request_pty(true, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
-                .await
-                .map_err(|err| CoreError::Ssh(format!("请求远程 PTY 失败: {err}")))?;
-            wait_for_channel_reply(&mut channel, &event_tx, "分配远程 PTY").await?;
+            let setup = tokio::time::timeout(SSH_SETUP_TIMEOUT, async {
+                let mut channel = auth
+                    .handle
+                    .channel_open_session()
+                    .await
+                    .map_err(|err| CoreError::Ssh(format!("打开 SSH 会话通道失败: {err}")))?;
+                channel
+                    .request_pty(true, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
+                    .await
+                    .map_err(|err| CoreError::Ssh(format!("请求远程 PTY 失败: {err}")))?;
+                wait_for_channel_reply(&mut channel, &event_tx, "分配远程 PTY").await?;
 
-            channel
-                .request_shell(true)
-                .await
-                .map_err(|err| CoreError::Ssh(format!("启动远程 Shell 失败: {err}")))?;
-            wait_for_channel_reply(&mut channel, &event_tx, "启动远程 Shell").await?;
-            Ok::<_, CoreError>(channel)
-        })
-        .await
-        .map_err(|_| CoreError::Ssh("启动远程终端超时".to_string()))??;
+                channel
+                    .request_shell(true)
+                    .await
+                    .map_err(|err| CoreError::Ssh(format!("启动远程 Shell 失败: {err}")))?;
+                wait_for_channel_reply(&mut channel, &event_tx, "启动远程 Shell").await?;
+                Ok::<_, CoreError>(channel)
+            })
+            .await
+            .map_err(|_| CoreError::Ssh("启动远程终端超时".to_string()));
 
-        Ok::<_, CoreError>((handle, channel, host, username, os_type, remote_home))
-    })?;
+            let channel = match setup {
+                Ok(Ok(channel)) => channel,
+                Ok(Err(err)) => {
+                    let _ = auth
+                        .handle
+                        .disconnect(Disconnect::ByApplication, "setup failed", "en")
+                        .await;
+                    disconnect_jump_handles(auth.jump_handles).await;
+                    return Err(err);
+                }
+                Err(err) => {
+                    let _ = auth
+                        .handle
+                        .disconnect(Disconnect::ByApplication, "setup timeout", "en")
+                        .await;
+                    disconnect_jump_handles(auth.jump_handles).await;
+                    return Err(err);
+                }
+            };
+
+            Ok::<_, CoreError>((
+                auth.handle,
+                auth.jump_handles,
+                channel,
+                auth.host,
+                auth.username,
+                os_type,
+                remote_home,
+            ))
+        })?;
 
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SshCommand>();
 
@@ -730,7 +1149,11 @@ pub fn connect_ssh_session(
                         }
                         Some(SshCommand::Close) | None => {
                             let _ = channel.eof().await;
-                            let _ = handle.disconnect(Disconnect::ByApplication, "closed", "en").await;
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(400),
+                                handle.disconnect(Disconnect::ByApplication, "closed", "en"),
+                            )
+                            .await;
                             break Some("closed");
                         }
                     };
@@ -788,6 +1211,7 @@ pub fn connect_ssh_session(
                 }
             }
         };
+        disconnect_jump_handles(jump_handles).await;
         let _ = event_tx.send(PtyEvent::Exit(tail.finish(reason))).await;
     });
 
@@ -822,13 +1246,24 @@ pub fn connect_ssh_session(
     Ok((info, transport, event_rx))
 }
 
+#[allow(dead_code)]
+pub fn connect_ssh_session(
+    conn: &Connection,
+    keepalive_secs: i32,
+    cols: u16,
+    rows: u16,
+    known_hosts_path: &Path,
+) -> Result<(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>), CoreError> {
+    connect_ssh_session_with_hops(conn, &[], keepalive_secs, cols, rows, known_hosts_path, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use russh::keys::decode_secret_key;
     use russh::server::{self, Auth, Handler as ServerHandler, Msg, Server as _, Session};
     use russh::{Channel, ChannelId};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
 
     const TEST_HOST_ED25519_PEM: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
@@ -1140,5 +1575,297 @@ sJWR7W+cGvJ/vLsw==
             daemon.close_session(&session.id).unwrap();
         });
         server.abort();
+    }
+
+    #[derive(Clone, Copy)]
+    struct TestBastionServer {
+        deny_direct_tcpip: bool,
+    }
+
+    #[derive(Clone, Copy)]
+    struct TestBastionHandler {
+        deny_direct_tcpip: bool,
+    }
+
+    impl server::Server for TestBastionServer {
+        type Handler = TestBastionHandler;
+
+        fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self::Handler {
+            TestBastionHandler {
+                deny_direct_tcpip: self.deny_direct_tcpip,
+            }
+        }
+    }
+
+    impl ServerHandler for TestBastionHandler {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+            if user == "jump" && password == "jump-pw" {
+                Ok(Auth::Accept)
+            } else {
+                Ok(Auth::reject())
+            }
+        }
+
+        async fn channel_open_direct_tcpip(
+            &mut self,
+            channel: Channel<Msg>,
+            host_to_connect: &str,
+            port_to_connect: u32,
+            _originator_address: &str,
+            _originator_port: u32,
+            reply: server::ChannelOpenHandle,
+            _session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            if self.deny_direct_tcpip {
+                reply
+                    .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                    .await;
+                return Ok(());
+            }
+            let Ok(target_port) = u16::try_from(port_to_connect) else {
+                reply.reject(ChannelOpenFailure::ConnectFailed).await;
+                return Ok(());
+            };
+            match TcpStream::connect((host_to_connect, target_port)).await {
+                Ok(mut outbound) => {
+                    reply.accept().await;
+                    tokio::spawn(async move {
+                        let mut inbound = channel.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                    });
+                }
+                Err(_) => {
+                    reply.reject(ChannelOpenFailure::ConnectFailed).await;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn start_bastion_server(
+        id: &str,
+        name: &str,
+        deny_direct_tcpip: bool,
+        key_seed: [u8; 32],
+    ) -> (Connection, tokio::task::JoinHandle<()>) {
+        let host_key = russh::keys::PrivateKey::from(
+            russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&key_seed),
+        );
+        let rt = ssh_runtime().unwrap();
+        let (port, handle) = rt.block_on(async {
+            let mut srv_cfg = server::Config::default();
+            srv_cfg.auth_rejection_time = Duration::from_millis(50);
+            srv_cfg.keys.push(host_key);
+            let srv_cfg = Arc::new(srv_cfg);
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let mut srv = TestBastionServer { deny_direct_tcpip };
+                let _ = srv.run_on_socket(srv_cfg, &listener).await;
+            });
+            (port, server)
+        });
+        let conn = Connection {
+            id: id.into(),
+            name: name.into(),
+            host: "127.0.0.1".into(),
+            port: port as i32,
+            username: "jump".into(),
+            password: "jump-pw".into(),
+            auth_type: "password".into(),
+            protocol: "ssh".into(),
+            ..Default::default()
+        };
+        (conn, handle)
+    }
+
+    #[test]
+    fn multihop_proxy_jump_verifies_host_keys_progress_io_and_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let kh_path = dir.path().join("known_hosts");
+        let rt = ssh_runtime().unwrap();
+
+        let (bastion1, b1_task) = start_bastion_server("b1", "Bastion-Outer", false, [1u8; 32]);
+        let (bastion2, b2_task) = start_bastion_server("b2", "Bastion-Inner", false, [2u8; 32]);
+
+        // Start a target server WITHOUT pre-trusting its key yet so we exercise per-hop verification.
+        let target_key = decode_secret_key(TEST_ED25519_ENC_PEM, Some("test")).unwrap();
+        let (target_port, target_task) = rt.block_on(async {
+            let mut srv_cfg = server::Config::default();
+            srv_cfg.auth_rejection_time = Duration::from_millis(50);
+            srv_cfg.keys.push(target_key);
+            let srv_cfg = Arc::new(srv_cfg);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let mut srv = TestServer;
+                let _ = srv.run_on_socket(srv_cfg, &listener).await;
+            });
+            (port, server)
+        });
+
+        let target = Connection {
+            id: "target-db".into(),
+            name: "Core DB".into(),
+            host: "127.0.0.1".into(),
+            port: target_port as i32,
+            username: "kun".into(),
+            password: "secret-pw".into(),
+            auth_type: "password".into(),
+            protocol: "ssh".into(),
+            jump_mode: kun_proto::JumpHostMode::Custom,
+            jump_host_id: bastion2.id.clone(),
+            ..Default::default()
+        };
+        let hops = vec![bastion1.clone(), bastion2.clone()];
+
+        // 1. Unknown bastion1 host key reports hop_index = Some(0), total_hops = Some(3).
+        let c0 = match test_ssh_connection_with_hops(&target, &hops, &kh_path).unwrap_err() {
+            CoreError::HostKeyConflict(c) => c,
+            other => panic!("expected hop 0 HostKeyConflict, got {other:?}"),
+        };
+        assert_eq!(c0.hop_index, Some(0));
+        assert_eq!(c0.total_hops, Some(3));
+        assert_eq!(c0.node_name, "Bastion-Outer");
+        accept_known_host_with_hops(&target, &hops, c0.hop_index, &c0.fingerprint, &kh_path)
+            .unwrap();
+
+        // 2. Unknown bastion2 host key (tunneled through bastion1) reports hop_index = Some(1).
+        let c1 = match test_ssh_connection_with_hops(&target, &hops, &kh_path).unwrap_err() {
+            CoreError::HostKeyConflict(c) => c,
+            other => panic!("expected hop 1 HostKeyConflict, got {other:?}"),
+        };
+        assert_eq!(c1.hop_index, Some(1));
+        assert_eq!(c1.total_hops, Some(3));
+        assert_eq!(c1.node_name, "Bastion-Inner");
+        accept_known_host_with_hops(&target, &hops, c1.hop_index, &c1.fingerprint, &kh_path)
+            .unwrap();
+
+        // 3. Unknown target host key (tunneled through b1 -> b2) reports hop_index = Some(2).
+        let c2 = match test_ssh_connection_with_hops(&target, &hops, &kh_path).unwrap_err() {
+            CoreError::HostKeyConflict(c) => c,
+            other => panic!("expected hop 2 HostKeyConflict, got {other:?}"),
+        };
+        assert_eq!(c2.hop_index, Some(2));
+        assert_eq!(c2.total_hops, Some(3));
+        assert_eq!(c2.node_name, "Core DB");
+        accept_known_host_with_hops(&target, &hops, c2.hop_index, &c2.fingerprint, &kh_path)
+            .unwrap();
+
+        // 4. Connection test over 2 hops (3 SSH nodes total) succeeds with route summary.
+        let test_res = test_ssh_connection_with_hops(&target, &hops, &kh_path).unwrap();
+        assert!(test_res.ok);
+        assert!(test_res.message.contains("Bastion-Outer → Bastion-Inner"));
+
+        // 5. Interactive SSH shell over 2 hops emits progress steps 1..=3 and echoes I/O.
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let stages_cb = Arc::clone(&stages);
+        let progress: HopProgressCallback = Arc::new(move |stage| {
+            stages_cb.lock().unwrap().push(stage);
+        });
+        let (_info, transport, rx) = connect_ssh_session_with_hops(
+            &target,
+            &hops,
+            15,
+            80,
+            24,
+            &kh_path,
+            Some(progress),
+        )
+        .unwrap();
+        {
+            let seen = stages.lock().unwrap();
+            assert_eq!(seen.len(), 3);
+            assert_eq!((seen[0].step, seen[0].total, seen[0].is_target), (1, 3, false));
+            assert_eq!((seen[1].step, seen[1].total, seen[1].is_target), (2, 3, false));
+            assert_eq!((seen[2].step, seen[2].total, seen[2].is_target), (3, 3, true));
+        }
+
+        transport.write(b"ping-multihop").unwrap();
+        let mut received = String::new();
+        for _ in 0..25 {
+            if let Ok(PtyEvent::Data(bytes)) = rx.recv_blocking() {
+                received.push_str(&String::from_utf8_lossy(&bytes));
+                if received.contains("welcome-kun-ssh") && received.contains("ping-multihop") {
+                    break;
+                }
+            }
+        }
+        assert!(
+            received.contains("welcome-kun-ssh") && received.contains("ping-multihop"),
+            "received: {received:?}"
+        );
+        transport.write(b"test-exit").unwrap();
+        assert_eq!(rt.block_on(read_exit(&rx)), "exited (0)");
+
+        // 6. DaemonBackend executes SshWithHops end-to-end.
+        use crate::{InProcessBackend, SessionBackend};
+        crate::daemon::with_test_backend(InProcessBackend::with_known_hosts_path(kh_path.clone()), |daemon| {
+            let (session, daemon_transport, daemon_events) = daemon
+                .create_ssh_session_with_hops(&target, &hops, 15, 80, 24, None)
+                .unwrap();
+            daemon_transport.write(b"daemon-hop-ok").unwrap();
+            rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    let mut text = String::new();
+                    loop {
+                        match daemon_events.recv().await.unwrap() {
+                            PtyEvent::Replay(chunks) => {
+                                for chunk in chunks {
+                                    text.push_str(&String::from_utf8_lossy(&chunk.data));
+                                }
+                            }
+                            PtyEvent::Data(bytes) => {
+                                text.push_str(&String::from_utf8_lossy(&bytes));
+                            }
+                            PtyEvent::Exit(reason) => {
+                                panic!("daemon multi-hop SSH exited early: {reason}, received: {text:?}");
+                            }
+                        }
+                        if text.contains("welcome-kun-ssh") && text.contains("daemon-hop-ok") {
+                            break;
+                        }
+                    }
+                })
+                .await
+                .expect("timed out waiting for daemon multi-hop output");
+            });
+            daemon_transport.write(b"test-exit").unwrap();
+            assert_eq!(rt.block_on(read_exit(&daemon_events)), "exited (0)");
+            daemon.close_session(&session.id).unwrap();
+        });
+
+        b1_task.abort();
+        b2_task.abort();
+        target_task.abort();
+    }
+
+    #[test]
+    fn reports_clear_error_when_bastion_denies_tcp_forwarding() {
+        let dir = tempfile::tempdir().unwrap();
+        let kh_path = dir.path().join("known_hosts");
+        let (bastion, b_task) = start_bastion_server("b-deny", "Strict-Bastion", true, [3u8; 32]);
+        let (target, t_task) = start_loopback_ssh(&kh_path, Duration::from_secs(30));
+
+        // Pre-trust bastion host key so direct-tcpip denial is exercised directly.
+        let c0 = match test_ssh_connection(&bastion, &kh_path).unwrap_err() {
+            CoreError::HostKeyConflict(c) => c,
+            other => panic!("expected bastion HostKeyConflict, got {other:?}"),
+        };
+        accept_known_host(&bastion, &c0.fingerprint, &kh_path).unwrap();
+
+        let err = test_ssh_connection_with_hops(&target, &[bastion], &kh_path).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("Strict-Bastion"), "unexpected error: {msg}");
+        assert!(
+            msg.contains("AllowTcpForwarding"),
+            "expected AllowTcpForwarding hint, got: {msg}"
+        );
+
+        b_task.abort();
+        t_task.abort();
     }
 }

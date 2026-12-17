@@ -1,16 +1,20 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use kun_proto::{
-    AIProviderSettings, AiApiProvider, CommandState, Connection, LegacyConfigState,
+    AIProviderSettings, AiApiProvider, CommandState, Connection, JumpHostMode, LegacyConfigState,
     PortForwardDirection, PortForwardRule, PortForwardScope, Settings,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::jump::{
+    JumpChainError, is_ssh_capable, resolve_jump_chain, would_create_cycle_for_connection,
+    would_create_cycle_for_group,
+};
 use crate::secrets::{
     decrypt_secret, encrypt_secret, redact_connection, redact_settings, resolve_connection_secrets,
 };
@@ -27,6 +31,7 @@ pub struct GroupMutationResult {
     pub groups: Vec<String>,
     pub connections: Vec<Connection>,
     pub port_forwards: Vec<PortForwardRule>,
+    pub group_jump_hosts: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +184,37 @@ impl ConfigStore {
         }
         let stored = self.read_connection_with_secrets(&conn.id);
         resolve_connection_secrets(conn, stored.as_ref())
+    }
+
+    /// Resolves target secrets together with its ordered ProxyJump chain (outermost-first),
+    /// decrypting stored passwords and key passphrases for every jump hop.
+    pub fn resolve_ssh_route_with_secrets(
+        &self,
+        conn: Connection,
+    ) -> Result<(Connection, Vec<Connection>), CoreError> {
+        let resolved_target = self.resolve_connection_with_secrets(conn);
+        let disk: LegacyConfigState = match fs::read_to_string(&self.path) {
+            Ok(raw) => serde_json::from_str(&raw)
+                .map_err(|err| CoreError::Internal(format!("解析配置文件失败: {err}")))?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                LegacyConfigState::default()
+            }
+            Err(err) => {
+                return Err(CoreError::Internal(format!("读取配置文件失败: {err}")));
+            }
+        };
+        let chain = resolve_jump_chain(&resolved_target, &disk.connections, &disk.group_jump_hosts)
+            .map_err(|err| CoreError::Validation(err.to_user_message()))?;
+        let dir = self.config_dir();
+        let mut hops = Vec::with_capacity(chain.hops.len());
+        for mut hop in chain.hops {
+            hop.password = decrypt_secret(dir, &hop.password)
+                .map_err(|err| CoreError::Internal(format!("解密跳板机凭据失败: {err}")))?;
+            hop.passphrase = decrypt_secret(dir, &hop.passphrase)
+                .map_err(|err| CoreError::Internal(format!("解密跳板机凭据失败: {err}")))?;
+            hops.push(hop);
+        }
+        Ok((resolved_target, hops))
     }
 
     /// Saves the theme preference while preserving the rest of the raw config.
@@ -465,6 +501,7 @@ impl ConfigStore {
         conn.group = conn.group.trim().to_string();
         conn.private_key_path = conn.private_key_path.trim().to_string();
         conn.private_key_name = conn.private_key_name.trim().to_string();
+        conn.jump_host_id = conn.jump_host_id.trim().to_string();
 
         if conn.name.is_empty() || conn.host.is_empty() || conn.username.is_empty() {
             return Err(CoreError::Validation(
@@ -481,6 +518,12 @@ impl ConfigStore {
                 "ssh".to_string()
             };
         }
+        if !is_ssh_capable(&conn) {
+            conn.jump_mode = JumpHostMode::Direct;
+            conn.jump_host_id.clear();
+        } else if conn.jump_mode != JumpHostMode::Custom {
+            conn.jump_host_id.clear();
+        }
         if conn.auth_type != "key" {
             conn.auth_type = "password".to_string();
         }
@@ -493,12 +536,69 @@ impl ConfigStore {
 
         let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
-        let connections = raw_connections(&mut state)?;
-        let dir = self.config_dir();
-
         if conn.id.trim().is_empty() {
             conn.id = format!("conn-{}", Uuid::new_v4());
         }
+        let existing_conns = parse_raw_connections(&state)?;
+        let group_jumps = read_group_jump_hosts(&state);
+        if is_ssh_capable(&conn) {
+            match conn.jump_mode {
+                JumpHostMode::Custom => {
+                    if conn.jump_host_id.is_empty() {
+                        return Err(CoreError::Validation(
+                            "指定跳板机模式下请选择跳板主机".into(),
+                        ));
+                    }
+                    if conn.jump_host_id == conn.id {
+                        return Err(CoreError::Validation(
+                            "不能将当前连接设为自身的跳板机".into(),
+                        ));
+                    }
+                    let Some(jump_host) =
+                        existing_conns.iter().find(|c| c.id.trim() == conn.jump_host_id)
+                    else {
+                        return Err(CoreError::Validation(
+                            "找不到指定的跳板机连接".into(),
+                        ));
+                    };
+                    if !is_ssh_capable(jump_host) {
+                        return Err(CoreError::Validation(
+                            "跳板机必须是 SSH 协议连接，不支持 FTP".into(),
+                        ));
+                    }
+                    if would_create_cycle_for_connection(
+                        &conn,
+                        &conn.jump_host_id,
+                        &existing_conns,
+                        &group_jumps,
+                    ) {
+                        return Err(CoreError::Validation(
+                            "跳板机引用不能构成循环".into(),
+                        ));
+                    }
+                }
+                JumpHostMode::Inherit if !conn.group.is_empty() && group_jumps.contains_key(&conn.group) => {
+                    let mut sim = existing_conns;
+                    if let Some(slot) = sim.iter_mut().find(|c| c.id == conn.id) {
+                        *slot = conn.clone();
+                    } else {
+                        sim.push(conn.clone());
+                    }
+                    if matches!(
+                        resolve_jump_chain(&conn, &sim, &group_jumps),
+                        Err(JumpChainError::Cycle(_) | JumpChainError::TooDeep(_))
+                    ) {
+                        return Err(CoreError::Validation(
+                            "跳板机引用不能构成循环".into(),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let connections = raw_connections(&mut state)?;
+        let dir = self.config_dir();
+
         let slot = connections
             .iter_mut()
             .find(|item| connection_id(item) == Some(&conn.id));
@@ -531,7 +631,14 @@ impl ConfigStore {
 
         let fields = encode_object(&conn)?;
         if let Some(existing) = slot.and_then(Value::as_object_mut) {
-            for field in ["password", "passphrase", "privateKeyPath", "privateKeyName"] {
+            for field in [
+                "password",
+                "passphrase",
+                "privateKeyPath",
+                "privateKeyName",
+                "jumpMode",
+                "jumpHostId",
+            ] {
                 existing.remove(field);
             }
             existing.extend(fields);
@@ -541,6 +648,50 @@ impl ConfigStore {
 
         self.write_raw_state(&state)?;
         Ok(redact_connection(conn))
+    }
+
+    pub fn set_group_jump_host(
+        &self,
+        group: &str,
+        jump_host_id: Option<&str>,
+    ) -> Result<BTreeMap<String, String>, CoreError> {
+        let group = group.trim();
+        if group.is_empty() {
+            return Err(CoreError::Validation("默认分组不支持设置默认跳板机".into()));
+        }
+        let _lock = lock_config()?;
+        let mut state = self.read_raw_state_or_default()?;
+        let connections = parse_raw_connections(&state)?;
+        let mut group_jumps = read_group_jump_hosts(&state);
+        let jump_id = jump_host_id.map(str::trim).filter(|s| !s.is_empty());
+
+        if let Some(id) = jump_id {
+            let Some(jump_host) = connections.iter().find(|c| c.id.trim() == id) else {
+                return Err(CoreError::Validation("找不到指定的跳板机连接".into()));
+            };
+            if !is_ssh_capable(jump_host) {
+                return Err(CoreError::Validation(
+                    "跳板机必须是 SSH 协议连接，不支持 FTP".into(),
+                ));
+            }
+            if would_create_cycle_for_group(group, id, &connections, &group_jumps) {
+                return Err(CoreError::Validation(
+                    "将该连接设为分组默认跳板机会形成循环引用".into(),
+                ));
+            }
+            group_jumps.insert(group.to_owned(), id.to_owned());
+            let mut groups = read_connection_groups(&state);
+            if !groups.iter().any(|existing| existing == group) {
+                groups.push(group.to_owned());
+                write_connection_groups(&mut state, &groups);
+            }
+        } else {
+            group_jumps.remove(group);
+        }
+
+        write_group_jump_hosts(&mut state, &group_jumps);
+        self.write_raw_state(&state)?;
+        Ok(group_jumps)
     }
 
     pub fn add_connection_group(&self, name: &str) -> Result<Vec<String>, CoreError> {
@@ -607,6 +758,11 @@ impl ConfigStore {
                 }
             }
         }
+        let mut group_jumps = read_group_jump_hosts(&state);
+        if let Some(jump_id) = group_jumps.remove(old_name) {
+            group_jumps.entry(new_name.to_owned()).or_insert(jump_id);
+            write_group_jump_hosts(&mut state, &group_jumps);
+        }
 
         self.write_raw_state(&state)?;
         let parsed: LegacyConfigState = serde_json::from_value(Value::Object(state))
@@ -615,6 +771,7 @@ impl ConfigStore {
             groups,
             connections: parsed.connections.into_iter().map(redact_connection).collect(),
             port_forwards: parsed.port_forwards,
+            group_jump_hosts: parsed.group_jump_hosts,
         })
     }
 
@@ -647,6 +804,10 @@ impl ConfigStore {
                 state.remove("portForwards");
             }
         }
+        let mut group_jumps = read_group_jump_hosts(&state);
+        if group_jumps.remove(name).is_some() {
+            write_group_jump_hosts(&mut state, &group_jumps);
+        }
 
         self.write_raw_state(&state)?;
         let parsed: LegacyConfigState = serde_json::from_value(Value::Object(state))
@@ -655,6 +816,7 @@ impl ConfigStore {
             groups,
             connections: parsed.connections.into_iter().map(redact_connection).collect(),
             port_forwards: parsed.port_forwards,
+            group_jump_hosts: parsed.group_jump_hosts,
         })
     }
 
@@ -683,13 +845,35 @@ impl ConfigStore {
         Ok(redact_connection(updated))
     }
 
-    pub fn delete_connection(&self, id: &str) -> Result<(), CoreError> {
+    pub fn delete_connection(&self, id: &str) -> Result<GroupMutationResult, CoreError> {
         let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
-        let connections = raw_connections(&mut state)?;
-        let before = connections.len();
-        connections.retain(|conn| connection_id(conn) != Some(id));
-        let mut changed = connections.len() != before;
+        let mut changed = false;
+        {
+            let connections = raw_connections(&mut state)?;
+            let before = connections.len();
+            connections.retain(|conn| connection_id(conn) != Some(id));
+            if connections.len() != before {
+                changed = true;
+            }
+            for conn in connections {
+                if let Some(obj) = conn.as_object_mut()
+                    && obj.get("jumpMode").and_then(Value::as_str) == Some("custom")
+                    && obj.get("jumpHostId").and_then(Value::as_str).map(str::trim) == Some(id)
+                {
+                    obj.insert("jumpMode".to_string(), Value::String("direct".to_string()));
+                    obj.remove("jumpHostId");
+                    changed = true;
+                }
+            }
+        }
+        let mut group_jumps = read_group_jump_hosts(&state);
+        let before_jumps = group_jumps.len();
+        group_jumps.retain(|_, jump_id| jump_id != id);
+        if group_jumps.len() != before_jumps {
+            write_group_jump_hosts(&mut state, &group_jumps);
+            changed = true;
+        }
         if let Some(forwards) = state.get_mut("portForwards").and_then(Value::as_array_mut) {
             let before_forwards = forwards.len();
             forwards.retain(|rule| {
@@ -706,7 +890,15 @@ impl ConfigStore {
         if changed {
             self.write_raw_state(&state)?;
         }
-        Ok(())
+        let groups = read_connection_groups(&state);
+        let parsed: LegacyConfigState = serde_json::from_value(Value::Object(state))
+            .map_err(|err| CoreError::Internal(format!("读取配置变更失败: {err}")))?;
+        Ok(GroupMutationResult {
+            groups,
+            connections: parsed.connections.into_iter().map(redact_connection).collect(),
+            port_forwards: parsed.port_forwards,
+            group_jump_hosts: parsed.group_jump_hosts,
+        })
     }
 
     pub fn touch_connection(&self, id: &str, last_connected: &str) -> Result<(), CoreError> {
@@ -768,6 +960,44 @@ fn raw_connections(state: &mut Map<String, Value>) -> Result<&mut Vec<Value>, Co
 
 fn connection_id(value: &Value) -> Option<&str> {
     value.get("id").and_then(Value::as_str)
+}
+
+fn parse_raw_connections(state: &Map<String, Value>) -> Result<Vec<Connection>, CoreError> {
+    match state.get("connections") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(value) => serde_json::from_value::<Vec<Connection>>(value.clone())
+            .map_err(|err| CoreError::Internal(format!("读取连接配置失败: {err}"))),
+    }
+}
+
+fn read_group_jump_hosts(state: &Map<String, Value>) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if let Some(obj) = state.get("groupJumpHosts").and_then(Value::as_object) {
+        for (group, jump_val) in obj {
+            let g = group.trim();
+            let j = jump_val.as_str().map(str::trim).unwrap_or_default();
+            if !g.is_empty() && !j.is_empty() {
+                map.insert(g.to_owned(), j.to_owned());
+            }
+        }
+    }
+    map
+}
+
+fn write_group_jump_hosts(state: &mut Map<String, Value>, map: &BTreeMap<String, String>) {
+    let mut normalized = Map::new();
+    for (group, jump_id) in map {
+        let g = group.trim();
+        let j = jump_id.trim();
+        if !g.is_empty() && !j.is_empty() {
+            normalized.insert(g.to_owned(), Value::String(j.to_owned()));
+        }
+    }
+    if normalized.is_empty() {
+        state.remove("groupJumpHosts");
+    } else {
+        state.insert("groupJumpHosts".to_string(), Value::Object(normalized));
+    }
 }
 
 fn read_connection_groups(state: &Map<String, Value>) -> Vec<String> {
@@ -1468,5 +1698,130 @@ mod tests {
         assert_eq!(raw_after["connections"][0]["customTag"], "keep-me");
         assert_eq!(raw_after["connectionGroups"], serde_json::json!(["Prod"]));
         assert!(store.move_connection_to_group("missing-id", "Prod").is_err());
+    }
+
+    #[test]
+    fn manages_group_jump_hosts_cycle_validation_cleanup_and_route_decryption() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let store = ConfigStore::at(&config_path);
+
+        let bastion_pub = store
+            .save_connection(Connection {
+                name: "Pub Bastion".into(),
+                host: "47.10.0.1".into(),
+                port: 2222,
+                username: "jump".into(),
+                password: "pub-secret-pw".into(),
+                auth_type: "password".into(),
+                group: "Bastions".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let bastion_inner = store
+            .save_connection(Connection {
+                name: "Inner Bastion".into(),
+                host: "10.0.0.2".into(),
+                port: 22,
+                username: "relay".into(),
+                auth_type: "key".into(),
+                private_key_path: "~/.ssh/id_relay".into(),
+                passphrase: "inner-key-pass".into(),
+                group: "Bastions".into(),
+                jump_mode: JumpHostMode::Custom,
+                jump_host_id: bastion_pub.id.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mut target = store
+            .save_connection(Connection {
+                name: "Core DB".into(),
+                host: "10.0.2.18".into(),
+                port: 22,
+                username: "dba".into(),
+                password: "db-secret-pw".into(),
+                auth_type: "password".into(),
+                group: "Prod".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Bind group default jump host for Prod
+        let jumps = store
+            .set_group_jump_host("Prod", Some(&bastion_pub.id))
+            .unwrap();
+        assert_eq!(jumps.get("Prod").map(String::as_str), Some(bastion_pub.id.as_str()));
+
+        // Resolve inherited route -> 1 hop with decrypted bastion password
+        let (resolved_t, resolved_hops) = store.resolve_ssh_route_with_secrets(target.clone()).unwrap();
+        assert_eq!(resolved_t.password, "db-secret-pw");
+        assert_eq!(resolved_hops.len(), 1);
+        assert_eq!(resolved_hops[0].id, bastion_pub.id);
+        assert_eq!(resolved_hops[0].password, "pub-secret-pw");
+
+        // Switch target to Custom -> bastion_inner (2 hops) and resolve decrypted secrets
+        target.jump_mode = JumpHostMode::Custom;
+        target.jump_host_id = bastion_inner.id.clone();
+        let saved_custom = store.save_connection(target.clone()).unwrap();
+        assert_eq!(saved_custom.jump_mode, JumpHostMode::Custom);
+        let (_, hops2) = store.resolve_ssh_route_with_secrets(saved_custom.clone()).unwrap();
+        assert_eq!(hops2.len(), 2);
+        assert_eq!(hops2[0].id, bastion_pub.id);
+        assert_eq!(hops2[0].password, "pub-secret-pw");
+        assert_eq!(hops2[1].id, bastion_inner.id);
+        assert_eq!(hops2[1].passphrase, "inner-key-pass");
+
+        // Cycle prevention on save_connection and set_group_jump_host
+        let mut pub_edit = bastion_pub.clone();
+        pub_edit.jump_mode = JumpHostMode::Custom;
+        pub_edit.jump_host_id = bastion_inner.id.clone();
+        assert!(store.save_connection(pub_edit).is_err());
+        assert!(
+            store
+                .set_group_jump_host("Bastions", Some(&bastion_inner.id))
+                .is_err()
+        );
+
+        // Switching back to Inherit clears stale jumpMode/jumpHostId keys on disk
+        let mut reset_inherit = saved_custom.clone();
+        reset_inherit.jump_mode = JumpHostMode::Inherit;
+        store.save_connection(reset_inherit.clone()).unwrap();
+        let disk: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+        let db_json = disk["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == saved_custom.id)
+            .unwrap();
+        assert!(db_json.get("jumpMode").is_none());
+        assert!(db_json.get("jumpHostId").is_none());
+
+        // Rename group migrates groupJumpHosts
+        let renamed = store.rename_connection_group("Prod", "Production").unwrap();
+        assert_eq!(
+            renamed.group_jump_hosts.get("Production").map(String::as_str),
+            Some(bastion_pub.id.as_str())
+        );
+        assert!(!renamed.group_jump_hosts.contains_key("Prod"));
+
+        // Deleting bastion_pub resets custom children (bastion_inner -> Direct) & clears groupJumpHosts
+        let after_del = store.delete_connection(&bastion_pub.id).unwrap();
+        assert!(!after_del.group_jump_hosts.contains_key("Production"));
+        let inner_after = after_del
+            .connections
+            .iter()
+            .find(|c| c.id == bastion_inner.id)
+            .unwrap();
+        assert_eq!(inner_after.jump_mode, JumpHostMode::Direct);
+        assert!(inner_after.jump_host_id.is_empty());
+
+        // Deleting a group clears its default jump host if bound
+        store
+            .set_group_jump_host("Production", Some(&bastion_inner.id))
+            .unwrap();
+        let after_grp_del = store.delete_connection_group("Production").unwrap();
+        assert!(!after_grp_del.group_jump_hosts.contains_key("Production"));
     }
 }

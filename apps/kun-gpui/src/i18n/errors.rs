@@ -91,6 +91,42 @@ fn translated_message(message: &str) -> Option<String> {
             );
         }
     }
+    if let Some(rest) = message.strip_prefix("跳板机「") {
+        if let Some((name, detail)) = rest.split_once("」：") {
+            let inner = translated_message(detail).unwrap_or_else(|| detail.to_owned());
+            return Some(format!("Jump host “{name}”: {inner}"));
+        }
+        if let Some((name, tail)) = rest.split_once('」') {
+            if let Some(target_rest) = tail.strip_prefix("拒绝转发到 ") {
+                return Some(format!(
+                    "Jump host “{name}” refused forwarding to {target_rest}"
+                ));
+            }
+            if let Some(target_rest) = tail.strip_prefix("无法连接到 ") {
+                return Some(format!(
+                    "Jump host “{name}” could not reach {target_rest}"
+                ));
+            }
+            if tail == "不是 SSH 连接，不支持作为跳板转发。" {
+                return Some(format!(
+                    "Jump host “{name}” does not use SSH and cannot forward connections."
+                ));
+            }
+        }
+    }
+    if let Some(rest) = message.strip_prefix("经由跳板机「")
+        && let Some((name, detail)) = rest.split_once('」')
+    {
+        return Some(format!("Via jump host “{name}”{detail}"));
+    }
+    if let Some(limit) = message
+        .strip_prefix("跳板机级数超过上限（最多支持 ")
+        .and_then(|s| s.strip_suffix(" 级跳板）。"))
+    {
+        return Some(format!(
+            "Jump chain exceeds maximum depth ({limit} hops)."
+        ));
+    }
     if let Some((deleted, rest)) = message
         .strip_prefix("已删除 ")
         .and_then(|s| s.split_once(" 项，"))
@@ -188,6 +224,36 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "启动远程终端超时" => "Remote terminal startup timed out",
         "清理远端临时目录" => "Clean up remote temporary directory",
         "FTP 文件大小发生变化" => "FTP file size changed",
+        "跳板索引超出链路范围" => "Jump host index is out of range",
+        "默认分组不支持设置默认跳板机" => "The default group does not support a default jump host",
+        "找不到指定的跳板机连接" => "Jump host connection not found",
+        "跳板机必须是 SSH 协议连接，不支持 FTP" => {
+            "Jump hosts must use SSH (FTP is not supported)"
+        }
+        "跳板机不是 SSH 协议连接，不支持 FTP。" => {
+            "Jump hosts must use SSH (FTP is not supported)."
+        }
+        "所选跳板机不是 SSH 连接，不支持转发" => {
+            "Jump hosts must use SSH (forwarding is not supported)"
+        }
+        "指定跳板机模式下请选择跳板主机" => "Select a jump host when custom jump mode is active",
+        "不能将当前连接设为自身的跳板机" => "A connection cannot jump through itself",
+        "跳板机引用不能构成循环" => "Jump host references cannot form a cycle",
+        "跳板机配置存在循环引用，请检查分组或连接跳板设置。" => {
+            "Jump host configuration forms a cycle. Check your group or connection jump settings."
+        }
+        "指定的跳板机连接不存在，请重新选择。" => {
+            "The selected jump host does not exist. Select another host."
+        }
+        "将该连接设为分组默认跳板机会形成循环引用" => {
+            "Setting this connection as the group default jump host would form a cycle"
+        }
+        "找不到该转发规则对应的 SSH 连接配置。" => {
+            "SSH profile for this port forward rule was not found."
+        }
+        "找不到指定的 SSH 连接配置" => "SSH connection profile not found",
+        "跳板机配置存在循环引用" => "Jump host configuration forms a cycle",
+        "解密跳板机凭据失败" => "Could not decrypt jump host credentials",
         _ => return None,
     })
 }

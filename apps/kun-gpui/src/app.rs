@@ -1044,6 +1044,7 @@ impl Render for KunTerminalApp {
             MainTab::Connections => render_connections_view(
                 &self.config_info.state.connections,
                 &self.config_info.state.connection_groups,
+                &self.config_info.state.group_jump_hosts,
                 &self.config_info.state.port_forwards,
                 &self.active_connection_ids(cx),
                 &self
@@ -1166,6 +1167,8 @@ impl Render for KunTerminalApp {
             .children(render_connection_modal(
                 &self.connection_ui,
                 &self.all_connection_group_names(),
+                &self.config_info.state.connections,
+                &self.config_info.state.group_jump_hosts,
                 &theme,
                 cx,
             ))

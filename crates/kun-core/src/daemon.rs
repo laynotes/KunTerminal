@@ -16,7 +16,7 @@ use kun_terminal::{PtyError, PtyEvent, ReplayChunk, TerminalTransport};
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 
-use crate::session::AttachedTerminal;
+use crate::session::{AttachedTerminal, HopProgressCallback};
 use crate::sftp::SftpConnection;
 use crate::{
     CoreError, HostKeyConflict, InProcessBackend, SessionBackend, default_known_hosts_path,
@@ -64,6 +64,9 @@ enum Request {
     CloseProfile(String),
     List,
     Shutdown,
+    SshWithHops(Connection, Vec<Connection>, i32, u16, u16),
+    TestWithHops(Connection, Vec<Connection>),
+    AcceptHostWithHops(Connection, Vec<Connection>, Option<usize>, String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -253,32 +256,66 @@ impl SessionBackend for DaemonBackend {
         self.create(Request::Local(cols, rows))
     }
 
-    fn create_ssh_session(
+    fn create_ssh_session_with_hops(
         &self,
         conn: &Connection,
+        hops: &[Connection],
         keepalive: i32,
         cols: u16,
         rows: u16,
+        _on_progress: Option<HopProgressCallback>,
     ) -> Result<AttachedTerminal, CoreError> {
-        self.create(Request::Ssh(conn.clone(), keepalive, cols, rows))
+        if hops.is_empty() {
+            self.create(Request::Ssh(conn.clone(), keepalive, cols, rows))
+        } else {
+            self.create(Request::SshWithHops(
+                conn.clone(),
+                hops.to_vec(),
+                keepalive,
+                cols,
+                rows,
+            ))
+        }
     }
 
-    fn test_connection(&self, conn: &Connection) -> Result<ConnectionTestResult, CoreError> {
-        match self.rpc(Request::Test(conn.clone()), None)? {
+    fn test_connection_with_hops(
+        &self,
+        conn: &Connection,
+        hops: &[Connection],
+    ) -> Result<ConnectionTestResult, CoreError> {
+        let req = if hops.is_empty() {
+            Request::Test(conn.clone())
+        } else {
+            Request::TestWithHops(conn.clone(), hops.to_vec())
+        };
+        match self.rpc(req, None)? {
             Reply::Test(result) => Ok(result),
             _ => Err(unexpected()),
         }
     }
 
-    fn accept_known_host(&self, conn: &Connection, fingerprint: &str) -> Result<(), CoreError> {
-        expect_ok(self.rpc(
-            Request::AcceptHost(conn.clone(), fingerprint.to_owned()),
-            None,
-        )?)
+    fn accept_known_host_with_hops(
+        &self,
+        conn: &Connection,
+        hops: &[Connection],
+        hop_index: Option<usize>,
+        fingerprint: &str,
+    ) -> Result<(), CoreError> {
+        let req = if hops.is_empty() && hop_index.is_none() {
+            Request::AcceptHost(conn.clone(), fingerprint.to_owned())
+        } else {
+            Request::AcceptHostWithHops(conn.clone(), hops.to_vec(), hop_index, fingerprint.to_owned())
+        };
+        expect_ok(self.rpc(req, None)?)
     }
 
-    fn open_sftp(&self, conn: &Connection, keepalive: i32) -> Result<SftpConnection, CoreError> {
-        SftpConnection::connect(conn, keepalive, &default_known_hosts_path())
+    fn open_sftp_with_hops(
+        &self,
+        conn: &Connection,
+        hops: &[Connection],
+        keepalive: i32,
+    ) -> Result<SftpConnection, CoreError> {
+        SftpConnection::connect_with_hops(conn, hops, keepalive, &default_known_hosts_path())
     }
 
     fn write_terminal(&self, session_id: &str, data: &[u8]) -> Result<(), CoreError> {
@@ -652,10 +689,24 @@ impl Server {
                 cols,
                 rows,
             ),
+            Request::SshWithHops(profile, hops, keepalive, cols, rows) => self.track(
+                self.backend
+                    .create_ssh_session_with_hops(&profile, &hops, keepalive, cols, rows, None)?,
+                cols,
+                rows,
+            ),
             Request::Test(profile) => self.backend.test_connection(&profile).map(Reply::Test),
+            Request::TestWithHops(profile, hops) => self
+                .backend
+                .test_connection_with_hops(&profile, &hops)
+                .map(Reply::Test),
             Request::AcceptHost(profile, fingerprint) => self
                 .backend
                 .accept_known_host(&profile, &fingerprint)
+                .map(|()| Reply::Ok),
+            Request::AcceptHostWithHops(profile, hops, hop_index, fingerprint) => self
+                .backend
+                .accept_known_host_with_hops(&profile, &hops, hop_index, &fingerprint)
                 .map(|()| Reply::Ok),
             Request::Input(id) => {
                 let Frame::TerminalBytes {

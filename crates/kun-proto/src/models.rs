@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -59,6 +61,21 @@ impl Default for AppInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JumpHostMode {
+    #[default]
+    Inherit,
+    Direct,
+    Custom,
+}
+
+impl JumpHostMode {
+    pub fn is_inherit(&self) -> bool {
+        *self == Self::Inherit
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
@@ -94,6 +111,10 @@ pub struct Connection {
     pub status: String,
     #[serde(default)]
     pub demo: bool,
+    #[serde(default, skip_serializing_if = "JumpHostMode::is_inherit")]
+    pub jump_mode: JumpHostMode,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub jump_host_id: String,
 }
 
 fn default_ssh_port() -> i32 {
@@ -419,6 +440,8 @@ pub struct LegacyConfigState {
     pub connections: Vec<Connection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connection_groups: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_jump_hosts: BTreeMap<String, String>,
     #[serde(default)]
     pub settings: Settings,
     #[serde(default)]
@@ -657,5 +680,56 @@ mod tests {
         assert_eq!(partial.remote_host, "127.0.0.1");
         assert!(!partial.auto_start);
         assert!(!partial.open_browser);
+    }
+
+    #[test]
+    fn roundtrips_jump_host_fields_and_defaults_on_legacy_configs() {
+        let legacy: LegacyConfigState =
+            serde_json::from_str(r#"{"connections":[{"id":"c1","name":"Web"}]}"#).unwrap();
+        assert_eq!(legacy.connections[0].jump_mode, JumpHostMode::Inherit);
+        assert!(legacy.connections[0].jump_host_id.is_empty());
+        assert!(legacy.group_jump_hosts.is_empty());
+
+        let legacy_encoded = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_encoded["connections"][0].get("jumpMode").is_none());
+        assert!(legacy_encoded["connections"][0].get("jumpHostId").is_none());
+        assert!(legacy_encoded.get("groupJumpHosts").is_none());
+
+        let conn_direct = Connection {
+            id: "c-bastion".into(),
+            name: "Bastion".into(),
+            jump_mode: JumpHostMode::Direct,
+            ..Connection::default()
+        };
+        let conn_custom = Connection {
+            id: "c-db".into(),
+            name: "DB".into(),
+            jump_mode: JumpHostMode::Custom,
+            jump_host_id: "c-bastion".into(),
+            ..Connection::default()
+        };
+        let mut group_jump_hosts = BTreeMap::new();
+        group_jump_hosts.insert("生产环境".into(), "c-bastion".into());
+        let state = LegacyConfigState {
+            connections: vec![conn_direct.clone(), conn_custom.clone()],
+            group_jump_hosts,
+            ..LegacyConfigState::default()
+        };
+
+        let encoded = serde_json::to_value(&state).unwrap();
+        assert_eq!(encoded["connections"][0]["jumpMode"], "direct");
+        assert!(encoded["connections"][0].get("jumpHostId").is_none());
+        assert_eq!(encoded["connections"][1]["jumpMode"], "custom");
+        assert_eq!(encoded["connections"][1]["jumpHostId"], "c-bastion");
+        assert_eq!(encoded["groupJumpHosts"]["生产环境"], "c-bastion");
+
+        let decoded: LegacyConfigState = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.connections[0].jump_mode, JumpHostMode::Direct);
+        assert_eq!(decoded.connections[1].jump_mode, JumpHostMode::Custom);
+        assert_eq!(decoded.connections[1].jump_host_id, "c-bastion");
+        assert_eq!(
+            decoded.group_jump_hosts.get("生产环境").map(String::as_str),
+            Some("c-bastion")
+        );
     }
 }

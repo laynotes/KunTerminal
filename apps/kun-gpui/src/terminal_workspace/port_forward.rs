@@ -7,6 +7,7 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, WindowExt};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle,
@@ -421,6 +422,7 @@ impl TerminalWorkspace {
     pub(crate) fn auto_start_port_forwards(
         &mut self,
         conn: Connection,
+        hops: Vec<Connection>,
         keepalive: i32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -438,6 +440,7 @@ impl TerminalWorkspace {
             self.start_port_forward_rule_with_connection(
                 rule,
                 conn.clone(),
+                hops.clone(),
                 keepalive,
                 false,
                 window,
@@ -591,20 +594,31 @@ impl TerminalWorkspace {
         };
         let resolved = self
             .app
-            .read_with(cx, |app, _| app.resolved_ssh_connection(target_conn_id))
-            .ok()
-            .flatten();
-        let Some((conn, keepalive)) = resolved else {
-            let message = tr("找不到该转发规则对应的 SSH 连接配置。");
-            window.push_notification(
-                error_notification(message, cx).id::<PortForwardRule>(),
-                cx,
-            );
-            return;
+            .read_with(cx, |app, _| app.resolved_ssh_route(target_conn_id));
+        let (conn, hops, keepalive) = match resolved {
+            Ok(Ok(tuple)) => tuple,
+            Ok(Err(err)) => {
+                let message = crate::i18n::error(&err);
+                window.push_notification(
+                    error_notification(message.clone(), cx).id::<PortForwardRule>(),
+                    cx,
+                );
+                self.emit_log("warning", Message::Failure("端口转发失败。", message), cx);
+                return;
+            }
+            Err(_) => {
+                let message = tr("找不到该转发规则对应的 SSH 连接配置。");
+                window.push_notification(
+                    error_notification(message, cx).id::<PortForwardRule>(),
+                    cx,
+                );
+                return;
+            }
         };
         self.start_port_forward_rule_with_connection(
             rule,
             conn,
+            hops,
             keepalive,
             allow_open_browser,
             window,
@@ -612,10 +626,12 @@ impl TerminalWorkspace {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_port_forward_rule_with_connection(
         &mut self,
         rule: PortForwardRule,
         conn: Connection,
+        hops: Vec<Connection>,
         keepalive: i32,
         allow_open_browser: bool,
         window: &mut Window,
@@ -636,7 +652,7 @@ impl TerminalWorkspace {
 
         let rule_for_worker = rule.clone();
         let work = cx.background_executor().spawn(async move {
-            manager.start(&rule_for_worker, &conn, keepalive)
+            manager.start_with_hops(&rule_for_worker, &conn, &hops, keepalive)
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
@@ -2080,11 +2096,17 @@ impl TerminalWorkspace {
                 };
                 let conn_name = connection_display_name(conn);
                 let conn_addr = connection_address(conn);
+                let jump_tip = self
+                    .app
+                    .read_with(cx, |app, _| app.resolved_jump_tooltip(&conn.id))
+                    .ok()
+                    .flatten();
                 if connections.len() > 1 {
                     let trigger_theme = theme.clone();
                     let trigger_dot = conn_dot.clone();
                     let trigger_name = conn_name.clone();
                     let trigger_addr = conn_addr.clone();
+                    let trigger_jump = jump_tip.clone();
                     let panel_theme = theme.clone();
                     let ws = workspace.clone();
                     let search = self.port_forwards.conn_search.clone();
@@ -2170,6 +2192,27 @@ impl TerminalWorkspace {
                                         .truncate()
                                         .child(trigger_addr),
                                 )
+                                .when_some(trigger_jump.clone(), |el, tip| {
+                                    el.child(
+                                        div()
+                                            .id("pf-conn-jump-badge")
+                                            .size(px(20.0))
+                                            .rounded(px(5.0))
+                                            .flex_shrink_0()
+                                            .bg(trigger_theme.primary_soft)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(tip.clone()).build(window, cx)
+                                            })
+                                            .child(
+                                                Icon::new(IconName::CornerDownRight)
+                                                    .size(px(12.0))
+                                                    .text_color(trigger_theme.accent_text()),
+                                            ),
+                                    )
+                                })
                                 .child(
                                     Icon::new(if open {
                                         IconName::ChevronUp
@@ -2553,6 +2596,27 @@ impl TerminalWorkspace {
                                 .truncate()
                                 .child(conn_addr),
                         )
+                        .when_some(jump_tip, |el, tip| {
+                            el.child(
+                                div()
+                                    .id("pf-conn-static-jump-badge")
+                                    .size(px(20.0))
+                                    .rounded(px(5.0))
+                                    .flex_shrink_0()
+                                    .bg(theme.primary_soft)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tip.clone()).build(window, cx)
+                                    })
+                                    .child(
+                                        Icon::new(IconName::CornerDownRight)
+                                            .size(px(12.0))
+                                            .text_color(theme.accent_text()),
+                                    ),
+                            )
+                        })
                         .into_any_element()
                 }
             }

@@ -7,14 +7,18 @@ use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla,
     MouseButton, Role, SharedString, Window, div, prelude::*, px,
 };
 use kun_core::forward::PortForwardRuleSummary;
-use kun_core::{HostKeyConflict, HostKeyConflictKind};
-use kun_proto::{Connection, PortForwardDirection, PortForwardRule};
+use kun_core::{
+    BastionDependents, HostKeyConflict, HostKeyConflictKind, bastion_dependents, is_ssh_capable,
+    resolve_jump_chain, would_create_cycle_for_connection, would_create_cycle_for_group,
+};
+use kun_proto::{Connection, JumpHostMode, PortForwardDirection, PortForwardRule};
 
 use super::controls::{
     Button, action_button, compact_button, enter_backdrop, enter_feedback,
@@ -80,11 +84,80 @@ fn format_shared_forward_port_badge(rule: &PortForwardRule) -> Option<String> {
     }
 }
 
-fn matches_connection_query(conn: &Connection, query: &str) -> bool {
-    query.is_empty()
-        || [conn.name.as_str(), conn.host.as_str(), conn.username.as_str()]
-            .iter()
-            .any(|text| text.to_lowercase().contains(query))
+fn matches_connection_query(
+    conn: &Connection,
+    query: &str,
+    all_connections: &[Connection],
+    group_jump_hosts: &BTreeMap<String, String>,
+) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    if [conn.name.as_str(), conn.host.as_str(), conn.username.as_str()]
+        .iter()
+        .any(|text| text.to_lowercase().contains(query))
+    {
+        return true;
+    }
+    resolve_jump_chain(conn, all_connections, group_jump_hosts)
+        .map(|chain| {
+            chain.hops.iter().any(|hop| {
+                hop.name.to_lowercase().contains(query) || hop.host.to_lowercase().contains(query)
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn conn_short_label(conn: &Connection) -> String {
+    let trimmed = conn.name.trim();
+    if !trimmed.is_empty() {
+        trimmed.to_owned()
+    } else if !conn.host.trim().is_empty() {
+        conn.host.trim().to_owned()
+    } else {
+        tr("当前主机").to_owned()
+    }
+}
+
+fn format_chain_arrow_label(hops: &[Connection], target_label: &str) -> String {
+    let mut parts = Vec::with_capacity(hops.len() + 2);
+    parts.push(if crate::i18n::english() {
+        "Local".to_owned()
+    } else {
+        "本地".to_owned()
+    });
+    for hop in hops {
+        parts.push(conn_short_label(hop));
+    }
+    if !target_label.is_empty() {
+        parts.push(target_label.to_owned());
+    }
+    parts.join(" → ")
+}
+
+fn format_bastion_dependents_summary(deps: &BastionDependents) -> String {
+    let mut parts = Vec::new();
+    if !deps.groups.is_empty() {
+        if crate::i18n::english() {
+            parts.push(format!("group(s): {}", deps.groups.join(", ")));
+        } else {
+            parts.push(format!("分组默认跳板（{}）", deps.groups.join("、")));
+        }
+    }
+    if !deps.affected_connection_names.is_empty() {
+        if crate::i18n::english() {
+            parts.push(format!(
+                "connection(s): {}",
+                deps.affected_connection_names.join(", ")
+            ));
+        } else {
+            parts.push(format!(
+                "连接（{}）",
+                deps.affected_connection_names.join("、")
+            ));
+        }
+    }
+    parts.join(if crate::i18n::english() { "; " } else { "；" })
 }
 
 fn format_search_in_all_label(match_count: usize) -> String {
@@ -117,11 +190,13 @@ struct GroupSidebarItem {
     connection_count: usize,
     connected_count: usize,
     shared_forward_count: usize,
+    jump_host_name: Option<String>,
 }
 
 fn build_group_sidebar_items(
     connections: &[Connection],
     explicit_groups: &[String],
+    group_jump_hosts: &BTreeMap<String, String>,
     port_forwards: &[PortForwardRule],
     connected_ids: &[String],
 ) -> Vec<GroupSidebarItem> {
@@ -131,6 +206,12 @@ fn build_group_sidebar_items(
     let mut forward_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     for group in explicit_groups {
+        let trimmed = group.trim();
+        if !trimmed.is_empty() {
+            named_groups.insert(trimmed.to_owned());
+        }
+    }
+    for group in group_jump_hosts.keys() {
         let trimmed = group.trim();
         if !trimmed.is_empty() {
             named_groups.insert(trimmed.to_owned());
@@ -168,13 +249,19 @@ fn build_group_sidebar_items(
             connection_count: default_conns,
             connected_count: default_connected,
             shared_forward_count: default_forwards,
+            jump_host_name: None,
         });
     }
     for key in named_groups {
+        let jump_host_name = group_jump_hosts
+            .get(&key)
+            .and_then(|jump_id| connections.iter().find(|c| c.id.trim() == jump_id.trim()))
+            .map(conn_short_label);
         items.push(GroupSidebarItem {
             connection_count: conn_counts.get(&key).copied().unwrap_or(0),
             connected_count: connected_counts.get(&key).copied().unwrap_or(0),
             shared_forward_count: forward_counts.get(&key).copied().unwrap_or(0),
+            jump_host_name,
             key,
         });
     }
@@ -233,6 +320,8 @@ pub(crate) struct ConnectionEditor {
     key_path: Entity<InputState>,
     passphrase: Entity<InputState>,
     pub use_key: bool,
+    pub jump_mode: JumpHostMode,
+    pub jump_host_id: String,
     pub feedback: Option<Feedback>,
 }
 
@@ -251,6 +340,8 @@ impl ConnectionEditor {
             22
         };
         let use_key = original.auth_type.trim().eq_ignore_ascii_case("key");
+        let jump_mode = original.jump_mode;
+        let jump_host_id = original.jump_host_id.clone();
         let mut input = |value: &str, placeholder: &'static str, masked| {
             let field = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -260,33 +351,51 @@ impl ConnectionEditor {
             crate::i18n::placeholder(&field, placeholder, window, cx);
             field
         };
+        let name = input(&original.name, "例如 生产服务器", false);
+        let host = input(&original.host, "域名或 IP 地址", false);
+        let port_input = input(&port.to_string(), "22", false);
+        let username = input(&original.username, "SSH 用户名", false);
+        let group = input(&original.group, "默认", false);
+        let password = input(
+            "",
+            if is_new {
+                "输入密码"
+            } else {
+                "留空以保留已保存的密码"
+            },
+            true,
+        );
+        let key_path = input(private_key(&original), "~/.ssh/id_ed25519", false);
+        let passphrase = input(
+            "",
+            if is_new {
+                "没有口令时可留空"
+            } else {
+                "留空以保留已保存的口令"
+            },
+            true,
+        );
+        for watched in [&name, &host, &port_input, &group] {
+            cx.subscribe(watched, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         Self {
-            name: input(&original.name, "例如 生产服务器", false),
-            host: input(&original.host, "域名或 IP 地址", false),
-            port: input(&port.to_string(), "22", false),
-            username: input(&original.username, "SSH 用户名", false),
-            group: input(&original.group, "默认", false),
-            password: input(
-                "",
-                if is_new {
-                    "输入密码"
-                } else {
-                    "留空以保留已保存的密码"
-                },
-                true,
-            ),
-            key_path: input(private_key(&original), "~/.ssh/id_ed25519", false),
-            passphrase: input(
-                "",
-                if is_new {
-                    "没有口令时可留空"
-                } else {
-                    "留空以保留已保存的口令"
-                },
-                true,
-            ),
+            name,
+            host,
+            port: port_input,
+            username,
+            group,
+            password,
+            key_path,
+            passphrase,
             original,
             use_key,
+            jump_mode,
+            jump_host_id,
             feedback: None,
         }
     }
@@ -328,6 +437,21 @@ impl ConnectionEditor {
         } else {
             conn.password = value(&self.password);
         }
+        if is_ftp(&conn) {
+            conn.jump_mode = JumpHostMode::Direct;
+            conn.jump_host_id.clear();
+        } else {
+            conn.jump_mode = self.jump_mode;
+            if self.jump_mode == JumpHostMode::Custom {
+                let jump_id = self.jump_host_id.trim();
+                if jump_id.is_empty() {
+                    return Err("指定跳板机模式下请选择跳板主机。".to_string());
+                }
+                conn.jump_host_id = jump_id.to_owned();
+            } else {
+                conn.jump_host_id.clear();
+            }
+        }
         Ok(conn)
     }
 }
@@ -341,9 +465,11 @@ fn private_key(conn: &Connection) -> &str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_connections_view(
     connections: &[Connection],
     explicit_groups: &[String],
+    group_jump_hosts: &BTreeMap<String, String>,
     port_forwards: &[PortForwardRule],
     connected_ids: &[String],
     connecting_ids: &[String],
@@ -353,8 +479,13 @@ pub(crate) fn render_connections_view(
 ) -> AnyElement {
     let busy = state.progress.is_some();
     let query = state.search.read(cx).value().trim().to_lowercase();
-    let sidebar_groups =
-        build_group_sidebar_items(connections, explicit_groups, port_forwards, connected_ids);
+    let sidebar_groups = build_group_sidebar_items(
+        connections,
+        explicit_groups,
+        group_jump_hosts,
+        port_forwards,
+        connected_ids,
+    );
     let available_groups: Vec<String> = sidebar_groups
         .iter()
         .filter(|g| !g.key.is_empty())
@@ -373,7 +504,8 @@ pub(crate) fn render_connections_view(
                 ConnectionFilter::Connected => connected_ids.contains(&conn.id),
                 ConnectionFilter::Group(group) => group == group_name(conn),
             };
-            matches_filter && matches_connection_query(conn, &query)
+            matches_filter
+                && matches_connection_query(conn, &query, connections, group_jump_hosts)
         })
         .collect();
 
@@ -493,6 +625,14 @@ pub(crate) fn render_connections_view(
         ConnectionFilter::Group(group) => group_label(group).to_owned(),
     };
 
+    let selected_group_jump_name = match &state.filter {
+        ConnectionFilter::Group(group) if !group.is_empty() => group_jump_hosts
+            .get(group)
+            .and_then(|id| connections.iter().find(|c| c.id.trim() == id.trim()))
+            .map(conn_short_label),
+        _ => None,
+    };
+
     let shared_strip = match &state.filter {
         ConnectionFilter::Group(group) => {
             let group_key = group.clone();
@@ -503,11 +643,24 @@ pub(crate) fn render_connections_view(
             Some(render_group_shared_forwards_strip(
                 &group_key,
                 &shared_rules,
+                selected_group_jump_name.as_deref(),
                 busy,
                 theme,
                 cx,
             ))
         }
+        _ => None,
+    };
+
+    let group_jump_picker = match &state.filter {
+        ConnectionFilter::Group(group) if !group.is_empty() => Some(render_group_jump_host_picker(
+            group,
+            connections,
+            group_jump_hosts,
+            busy,
+            theme,
+            cx,
+        )),
         _ => None,
     };
 
@@ -535,7 +688,8 @@ pub(crate) fn render_connections_view(
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(10.0))
+                        .flex_wrap()
                         .child(
                             div()
                                 .min_w_0()
@@ -544,7 +698,8 @@ pub(crate) fn render_connections_view(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .child(header_title),
-                        ),
+                        )
+                        .children(group_jump_picker),
                 )
                 .child(
                     div()
@@ -591,7 +746,7 @@ pub(crate) fn render_connections_view(
                 .child(
                     div()
                         .size_full()
-                        .min_w(px(436.0 + status_width() + actions_width()))
+                        .min_w(px(546.0 + status_width() + actions_width()))
                         .flex()
                         .flex_col()
                         .child(
@@ -604,8 +759,9 @@ pub(crate) fn render_connections_view(
                                 .text_color(theme.muted_strong)
                                 .child(div().flex_1().child(crate::i18n::tr("别名 / 主机")))
                                 .child(div().w(px(92.0)).child(crate::i18n::tr("协议端口")))
-                                .child(div().w(px(98.0)).child(crate::i18n::tr("认证方式")))
-                                .child(div().w(px(136.0)).child(crate::i18n::tr("最近连接")))
+                                .child(div().w(px(148.0)).child(crate::i18n::tr("跳板机")))
+                                .child(div().w(px(76.0)).child(crate::i18n::tr("认证方式")))
+                                .child(div().w(px(120.0)).child(crate::i18n::tr("最近连接")))
                                 .child(div().w(px(status_width())).child(tr("状态")))
                                 .child(
                                     div()
@@ -634,7 +790,14 @@ pub(crate) fn render_connections_view(
                             {
                                 connections
                                     .iter()
-                                    .filter(|conn| matches_connection_query(conn, &query))
+                                    .filter(|conn| {
+                                        matches_connection_query(
+                                            conn,
+                                            &query,
+                                            connections,
+                                            group_jump_hosts,
+                                        )
+                                    })
                                     .count()
                             } else {
                                 0
@@ -690,6 +853,8 @@ pub(crate) fn render_connections_view(
                                 .children(filtered.into_iter().map(|conn| {
                                     render_connection_row(
                                         conn,
+                                        connections,
+                                        group_jump_hosts,
                                         show_group_badge,
                                         &available_groups,
                                         connected_ids.contains(&conn.id),
@@ -858,6 +1023,33 @@ fn render_group_sidebar_item(
         theme.secondary_text()
     });
 
+    let jump_indicator = item.jump_host_name.clone().map(|jump_name| {
+        let tip = if crate::i18n::english() {
+            format!("Default jump host: {jump_name}")
+        } else {
+            format!("默认跳板机：{jump_name}")
+        };
+        div()
+            .id(SharedString::from(format!("connection-group-jh-{index}")))
+            .size(px(18.0))
+            .rounded(px(4.0))
+            .flex_shrink_0()
+            .bg(if selected {
+                theme.surface
+            } else {
+                theme.primary_soft
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(
+                Icon::new(IconName::CornerDownRight)
+                    .size(px(11.0))
+                    .text_color(theme.accent_text()),
+            )
+    });
+
     let body = div()
         .id(SharedString::from(format!("connection-group-{index}")))
         .w_full()
@@ -878,7 +1070,7 @@ fn render_group_sidebar_item(
             div()
                 .flex()
                 .items_center()
-                .gap(px(7.0))
+                .gap(px(6.0))
                 .h(px(18.0))
                 .when(is_named, |el| el.pr(px(24.0)))
                 .child(icon)
@@ -899,7 +1091,8 @@ fn render_group_sidebar_item(
                             theme.text
                         })
                         .child(label),
-                ),
+                )
+                .children(jump_indicator),
         )
         .child(
             div()
@@ -1183,9 +1376,332 @@ fn render_group_sidebar_item(
         .into_any_element()
 }
 
+fn render_group_jump_host_picker(
+    group: &str,
+    connections: &[Connection],
+    group_jump_hosts: &BTreeMap<String, String>,
+    busy: bool,
+    theme: &KunTheme,
+    cx: &mut Context<KunTerminalApp>,
+) -> AnyElement {
+    let group_key = group.to_owned();
+    let current_id = group_jump_hosts
+        .get(group)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let current_conn = current_id
+        .as_deref()
+        .and_then(|id| connections.iter().find(|c| c.id.trim() == id));
+    let bound_name = current_conn.map(conn_short_label);
+
+    let trigger_label = match &bound_name {
+        Some(name) => format!("{}：{}", tr("默认跳板机"), name),
+        None => format!("{}：{}", tr("默认跳板机"), tr("直连")),
+    };
+
+    if busy {
+        return div()
+            .h(px(26.0))
+            .px(px(10.0))
+            .rounded(px(6.0))
+            .bg(theme.canvas)
+            .border_1()
+            .border_color(theme.line)
+            .opacity(0.55)
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .text_xs()
+            .text_color(theme.secondary_text())
+            .child(Icon::new(IconName::CornerDownRight).size(px(12.0)))
+            .child(trigger_label)
+            .into_any_element();
+    }
+
+    let is_bound = bound_name.is_some();
+    let trigger_theme = theme.clone();
+    let trigger_text = trigger_label.clone();
+    let picker_theme = theme.clone();
+    let all_conns = connections.to_vec();
+    let jump_map = group_jump_hosts.clone();
+    let app_weak = cx.weak_entity();
+
+    Popover::new(SharedString::from(format!("group-jh-picker-{group_key}")))
+        .anchor(Anchor::TopLeft)
+        .offset(px(4.0))
+        .trigger_with(move |open, _, _| {
+            div()
+                .id("connection-group-jh-trigger")
+                .h(px(26.0))
+                .px(px(9.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .bg(if is_bound || open {
+                    trigger_theme.primary_soft
+                } else {
+                    trigger_theme.canvas
+                })
+                .border_1()
+                .border_color(if open {
+                    trigger_theme.primary
+                } else if is_bound {
+                    trigger_theme.primary.opacity(0.32)
+                } else {
+                    trigger_theme.line
+                })
+                .hover(|s| {
+                    s.border_color(trigger_theme.primary)
+                        .bg(trigger_theme.surface_hover)
+                })
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if is_bound || open {
+                    trigger_theme.accent_text()
+                } else {
+                    trigger_theme.secondary_text()
+                })
+                .child(Icon::new(IconName::CornerDownRight).size(px(12.0)))
+                .child(
+                    div()
+                        .max_w(px(220.0))
+                        .truncate()
+                        .child(trigger_text.clone()),
+                )
+                .child(
+                    Icon::new(if open {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .size(px(12.0)),
+                )
+                .into_any_element()
+        })
+        .content(move |_, _, cx| {
+            let popover = cx.weak_entity();
+            let ssh_candidates: Vec<&Connection> = all_conns
+                .iter()
+                .filter(|c| !c.id.is_empty() && is_ssh_capable(c))
+                .collect();
+
+            let mut list = div()
+                .id("connection-group-jh-list")
+                .max_h(px(240.0))
+                .overflow_y_scrollbar()
+                .p(px(4.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0));
+
+            let is_direct = current_id.is_none();
+            let pop_direct = popover.clone();
+            let app_direct = app_weak.clone();
+            let grp_direct = group_key.clone();
+            list = list.child(
+                div()
+                    .id("group-jh-opt-direct")
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(5.0))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .when(is_direct, |el| el.bg(picker_theme.primary_soft))
+                    .when(!is_direct, |el| el.hover(|s| s.bg(picker_theme.surface_hover)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .font_weight(if is_direct {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if is_direct {
+                                picker_theme.accent_text()
+                            } else {
+                                picker_theme.text
+                            })
+                            .child(tr("直连（不使用分组跳板机）")),
+                    )
+                    .when(is_direct, |el| {
+                        el.child(
+                            Icon::new(IconName::Check)
+                                .size(px(12.5))
+                                .text_color(picker_theme.accent_text()),
+                        )
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let _ = pop_direct.update(cx, |pop, cx| pop.dismiss(window, cx));
+                        let _ = app_direct.update(cx, |app, cx| {
+                            app.handle_connection_action(
+                                ConnectionAction::SetGroupJumpHost(grp_direct.clone(), None),
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
+            );
+
+            if ssh_candidates.is_empty() {
+                list = list.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(14.0))
+                        .text_center()
+                        .text_xs()
+                        .text_color(picker_theme.secondary_text())
+                        .child(tr("暂无可作为跳板机的 SSH 连接，请先新建 SSH 连接。")),
+                );
+            } else {
+                for (idx, cand) in ssh_candidates.iter().enumerate() {
+                    let is_selected = current_id.as_deref() == Some(cand.id.as_str());
+                    let cycle =
+                        would_create_cycle_for_group(&group_key, &cand.id, &all_conns, &jump_map);
+                    let upstream = resolve_jump_chain(cand, &all_conns, &jump_map)
+                        .ok()
+                        .filter(|c| !c.hops.is_empty());
+                    let port = if cand.port > 0 { cand.port } else { 22 };
+                    let sub = if cycle {
+                        tr("会形成循环引用，不可选").to_owned()
+                    } else if let Some(ch) = upstream {
+                        let via = ch
+                            .hops
+                            .iter()
+                            .map(conn_short_label)
+                            .collect::<Vec<_>>()
+                            .join(" → ");
+                        format!("{}：{via}", tr("上级链"))
+                    } else {
+                        format!("{}@{}:{port}", cand.username, cand.host)
+                    };
+                    let pop_pick = popover.clone();
+                    let app_pick = app_weak.clone();
+                    let grp_pick = group_key.clone();
+                    let next_id = cand.id.clone();
+
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!("group-jh-opt-{idx}")))
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(5.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .when(is_selected, |el| el.bg(picker_theme.primary_soft))
+                            .when(cycle, |el| el.opacity(0.45))
+                            .when(!is_selected && !cycle, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.bg(picker_theme.surface_hover))
+                            })
+                            .when(!cycle, |el| {
+                                el.on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    let _ = pop_pick.update(cx, |pop, cx| pop.dismiss(window, cx));
+                                    let _ = app_pick.update(cx, |app, cx| {
+                                        app.handle_connection_action(
+                                            ConnectionAction::SetGroupJumpHost(
+                                                grp_pick.clone(),
+                                                Some(next_id.clone()),
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                })
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_weight(if is_selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if is_selected {
+                                                picker_theme.accent_text()
+                                            } else {
+                                                picker_theme.text
+                                            })
+                                            .child(conn_short_label(cand)),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(10.5))
+                                            .text_color(if cycle {
+                                                picker_theme.error_text()
+                                            } else {
+                                                picker_theme.secondary_text()
+                                            })
+                                            .child(sub),
+                                    ),
+                            )
+                            .when(is_selected, |el| {
+                                el.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(12.5))
+                                        .text_color(picker_theme.accent_text()),
+                                )
+                            }),
+                    );
+                }
+            }
+
+            let title = if crate::i18n::english() {
+                format!("Default jump host for “{group_key}”")
+            } else {
+                format!("为「{group_key}」设置默认跳板机")
+            };
+            let panel = div()
+                .id("connection-group-jh-panel")
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .w(px(276.0))
+                .rounded(px(8.0))
+                .bg(picker_theme.surface)
+                .border_1()
+                .border_color(picker_theme.line)
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .border_b_1()
+                        .border_color(picker_theme.line_soft)
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(picker_theme.secondary_text())
+                        .child(title),
+                )
+                .child(list);
+            enter_floating_popover(panel, "connection-group-jh-enter", cx)
+        })
+        .into_any_element()
+}
+
 fn render_group_shared_forwards_strip(
     group_key: &str,
     shared_rules: &[&PortForwardRule],
+    group_jump_name: Option<&str>,
     busy: bool,
     theme: &KunTheme,
     cx: &mut Context<KunTerminalApp>,
@@ -1387,6 +1903,25 @@ fn render_group_shared_forwards_strip(
                         })
                 })),
         )
+        .when(!shared_rules.is_empty() && group_jump_name.is_some(), |el| {
+            let jh_name = group_jump_name.unwrap_or_default();
+            let note = if crate::i18n::english() {
+                format!("Via “{jh_name}”")
+            } else {
+                format!("将经由「{jh_name}」转发")
+            };
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(theme.accent_text())
+                    .child(Icon::new(IconName::CornerDownRight).size(px(11.5)))
+                    .child(note),
+            )
+        })
         .child(
             micro_button("connection-group-add-pf", tr("新建共享转发"))
                 .h(px(24.0))
@@ -1409,8 +1944,11 @@ fn render_group_shared_forwards_strip(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_connection_row(
     conn: &Connection,
+    all_connections: &[Connection],
+    group_jump_hosts: &BTreeMap<String, String>,
     show_group_badge: bool,
     available_groups: &[String],
     connected: bool,
@@ -1438,6 +1976,72 @@ fn render_connection_row(
         crate::i18n::tr("私钥")
     } else {
         crate::i18n::tr("密码")
+    };
+    let deps = bastion_dependents(&conn.id, all_connections, group_jump_hosts);
+    let jump_cell: AnyElement = if ftp {
+        div()
+            .text_color(theme.muted)
+            .child("—")
+            .into_any_element()
+    } else {
+        match resolve_jump_chain(conn, all_connections, group_jump_hosts) {
+            Err(err) => {
+                let err_tip = err.to_user_message();
+                div()
+                    .id(SharedString::from(format!("connection-jump-err-{}", conn.id)))
+                    .max_w_full()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(theme.danger_soft)
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.error_text())
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .tooltip(move |window, cx| Tooltip::new(err_tip.clone()).build(window, cx))
+                    .child(Icon::new(IconName::CircleAlert).size(px(11.0)))
+                    .child(div().truncate().child(tr("链路异常")))
+                    .into_any_element()
+            }
+            Ok(chain) if chain.hops.is_empty() => div()
+                .text_size(px(11.5))
+                .text_color(theme.secondary_text())
+                .child(tr("直连"))
+                .into_any_element(),
+            Ok(chain) => {
+                let last_name = conn_short_label(chain.hops.last().expect("non-empty hops"));
+                let label = if chain.hops.len() > 1 {
+                    format!("{last_name} +{}", chain.hops.len() - 1)
+                } else {
+                    last_name
+                };
+                let tip = format_chain_arrow_label(&chain.hops, &conn_short_label(conn));
+                let (bg, fg) = if chain.inherited_from_group {
+                    (theme.primary_soft, theme.accent_text())
+                } else {
+                    (theme.warning_soft, theme.warning_text())
+                };
+                div()
+                    .id(SharedString::from(format!("connection-jump-cell-{}", conn.id)))
+                    .max_w_full()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(bg)
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(Icon::new(IconName::CornerDownRight).size(px(11.0)).flex_shrink_0())
+                    .child(div().truncate().child(label))
+                    .into_any_element()
+            }
+        }
     };
 
     let app_menu = cx.weak_entity();
@@ -1517,6 +2121,36 @@ fn render_connection_row(
                                             .child(group_label(group_name(conn)).to_owned()),
                                     )
                                 })
+                                .when(!deps.is_empty(), |el| {
+                                    let tip = format_bastion_dependents_summary(&deps);
+                                    let count = deps.target_count();
+                                    el.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "connection-bastion-badge-{}",
+                                                conn.id
+                                            )))
+                                            .flex_shrink_0()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(3.0))
+                                            .bg(theme.surface_strong)
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.muted_strong)
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(3.0))
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(tip.clone()).build(window, cx)
+                                            })
+                                            .child(
+                                                Icon::new(IconName::CornerDownRight)
+                                                    .size(px(10.0)),
+                                            )
+                                            .child(format!("{} · {count}", tr("跳板"))),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .min_w_0()
@@ -1533,14 +2167,23 @@ fn render_connection_row(
                 )
                 .child(
                     div()
-                        .w(px(98.0))
+                        .w(px(148.0))
+                        .pr(px(8.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(jump_cell),
+                )
+                .child(
+                    div()
+                        .w(px(76.0))
                         .flex_shrink_0()
                         .text_color(theme.muted_strong)
                         .child(auth),
                 )
                 .child(
                     div()
-                        .w(px(136.0))
+                        .w(px(120.0))
                         .flex_shrink_0()
                         .truncate()
                         .text_color(theme.secondary_text())
@@ -1740,6 +2383,8 @@ fn table_line(theme: &KunTheme) -> gpui_kit::Div {
 pub(crate) fn render_connection_modal(
     state: &ConnectionUi,
     existing_groups: &[String],
+    all_connections: &[Connection],
+    group_jump_hosts: &BTreeMap<String, String>,
     theme: &KunTheme,
     cx: &mut Context<KunTerminalApp>,
 ) -> Option<AnyElement> {
@@ -1749,7 +2394,11 @@ pub(crate) fn render_connection_modal(
         px(540.0)
     };
     let (title, body, footer) = match &state.confirmation {
-        Some(ConnectionConfirmation::Delete { connection, active }) => {
+        Some(ConnectionConfirmation::Delete {
+            connection,
+            active,
+            dependents,
+        }) => {
             let body = div()
                 .flex()
                 .flex_col()
@@ -1765,6 +2414,52 @@ pub(crate) fn render_connection_modal(
                             .text_color(theme.muted)
                             .child(crate::i18n::tr("该配置的活动会话也会断开。")),
                     )
+                })
+                .when(!dependents.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(6.0))
+                            .bg(theme.warning_soft)
+                            .text_xs()
+                            .text_color(theme.warning_text())
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tr("注意：该连接正被用作跳板机")),
+                            )
+                            .when(!dependents.groups.is_empty(), |box_el| {
+                                let msg = if crate::i18n::english() {
+                                    format!(
+                                        "· Default jump host will be cleared for group(s): {}",
+                                        dependents.groups.join(", ")
+                                    )
+                                } else {
+                                    format!(
+                                        "· 以下分组将清除默认跳板机：{}",
+                                        dependents.groups.join("、")
+                                    )
+                                };
+                                box_el.child(msg)
+                            })
+                            .when(!dependents.affected_connection_names.is_empty(), |box_el| {
+                                let msg = if crate::i18n::english() {
+                                    format!(
+                                        "· Affected connection(s) will fall back to direct: {}",
+                                        dependents.affected_connection_names.join(", ")
+                                    )
+                                } else {
+                                    format!(
+                                        "· 以下受影响连接（指定跳板回退直连）：{}",
+                                        dependents.affected_connection_names.join("、")
+                                    )
+                                };
+                                box_el.child(msg)
+                            }),
+                    )
                 });
             (
                 crate::i18n::tr("删除连接"),
@@ -1776,6 +2471,7 @@ pub(crate) fn render_connection_modal(
             name,
             connection_count,
             shared_forward_count,
+            jump_host_name,
         }) => {
             let body = div()
                 .flex()
@@ -1797,6 +2493,14 @@ pub(crate) fn render_connection_modal(
                         )
                     };
                     el.child(div().text_xs().text_color(theme.secondary_text()).child(msg))
+                })
+                .when_some(jump_host_name.clone(), |el, jh_name| {
+                    let msg = if crate::i18n::english() {
+                        format!("Default jump host binding “{jh_name}” on this group will be cleared.")
+                    } else {
+                        format!("将解除该分组绑定的默认跳板机：{jh_name}。")
+                    };
+                    el.child(div().text_xs().text_color(theme.warning_text()).child(msg))
                 })
                 .when(*shared_forward_count > 0, |el| {
                     let msg = if crate::i18n::english() {
@@ -1878,8 +2582,16 @@ pub(crate) fn render_connection_modal(
                 };
                 (
                     title,
-                    editor_fields(editor, existing_groups, state.progress, theme, cx)
-                        .into_any_element(),
+                    editor_fields(
+                        editor,
+                        existing_groups,
+                        all_connections,
+                        group_jump_hosts,
+                        state.progress,
+                        theme,
+                        cx,
+                    )
+                    .into_any_element(),
                     editor_footer(editor, state.progress, cx),
                 )
             }
@@ -1990,7 +2702,7 @@ fn group_editor_body(
                     .text_xs()
                     .text_color(theme.secondary_text())
                     .child(tr(
-                        "重命名后，分组内所有连接和绑定的共享端口转发规则将自动同步更新。",
+                        "重命名后，分组内所有连接、默认跳板机与共享端口转发规则将自动同步更新。",
                     )),
             )
         })
@@ -2025,12 +2737,19 @@ fn group_editor_footer(cx: &mut Context<KunTerminalApp>) -> AnyElement {
 fn editor_fields(
     editor: &ConnectionEditor,
     existing_groups: &[String],
+    all_connections: &[Connection],
+    group_jump_hosts: &BTreeMap<String, String>,
     progress: Option<&'static str>,
     theme: &KunTheme,
     cx: &mut Context<KunTerminalApp>,
 ) -> impl IntoElement {
     let busy = progress.is_some();
     let input = |state| Input::new(state).disabled(busy);
+    let bastion_deps = if editor.original.id.is_empty() {
+        BastionDependents::default()
+    } else {
+        bastion_dependents(&editor.original.id, all_connections, group_jump_hosts)
+    };
     let group_input = editor.group.clone();
     let group_options: Vec<String> = std::iter::once(String::new())
         .chain(existing_groups.iter().cloned())
@@ -2173,10 +2892,455 @@ fn editor_fields(
         .disabled(busy)
     };
 
+    let draft_group = editor.group.read(cx).value().trim().to_owned();
+    let draft_name = editor.name.read(cx).value().trim().to_owned();
+    let draft_host = editor.host.read(cx).value().trim().to_owned();
+    let draft_port = editor.port.read(cx).value().trim().parse::<i32>().unwrap_or(22);
+    let draft_is_ftp = is_ftp(&editor.original) || draft_port == 21;
+    let draft_target_label = if !draft_name.is_empty() {
+        draft_name
+    } else if !draft_host.is_empty() {
+        draft_host.clone()
+    } else {
+        tr("当前主机").to_owned()
+    };
+    let draft_conn = Connection {
+        id: editor.original.id.clone(),
+        name: draft_target_label.clone(),
+        host: draft_host,
+        port: draft_port,
+        protocol: if draft_is_ftp { "ftp" } else { "ssh" }.into(),
+        group: draft_group.clone(),
+        jump_mode: editor.jump_mode,
+        jump_host_id: editor.jump_host_id.clone(),
+        ..Connection::default()
+    };
+    let group_jh_conn = if draft_group.is_empty() {
+        None
+    } else {
+        group_jump_hosts
+            .get(&draft_group)
+            .and_then(|id| all_connections.iter().find(|c| c.id.trim() == id.trim()))
+    };
+    let inherit_label = match group_jh_conn {
+        Some(jh) => format!("{} · {}", tr("跟随分组"), conn_short_label(jh)),
+        None => tr("跟随分组").to_owned(),
+    };
+    let jump_mode_btn = |mode, label: String, id, cx: &mut Context<KunTerminalApp>| {
+        let selected = editor.jump_mode == mode;
+        dispatch_button(
+            toggle_button(id, label, selected, theme),
+            ConnectionAction::SetJumpMode(mode),
+            cx,
+        )
+        .disabled(busy)
+    };
+    let custom_jump_section: AnyElement = if editor.jump_mode == JumpHostMode::Custom {
+        let selected_jh = all_connections
+            .iter()
+            .find(|c| c.id.trim() == editor.jump_host_id.trim());
+        let trigger_text = match selected_jh {
+            Some(jh) => {
+                let port = if jh.port > 0 { jh.port } else { 22 };
+                format!("{} ({}@{}:{port})", conn_short_label(jh), jh.username, jh.host)
+            }
+            None => tr("请选择 SSH 跳板机…").to_owned(),
+        };
+        let jump_picker: AnyElement = if busy {
+            div()
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(px(6.0))
+                .bg(theme.canvas)
+                .border_1()
+                .border_color(theme.line)
+                .opacity(0.55)
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_xs()
+                .text_color(theme.secondary_text())
+                .child(trigger_text)
+                .child(Icon::new(IconName::ChevronDown).size(px(13.0)))
+                .into_any_element()
+        } else {
+            let picker_theme = theme.clone();
+            let trigger_theme = theme.clone();
+            let trigger_label = trigger_text;
+            let has_selected_jh = selected_jh.is_some();
+            let draft_for_pop = draft_conn.clone();
+            let all_conns = all_connections.to_vec();
+            let jump_map = group_jump_hosts.clone();
+            let current_jump_id = editor.jump_host_id.trim().to_owned();
+            let app_weak = cx.weak_entity();
+            Popover::new("connection-editor-jump-picker")
+                .anchor(Anchor::TopLeft)
+                .offset(px(4.0))
+                .trigger_with(move |open, _, _| {
+                    div()
+                        .id("connection-editor-jump-btn")
+                        .w_full()
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .bg(trigger_theme.canvas)
+                        .border_1()
+                        .border_color(if open {
+                            trigger_theme.primary
+                        } else {
+                            trigger_theme.line
+                        })
+                        .hover(|s| {
+                            s.border_color(trigger_theme.primary)
+                                .bg(trigger_theme.surface_hover)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .text_xs()
+                        .text_color(if has_selected_jh {
+                            trigger_theme.text
+                        } else {
+                            trigger_theme.secondary_text()
+                        })
+                        .child(div().flex_1().min_w_0().truncate().child(trigger_label.clone()))
+                        .child(
+                            Icon::new(if open {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size(px(13.0))
+                            .text_color(trigger_theme.secondary_text()),
+                        )
+                        .into_any_element()
+                })
+                .content(move |_, _, cx| {
+                    let popover = cx.weak_entity();
+                    let self_id = draft_for_pop.id.trim().to_owned();
+                    let candidates: Vec<&Connection> = all_conns
+                        .iter()
+                        .filter(|c| !c.id.is_empty() && is_ssh_capable(c) && c.id != self_id)
+                        .collect();
+                    let mut rows = div()
+                        .id("connection-editor-jump-list")
+                        .max_h(px(210.0))
+                        .overflow_y_scrollbar()
+                        .p(px(4.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0));
+                    if candidates.is_empty() {
+                        rows = rows.child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(14.0))
+                                .text_center()
+                                .text_xs()
+                                .text_color(picker_theme.secondary_text())
+                                .child(tr("暂无其他可用的 SSH 连接，请先新建一个跳板机连接。")),
+                        );
+                    } else {
+                        for (idx, cand) in candidates.iter().enumerate() {
+                            let is_selected = current_jump_id == cand.id;
+                            let cycle = would_create_cycle_for_connection(
+                                &draft_for_pop,
+                                &cand.id,
+                                &all_conns,
+                                &jump_map,
+                            );
+                            let port = if cand.port > 0 { cand.port } else { 22 };
+                            let sub = if cycle {
+                                tr("选择该节点将形成循环引用").to_owned()
+                            } else {
+                                format!("{}@{}:{port}", cand.username, cand.host)
+                            };
+                            let pop_pick = popover.clone();
+                            let app_pick = app_weak.clone();
+                            let jump_id = cand.id.clone();
+
+                            rows = rows.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "connection-editor-jump-opt-{idx}"
+                                    )))
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .when(is_selected, |el| el.bg(picker_theme.primary_soft))
+                                    .when(cycle, |el| el.opacity(0.45))
+                                    .when(!is_selected && !cycle, |el| {
+                                        el.cursor_pointer()
+                                            .hover(|s| s.bg(picker_theme.surface_hover))
+                                    })
+                                    .when(!cycle, |el| {
+                                        el.on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            let _ = pop_pick
+                                                .update(cx, |pop, cx| pop.dismiss(window, cx));
+                                            let _ = app_pick.update(cx, |app, cx| {
+                                                app.handle_connection_action(
+                                                    ConnectionAction::SetJumpHostId(
+                                                        jump_id.clone(),
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        })
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(1.0))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .font_weight(if is_selected {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(if is_selected {
+                                                        picker_theme.accent_text()
+                                                    } else {
+                                                        picker_theme.text
+                                                    })
+                                                    .child(conn_short_label(cand)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(10.5))
+                                                    .text_color(if cycle {
+                                                        picker_theme.error_text()
+                                                    } else {
+                                                        picker_theme.secondary_text()
+                                                    })
+                                                    .child(sub),
+                                            ),
+                                    )
+                                    .when(is_selected, |el| {
+                                        el.child(
+                                            Icon::new(IconName::Check)
+                                                .size(px(12.5))
+                                                .text_color(picker_theme.accent_text()),
+                                        )
+                                    }),
+                            );
+                        }
+                    }
+
+                    let panel = div()
+                        .id("connection-editor-jump-panel")
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .w(px(300.0))
+                        .rounded(px(8.0))
+                        .bg(picker_theme.surface)
+                        .border_1()
+                        .border_color(picker_theme.line)
+                        .child(rows);
+                    enter_floating_popover(panel, "connection-editor-jump-panel-enter", cx)
+                })
+                .into_any_element()
+        };
+
+        let preview_box: AnyElement = match resolve_jump_chain(&draft_conn, all_connections, group_jump_hosts) {
+            Err(err) => div()
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .bg(theme.danger_soft)
+                .text_xs()
+                .text_color(theme.error_text())
+                .child(err.to_user_message())
+                .into_any_element(),
+            Ok(chain) if !chain.hops.is_empty() => {
+                let hop_count = chain.hops.len();
+                let mut nodes: Vec<AnyElement> = Vec::new();
+                let chip = |label: String, highlight: bool| {
+                    div()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .bg(if highlight {
+                            theme.primary_soft
+                        } else {
+                            theme.surface
+                        })
+                        .border_1()
+                        .border_color(if highlight {
+                            theme.primary
+                        } else {
+                            theme.line
+                        })
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if highlight {
+                            theme.accent_text()
+                        } else {
+                            theme.text
+                        })
+                        .child(label)
+                        .into_any_element()
+                };
+                nodes.push(chip(
+                    if crate::i18n::english() { "Local".into() } else { "本地".into() },
+                    false,
+                ));
+                for hop in &chain.hops {
+                    nodes.push(
+                        Icon::new(IconName::ArrowRight)
+                            .size(px(11.0))
+                            .text_color(theme.muted)
+                            .into_any_element(),
+                    );
+                    nodes.push(chip(conn_short_label(hop), false));
+                }
+                nodes.push(
+                    Icon::new(IconName::ArrowRight)
+                        .size(px(11.0))
+                        .text_color(theme.muted)
+                        .into_any_element(),
+                );
+                nodes.push(chip(draft_target_label.clone(), true));
+
+                let hop_badge = if crate::i18n::english() {
+                    if hop_count == 1 {
+                        "1 hop".to_owned()
+                    } else {
+                        format!("{hop_count} hops")
+                    }
+                } else {
+                    format!("经 {hop_count} 级跳板")
+                };
+
+                div()
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(theme.canvas)
+                    .border_1()
+                    .border_color(theme.line)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .flex_wrap()
+                            .children(nodes),
+                    )
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded_full()
+                            .bg(theme.surface_strong)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_strong)
+                            .child(hop_badge),
+                    )
+                    .into_any_element()
+            }
+            Ok(_) => div()
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .bg(theme.canvas)
+                .border_1()
+                .border_color(theme.line)
+                .text_xs()
+                .text_color(theme.secondary_text())
+                .child(tr("尚未选择跳板机"))
+                .into_any_element(),
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(jump_picker)
+            .child(preview_box)
+            .into_any_element()
+    } else {
+        let caption = match editor.jump_mode {
+            JumpHostMode::Direct => tr("当前为直连模式，直接连接目标主机。").to_owned(),
+            JumpHostMode::Inherit => match group_jh_conn {
+                Some(jh) if !editor.original.id.is_empty() && jh.id == editor.original.id => {
+                    tr("当前连接即该分组默认跳板机，连接自身时自动直连。").to_owned()
+                }
+                Some(_) => match resolve_jump_chain(&draft_conn, all_connections, group_jump_hosts) {
+                    Ok(chain) if !chain.hops.is_empty() => format!(
+                        "{}「{draft_group}」：{}",
+                        tr("跟随"),
+                        format_chain_arrow_label(&chain.hops, &draft_target_label)
+                    ),
+                    Ok(_) => format!(
+                        "「{}」{}",
+                        group_label(&draft_group),
+                        tr("分组暂未设置默认跳板机，当前将按直连建立会话。")
+                    ),
+                    Err(err) => err.to_user_message(),
+                },
+                None => format!(
+                    "「{}」{}",
+                    group_label(&draft_group),
+                    tr("分组暂未设置默认跳板机，当前将按直连建立会话。")
+                ),
+            },
+            JumpHostMode::Custom => unreachable!(),
+        };
+        div()
+            .truncate()
+            .text_xs()
+            .text_color(theme.secondary_text())
+            .child(caption)
+            .into_any_element()
+    };
+
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(10.0))
+        .when(!bastion_deps.is_empty(), |el| {
+            let summary = format_bastion_dependents_summary(&bastion_deps);
+            let notice = if crate::i18n::english() {
+                format!("Acting as jump host for {summary}. Host/credential edits affect those routes.")
+            } else {
+                format!("该连接正作为跳板机服务于 {summary}，修改主机或认证信息将同步生效。")
+            };
+            el.child(
+                div()
+                    .p(px(9.0))
+                    .rounded(px(6.0))
+                    .bg(theme.primary_soft)
+                    .text_xs()
+                    .text_color(theme.accent_text())
+                    .flex()
+                    .items_start()
+                    .gap(px(7.0))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .mt(px(1.0))
+                            .child(Icon::new(IconName::Info).size(px(14.0))),
+                    )
+                    .child(notice),
+            )
+        })
         .child(field(crate::i18n::tr("连接别名"), input(&editor.name), theme))
         .child(
             div()
@@ -2244,14 +3408,27 @@ fn editor_fields(
                 ),
         )
         .when(editor.use_key, |el| {
-            el.child(field(crate::i18n::tr("私钥路径"), input(&editor.key_path), theme))
-                .child(field(
-                    crate::i18n::tr("私钥口令（可选）"),
-                    input(&editor.passphrase)
-                        .content_type(InputContentType::Password)
-                        .mask_toggle(),
-                    theme,
-                ))
+            el.child(
+                div()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(
+                        field(crate::i18n::tr("私钥路径"), input(&editor.key_path), theme)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        field(
+                            crate::i18n::tr("私钥口令（可选）"),
+                            input(&editor.passphrase)
+                                .content_type(InputContentType::Password)
+                                .mask_toggle(),
+                            theme,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    ),
+            )
         })
         .when(!editor.use_key, |el| {
             el.child(field(
@@ -2262,6 +3439,53 @@ fn editor_fields(
                 theme,
             ))
         })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .text_xs()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_strong)
+                        .child(tr("跳板机（ProxyJump）")),
+                )
+                .when(draft_is_ftp, |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.secondary_text())
+                            .child(tr("FTP 协议不支持通过 SSH 跳板机转发。")),
+                    )
+                })
+                .when(!draft_is_ftp, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .gap(px(6.0))
+                            .child(jump_mode_btn(
+                                JumpHostMode::Direct,
+                                tr("直连").to_owned(),
+                                "jump-mode-direct",
+                                cx,
+                            ))
+                            .child(jump_mode_btn(
+                                JumpHostMode::Inherit,
+                                inherit_label,
+                                "jump-mode-inherit",
+                                cx,
+                            ))
+                            .child(jump_mode_btn(
+                                JumpHostMode::Custom,
+                                tr("指定跳板机").to_owned(),
+                                "jump-mode-custom",
+                                cx,
+                            )),
+                    )
+                    .child(custom_jump_section)
+                }),
+        )
         .children(render_feedback(
             "connection-editor-feedback-enter",
             progress,
@@ -2401,6 +3625,37 @@ fn host_key_details(conflict: &HostKeyConflict, theme: &KunTheme) -> impl IntoEl
                 .p(px(10.0))
                 .rounded(px(6.0))
                 .bg(theme.canvas)
+                .when_some(
+                    conflict
+                        .total_hops
+                        .filter(|&t| t > 1)
+                        .zip(conflict.hop_index),
+                    |el, (total, idx)| {
+                        let role = if idx + 1 < total {
+                            if crate::i18n::english() {
+                                format!("Jump host ({}/{total})", idx + 1)
+                            } else {
+                                format!("跳板节点 ({}/{total})", idx + 1)
+                            }
+                        } else if crate::i18n::english() {
+                            format!("Target host ({total}/{total})")
+                        } else {
+                            format!("目标主机 ({total}/{total})")
+                        };
+                        let node_label = if conflict.node_name.is_empty() {
+                            role
+                        } else {
+                            format!("{role} · {}", conflict.node_name)
+                        };
+                        el.child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.accent_text())
+                                .child(node_label),
+                        )
+                    },
+                )
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(host))
                 .child(
                     div()
@@ -2410,6 +3665,14 @@ fn host_key_details(conflict: &HostKeyConflict, theme: &KunTheme) -> impl IntoEl
                 )
                 .child(div().text_xs().child(conflict.fingerprint.clone())),
         )
+        .when(conflict.total_hops.is_some_and(|t| t > 1), |el| {
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.secondary_text())
+                    .child(tr("多跳建连时会逐级校验尚未信任的跳板机与目标主机指纹。")),
+            )
+        })
 }
 
 fn render_feedback(
@@ -2500,6 +3763,13 @@ mod locale_tests {
 
     #[test]
     fn builds_group_sidebar_items_with_explicit_empty_groups_and_shared_counts() {
+        let bastion = Connection {
+            id: "b1".into(),
+            name: "Pub Bastion".into(),
+            host: "47.1.2.3".into(),
+            protocol: "ssh".into(),
+            ..Default::default()
+        };
         let conn_prod = Connection {
             id: "c1".into(),
             group: "Prod".into(),
@@ -2510,6 +3780,8 @@ mod locale_tests {
             group: String::new(),
             ..Default::default()
         };
+        let mut group_jumps = BTreeMap::new();
+        group_jumps.insert("Prod".to_string(), "b1".to_string());
         let shared_prod = PortForwardRule {
             id: "pf1".into(),
             scope: kun_proto::PortForwardScope::Shared,
@@ -2523,8 +3795,9 @@ mod locale_tests {
             ..Default::default()
         };
         let items = build_group_sidebar_items(
-            &[conn_prod, conn_def],
+            &[bastion, conn_prod, conn_def],
             &["Staging".to_string(), "Prod".to_string()],
+            &group_jumps,
             &[shared_prod, private_def],
             &["c1".to_string()],
         );
@@ -2533,21 +3806,24 @@ mod locale_tests {
             vec![
                 GroupSidebarItem {
                     key: String::new(),
-                    connection_count: 1,
+                    connection_count: 2,
                     connected_count: 0,
                     shared_forward_count: 0,
+                    jump_host_name: None,
                 },
                 GroupSidebarItem {
                     key: "Prod".into(),
                     connection_count: 1,
                     connected_count: 1,
                     shared_forward_count: 1,
+                    jump_host_name: Some("Pub Bastion".into()),
                 },
                 GroupSidebarItem {
                     key: "Staging".into(),
                     connection_count: 0,
                     connected_count: 0,
                     shared_forward_count: 0,
+                    jump_host_name: None,
                 },
             ]
         );
@@ -2619,17 +3895,31 @@ mod locale_tests {
 
     #[test]
     fn matches_queries_and_picks_shared_forward_status_color() {
+        let bastion = Connection {
+            id: "b1".into(),
+            name: "Edge Gateway".into(),
+            host: "47.1.2.3".into(),
+            protocol: "ssh".into(),
+            ..Default::default()
+        };
         let conn = Connection {
+            id: "c1".into(),
             name: "Web Prod".into(),
             host: "10.20.30.40".into(),
             username: "deploy".into(),
+            protocol: "ssh".into(),
+            jump_mode: JumpHostMode::Custom,
+            jump_host_id: "b1".into(),
             ..Default::default()
         };
-        assert!(matches_connection_query(&conn, ""));
-        assert!(matches_connection_query(&conn, "prod"));
-        assert!(matches_connection_query(&conn, "10.20"));
-        assert!(matches_connection_query(&conn, "dep"));
-        assert!(!matches_connection_query(&conn, "staging"));
+        let all = [bastion, conn.clone()];
+        let jumps = BTreeMap::new();
+        assert!(matches_connection_query(&conn, "", &all, &jumps));
+        assert!(matches_connection_query(&conn, "prod", &all, &jumps));
+        assert!(matches_connection_query(&conn, "10.20", &all, &jumps));
+        assert!(matches_connection_query(&conn, "dep", &all, &jumps));
+        assert!(matches_connection_query(&conn, "gateway", &all, &jumps));
+        assert!(!matches_connection_query(&conn, "staging", &all, &jumps));
 
         if crate::i18n::english() {
             assert_eq!(format_search_in_all_label(1), "Show 1 match in All connections");

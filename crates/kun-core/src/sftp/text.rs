@@ -10,7 +10,9 @@ use uuid::Uuid;
 
 use super::{RemotePath, SftpConnection, file_error};
 use crate::CoreError;
-use crate::ssh::{connect_authenticated, ssh_runtime};
+use crate::ssh::{
+    SshForwardHooks, connect_authenticated_with_hops, disconnect_jump_handles, ssh_runtime,
+};
 
 pub const EDITOR_FILE_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -86,21 +88,46 @@ impl SftpConnection {
     }
 
     /// Starts an SFTP subsystem under a user authorized by sudo on the remote host.
-    pub fn connect_as(profile: &Connection, keepalive: i32, known_hosts: &std::path::Path, user: &str, password: &str) -> Result<Self, CoreError> {
+    pub fn connect_as(
+        profile: &Connection,
+        keepalive: i32,
+        known_hosts: &std::path::Path,
+        user: &str,
+        password: &str,
+    ) -> Result<Self, CoreError> {
+        Self::connect_as_with_hops(profile, &[], keepalive, known_hosts, user, password)
+    }
+
+    pub fn connect_as_with_hops(
+        profile: &Connection,
+        hops: &[Connection],
+        keepalive: i32,
+        known_hosts: &std::path::Path,
+        user: &str,
+        password: &str,
+    ) -> Result<Self, CoreError> {
         if user.is_empty() || user.contains(char::is_control) || password.contains(['\n', '\r', '\0']) {
             return Err(CoreError::Validation("请输入有效的远端用户名和口令。".into()));
         }
         let runtime = ssh_runtime()?;
         runtime.block_on(async {
-            let (ssh, host, _) = connect_authenticated(profile, keepalive, known_hosts).await?;
+            let auth = connect_authenticated_with_hops(
+                profile,
+                hops,
+                keepalive,
+                known_hosts,
+                SshForwardHooks::default(),
+                None,
+            )
+            .await?;
             let port = if profile.port > 0 { profile.port } else { 22 };
             let id = Uuid::new_v4().simple().to_string();
             let prompt = format!("KUN-PASSWORD-{id}:");
             let ready = format!("KUN-SFTP-{id}");
             let script = format!("for server in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/bin/sftp-server; do if [ -x \"$server\" ]; then printf '%s\\n' {} >&2; exec \"$server\"; fi; done; printf '%s\\n' 'sftp-server unavailable' >&2; exit 127", shell_arg(&ready));
             let command = format!("sudo -S -p {} -u {} -- sh -c {}", shell_arg(&prompt), shell_arg(user), shell_arg(&script));
-            let session = tokio::time::timeout(Duration::from_secs(15), async {
-                let mut channel = ssh.channel_open_session().await.map_err(sftp_user_error)?;
+            let session_res = tokio::time::timeout(Duration::from_secs(15), async {
+                let mut channel = auth.handle.channel_open_session().await.map_err(sftp_user_error)?;
                 channel.exec(true, command).await.map_err(sftp_user_error)?;
                 let mut diagnostics = Vec::new();
                 let mut sent = false;
@@ -125,8 +152,27 @@ impl SftpConnection {
                     }
                 }
                 Err(CoreError::Auth(format!("远端 sudo 无法启动 SFTP：{}", String::from_utf8_lossy(&diagnostics).trim())))
-            }).await.map_err(|_| CoreError::Ssh("切换远端文件用户超时。".into()))??;
-            Ok(Self { session, ssh, runtime, host: (host, port) })
+            })
+            .await
+            .map_err(|_| CoreError::Ssh("切换远端文件用户超时。".into()));
+            let session = match session_res {
+                Ok(Ok(session)) => session,
+                Ok(Err(err)) => {
+                    disconnect_jump_handles(auth.jump_handles).await;
+                    return Err(err);
+                }
+                Err(err) => {
+                    disconnect_jump_handles(auth.jump_handles).await;
+                    return Err(err);
+                }
+            };
+            Ok(Self {
+                session,
+                ssh: auth.handle,
+                jump_handles: auth.jump_handles,
+                runtime,
+                host: (auth.host, port),
+            })
         })
     }
 }

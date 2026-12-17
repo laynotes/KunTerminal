@@ -16,8 +16,8 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 use crate::known_hosts::default_known_hosts_path;
 use crate::session::CoreError;
 use crate::ssh::{
-    SSH_SETUP_TIMEOUT, SshClientHandler, SshForwardHooks, connect_authenticated_with_hooks,
-    exec_remote_probe, ssh_runtime,
+    SSH_SETUP_TIMEOUT, SshClientHandler, SshForwardHooks, connect_authenticated_with_hops,
+    disconnect_jump_handles, exec_remote_probe, ssh_runtime,
 };
 
 pub use detect::{DetectedService, PortOutputDetector};
@@ -60,7 +60,28 @@ pub struct PortForwardRuleSummary {
 
 struct PooledSshHandle {
     generation: u64,
+    route_signature: String,
     handle: Arc<client::Handle<SshClientHandler>>,
+    jump_handles: Vec<client::Handle<SshClientHandler>>,
+}
+
+fn compute_route_signature(conn: &Connection, hops: &[Connection]) -> String {
+    let mut sig = format!(
+        "{}@{}:{};",
+        conn.username.trim(),
+        conn.host.trim(),
+        conn.port
+    );
+    for hop in hops {
+        sig.push_str(&format!(
+            "{}:{}@{}:{};",
+            hop.id.trim(),
+            hop.username.trim(),
+            hop.host.trim(),
+            hop.port
+        ));
+    }
+    sig
 }
 
 struct RemoteCancelHandle {
@@ -148,6 +169,16 @@ impl PortForwardManager {
         &self,
         rule: &PortForwardRule,
         conn: &Connection,
+        keepalive_secs: i32,
+    ) -> Result<(), CoreError> {
+        self.start_with_hops(rule, conn, &[], keepalive_secs)
+    }
+
+    pub fn start_with_hops(
+        &self,
+        rule: &PortForwardRule,
+        conn: &Connection,
+        hops: &[Connection],
         keepalive_secs: i32,
     ) -> Result<(), CoreError> {
         let rule_id = rule.id.trim().to_owned();
@@ -259,6 +290,7 @@ impl PortForwardManager {
                 bytes_down,
                 active_connections,
                 conn,
+                hops,
                 keepalive_secs,
                 rt,
             );
@@ -281,7 +313,7 @@ impl PortForwardManager {
                     })?;
 
                 let (ssh_gen, handle) = self
-                    .acquire_ssh_handle(conn, &connection_id, keepalive_secs)
+                    .acquire_ssh_handle(conn, hops, &connection_id, keepalive_secs)
                     .await
                     .map_err(|err| (err, false))?;
                 Ok((listener, ssh_gen, handle))
@@ -400,11 +432,18 @@ impl PortForwardManager {
                     entry.shutdown = None;
                 }
                 if handle.is_closed() {
-                    let mut pool = pool_ref.lock().await;
-                    if let Some(current) = pool.get(&connection_id)
-                        && current.generation == ssh_gen
-                    {
-                        pool.remove(&connection_id);
+                    let removed = {
+                        let mut pool = pool_ref.lock().await;
+                        if let Some(current) = pool.get(&connection_id)
+                            && current.generation == ssh_gen
+                        {
+                            pool.remove(&connection_id)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(pooled) = removed {
+                        disconnect_jump_handles(pooled.jump_handles).await;
                     }
                 }
             }
@@ -428,6 +467,7 @@ impl PortForwardManager {
         bytes_down: Arc<AtomicU64>,
         active_connections: Arc<AtomicUsize>,
         conn: &Connection,
+        hops: &[Connection],
         keepalive_secs: i32,
         rt: &'static tokio::runtime::Runtime,
     ) -> Result<(), CoreError> {
@@ -438,7 +478,7 @@ impl PortForwardManager {
             (CoreError, bool),
         > = rt.block_on(async {
             let (ssh_gen, handle) = self
-                .acquire_ssh_handle(conn, &connection_id, keepalive_secs)
+                .acquire_ssh_handle(conn, hops, &connection_id, keepalive_secs)
                 .await
                 .map_err(|err| (err, false))?;
 
@@ -614,17 +654,20 @@ impl PortForwardManager {
             routes.clear();
         }
         if let Ok(rt) = ssh_runtime() {
-            let handles: Vec<Arc<client::Handle<SshClientHandler>>> = rt.block_on(async {
+            let pooled_list: Vec<PooledSshHandle> = rt.block_on(async {
                 let mut pool = self.ssh_pool.lock().await;
-                pool.drain().map(|(_, pooled)| pooled.handle).collect()
+                pool.drain().map(|(_, pooled)| pooled).collect()
             });
             rt.block_on(async {
-                for handle in handles {
+                for pooled in pooled_list {
                     let _ = tokio::time::timeout(
                         Duration::from_millis(400),
-                        handle.disconnect(Disconnect::ByApplication, "port forward stopped", "en"),
+                        pooled
+                            .handle
+                            .disconnect(Disconnect::ByApplication, "port forward stopped", "en"),
                     )
                     .await;
+                    disconnect_jump_handles(pooled.jump_handles).await;
                 }
             });
         }
@@ -777,15 +820,26 @@ impl PortForwardManager {
     async fn acquire_ssh_handle(
         &self,
         conn: &Connection,
+        hops: &[Connection],
         connection_id: &str,
         keepalive_secs: i32,
     ) -> Result<(u64, Arc<client::Handle<SshClientHandler>>), CoreError> {
+        let route_signature = compute_route_signature(conn, hops);
         let mut pool = self.ssh_pool.lock().await;
         if let Some(existing) = pool.get(connection_id) {
-            if !existing.handle.is_closed() {
+            if !existing.handle.is_closed() && existing.route_signature == route_signature {
                 return Ok((existing.generation, Arc::clone(&existing.handle)));
             }
-            pool.remove(connection_id);
+            if let Some(stale) = pool.remove(connection_id) {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(250),
+                    stale
+                        .handle
+                        .disconnect(Disconnect::ByApplication, "route changed", "en"),
+                )
+                .await;
+                disconnect_jump_handles(stale.jump_handles).await;
+            }
         }
 
         let ssh_gen = self.next_ssh_generation.fetch_add(1, Ordering::Relaxed);
@@ -877,11 +931,18 @@ impl PortForwardManager {
             let pool_ref = Arc::clone(&disc_pool);
             let pool_conn_id = disc_conn_id.clone();
             tokio::spawn(async move {
-                let mut guard = pool_ref.lock().await;
-                if let Some(current) = guard.get(&pool_conn_id)
-                    && current.generation == ssh_gen
-                {
-                    guard.remove(&pool_conn_id);
+                let removed = {
+                    let mut guard = pool_ref.lock().await;
+                    if let Some(current) = guard.get(&pool_conn_id)
+                        && current.generation == ssh_gen
+                    {
+                        guard.remove(&pool_conn_id)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(pooled) = removed {
+                    disconnect_jump_handles(pooled.jump_handles).await;
                 }
             });
         });
@@ -890,22 +951,28 @@ impl PortForwardManager {
             on_forwarded_tcpip: Some(on_forwarded_tcpip),
             on_disconnect: Some(on_disconnect),
         };
-        let (handle, _, _) = connect_authenticated_with_hooks(
+        let auth = connect_authenticated_with_hops(
             conn,
+            hops,
             keepalive_secs,
             &self.known_hosts_path,
             hooks,
+            None,
         )
         .await?;
-        let arc = Arc::new(handle);
+        let arc = Arc::new(auth.handle);
         if !connection_id.is_empty() {
             pool.insert(
                 connection_id.to_owned(),
                 PooledSshHandle {
                     generation: ssh_gen,
+                    route_signature,
                     handle: Arc::clone(&arc),
+                    jump_handles: auth.jump_handles,
                 },
             );
+        } else {
+            tokio::spawn(disconnect_jump_handles(auth.jump_handles));
         }
         Ok((ssh_gen, arc))
     }
@@ -1011,6 +1078,7 @@ impl PortForwardManager {
                         ),
                     )
                     .await;
+                    disconnect_jump_handles(pooled.jump_handles).await;
                 });
             }
         }
@@ -2323,5 +2391,67 @@ PROC6 00000000000000000000000000000000:0BB8
         assert_eq!(format_uptime(12 * 60, true), "12m");
         assert_eq!(format_uptime(65 * 60, false), "1 小时 5 分钟");
         assert_eq!(format_uptime(65 * 60, true), "1h 5m");
+    }
+
+    #[test]
+    fn forwards_local_tcp_traffic_through_jump_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let kh_path = dir.path().join("known_hosts");
+        let (mut bastion, b_task) = start_test_ssh_server(&kh_path);
+        bastion.id = "pf-bastion".into();
+        let (mut target, t_task) = start_test_ssh_server(&kh_path);
+        target.id = "pf-target".into();
+        let rt = ssh_runtime().unwrap();
+
+        let (echo_port, echo_task) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let task = tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 64];
+                    if let Ok(n) = sock.read(&mut buf).await
+                        && n > 0
+                    {
+                        let _ = sock.write_all(&buf[..n]).await;
+                    }
+                }
+            });
+            (port, task)
+        });
+
+        let local_port = reserve_free_port();
+        let manager = PortForwardManager::with_known_hosts_path(&kh_path);
+        let rule = PortForwardRule {
+            id: "rule-jump-echo".into(),
+            connection_id: target.id.clone(),
+            name: "Jump Echo".into(),
+            direction: PortForwardDirection::Local,
+            local_host: "127.0.0.1".into(),
+            local_port,
+            remote_host: "127.0.0.1".into(),
+            remote_port: echo_port,
+            ..Default::default()
+        };
+
+        manager.start_with_hops(&rule, &target, &[bastion], 30).unwrap();
+        assert_eq!(
+            manager.snapshot("rule-jump-echo").unwrap().status,
+            PortForwardStatus::Running
+        );
+
+        let reply = rt.block_on(async {
+            let mut client = TcpStream::connect(("127.0.0.1", local_port)).await.unwrap();
+            client.write_all(b"via-bastion").await.unwrap();
+            client.shutdown().await.unwrap();
+            let mut buf = Vec::new();
+            client.read_to_end(&mut buf).await.unwrap();
+            buf
+        });
+        assert_eq!(reply, b"via-bastion");
+
+        manager.stop_all();
+        echo_task.abort();
+        b_task.abort();
+        t_task.abort();
     }
 }

@@ -368,8 +368,53 @@ pub fn tr(label: &str) -> &str {
         }
         "当前没有活动连接" => "No active connections",
         "该分组暂无连接" => "No connections in this group",
+        "重命名后，分组内所有连接、默认跳板机与共享端口转发规则将自动同步更新。" => {
+            "Connections, default jump host and shared forwards in this group will be updated automatically."
+        }
         "重命名后，分组内所有连接和绑定的共享端口转发规则将自动同步更新。" => {
             "All connections and shared port forwards in this group will be updated automatically."
+        }
+        "跳板机" => "Jump host",
+        "跳板机（ProxyJump）" => "Jump host (ProxyJump)",
+        "默认跳板机" => "Default jump host",
+        "直连" => "Direct",
+        "跟随" => "Follow group",
+        "跟随分组" => "Follow group",
+        "指定跳板机" => "Custom jump host",
+        "直连（不使用分组跳板机）" => "Direct (no group jump host)",
+        "暂无可作为跳板机的 SSH 连接，请先新建 SSH 连接。" => {
+            "No SSH connections available to use as a jump host yet."
+        }
+        "会形成循环引用，不可选" => "Would create a cycle (unavailable)",
+        "选择该节点将形成循环引用" => "Selecting this host would create a cycle",
+        "上级链" => "Upstream",
+        "链路异常" => "Invalid route",
+        "跳板" => "Jump",
+        "当前主机" => "Current host",
+        "请选择 SSH 跳板机…" => "Select SSH jump host…",
+        "暂无其他可用的 SSH 连接，请先新建一个跳板机连接。" => {
+            "No other SSH connections available. Create a jump host connection first."
+        }
+        "尚未选择跳板机" => "No jump host selected",
+        "FTP 协议不支持通过 SSH 跳板机转发。" => {
+            "FTP does not support forwarding through an SSH jump host."
+        }
+        "当前为直连模式，直接连接目标主机。" => {
+            "Direct connection: dials the target host without a jump host."
+        }
+        "当前连接即该分组默认跳板机，连接自身时自动直连。" => {
+            "This host is the group's default jump host and connects directly to itself."
+        }
+        "分组暂未设置默认跳板机，当前将按直连建立会话。" => {
+            "No group default jump host is configured; connecting directly."
+        }
+        "注意：该连接正被用作跳板机" => "Note: this host is used as a jump host",
+        "已设置分组默认跳板机" => "Set group default jump host",
+        "已清除分组默认跳板机" => "Cleared group default jump host",
+        "设置分组默认跳板机失败。" => "Could not update group default jump host.",
+        "指定跳板机模式下请选择跳板主机。" => "Select a jump host for custom jump mode.",
+        "多跳建连时会逐级校验尚未信任的跳板机与目标主机指纹。" => {
+            "Unverified jump hosts and the target host key will be verified hop by hop."
         }
         "分组名称不能为空" | "分组名称不能为空。" => "Group name cannot be empty.",
         "默认分组不能重命名" => "The default group cannot be renamed.",

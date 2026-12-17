@@ -15,7 +15,10 @@ use russh_sftp::client::SftpSession;
 use tokio::runtime::Runtime;
 
 use crate::session::CoreError;
-use crate::ssh::{SSH_SETUP_TIMEOUT, SshClientHandler, connect_authenticated, ssh_runtime};
+use crate::ssh::{
+    SSH_SETUP_TIMEOUT, SshClientHandler, SshForwardHooks, connect_authenticated_with_hops,
+    disconnect_jump_handles, ssh_runtime,
+};
 
 pub use russh_sftp::protocol::SftpString as RemotePath;
 pub use ftp::FtpConnection;
@@ -136,21 +139,41 @@ impl TransferProgress {
 pub struct SftpConnection {
     session: SftpSession,
     ssh: client::Handle<SshClientHandler>,
+    jump_handles: Vec<client::Handle<SshClientHandler>>,
     runtime: &'static Runtime,
     host: (String, i32),
 }
 
+impl Drop for SftpConnection {
+    fn drop(&mut self) {
+        let handles = std::mem::take(&mut self.jump_handles);
+        if !handles.is_empty() {
+            self.runtime.spawn(disconnect_jump_handles(handles));
+        }
+    }
+}
+
 impl SftpConnection {
-    pub(crate) fn connect(
+    pub(crate) fn connect_with_hops(
         conn: &Connection,
+        hops: &[Connection],
         keepalive_secs: i32,
         known_hosts_path: &Path,
     ) -> Result<Self, CoreError> {
         let runtime = ssh_runtime()?;
         runtime.block_on(async {
-            let (ssh, _, _) = connect_authenticated(conn, keepalive_secs, known_hosts_path).await?;
-            let session = tokio::time::timeout(SSH_SETUP_TIMEOUT, async {
-                let mut channel = ssh
+            let auth = connect_authenticated_with_hops(
+                conn,
+                hops,
+                keepalive_secs,
+                known_hosts_path,
+                SshForwardHooks::default(),
+                None,
+            )
+            .await?;
+            let session_res = tokio::time::timeout(SSH_SETUP_TIMEOUT, async {
+                let mut channel = auth
+                    .handle
                     .channel_open_session()
                     .await
                     .map_err(|err| CoreError::Ssh(format!("打开 SFTP 通道失败：{err}")))?;
@@ -175,10 +198,23 @@ impl SftpConnection {
                     .map_err(|err| CoreError::Ssh(format!("初始化 SFTP 失败：{err}")))
             })
             .await
-            .map_err(|_| CoreError::Ssh("启动 SFTP 子系统超时".into()))??;
+            .map_err(|_| CoreError::Ssh("启动 SFTP 子系统超时".into()));
+
+            let session = match session_res {
+                Ok(Ok(session)) => session,
+                Ok(Err(err)) => {
+                    disconnect_jump_handles(auth.jump_handles).await;
+                    return Err(err);
+                }
+                Err(err) => {
+                    disconnect_jump_handles(auth.jump_handles).await;
+                    return Err(err);
+                }
+            };
             Ok(Self {
                 session,
-                ssh,
+                ssh: auth.handle,
+                jump_handles: auth.jump_handles,
                 runtime,
                 host: (conn.host.trim().to_ascii_lowercase(), conn.port),
             })

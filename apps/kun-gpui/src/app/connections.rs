@@ -5,8 +5,8 @@ use async_channel::Receiver;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, Window};
 use kun_core::sftp::{Directory, FtpConnection, RemotePath, SftpConnection};
-use kun_core::{CoreError, HostKeyConflict};
-use kun_proto::{Connection, ConnectionTestResult, PortForwardRule, SessionInfo};
+use kun_core::{BastionDependents, CoreError, HostKeyConflict, JumpConnectStage};
+use kun_proto::{Connection, ConnectionTestResult, JumpHostMode, PortForwardRule, SessionInfo};
 use kun_terminal::{PtyEvent, TerminalTransport};
 
 use super::sftp::{RemoteClient, Side, endpoint_name};
@@ -64,6 +64,9 @@ pub(crate) enum ConnectionAction {
     MoveToGroup(String, String),
     Run(String, SshOperation),
     SetKeyAuth(bool),
+    SetJumpMode(JumpHostMode),
+    SetJumpHostId(String),
+    SetGroupJumpHost(String, Option<String>),
     TestDraft,
     Save,
     OpenNewGroup,
@@ -110,11 +113,13 @@ pub(crate) enum ConnectionConfirmation {
     Delete {
         connection: Connection,
         active: bool,
+        dependents: BastionDependents,
     },
     DeleteGroup {
         name: String,
         connection_count: usize,
         shared_forward_count: usize,
+        jump_host_name: Option<String>,
     },
     DeleteSharedForward {
         rule: PortForwardRule,
@@ -255,8 +260,17 @@ impl KunTerminalApp {
                     let active = self
                         .with_sftp_profiles(self.backend.connected_connection_ids())
                         .contains(&id);
+                    let dependents = kun_core::bastion_dependents(
+                        &id,
+                        &self.config_info.state.connections,
+                        &self.config_info.state.group_jump_hosts,
+                    );
                     self.show_connection_confirmation(
-                        ConnectionConfirmation::Delete { connection, active },
+                        ConnectionConfirmation::Delete {
+                            connection,
+                            active,
+                            dependents,
+                        },
                         window,
                         cx,
                     );
@@ -343,6 +357,72 @@ impl KunTerminalApp {
                     editor.feedback = None;
                 }
             }
+            ConnectionAction::SetJumpMode(mode) => {
+                if let Some(editor) = &mut self.connection_ui.editor {
+                    editor.jump_mode = mode;
+                    editor.feedback = None;
+                }
+            }
+            ConnectionAction::SetJumpHostId(jump_host_id) => {
+                if let Some(editor) = &mut self.connection_ui.editor {
+                    editor.jump_host_id = jump_host_id;
+                    editor.jump_mode = JumpHostMode::Custom;
+                    editor.feedback = None;
+                }
+            }
+            ConnectionAction::SetGroupJumpHost(group, jump_host_id) => {
+                let group = group.trim().to_owned();
+                match self
+                    .config_store
+                    .set_group_jump_host(&group, jump_host_id.as_deref())
+                {
+                    Ok(group_jump_hosts) => {
+                        self.config_info.state.group_jump_hosts = group_jump_hosts;
+                        self.config_info.loaded_from_disk = true;
+                        self.config_info.warning = None;
+                        if !group.is_empty()
+                            && jump_host_id
+                                .as_deref()
+                                .is_some_and(|id| !id.trim().is_empty())
+                            && !self
+                                .config_info
+                                .state
+                                .connection_groups
+                                .iter()
+                                .any(|g| g.trim() == group)
+                        {
+                            self.config_info.state.connection_groups.push(group.clone());
+                        }
+                        let has_host = jump_host_id
+                            .as_deref()
+                            .is_some_and(|id| !id.trim().is_empty());
+                        let label = jump_host_id
+                            .as_deref()
+                            .and_then(|id| self.saved_connection(id))
+                            .map(|c| format!("{group} → {}", c.name))
+                            .unwrap_or(group);
+                        let action_label = if has_host {
+                            "已设置分组默认跳板机"
+                        } else {
+                            "已清除分组默认跳板机"
+                        };
+                        self.report_connection_result(
+                            true,
+                            Message::Named(action_label, label),
+                            false,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        self.report_connection_result(
+                            false,
+                            Message::Failure("设置分组默认跳板机失败。", err.to_string()),
+                            false,
+                            cx,
+                        );
+                    }
+                }
+            }
             ConnectionAction::Save | ConnectionAction::TestDraft => {
                 let Some(editor) = &self.connection_ui.editor else {
                     return;
@@ -391,11 +471,26 @@ impl KunTerminalApp {
                     .iter()
                     .filter(|rule| rule.is_shared() && rule.group.trim() == name)
                     .count();
+                let jump_host_name = self
+                    .config_info
+                    .state
+                    .group_jump_hosts
+                    .get(&name)
+                    .and_then(|id| self.saved_connection(id))
+                    .map(|c| {
+                        let trimmed = c.name.trim();
+                        if trimmed.is_empty() {
+                            c.host.clone()
+                        } else {
+                            trimmed.to_owned()
+                        }
+                    });
                 self.show_connection_confirmation(
                     ConnectionConfirmation::DeleteGroup {
                         name,
                         connection_count,
                         shared_forward_count,
+                        jump_host_name,
                     },
                     window,
                     cx,
@@ -480,10 +575,80 @@ impl KunTerminalApp {
             .collect()
     }
 
-    pub(crate) fn resolved_ssh_connection(&self, id: &str) -> Option<(Connection, i32)> {
+    pub(crate) fn resolved_ssh_route(
+        &self,
+        id: &str,
+    ) -> Result<(Connection, Vec<Connection>, i32), CoreError> {
+        let Some(conn) = self.saved_ssh_connection(id) else {
+            return Err(CoreError::Validation("找不到该转发规则对应的 SSH 连接配置。".into()));
+        };
+        let (resolved, hops) = self.config_store.resolve_ssh_route_with_secrets(conn)?;
+        Ok((resolved, hops, self.config_info.state.settings.keepalive))
+    }
+
+    pub(crate) fn resolved_jump_tooltip(&self, id: &str) -> Option<String> {
         let conn = self.saved_ssh_connection(id)?;
-        let resolved = self.config_store.resolve_connection_with_secrets(conn);
-        Some((resolved, self.config_info.state.settings.keepalive))
+        let chain = kun_core::resolve_jump_chain(
+            &conn,
+            &self.config_info.state.connections,
+            &self.config_info.state.group_jump_hosts,
+        )
+        .ok()?;
+        if chain.hops.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = chain
+            .hops
+            .iter()
+            .map(|h| {
+                let name = h.name.trim();
+                if name.is_empty() {
+                    h.host.clone()
+                } else {
+                    name.to_owned()
+                }
+            })
+            .collect();
+        if crate::i18n::english() {
+            Some(format!("Via jump host: {}", names.join(" → ")))
+        } else {
+            Some(format!("经由跳板机：{}", names.join(" → ")))
+        }
+    }
+
+    pub(crate) fn resolved_jump_connecting_notice(&self, conn: &Connection) -> Option<String> {
+        let chain = kun_core::resolve_jump_chain(
+            conn,
+            &self.config_info.state.connections,
+            &self.config_info.state.group_jump_hosts,
+        )
+        .ok()?;
+        if chain.hops.is_empty() {
+            return None;
+        }
+        let target_name = if conn.name.trim().is_empty() {
+            format!("{}@{}", conn.username, conn.host)
+        } else {
+            conn.name.trim().to_owned()
+        };
+        let mut route: Vec<String> = chain
+            .hops
+            .iter()
+            .map(|h| {
+                let name = h.name.trim();
+                if name.is_empty() {
+                    h.host.clone()
+                } else {
+                    name.to_owned()
+                }
+            })
+            .collect();
+        route.push(target_name);
+        if crate::i18n::english() {
+            Some(format!("Connecting via jump chain: {}…", route.join(" → ")))
+        } else {
+            Some(format!("正在通过跳板链路建连：{}…", route.join(" → ")))
+        }
     }
 
     pub(super) fn active_connection_ids(&self, cx: &App) -> Vec<String> {
@@ -625,6 +790,12 @@ impl KunTerminalApp {
                 }
             }
         }
+        for g in self.config_info.state.group_jump_hosts.keys() {
+            let trimmed = g.trim();
+            if !trimmed.is_empty() {
+                groups.insert(trimmed.to_owned());
+            }
+        }
         groups.into_iter().collect()
     }
 
@@ -718,6 +889,7 @@ impl KunTerminalApp {
                         self.config_info.state.connection_groups = result.groups;
                         self.config_info.state.connections = result.connections;
                         self.config_info.state.port_forwards = result.port_forwards.clone();
+                        self.config_info.state.group_jump_hosts = result.group_jump_hosts;
                         self.config_info.loaded_from_disk = true;
                         self.config_info.warning = None;
                         self.terminal_workspace
@@ -898,7 +1070,12 @@ impl KunTerminalApp {
                     .state
                     .port_forwards
                     .iter()
-                    .any(|rule| rule.is_shared() && rule.group.trim() == group);
+                    .any(|rule| rule.is_shared() && rule.group.trim() == group)
+                || self
+                    .config_info
+                    .state
+                    .group_jump_hosts
+                    .contains_key(group.as_str());
             if !exists {
                 self.connection_ui.filter = ConnectionFilter::All;
             }
@@ -912,20 +1089,23 @@ impl KunTerminalApp {
         self.restore_connection_focus(window, cx);
         match confirmation {
             ConnectionConfirmation::HostKey { request, conflict } => {
-                self.run_ssh(*request, Some(conflict.fingerprint), window, cx);
+                self.run_ssh(
+                    *request,
+                    Some((conflict.hop_index, conflict.fingerprint)),
+                    window,
+                    cx,
+                );
             }
             ConnectionConfirmation::Delete { connection, .. } => {
                 let id = connection.id;
                 match self.config_store.delete_connection(&id) {
-                    Ok(()) => {
-                        self.config_info
-                            .state
-                            .connections
-                            .retain(|conn| conn.id != id);
-                        self.config_info
-                            .state
-                            .port_forwards
-                            .retain(|rule| rule.is_shared() || rule.connection_id != id);
+                    Ok(result) => {
+                        self.config_info.state.connection_groups = result.groups;
+                        self.config_info.state.connections = result.connections;
+                        self.config_info.state.port_forwards = result.port_forwards;
+                        self.config_info.state.group_jump_hosts = result.group_jump_hosts;
+                        self.config_info.loaded_from_disk = true;
+                        self.config_info.warning = None;
                         self.backend.close_by_connection_id(&id);
                         cx.global::<crate::persistence::DesktopRuntime>()
                             .port_forwards
@@ -961,6 +1141,7 @@ impl KunTerminalApp {
                         self.config_info.state.connection_groups = result.groups;
                         self.config_info.state.connections = result.connections;
                         self.config_info.state.port_forwards = result.port_forwards.clone();
+                        self.config_info.state.group_jump_hosts = result.group_jump_hosts;
                         self.config_info.loaded_from_disk = true;
                         self.config_info.warning = None;
                         self.terminal_workspace.update(cx, |ws, cx| {
@@ -1026,11 +1207,11 @@ impl KunTerminalApp {
     fn run_ssh(
         &mut self,
         request: SshRequest,
-        fingerprint: Option<String>,
+        accept_host: Option<(Option<usize>, String)>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let progress = match (fingerprint.is_some(), request.operation) {
+        let progress = match (accept_host.is_some(), request.operation) {
             (true, _) => "正在验证主机指纹…",
             (false, SshOperation::Test) => "正在测试连接…",
             (false, SshOperation::Connect) => "正在建立 SSH 会话…",
@@ -1064,6 +1245,58 @@ impl KunTerminalApp {
         } else {
             self.connection_ui.feedback = None;
         }
+        let progress_cb: Option<kun_core::HopProgressCallback> =
+            if let SshOrigin::Terminal(pane_id) = &request.origin
+                && request.operation == SshOperation::Connect
+            {
+                let (tx, rx) = async_channel::unbounded::<JumpConnectStage>();
+                let ws = self.terminal_workspace.downgrade();
+                let pane = pane_id.clone();
+                let cb: kun_core::HopProgressCallback = Arc::new(move |stage| {
+                    let _ = tx.send_blocking(stage);
+                });
+                cx.spawn(async move |_, cx| {
+                    while let Ok(stage) = rx.recv().await {
+                        let msg = if crate::i18n::english() {
+                            if stage.total <= 1 {
+                                format!("Connecting to {} ({})…", stage.node_name, stage.endpoint)
+                            } else if stage.is_target {
+                                format!(
+                                    "Connecting to target {} ({}/{})…",
+                                    stage.node_name, stage.step, stage.total
+                                )
+                            } else {
+                                format!(
+                                    "Connecting via jump host {} ({}/{})…",
+                                    stage.node_name, stage.step, stage.total
+                                )
+                            }
+                        } else if stage.total <= 1 {
+                            format!("正在连接 {} ({})…", stage.node_name, stage.endpoint)
+                        } else if stage.is_target {
+                            format!(
+                                "正在连接目标主机 {} ({}/{})…",
+                                stage.node_name, stage.step, stage.total
+                            )
+                        } else {
+                            format!(
+                                "正在连接跳板机 {} ({}/{})…",
+                                stage.node_name, stage.step, stage.total
+                            )
+                        };
+                        if ws
+                            .update(cx, |ws, cx| ws.ssh_connecting_notice(&pane, &msg, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                Some(cb)
+            } else {
+                None
+            };
         let store = self.config_store.clone();
         let backend = Arc::clone(&self.backend);
         let worker_backend = Arc::clone(&backend);
@@ -1071,9 +1304,18 @@ impl KunTerminalApp {
 
         let work = cx.background_spawn(async move {
             let outcome = (|| {
-                let conn = store.resolve_connection_with_secrets(request.conn.clone());
-                if let Some(fingerprint) = fingerprint {
-                    worker_backend.accept_known_host(&conn, &fingerprint)?;
+                let (conn, hops) = if is_ftp(&request.conn) {
+                    (store.resolve_connection_with_secrets(request.conn.clone()), Vec::new())
+                } else {
+                    store.resolve_ssh_route_with_secrets(request.conn.clone())?
+                };
+                if let Some((hop_index, fingerprint)) = accept_host {
+                    worker_backend.accept_known_host_with_hops(
+                        &conn,
+                        &hops,
+                        hop_index,
+                        &fingerprint,
+                    )?;
                 }
                 match request.operation {
                     SshOperation::Test if is_ftp(&conn) => {
@@ -1082,13 +1324,13 @@ impl KunTerminalApp {
                         Ok(SshOutcome::Tested(ConnectionTestResult { ok: true, message: "FTP 登录成功".into(), protocol: "ftp".into(), latency: format!("{} ms", started.elapsed().as_millis()) }))
                     }
                     SshOperation::Test => worker_backend
-                        .test_connection(&conn)
+                        .test_connection_with_hops(&conn, &hops)
                         .map(SshOutcome::Tested),
                     SshOperation::Connect | SshOperation::IdeTerminal => worker_backend
-                        .create_ssh_session(&conn, keepalive, cols, rows)
+                        .create_ssh_session_with_hops(&conn, &hops, keepalive, cols, rows, progress_cb)
                         .map(|(info, transport, rx)| SshOutcome::Connected(info, transport, rx)),
                     SshOperation::IdeFiles => {
-                        let client = worker_backend.open_sftp(&conn, keepalive)?;
+                        let client = worker_backend.open_sftp_with_hops(&conn, &hops, keepalive)?;
                         let directory = client.list(&RemotePath::from("."))?;
                         Ok(SshOutcome::IdeFiles(client, directory))
                     }
@@ -1097,7 +1339,7 @@ impl KunTerminalApp {
                             let (client, home) = FtpConnection::connect(&conn)?;
                             (RemoteClient::Ftp(client), home)
                         } else {
-                            (RemoteClient::Sftp(worker_backend.open_sftp(&conn, keepalive)?), RemotePath::from("."))
+                            (RemoteClient::Sftp(worker_backend.open_sftp_with_hops(&conn, &hops, keepalive)?), RemotePath::from("."))
                         };
                         let directory = match &client {
                             RemoteClient::Sftp(client) => client.list(&home),
@@ -1172,11 +1414,11 @@ impl KunTerminalApp {
                             Message::Named("SSH 已连接到", request.conn.name),
                             cx,
                         );
-                        if let Some((resolved_conn, keepalive)) =
-                            self.resolved_ssh_connection(&conn_id)
+                        if let Ok((resolved_conn, hops, keepalive)) =
+                            self.resolved_ssh_route(&conn_id)
                         {
                             self.terminal_workspace.update(cx, |ws, cx| {
-                                ws.auto_start_port_forwards(resolved_conn, keepalive, window, cx);
+                                ws.auto_start_port_forwards(resolved_conn, hops, keepalive, window, cx);
                             });
                         }
                     } else {

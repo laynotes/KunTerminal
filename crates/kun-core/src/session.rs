@@ -10,9 +10,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::jump::JumpConnectStage;
 use crate::known_hosts::default_known_hosts_path;
 use crate::sftp::{SftpConnection, TransferConflict};
 use crate::ssh;
+
+pub type HopProgressCallback = Arc<dyn Fn(JumpConnectStage) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostKeyConflictKind {
@@ -28,6 +31,12 @@ pub struct HostKeyConflict {
     pub key_type: String,
     pub fingerprint: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hop_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_hops: Option<usize>,
 }
 
 #[derive(Debug, Error)]
@@ -67,12 +76,47 @@ pub trait SessionBackend: Send + Sync {
         keepalive_secs: i32,
         cols: u16,
         rows: u16,
+    ) -> Result<(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>), CoreError> {
+        self.create_ssh_session_with_hops(conn, &[], keepalive_secs, cols, rows, None)
+    }
+    fn create_ssh_session_with_hops(
+        &self,
+        conn: &Connection,
+        hops: &[Connection],
+        keepalive_secs: i32,
+        cols: u16,
+        rows: u16,
+        on_progress: Option<HopProgressCallback>,
     ) -> Result<(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>), CoreError>;
-    fn test_connection(&self, conn: &Connection) -> Result<ConnectionTestResult, CoreError>;
-    fn accept_known_host(&self, conn: &Connection, fingerprint: &str) -> Result<(), CoreError>;
+    fn test_connection(&self, conn: &Connection) -> Result<ConnectionTestResult, CoreError> {
+        self.test_connection_with_hops(conn, &[])
+    }
+    fn test_connection_with_hops(
+        &self,
+        conn: &Connection,
+        hops: &[Connection],
+    ) -> Result<ConnectionTestResult, CoreError>;
+    fn accept_known_host(&self, conn: &Connection, fingerprint: &str) -> Result<(), CoreError> {
+        self.accept_known_host_with_hops(conn, &[], None, fingerprint)
+    }
+    fn accept_known_host_with_hops(
+        &self,
+        conn: &Connection,
+        hops: &[Connection],
+        hop_index: Option<usize>,
+        fingerprint: &str,
+    ) -> Result<(), CoreError>;
     fn open_sftp(
         &self,
         conn: &Connection,
+        keepalive_secs: i32,
+    ) -> Result<SftpConnection, CoreError> {
+        self.open_sftp_with_hops(conn, &[], keepalive_secs)
+    }
+    fn open_sftp_with_hops(
+        &self,
+        conn: &Connection,
+        hops: &[Connection],
         keepalive_secs: i32,
     ) -> Result<SftpConnection, CoreError>;
     fn write_terminal(&self, session_id: &str, data: &[u8]) -> Result<(), CoreError>;
@@ -182,15 +226,24 @@ impl SessionBackend for InProcessBackend {
         Ok((info, transport, rx))
     }
 
-    fn create_ssh_session(
+    fn create_ssh_session_with_hops(
         &self,
         conn: &Connection,
+        hops: &[Connection],
         keepalive_secs: i32,
         cols: u16,
         rows: u16,
+        on_progress: Option<HopProgressCallback>,
     ) -> Result<(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>), CoreError> {
-        let (info, transport, rx) =
-            ssh::connect_ssh_session(conn, keepalive_secs, cols, rows, &self.known_hosts_path)?;
+        let (info, transport, rx) = ssh::connect_ssh_session_with_hops(
+            conn,
+            hops,
+            keepalive_secs,
+            cols,
+            rows,
+            &self.known_hosts_path,
+            on_progress,
+        )?;
         let mut guard = self
             .sessions
             .lock()
@@ -206,20 +259,37 @@ impl SessionBackend for InProcessBackend {
         Ok((info, transport, rx))
     }
 
-    fn test_connection(&self, conn: &Connection) -> Result<ConnectionTestResult, CoreError> {
-        ssh::test_ssh_connection(conn, &self.known_hosts_path)
-    }
-
-    fn accept_known_host(&self, conn: &Connection, fingerprint: &str) -> Result<(), CoreError> {
-        ssh::accept_known_host(conn, fingerprint, &self.known_hosts_path)
-    }
-
-    fn open_sftp(
+    fn test_connection_with_hops(
         &self,
         conn: &Connection,
+        hops: &[Connection],
+    ) -> Result<ConnectionTestResult, CoreError> {
+        ssh::test_ssh_connection_with_hops(conn, hops, &self.known_hosts_path)
+    }
+
+    fn accept_known_host_with_hops(
+        &self,
+        conn: &Connection,
+        hops: &[Connection],
+        hop_index: Option<usize>,
+        fingerprint: &str,
+    ) -> Result<(), CoreError> {
+        ssh::accept_known_host_with_hops(
+            conn,
+            hops,
+            hop_index,
+            fingerprint,
+            &self.known_hosts_path,
+        )
+    }
+
+    fn open_sftp_with_hops(
+        &self,
+        conn: &Connection,
+        hops: &[Connection],
         keepalive_secs: i32,
     ) -> Result<SftpConnection, CoreError> {
-        SftpConnection::connect(conn, keepalive_secs, &self.known_hosts_path)
+        SftpConnection::connect_with_hops(conn, hops, keepalive_secs, &self.known_hosts_path)
     }
 
     fn write_terminal(&self, session_id: &str, data: &[u8]) -> Result<(), CoreError> {

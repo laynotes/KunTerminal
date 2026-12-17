@@ -300,14 +300,21 @@ impl TerminalWorkspace {
         };
         let pane_id = format!("pane-{}", Uuid::new_v4());
         let pane = self.mount_pane(pane_id.clone(), info, Arc::new(DetachedTerminal), None, cx);
+        let jump_notice = self
+            .app
+            .read_with(cx, |app, _| app.resolved_jump_connecting_notice(&connection))
+            .ok()
+            .flatten();
         let app = self.app.clone();
         let id = pane_id.clone();
         pane.update(cx, |view, cx| {
-            let message = if crate::i18n::english() {
-                format!("Connecting to {address}…")
-            } else {
-                format!("正在连接 {address}…")
-            };
+            let message = jump_notice.unwrap_or_else(|| {
+                if crate::i18n::english() {
+                    format!("Connecting to {address}…")
+                } else {
+                    format!("正在连接 {address}…")
+                }
+            });
             view.notice(&message, cx);
             view.on_first_layout(move |_, _, window, cx| {
                 let _ = app.update(cx, |app, cx| {
@@ -452,13 +459,34 @@ impl TerminalWorkspace {
         {
             return false;
         }
+        let jump_notice = self
+            .app
+            .read_with(cx, |app, _| {
+                app.saved_ssh_connection(connection_id)
+                    .and_then(|conn| app.resolved_jump_connecting_notice(&conn))
+            })
+            .ok()
+            .flatten();
         pane.update(cx, |view, cx| {
             view.status = TerminalSessionStatus::Connecting;
             view.exit_reason = None;
-            view.notice(crate::i18n::tr("正在重新连接 SSH…"), cx);
+            let notice = jump_notice
+                .as_deref()
+                .unwrap_or_else(|| crate::i18n::tr("正在重新连接 SSH…"));
+            view.notice(notice, cx);
         });
         cx.notify();
         true
+    }
+
+    pub(crate) fn ssh_connecting_notice(&self, pane_id: &str, notice: &str, cx: &mut Context<Self>) {
+        if let Some(pane) = self.panes.get(pane_id) {
+            let is_connecting = pane.read(cx).status == TerminalSessionStatus::Connecting;
+            if is_connecting {
+                pane.update(cx, |view, cx| view.notice(notice, cx));
+                cx.notify();
+            }
+        }
     }
 
     pub(crate) fn ssh_failed(&self, pane_id: &str, notice: &str, cx: &mut Context<Self>) {

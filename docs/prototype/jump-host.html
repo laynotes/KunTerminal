@@ -1,0 +1,3228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>KunTerminal — SSH 跳板机（ProxyJump）交互原型 v2</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+  }
+  body {
+    min-height: 100vh;
+    padding: 20px;
+    display: grid;
+    place-items: center;
+    background: #eef1f6;
+    color: #1b2230;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body.theme-dark {
+    background: #10131c;
+    color: #e6ebf5;
+  }
+
+  .kt-shell {
+    --kt-rail: #f4f5f7;
+    --kt-canvas: #f7f8fa;
+    --kt-surface: #ffffff;
+    --kt-surface-hover: #f3f5f8;
+    --kt-surface-strong: #ebeff5;
+    --kt-line: #e2e6ee;
+    --kt-line-soft: #eef1f6;
+    --kt-text: #1b2230;
+    --kt-text-inverse: #ffffff;
+    --kt-muted: #6c778b;
+    --kt-muted-strong: #465166;
+    --kt-primary: #254b9e;
+    --kt-primary-hover: #1d3c82;
+    --kt-primary-soft: #eaf0fd;
+    --kt-accent-text: #254b9e;
+    --kt-success: #16a34a;
+    --kt-success-soft: #ecfdf3;
+    --kt-danger: #dc2626;
+    --kt-danger-soft: #fef2f2;
+    --kt-error-text: #b91c1c;
+    --kt-warning: #d97706;
+    --kt-warning-soft: #fffbeb;
+    --kt-warning-text: #b45309;
+    --kt-term-bg: #151924;
+    --kt-term-bar: #1b202e;
+    --kt-term-line: #2b3245;
+    --kt-term-text: #e6ebf5;
+    --kt-term-muted: #93a0b8;
+    --kt-overlay: rgba(15, 23, 42, 0.36);
+    --kt-shadow: 0 20px 50px rgba(15, 23, 42, 0.14);
+    --kt-pop-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+    --kt-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+    width: min(1220px, 100%);
+    height: 730px;
+    background: var(--kt-surface);
+    color: var(--kt-text);
+    border: 1px solid var(--kt-line);
+    border-radius: 12px;
+    box-shadow: var(--kt-shadow);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .kt-shell[data-theme="dark"] {
+    --kt-rail: #171a24;
+    --kt-canvas: #1c202c;
+    --kt-surface: #222736;
+    --kt-surface-hover: #2a3042;
+    --kt-surface-strong: #32394e;
+    --kt-line: #31384c;
+    --kt-line-soft: #292f40;
+    --kt-text: #e6ebf5;
+    --kt-text-inverse: #ffffff;
+    --kt-muted: #8b95ab;
+    --kt-muted-strong: #b8c2d6;
+    --kt-primary: #5677e6;
+    --kt-primary-hover: #6c8af0;
+    --kt-primary-soft: rgba(86, 119, 230, 0.18);
+    --kt-accent-text: #8ea8ff;
+    --kt-success: #34d399;
+    --kt-success-soft: rgba(52, 211, 153, 0.14);
+    --kt-danger: #f87171;
+    --kt-danger-soft: rgba(248, 113, 113, 0.14);
+    --kt-error-text: #fca5a5;
+    --kt-warning: #fbbf24;
+    --kt-warning-soft: rgba(251, 191, 36, 0.14);
+    --kt-warning-text: #fcd34d;
+    --kt-term-bg: #11141e;
+    --kt-term-bar: #181c28;
+    --kt-term-line: #293042;
+    --kt-term-text: #e6ebf5;
+    --kt-term-muted: #8e9ab2;
+    --kt-overlay: rgba(6, 9, 15, 0.62);
+    --kt-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    --kt-pop-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  }
+
+  .kt-shell button,
+  .kt-shell input {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+  }
+  .kt-shell button {
+    cursor: pointer;
+    border: none;
+    background: none;
+    padding: 0;
+  }
+  .kt-shell button:disabled {
+    cursor: not-allowed;
+    opacity: 0.48;
+  }
+
+  /* Titlebar */
+  .kt-titlebar {
+    height: 42px;
+    flex-shrink: 0;
+    background: var(--kt-rail);
+    border-bottom: 1px solid var(--kt-line);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .kt-title-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .kt-traffic {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .kt-traffic span {
+    width: 11px;
+    height: 11px;
+    border-radius: 999px;
+    display: block;
+  }
+  .kt-traffic .dot-r { background: #ff5f57; }
+  .kt-traffic .dot-y { background: #febc2e; }
+  .kt-traffic .dot-g { background: #28c840; }
+  .kt-win-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--kt-muted-strong);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kt-proto-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .kt-proto-tools::-webkit-scrollbar { display: none; }
+  .kt-tool-chip {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid var(--kt-line);
+    background: var(--kt-surface);
+    color: var(--kt-muted-strong);
+    font-size: 11.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: background 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .kt-tool-chip:hover {
+    background: var(--kt-surface-hover);
+    border-color: var(--kt-primary);
+    color: var(--kt-accent-text);
+  }
+  .kt-tool-chip.accent {
+    background: var(--kt-primary-soft);
+    border-color: transparent;
+    color: var(--kt-accent-text);
+  }
+
+  /* Workspace */
+  .kt-workspace {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    background: var(--kt-canvas);
+  }
+
+  /* Far-left Icon Rail */
+  .kt-rail {
+    width: 52px;
+    flex-shrink: 0;
+    background: var(--kt-rail);
+    border-right: 1px solid var(--kt-line);
+    padding: 10px 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .kt-rail-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .kt-rail-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    color: var(--kt-muted);
+    display: grid;
+    place-items: center;
+    position: relative;
+    transition: background 0.14s, color 0.14s;
+  }
+  .kt-rail-btn:hover {
+    background: var(--kt-surface-hover);
+    color: var(--kt-text);
+  }
+  .kt-rail-btn.active {
+    background: var(--kt-primary-soft);
+    color: var(--kt-accent-text);
+  }
+  .kt-rail-dot {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--kt-primary);
+  }
+
+  /* Groups Sidebar */
+  .kt-groups-pane {
+    width: 214px;
+    flex-shrink: 0;
+    background: var(--kt-surface);
+    border-right: 1px solid var(--kt-line);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .kt-nav-top {
+    padding: 10px 10px 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .kt-nav-item {
+    height: 32px;
+    padding: 0 9px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--kt-muted-strong);
+    font-size: 12.5px;
+    font-weight: 500;
+    transition: background 0.14s, color 0.14s;
+  }
+  .kt-nav-item:hover { background: var(--kt-surface-hover); color: var(--kt-text); }
+  .kt-nav-item.active {
+    background: var(--kt-primary-soft);
+    color: var(--kt-accent-text);
+    font-weight: 600;
+  }
+  .kt-nav-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .kt-count-pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--kt-surface-strong);
+    color: var(--kt-muted);
+  }
+  .kt-nav-item.active .kt-count-pill {
+    background: var(--kt-surface);
+    color: var(--kt-accent-text);
+  }
+
+  .kt-sec-head {
+    padding: 8px 12px 5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--kt-muted);
+    letter-spacing: 0.02em;
+  }
+  .kt-icon-mini {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    display: grid;
+    place-items: center;
+    color: var(--kt-muted);
+    transition: background 0.12s, color 0.12s;
+  }
+  .kt-icon-mini:hover {
+    background: var(--kt-surface-strong);
+    color: var(--kt-text);
+  }
+
+  .kt-groups-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 2px 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  /* Strictly 2-line Group Sidebar Card */
+  .kt-grp-card {
+    width: 100%;
+    text-align: left;
+    padding: 7px 8px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    position: relative;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .kt-grp-card:hover {
+    background: var(--kt-surface-hover);
+  }
+  .kt-grp-card.active {
+    background: var(--kt-primary-soft);
+    border-color: rgba(86, 119, 230, 0.25);
+  }
+  .kt-grp-row1 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    height: 20px;
+  }
+  .kt-grp-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+  .kt-grp-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--kt-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kt-grp-card.active .kt-grp-name {
+    color: var(--kt-accent-text);
+  }
+  .kt-grp-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  .kt-grp-jh-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background: var(--kt-primary-soft);
+    color: var(--kt-accent-text);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .kt-grp-more {
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    color: var(--kt-muted);
+    display: grid;
+    place-items: center;
+    opacity: 0;
+    transition: opacity 0.12s, background 0.12s, color 0.12s;
+  }
+  .kt-grp-card:hover .kt-grp-more,
+  .kt-grp-card.menu-open .kt-grp-more,
+  .kt-grp-more:focus-visible {
+    opacity: 1;
+  }
+  .kt-grp-more:hover {
+    background: var(--kt-surface-strong);
+    color: var(--kt-text);
+  }
+  .kt-grp-row2 {
+    padding-left: 20px;
+    font-size: 11px;
+    color: var(--kt-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.3;
+  }
+
+  /* Main Area */
+  .kt-main {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--kt-canvas);
+  }
+  .kt-main-head {
+    padding: 12px 16px;
+    background: var(--kt-surface);
+    border-bottom: 1px solid var(--kt-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .kt-head-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .kt-main-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--kt-text);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .kt-jh-pill-wrap {
+    position: relative;
+  }
+  .kt-jh-pill {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid var(--kt-line);
+    background: var(--kt-canvas);
+    color: var(--kt-muted-strong);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .kt-jh-pill:hover {
+    border-color: var(--kt-primary);
+    background: var(--kt-surface-hover);
+  }
+  .kt-jh-pill.bound {
+    border-color: rgba(86, 119, 230, 0.35);
+    background: var(--kt-primary-soft);
+    color: var(--kt-accent-text);
+  }
+
+  .kt-head-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .kt-search {
+    width: 196px;
+    height: 30px;
+    padding: 0 10px 0 30px;
+    border-radius: 7px;
+    border: 1px solid var(--kt-line);
+    background: var(--kt-canvas);
+    color: var(--kt-text);
+    font-size: 12px;
+    outline: none;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .kt-search:focus {
+    border-color: var(--kt-primary);
+    background: var(--kt-surface);
+  }
+  .kt-search-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .kt-search-box svg {
+    position: absolute;
+    left: 9px;
+    color: var(--kt-muted);
+    pointer-events: none;
+  }
+
+  .kt-btn-primary {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 7px;
+    background: var(--kt-primary);
+    color: var(--kt-text-inverse);
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: background 0.14s;
+  }
+  .kt-btn-primary:hover { background: var(--kt-primary-hover); }
+
+  .kt-btn-secondary {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 7px;
+    border: 1px solid var(--kt-line);
+    background: var(--kt-surface);
+    color: var(--kt-text);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .kt-btn-secondary:hover { background: var(--kt-surface-hover); border-color: var(--kt-muted); }
+
+  .kt-btn-danger {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 7px;
+    background: var(--kt-danger);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .kt-btn-danger:hover { filter: brightness(0.92); }
+
+  /* Shared forwards strip */
+  .kt-shared-strip {
+    margin: 10px 16px 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--kt-line);
+    background: var(--kt-surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .kt-shared-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .kt-shared-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--kt-muted-strong);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .kt-pf-chip {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--kt-canvas);
+    border: 1px solid var(--kt-line);
+    color: var(--kt-text);
+    font-family: var(--kt-mono);
+  }
+  .kt-shared-tunnel {
+    font-size: 11px;
+    color: var(--kt-accent-text);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  /* Feedback banner */
+  .kt-banner {
+    margin: 10px 16px 0;
+    padding: 9px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--kt-line);
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .kt-banner.error {
+    background: var(--kt-danger-soft);
+    border-color: rgba(220, 38, 38, 0.28);
+    color: var(--kt-error-text);
+  }
+  .kt-banner.warn {
+    background: var(--kt-warning-soft);
+    border-color: rgba(217, 119, 6, 0.28);
+    color: var(--kt-warning-text);
+  }
+  .kt-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  /* Table */
+  .kt-main-body {
+    flex: 1;
+    min-height: 0;
+    padding: 12px 16px 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .kt-table-wrap {
+    background: var(--kt-surface);
+    border: 1px solid var(--kt-line);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .kt-table-inner {
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .kt-table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 620px;
+  }
+  .kt-table th {
+    text-align: left;
+    padding: 9px 12px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--kt-muted);
+    background: var(--kt-canvas);
+    border-bottom: 1px solid var(--kt-line);
+    white-space: nowrap;
+  }
+  .kt-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--kt-line-soft);
+    vertical-align: middle;
+  }
+  .kt-table tr:last-child td { border-bottom: none; }
+  .kt-table tbody tr:hover { background: var(--kt-surface-hover); }
+
+  .kt-conn-cell {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+  }
+  .kt-status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    margin-top: 5px;
+    flex-shrink: 0;
+    background: var(--kt-line);
+    border: 1.5px solid var(--kt-muted);
+  }
+  .kt-status-dot.on {
+    background: var(--kt-primary);
+    border-color: var(--kt-primary);
+    box-shadow: 0 0 0 3px var(--kt-primary-soft);
+  }
+  .kt-conn-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .kt-conn-name {
+    font-weight: 600;
+    color: var(--kt-text);
+  }
+  .kt-proto-tag {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--kt-surface-strong);
+    color: var(--kt-muted-strong);
+    text-transform: uppercase;
+  }
+  .kt-sub-line {
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--kt-muted);
+  }
+  .kt-bastion-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--kt-surface-strong);
+    color: var(--kt-muted-strong);
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: help;
+  }
+
+  .kt-mono { font-family: var(--kt-mono); font-size: 12px; }
+  .kt-group-badge {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--kt-canvas);
+    border: 1px solid var(--kt-line);
+    color: var(--kt-muted-strong);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .kt-jump-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .kt-jump-badge.direct {
+    background: var(--kt-surface-strong);
+    color: var(--kt-muted);
+  }
+  .kt-jump-badge.inherit {
+    background: var(--kt-primary-soft);
+    color: var(--kt-accent-text);
+  }
+  .kt-jump-badge.custom {
+    background: var(--kt-warning-soft);
+    color: var(--kt-warning-text);
+  }
+  .kt-jump-badge.warn {
+    background: var(--kt-danger-soft);
+    color: var(--kt-error-text);
+  }
+  .kt-chain-mini {
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--kt-muted);
+    max-width: 240px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .kt-row-ops {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+  .kt-op-btn {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--kt-line);
+    background: var(--kt-surface);
+    color: var(--kt-muted-strong);
+    font-size: 11.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+  .kt-op-btn:hover {
+    background: var(--kt-surface-hover);
+    border-color: var(--kt-primary);
+    color: var(--kt-accent-text);
+  }
+  .kt-op-btn.primary {
+    background: var(--kt-primary-soft);
+    border-color: transparent;
+    color: var(--kt-accent-text);
+  }
+  .kt-op-btn.danger:hover {
+    background: var(--kt-danger-soft);
+    border-color: rgba(220, 38, 38, 0.3);
+    color: var(--kt-error-text);
+  }
+
+  /* Popovers */
+  .kt-popover {
+    position: absolute;
+    z-index: 60;
+    min-width: 250px;
+    max-width: 340px;
+    background: var(--kt-surface);
+    border: 1px solid var(--kt-line);
+    border-radius: 9px;
+    box-shadow: var(--kt-pop-shadow);
+    padding: 6px;
+  }
+  .kt-pop-title {
+    padding: 4px 8px 6px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--kt-muted);
+    border-bottom: 1px solid var(--kt-line-soft);
+    margin-bottom: 4px;
+  }
+  .kt-pop-list {
+    max-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .kt-pop-item {
+    width: 100%;
+    text-align: left;
+    padding: 6px 8px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--kt-text);
+    transition: background 0.12s;
+  }
+  .kt-pop-item:hover:not(:disabled) { background: var(--kt-surface-hover); }
+  .kt-pop-item.active {
+    background: var(--kt-primary-soft);
+    color: var(--kt-accent-text);
+    font-weight: 600;
+  }
+  .kt-pop-item.danger { color: var(--kt-error-text); }
+  .kt-pop-sub {
+    font-size: 10.5px;
+    color: var(--kt-muted);
+    display: block;
+    margin-top: 1px;
+  }
+  .kt-pop-empty {
+    padding: 14px 10px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--kt-muted);
+    line-height: 1.5;
+  }
+
+  /* Modals */
+  .kt-modal-mask {
+    position: absolute;
+    inset: 0;
+    z-index: 80;
+    background: var(--kt-overlay);
+    display: grid;
+    place-items: center;
+    padding: 16px;
+  }
+  .kt-modal {
+    width: min(560px, 100%);
+    max-height: 100%;
+    background: var(--kt-surface);
+    border: 1px solid var(--kt-line);
+    border-radius: 12px;
+    box-shadow: var(--kt-shadow);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .kt-modal.narrow { width: min(440px, 100%); }
+  .kt-modal-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--kt-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .kt-modal-body {
+    padding: 14px 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .kt-modal-foot {
+    padding: 10px 16px;
+    border-top: 1px solid var(--kt-line);
+    background: var(--kt-canvas);
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .kt-row2-even {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .kt-row-host {
+    display: grid;
+    grid-template-columns: 88px 1fr 78px 110px;
+    gap: 8px;
+  }
+  .kt-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .kt-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--kt-muted-strong);
+  }
+  .kt-input, .kt-select-btn {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid var(--kt-line);
+    background: var(--kt-canvas);
+    color: var(--kt-text);
+    font-size: 12.5px;
+    outline: none;
+    width: 100%;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .kt-input:focus {
+    border-color: var(--kt-primary);
+    background: var(--kt-surface);
+  }
+  .kt-select-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    text-align: left;
+  }
+  .kt-select-btn:hover { border-color: var(--kt-primary); }
+
+  .kt-seg {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--kt-canvas);
+    border: 1px solid var(--kt-line);
+  }
+  .kt-seg.cols2 { grid-template-columns: repeat(2, 1fr); }
+  .kt-seg-btn {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--kt-muted-strong);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: background 0.12s, color 0.12s;
+  }
+  .kt-seg-btn.active {
+    background: var(--kt-surface);
+    color: var(--kt-accent-text);
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  }
+
+  /* Compact borderless 1-line caption vs bordered chain-box */
+  .kt-jump-caption {
+    font-size: 11.5px;
+    color: var(--kt-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 2px 2px 0;
+  }
+  .kt-chain-box {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--kt-line);
+    background: var(--kt-canvas);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .kt-chain-nodes {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+  }
+  .kt-node-chip {
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--kt-surface);
+    border: 1px solid var(--kt-line);
+    color: var(--kt-text);
+    font-weight: 500;
+  }
+  .kt-node-chip.target {
+    border-color: var(--kt-primary);
+    background: var(--kt-primary-soft);
+    color: var(--kt-accent-text);
+  }
+
+  .kt-bastion-notice {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(86, 119, 230, 0.25);
+    background: var(--kt-primary-soft);
+    color: var(--kt-accent-text);
+    font-size: 11.5px;
+    line-height: 1.45;
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+  }
+
+  .kt-warn-list {
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--kt-warning-soft);
+    border: 1px solid rgba(217, 119, 6, 0.28);
+    color: var(--kt-warning-text);
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  /* Terminal + Port Forward Continuity View */
+  .kt-term-view {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+  }
+  .kt-term-stage {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--kt-term-bg);
+    color: var(--kt-term-text);
+  }
+  .kt-term-tabs {
+    height: 38px;
+    flex-shrink: 0;
+    padding: 0 10px;
+    background: var(--kt-term-bar);
+    border-bottom: 1px solid var(--kt-term-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .kt-term-tab-list {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .kt-term-tab-list::-webkit-scrollbar { display: none; }
+  .kt-term-tab {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    color: var(--kt-term-muted);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .kt-term-tab:hover { background: rgba(255, 255, 255, 0.06); color: var(--kt-term-text); }
+  .kt-term-tab.active {
+    background: var(--kt-term-bg);
+    color: var(--kt-term-text);
+    border: 1px solid var(--kt-term-line);
+  }
+  .kt-term-tab-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #34d399;
+  }
+  .kt-term-tab-dot.connecting { background: #fbbf24; }
+  .kt-term-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .kt-term-btn {
+    height: 25px;
+    padding: 0 8px;
+    border-radius: 5px;
+    border: 1px solid var(--kt-term-line);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--kt-term-text);
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .kt-term-btn:hover { border-color: var(--kt-primary); background: rgba(86, 119, 230, 0.22); }
+
+  .kt-term-route-bar {
+    padding: 6px 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border-bottom: 1px solid var(--kt-term-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--kt-term-muted);
+  }
+  .kt-term-canvas {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    padding: 14px 16px;
+    overflow-y: auto;
+    font-family: var(--kt-mono);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+  .kt-term-line { white-space: pre-wrap; word-break: break-word; }
+  .kt-term-prompt { color: #6ee7b7; }
+  .kt-term-dim { color: var(--kt-term-muted); }
+
+  /* Connecting overlay */
+  .kt-term-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(15, 19, 29, 0.84);
+    backdrop-filter: blur(4px);
+    display: grid;
+    place-items: center;
+    padding: 16px;
+  }
+  .kt-connect-card {
+    width: min(410px, 100%);
+    background: var(--kt-surface);
+    color: var(--kt-text);
+    border: 1px solid var(--kt-line);
+    border-radius: 12px;
+    padding: 16px;
+    box-shadow: var(--kt-shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  }
+  .kt-hop-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .kt-hop-step {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--kt-line);
+    background: var(--kt-canvas);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .kt-hop-step.active {
+    border-color: var(--kt-primary);
+    background: var(--kt-primary-soft);
+  }
+  .kt-hop-step.done {
+    border-color: rgba(22, 163, 74, 0.35);
+    background: var(--kt-success-soft);
+  }
+  .kt-hop-state {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--kt-muted);
+    white-space: nowrap;
+  }
+  .kt-hop-step.active .kt-hop-state { color: var(--kt-accent-text); }
+  .kt-hop-step.done .kt-hop-state { color: var(--kt-success); }
+
+  /* Port Forwarding Drawer */
+  .kt-pf-drawer {
+    width: 316px;
+    flex-shrink: 0;
+    background: var(--kt-surface);
+    border-left: 1px solid var(--kt-line);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .kt-pf-head {
+    height: 38px;
+    flex-shrink: 0;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--kt-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .kt-pf-body {
+    flex: 1;
+    min-height: 0;
+    padding: 10px 12px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .kt-pf-conn-strip {
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--kt-line);
+    background: var(--kt-canvas);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    position: relative;
+  }
+  .kt-pf-conn-info {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+  }
+  .kt-pf-conn-text {
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kt-pf-conn-host {
+    font-size: 11px;
+    color: var(--kt-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kt-pf-jh-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    background: var(--kt-primary-soft);
+    color: var(--kt-accent-text);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    cursor: help;
+  }
+
+  .kt-pf-card {
+    padding: 10px;
+    border-radius: 9px;
+    border: 1px solid var(--kt-line);
+    background: var(--kt-canvas);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .kt-pf-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .kt-pf-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .kt-pf-rule-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kt-pf-dir {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--kt-surface);
+    border: 1px solid var(--kt-line);
+    color: var(--kt-muted-strong);
+    flex-shrink: 0;
+  }
+  .kt-pf-dir.remote {
+    background: var(--kt-primary-soft);
+    border-color: transparent;
+    color: var(--kt-accent-text);
+  }
+  .kt-pf-addr {
+    font-family: var(--kt-mono);
+    font-size: 11px;
+    color: var(--kt-muted-strong);
+  }
+  .kt-pf-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--kt-muted);
+  }
+  .kt-pf-meta.running { color: var(--kt-accent-text); }
+
+  /* Toast */
+  .kt-toast-wrap {
+    position: absolute;
+    bottom: 14px;
+    right: 16px;
+    z-index: 95;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    pointer-events: none;
+  }
+  .kt-toast {
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: #1b2230;
+    color: #fff;
+    font-size: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    max-width: 340px;
+  }
+
+  /* Responsive */
+  @media (max-width: 920px) {
+    .kt-win-title { display: none; }
+    .kt-groups-pane { width: 184px; }
+    .kt-search { width: 144px; }
+    .kt-col-hide-sm { display: none; }
+    .kt-row-host { grid-template-columns: 76px 1fr 70px 96px; }
+    .kt-pf-drawer { width: 256px; }
+  }
+</style>
+</head>
+<body>
+<div id="app" class="kt-shell" data-theme="light">
+  <header class="kt-titlebar">
+    <div class="kt-title-left">
+      <div class="kt-traffic"><span class="dot-r"></span><span class="dot-y"></span><span class="dot-g"></span></div>
+      <div class="kt-win-title">KunTerminal — SSH 跳板机（ProxyJump）精修原型 v2</div>
+    </div>
+    <div class="kt-proto-tools">
+      <button type="button" class="kt-tool-chip accent" id="btn-demo-term">体验：终端建连</button>
+      <button type="button" class="kt-tool-chip" id="btn-demo-fp">演示：陌生跳板指纹</button>
+      <button type="button" class="kt-tool-chip" id="btn-demo-err">演示：转发拒绝错误</button>
+      <button type="button" class="kt-tool-chip" id="btn-demo-del">演示：删除跳板校验</button>
+      <button type="button" class="kt-tool-chip" id="btn-reset">重置数据</button>
+    </div>
+  </header>
+
+  <div class="kt-workspace">
+    <aside class="kt-rail">
+      <div class="kt-rail-group">
+        <button type="button" class="kt-rail-btn active" id="rail-conn" title="连接管理"></button>
+        <button type="button" class="kt-rail-btn" id="rail-term" title="终端与端口转发联动"></button>
+        <button type="button" class="kt-rail-btn" data-decorative="SFTP" title="SFTP（将自动复用同款 ProxyJump 隧道）"></button>
+        <button type="button" class="kt-rail-btn" data-decorative="快捷命令" title="快捷命令"></button>
+      </div>
+      <div class="kt-rail-group">
+        <button type="button" class="kt-rail-btn" id="btn-theme" title="切换浅色 / 深色主题"></button>
+      </div>
+    </aside>
+
+    <div id="workspace-slot" style="flex:1;min-width:0;min-height:0;display:flex;"></div>
+  </div>
+
+  <div id="modal-slot"></div>
+  <div id="popover-slot"></div>
+  <div id="toast-wrap" class="kt-toast-wrap"></div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  const ICONS = {
+    server: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>',
+    terminal: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+    folderSync: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/><path d="M9 14l2 2 4-4"/></svg>',
+    cmd: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg>',
+    sun: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+    moon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+    folder: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>',
+    layers: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+    activity: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+    plus: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+    more: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>',
+    jump: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 10 20 15 15 20"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></svg>',
+    search: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    chevDown: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+    close: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+    arrowRight: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>',
+    info: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
+    play: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+    stop: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>',
+    edit: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>',
+    trash: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+    forward: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>',
+    shield: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>'
+  };
+
+  function seedState() {
+    return {
+      theme: 'light',
+      view: 'connections',
+      filter: { kind: 'group', group: '生产环境' },
+      search: '',
+      explicitGroups: ['生产环境', 'dsc', '跳板机'],
+      groupJumpHosts: {
+        '生产环境': 'bastion-pub'
+      },
+      connections: [
+        {
+          id: 'prod-web',
+          name: '生产Web-01',
+          protocol: 'ssh',
+          host: '10.0.1.24',
+          port: 22,
+          user: 'deploy',
+          group: '生产环境',
+          authType: 'key',
+          keyPath: '~/.ssh/id_ed25519_prod',
+          passphrase: '',
+          jumpMode: 'inherit',
+          jumpHostId: '',
+          trusted: true,
+          fingerprint: 'SHA256:8xKpL9mQ3nRv2TzW1bYc6dEf4gHj7kLm9nPqRsTuVwX',
+          connected: true
+        },
+        {
+          id: 'prod-db',
+          name: '核心数据库',
+          protocol: 'ssh',
+          host: '10.0.2.18',
+          port: 22,
+          user: 'dba',
+          group: '生产环境',
+          authType: 'key',
+          keyPath: '~/.ssh/id_ed25519_db',
+          passphrase: '••••••',
+          jumpMode: 'custom',
+          jumpHostId: 'bastion-inner',
+          trusted: false,
+          fingerprint: 'SHA256:db92Pq4Lk7Mn5Xz1Cv8Bn3As6Df9Gh2Jk4Lm6Np8Qr',
+          connected: false
+        },
+        {
+          id: 'prod-fail',
+          name: '内网测试节点',
+          protocol: 'ssh',
+          host: '10.0.3.42',
+          port: 22,
+          user: 'ops',
+          group: '生产环境',
+          authType: 'password',
+          keyPath: '',
+          passphrase: '',
+          jumpMode: 'inherit',
+          jumpHostId: '',
+          trusted: true,
+          simulateForwardDeny: true,
+          fingerprint: 'SHA256:tt44Yy7Uu8Ii9Oo0Pp1Aa2Ss3Dd4Ff5Gg6Hh7Jj8Kk9',
+          connected: false
+        },
+        {
+          id: 'prod-direct',
+          name: '灰度网关（直连）',
+          protocol: 'ssh',
+          host: '119.28.41.90',
+          port: 22,
+          user: 'root',
+          group: '生产环境',
+          authType: 'key',
+          keyPath: '~/.ssh/id_rsa_edge',
+          passphrase: '',
+          jumpMode: 'direct',
+          jumpHostId: '',
+          trusted: true,
+          fingerprint: 'SHA256:ee11Ww2Qq3Rr4Tt5Yy6Uu7Ii8Oo9Pp0Aa1Ss2Dd3Ff4',
+          connected: false
+        },
+        {
+          id: 'dsc-app',
+          name: 'dsc-应用服务器',
+          protocol: 'ssh',
+          host: '192.168.52.132',
+          port: 8320,
+          user: 'clog',
+          group: 'dsc',
+          authType: 'password',
+          keyPath: '',
+          passphrase: '',
+          jumpMode: 'inherit',
+          jumpHostId: '',
+          trusted: true,
+          fingerprint: 'SHA256:cc77Vv8Bb9Nn0Mm1Ll2Kk3Jj4Hh5Gg6Ff7Dd8Ss9Aa0',
+          connected: false
+        },
+        {
+          id: 'dsc-db',
+          name: 'dsc-日志归档',
+          protocol: 'sftp',
+          host: '192.168.52.150',
+          port: 22,
+          user: 'archive',
+          group: 'dsc',
+          authType: 'key',
+          keyPath: '~/.ssh/id_ed25519',
+          passphrase: '',
+          jumpMode: 'custom',
+          jumpHostId: 'dsc-app',
+          trusted: true,
+          fingerprint: 'SHA256:aa12Zz3Xx4Cc5Vv6Bb7Nn8Mm9Kk0Ll1Jj2Hh3Gg4Ff5',
+          connected: false
+        },
+        {
+          id: 'bastion-pub',
+          name: '堡垒机-公网',
+          protocol: 'ssh',
+          host: '47.104.22.15',
+          port: 2222,
+          user: 'bastion',
+          group: '跳板机',
+          authType: 'key',
+          keyPath: '~/.ssh/id_bastion_pub',
+          passphrase: '',
+          jumpMode: 'direct',
+          jumpHostId: '',
+          trusted: true,
+          fingerprint: 'SHA256:bp99Zx8Cv7Bn6Mm5Lk4Jh3Gf2Ds1Aq0We9Rt8Yu7Io6',
+          connected: true
+        },
+        {
+          id: 'bastion-inner',
+          name: '跳板机-内网',
+          protocol: 'ssh',
+          host: '10.0.0.10',
+          port: 22,
+          user: 'relay',
+          group: '跳板机',
+          authType: 'key',
+          keyPath: '~/.ssh/id_bastion_inner',
+          passphrase: '',
+          jumpMode: 'custom',
+          jumpHostId: 'bastion-pub',
+          trusted: false,
+          fingerprint: 'SHA256:bi33As4Df5Gh6Jk7Ll8Qz9Wx0Ec1Rv2Tb3Yn4Um5Ik6',
+          connected: false
+        },
+        {
+          id: 'def-ubuntu',
+          name: '本地虚拟机-Ubuntu',
+          protocol: 'ssh',
+          host: '192.168.64.5',
+          port: 22,
+          user: 'ubuntu',
+          group: '',
+          authType: 'password',
+          keyPath: '',
+          passphrase: '',
+          jumpMode: 'direct',
+          jumpHostId: '',
+          trusted: true,
+          fingerprint: 'SHA256:ub55Mn6Bv7Cx8Zl9Kj0Hg1Fd2Sa3Qw4Er5Ty6Ui7Op8',
+          connected: false
+        },
+        {
+          id: 'def-ftp',
+          name: '静态备份仓库',
+          protocol: 'ftp',
+          host: '192.168.64.12',
+          port: 21,
+          user: 'ftpuser',
+          group: '',
+          authType: 'password',
+          keyPath: '',
+          passphrase: '',
+          jumpMode: 'direct',
+          jumpHostId: '',
+          trusted: false,
+          fingerprint: '',
+          connected: false
+        }
+      ],
+      sharedForwards: [
+        { id: 'pf-1', group: '生产环境', name: '生产-Redis', direction: 'local', localHost: '127.0.0.1', localPort: 16379, remoteHost: '10.0.2.25', remotePort: 6379, running: true, tx: '18 KB', rx: '94 KB' },
+        { id: 'pf-2', group: '生产环境', name: '业务库', direction: 'local', localHost: '127.0.0.1', localPort: 13306, remoteHost: '10.0.2.18', remotePort: 3306, running: true, tx: '42 KB', rx: '310 KB' },
+        { id: 'pf-3', group: 'dsc', name: '回调调试', direction: 'remote', localHost: '127.0.0.1', localPort: 3000, remoteHost: '0.0.0.0', remotePort: 3000, running: false, tx: '0 B', rx: '0 B' }
+      ],
+      privateForwards: [
+        { id: 'pv-1', connId: 'prod-db', name: '只读备库', direction: 'local', localHost: '127.0.0.1', localPort: 23306, remoteHost: '127.0.0.1', remotePort: 3306, running: true, tx: '12 KB', rx: '64 KB' }
+      ],
+      feedback: null,
+      popover: null,
+      modal: null,
+      activeTermId: 'prod-db',
+      termConnecting: null,
+      toastId: 0,
+      toasts: []
+    };
+  }
+
+  let state = seedState();
+  let nextSeq = 100;
+  let connectTimers = [];
+
+  function clearConnectTimers() {
+    while (connectTimers.length) {
+      clearTimeout(connectTimers.pop());
+    }
+  }
+
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function toast(msg) {
+    const id = ++state.toastId;
+    state.toasts.push({ id, msg });
+    renderToasts();
+    setTimeout(() => {
+      state.toasts = state.toasts.filter(t => t.id !== id);
+      renderToasts();
+    }, 2800);
+  }
+
+  function findConn(id) {
+    return state.connections.find(c => c.id === id) || null;
+  }
+
+  function allGroupKeys() {
+    const set = new Set(['']);
+    state.explicitGroups.forEach(g => { if (g) set.add(g); });
+    state.connections.forEach(c => set.add(c.group || ''));
+    return Array.from(set);
+  }
+
+  function groupDisplay(key) {
+    return key ? key : '默认';
+  }
+
+  function directJumpIdForConn(conn, groupOverride, modeOverride, customJumpOverride) {
+    if (!conn || conn.protocol === 'ftp') return null;
+    const mode = modeOverride !== undefined ? modeOverride : conn.jumpMode;
+    const group = groupOverride !== undefined ? groupOverride : conn.group;
+    const customId = customJumpOverride !== undefined ? customJumpOverride : conn.jumpHostId;
+    if (mode === 'direct') return null;
+    if (mode === 'custom') return customId || null;
+    if (!group) return null;
+    const gid = state.groupJumpHosts[group] || null;
+    if (gid && gid === conn.id) return null;
+    return gid;
+  }
+
+  function resolveJumpChain(connOrDraft) {
+    if (!connOrDraft || connOrDraft.protocol === 'ftp') {
+      return { hopIds: [], hopConns: [], cycle: false, missing: false };
+    }
+    const hopIds = [];
+    const seen = new Set(connOrDraft.id ? [connOrDraft.id] : []);
+    let missing = false;
+    let cycle = false;
+
+    let curId = directJumpIdForConn(
+      connOrDraft,
+      connOrDraft.group,
+      connOrDraft.jumpMode,
+      connOrDraft.jumpHostId
+    );
+
+    let guard = 0;
+    while (curId && guard < 12) {
+      guard++;
+      if (seen.has(curId)) {
+        cycle = true;
+        break;
+      }
+      seen.add(curId);
+      const jump = findConn(curId);
+      if (!jump || jump.protocol !== 'ssh') {
+        missing = true;
+        break;
+      }
+      hopIds.unshift(jump.id);
+      curId = directJumpIdForConn(jump);
+    }
+    return {
+      hopIds,
+      hopConns: hopIds.map(id => findConn(id)).filter(Boolean),
+      cycle,
+      missing
+    };
+  }
+
+  function wouldCreateCycleForConnection(targetConnId, candidateJumpId) {
+    if (!candidateJumpId) return false;
+    if (targetConnId && candidateJumpId === targetConnId) return true;
+    const seen = new Set(targetConnId ? [targetConnId] : []);
+    let cur = candidateJumpId;
+    let guard = 0;
+    while (cur && guard < 16) {
+      guard++;
+      if (seen.has(cur)) return true;
+      seen.add(cur);
+      const c = findConn(cur);
+      if (!c) return false;
+      cur = directJumpIdForConn(c);
+    }
+    return false;
+  }
+
+  function wouldCreateCycleForGroup(groupKey, candidateJumpId) {
+    if (!candidateJumpId) return false;
+    const jumpConn = findConn(candidateJumpId);
+    if (!jumpConn || jumpConn.protocol !== 'ssh') return true;
+    // Simulating setting groupJumpHosts[groupKey] = candidateJumpId
+    // Verify no connection in this group (inheriting) or the bastion itself forms a cycle
+    const oldVal = state.groupJumpHosts[groupKey];
+    state.groupJumpHosts[groupKey] = candidateJumpId;
+    let hasCycle = false;
+    if (resolveJumpChain(jumpConn).cycle) hasCycle = true;
+    if (!hasCycle) {
+      for (const c of state.connections) {
+        if (c.group === groupKey && resolveJumpChain(c).cycle) {
+          hasCycle = true;
+          break;
+        }
+      }
+    }
+    if (oldVal === undefined) delete state.groupJumpHosts[groupKey];
+    else state.groupJumpHosts[groupKey] = oldVal;
+    return hasCycle;
+  }
+
+  function getBastionDependents(connId) {
+    const groups = Object.keys(state.groupJumpHosts).filter(g => state.groupJumpHosts[g] === connId);
+    const directCustom = state.connections.filter(c => c.id !== connId && c.jumpMode === 'custom' && c.jumpHostId === connId);
+    const affectedConns = state.connections.filter(c => {
+      if (c.id === connId) return false;
+      const chain = resolveJumpChain(c);
+      return chain.hopIds.includes(connId);
+    });
+    const parts = [];
+    if (groups.length) parts.push(groups.length + ' 个分组默认跳板');
+    if (affectedConns.length) parts.push(affectedConns.length + ' 个目标连接');
+    return {
+      groups,
+      directCustom,
+      affectedConns,
+      totalCount: affectedConns.length || groups.length,
+      summaryText: parts.join('、')
+    };
+  }
+
+  function getVisibleConnections() {
+    let list = state.connections.slice();
+    if (state.filter.kind === 'connected') {
+      list = list.filter(c => c.connected);
+    } else if (state.filter.kind === 'group') {
+      list = list.filter(c => (c.group || '') === state.filter.group);
+    }
+    const q = state.search.trim().toLowerCase();
+    if (q) {
+      list = list.filter(c => {
+        const chain = resolveJumpChain(c).hopConns.map(h => h.name).join(' ').toLowerCase();
+        return (
+          c.name.toLowerCase().includes(q) ||
+          c.host.toLowerCase().includes(q) ||
+          c.user.toLowerCase().includes(q) ||
+          groupDisplay(c.group).toLowerCase().includes(q) ||
+          chain.includes(q)
+        );
+      });
+    }
+    return list;
+  }
+
+  function chainLabelText(chain, targetName) {
+    const names = ['本地'].concat(chain.hopConns.map(h => h.name));
+    if (targetName) names.push(targetName);
+    return names.join(' → ');
+  }
+
+  function startConnectionSequence(connId, opts) {
+    const conn = findConn(connId);
+    if (!conn) return;
+    if (conn.protocol === 'ftp') {
+      conn.connected = true;
+      renderAll();
+      toast('FTP 连接已打开：' + conn.name);
+      return;
+    }
+
+    const chain = resolveJumpChain(conn);
+    if (chain.cycle || chain.missing) {
+      state.feedback = {
+        kind: 'error',
+        title: '跳板机链路异常，无法建连',
+        detail: chain.cycle ? '检测到跳板机引用存在循环，请修正后再试。' : '所选跳板机已被删除或不是 SSH 连接。',
+        connId: conn.id
+      };
+      renderAll();
+      return;
+    }
+
+    // Check untrusted host key in chain (hops first, then target if multi-hop or triggered)
+    if (!opts || !opts.skipHostKey) {
+      const untrusted = chain.hopConns.concat([conn]).find(n => !n.trusted);
+      if (untrusted && (chain.hopConns.length > 0 || (opts && opts.forceHostKey))) {
+        const idx = chain.hopConns.findIndex(h => h.id === untrusted.id);
+        const roleText = idx >= 0
+          ? '跳板节点 (' + (idx + 1) + '/' + (chain.hopConns.length + 1) + ')'
+          : '目标主机 (经由跳板隧道)';
+        state.modal = {
+          kind: 'hostkey',
+          targetId: conn.id,
+          nodeId: untrusted.id,
+          roleText: roleText,
+          afterTrustSwitchToTerm: !(opts && opts.stayInConnections)
+        };
+        renderAll();
+        return;
+      }
+    }
+
+    if (conn.simulateForwardDeny && !(opts && opts.ignoreDeny)) {
+      const firstHop = chain.hopConns[0];
+      state.feedback = {
+        kind: 'error',
+        title: '跳板机端口转发被拒绝：' + conn.name,
+        detail: '跳板机「' + (firstHop ? firstHop.name : '上游节点') + '」返回 ChannelOpenFailure (AdministrativelyProhibited)。请在跳板机 /etc/ssh/sshd_config 中确认 AllowTcpForwarding yes 并重载 sshd。',
+        connId: conn.id
+      };
+      conn.connected = false;
+      renderAll();
+      return;
+    }
+
+    clearConnectTimers();
+    state.feedback = null;
+    state.activeTermId = conn.id;
+    state.view = 'terminal';
+
+    const hops = chain.hopConns.concat([conn]);
+    state.termConnecting = {
+      connId: conn.id,
+      stepIndex: 0,
+      done: false,
+      hops: hops.map((h, i) => ({
+        id: h.id,
+        name: h.name,
+        host: h.user + '@' + h.host + ':' + h.port,
+        isTarget: i === hops.length - 1,
+        action: i === 0
+          ? '建立 TCP 与 SSH 会话（密钥/指纹校验）'
+          : (i === hops.length - 1
+            ? '经 ' + hops[i - 1].name + ' 打开 direct-tcpip 通道并登录目标'
+            : '经 ' + hops[i - 1].name + ' 打开 direct-tcpip 通道至下一跳')
+      }))
+    };
+    renderAll();
+
+    hops.forEach((_, idx) => {
+      if (idx === 0) return;
+      connectTimers.push(setTimeout(() => {
+        if (!state.termConnecting || state.termConnecting.connId !== conn.id) return;
+        state.termConnecting.stepIndex = idx;
+        renderWorkspace();
+      }, idx * 720));
+    });
+
+    connectTimers.push(setTimeout(() => {
+      if (!state.termConnecting || state.termConnecting.connId !== conn.id) return;
+      state.termConnecting.done = true;
+      conn.connected = true;
+      chain.hopConns.forEach(h => { h.connected = true; });
+      state.termConnecting = null;
+      renderAll();
+      toast(chain.hopConns.length > 0
+        ? '已通过 ' + chain.hopConns.length + ' 级跳板机连接「' + conn.name + '」'
+        : '已直连打开「' + conn.name + '」终端');
+    }, hops.length * 720));
+  }
+
+  function renderRail() {
+    const connBtn = document.getElementById('rail-conn');
+    const termBtn = document.getElementById('rail-term');
+    const themeBtn = document.getElementById('btn-theme');
+    connBtn.innerHTML = ICONS.server;
+    connBtn.classList.toggle('active', state.view === 'connections');
+    const anyConnected = state.connections.some(c => c.protocol === 'ssh' && c.connected);
+    termBtn.innerHTML = ICONS.terminal + (anyConnected ? '<span class="kt-rail-dot"></span>' : '');
+    termBtn.classList.toggle('active', state.view === 'terminal');
+
+    document.querySelectorAll('.kt-rail-btn[data-decorative]').forEach(btn => {
+      const kind = btn.getAttribute('data-decorative');
+      btn.innerHTML = kind === 'SFTP' ? ICONS.folderSync : ICONS.cmd;
+    });
+    themeBtn.innerHTML = state.theme === 'dark' ? ICONS.sun : ICONS.moon;
+  }
+
+  function renderConnectionsView() {
+    const allCount = state.connections.length;
+    const activeCount = state.connections.filter(c => c.connected).length;
+    const groups = allGroupKeys();
+
+    const groupsHtml = groups.map(key => {
+      const label = groupDisplay(key);
+      const count = state.connections.filter(c => (c.group || '') === key).length;
+      const fwdCount = state.sharedForwards.filter(f => f.group === key).length;
+      const jhId = key ? state.groupJumpHosts[key] : null;
+      const jhConn = jhId ? findConn(jhId) : null;
+      const isActive = state.filter.kind === 'group' && state.filter.group === key;
+      const menuOpen = state.popover && state.popover.kind === 'group-menu' && state.popover.group === key;
+      const line2 = count + ' 个连接' + (fwdCount > 0 ? ' · ' + fwdCount + ' 条转发' : '');
+      const jhTip = jhConn ? '默认跳板机：' + jhConn.name + ' (' + jhConn.host + ')' : '';
+
+      return (
+        '<div class="kt-grp-card' + (isActive ? ' active' : '') + (menuOpen ? ' menu-open' : '') + '" data-select-group="' + esc(key) + '">' +
+          '<div class="kt-grp-row1">' +
+            '<div class="kt-grp-title-wrap">' +
+              '<span style="color:var(--kt-muted);display:grid;place-items:center;flex-shrink:0">' + ICONS.folder + '</span>' +
+              '<span class="kt-grp-name">' + esc(label) + '</span>' +
+            '</div>' +
+            '<div class="kt-grp-actions">' +
+              (jhConn ? '<span class="kt-grp-jh-dot" title="' + esc(jhTip) + '">' + ICONS.jump + '</span>' : '') +
+              (key !== '' ? '<button type="button" class="kt-grp-more" data-group-menu="' + esc(key) + '" title="分组操作">' + ICONS.more + '</button>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="kt-grp-row2">' + esc(line2) + '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    let titleText = '全部连接';
+    if (state.filter.kind === 'connected') titleText = '已连接';
+    else if (state.filter.kind === 'group') titleText = groupDisplay(state.filter.group);
+
+    const visible = getVisibleConnections();
+    const curGroupKey = state.filter.kind === 'group' ? state.filter.group : null;
+    const curGroupJhId = curGroupKey ? state.groupJumpHosts[curGroupKey] : null;
+    const curGroupJh = curGroupJhId ? findConn(curGroupJhId) : null;
+
+    const groupJhHtml = (curGroupKey !== null && curGroupKey !== '')
+      ? '<div class="kt-jh-pill-wrap">' +
+          '<button type="button" class="kt-jh-pill' + (curGroupJh ? ' bound' : '') + '" id="btn-group-jh">' +
+            ICONS.jump +
+            '<span>默认跳板机：' + esc(curGroupJh ? curGroupJh.name : '直连（未配置）') + '</span>' +
+            ICONS.chevDown +
+          '</button>' +
+        '</div>'
+      : '';
+
+    let sharedStripHtml = '';
+    if (curGroupKey !== null && curGroupKey !== '') {
+      const rules = state.sharedForwards.filter(f => f.group === curGroupKey);
+      if (rules.length) {
+        const chips = rules.map(r => {
+          const arrow = r.direction === 'remote' ? 'R :' + r.remotePort + '→:' + r.localPort : 'L :' + r.localPort + '→:' + r.remotePort;
+          return '<span class="kt-pf-chip">' + esc(r.name) + ' · ' + esc(arrow) + '</span>';
+        }).join('');
+        const tunnelNote = curGroupJh
+          ? '<span class="kt-shared-tunnel">' + ICONS.jump + ' 将自动经由「' + esc(curGroupJh.name) + '」转发</span>'
+          : '';
+        sharedStripHtml =
+          '<div class="kt-shared-strip">' +
+            '<div class="kt-shared-left">' +
+              '<span class="kt-shared-label">' + ICONS.forward + ' 分组共享转发：</span>' + chips +
+            '</div>' +
+            tunnelNote +
+          '</div>';
+      }
+    }
+
+    let feedbackHtml = '';
+    if (state.feedback) {
+      const fb = state.feedback;
+      feedbackHtml =
+        '<div class="kt-banner ' + esc(fb.kind) + '">' +
+          '<div><strong>' + esc(fb.title) + '</strong><div style="margin-top:2px">' + esc(fb.detail) + '</div></div>' +
+          '<div class="kt-banner-actions">' +
+            (fb.connId ? '<button type="button" class="kt-op-btn" data-edit-conn="' + esc(fb.connId) + '">修改配置</button>' : '') +
+            '<button type="button" class="kt-icon-mini" id="btn-close-feedback" title="关闭">' + ICONS.close + '</button>' +
+          '</div>' +
+        '</div>';
+    }
+
+    const rowsHtml = visible.length
+      ? visible.map(c => {
+          const chain = resolveJumpChain(c);
+          const deps = getBastionDependents(c.id);
+          const authText = c.authType === 'key' ? '私钥' : '密码';
+          let jumpBadge = '<span class="kt-jump-badge direct">直连</span>';
+          let chainSub = '';
+
+          if (c.protocol === 'ftp') {
+            jumpBadge = '<span class="kt-jump-badge direct">不支持跳板</span>';
+          } else if (chain.cycle || chain.missing) {
+            jumpBadge = '<span class="kt-jump-badge warn">链路异常</span>';
+            chainSub = chain.cycle ? '存在循环引用' : '跳板节点缺失';
+          } else if (c.jumpMode === 'custom') {
+            jumpBadge = '<span class="kt-jump-badge custom">' + ICONS.jump + ' 指定跳板 (' + chain.hopConns.length + '跳)</span>';
+            chainSub = chainLabelText(chain, '');
+          } else if (c.jumpMode === 'inherit') {
+            if (chain.hopConns.length > 0) {
+              jumpBadge = '<span class="kt-jump-badge inherit">' + ICONS.jump + ' 跟随分组 (' + chain.hopConns.length + '跳)</span>';
+              chainSub = chainLabelText(chain, '');
+            } else {
+              jumpBadge = '<span class="kt-jump-badge direct">跟随分组 · 直连</span>';
+            }
+          }
+
+          const bastionTip = deps.groups.map(g => '分组「' + g + '」默认跳板').concat(
+            deps.affectedConns.length ? ['服务连接：' + deps.affectedConns.map(x => x.name).join('、')] : []
+          ).join('；');
+
+          const bastionPill = (deps.groups.length || deps.affectedConns.length)
+            ? '<span class="kt-bastion-pill" title="' + esc(bastionTip) + '">' + ICONS.jump + ' 跳板 · ' + (deps.affectedConns.length || deps.groups.length) + '</span>'
+            : '';
+
+          return (
+            '<tr>' +
+              '<td>' +
+                '<div class="kt-conn-cell">' +
+                  '<span class="kt-status-dot' + (c.connected ? ' on' : '') + '"></span>' +
+                  '<div style="min-width:0">' +
+                    '<div class="kt-conn-name-row">' +
+                      '<span class="kt-conn-name">' + esc(c.name) + '</span>' +
+                      '<span class="kt-proto-tag">' + esc(c.protocol) + '</span>' +
+                    '</div>' +
+                    '<div class="kt-sub-line">' +
+                      bastionPill +
+                      (c.trusted ? '<span>指纹已信任</span>' : '<span style="color:var(--kt-warning-text)">首次待校验指纹</span>') +
+                    '</div>' +
+                  '</div>' +
+                '</div>' +
+              '</td>' +
+              '<td class="kt-mono">' + esc(c.user + '@' + c.host + ':' + c.port) + '</td>' +
+              '<td class="kt-col-hide-sm"><span class="kt-group-badge">' + esc(groupDisplay(c.group)) + '</span></td>' +
+              '<td class="kt-col-hide-sm">' + esc(authText) + '</td>' +
+              '<td>' +
+                jumpBadge +
+                (chainSub ? '<div class="kt-chain-mini" title="' + esc(chainSub) + '">' + esc(chainSub) + '</div>' : '') +
+              '</td>' +
+              '<td>' +
+                '<div class="kt-row-ops">' +
+                  '<button type="button" class="kt-op-btn primary" data-connect-conn="' + esc(c.id) + '">' +
+                    (c.connected ? '查看终端' : '连接') +
+                  '</button>' +
+                  '<button type="button" class="kt-op-btn" data-edit-conn="' + esc(c.id) + '" title="编辑">' + ICONS.edit + '</button>' +
+                  '<button type="button" class="kt-op-btn danger" data-del-conn="' + esc(c.id) + '" title="删除">' + ICONS.trash + '</button>' +
+                '</div>' +
+              '</td>' +
+            '</tr>'
+          );
+        }).join('')
+      : '<tr><td colspan="6" style="text-align:center;padding:34px;color:var(--kt-muted)">当前筛选条件下暂无连接</td></tr>';
+
+    return (
+      '<aside class="kt-groups-pane">' +
+        '<div class="kt-nav-top">' +
+          '<button type="button" class="kt-nav-item' + (state.filter.kind === 'all' ? ' active' : '') + '" data-nav-filter="all">' +
+            '<span class="kt-nav-left">' + ICONS.layers + '<span>全部连接</span></span>' +
+            '<span class="kt-count-pill">' + allCount + '</span>' +
+          '</button>' +
+          '<button type="button" class="kt-nav-item' + (state.filter.kind === 'connected' ? ' active' : '') + '" data-nav-filter="connected">' +
+            '<span class="kt-nav-left">' + ICONS.activity + '<span>已连接</span></span>' +
+            '<span class="kt-count-pill">' + activeCount + '</span>' +
+          '</button>' +
+        '</div>' +
+        '<div class="kt-sec-head">' +
+          '<span>连接分组</span>' +
+          '<button type="button" class="kt-icon-mini" id="btn-new-group" title="新建分组">' + ICONS.plus + '</button>' +
+        '</div>' +
+        '<div class="kt-groups-list">' + groupsHtml + '</div>' +
+      '</aside>' +
+      '<main class="kt-main">' +
+        '<div class="kt-main-head">' +
+          '<div class="kt-head-left">' +
+            '<div class="kt-main-title">' + esc(titleText) + ' <span class="kt-count-pill">' + visible.length + '</span></div>' +
+            groupJhHtml +
+          '</div>' +
+          '<div class="kt-head-right">' +
+            '<div class="kt-search-box">' + ICONS.search +
+              '<input type="text" class="kt-search" id="search-input" placeholder="搜索主机 / 跳板机..." value="' + esc(state.search) + '" />' +
+            '</div>' +
+            '<button type="button" class="kt-btn-primary" id="btn-add-conn">' + ICONS.plus + '<span>新建连接</span></button>' +
+          '</div>' +
+        '</div>' +
+        sharedStripHtml +
+        feedbackHtml +
+        '<div class="kt-main-body">' +
+          '<div class="kt-table-wrap"><div class="kt-table-inner">' +
+            '<table class="kt-table">' +
+              '<thead><tr>' +
+                '<th>连接</th>' +
+                '<th>主机与端口</th>' +
+                '<th class="kt-col-hide-sm">分组</th>' +
+                '<th class="kt-col-hide-sm">认证</th>' +
+                '<th>跳板机（ProxyJump）</th>' +
+                '<th style="text-align:right">操作</th>' +
+              '</tr></thead>' +
+              '<tbody>' + rowsHtml + '</tbody>' +
+            '</table>' +
+          '</div></div>' +
+        '</div>' +
+      '</main>'
+    );
+  }
+
+  function renderTerminalView() {
+    const sshTabs = state.connections.filter(c => c.protocol === 'ssh' && (c.id === state.activeTermId || c.connected || resolveJumpChain(c).hopConns.length > 0));
+    const activeConn = findConn(state.activeTermId) || sshTabs[0] || state.connections[0];
+    const chain = resolveJumpChain(activeConn);
+    const routeLabel = chain.hopConns.length
+      ? chainLabelText(chain, activeConn.name + ' (' + activeConn.host + ':' + activeConn.port + ')')
+      : '本地 → 直连 ' + activeConn.name + ' (' + activeConn.host + ':' + activeConn.port + ')';
+
+    const tabsHtml = sshTabs.slice(0, 5).map(c => {
+      const ch = resolveJumpChain(c);
+      const isAct = c.id === activeConn.id;
+      const isConnecting = state.termConnecting && state.termConnecting.connId === c.id;
+      return (
+        '<button type="button" class="kt-term-tab' + (isAct ? ' active' : '') + '" data-term-tab="' + esc(c.id) + '">' +
+          '<span class="kt-term-tab-dot' + (isConnecting ? ' connecting' : '') + '"></span>' +
+          '<span>' + esc(c.name) + '</span>' +
+          (ch.hopConns.length ? '<span style="opacity:.65;font-size:10.5px">(' + ch.hopConns.length + '跳)</span>' : '') +
+        '</button>'
+      );
+    }).join('');
+
+    let overlayHtml = '';
+    if (state.termConnecting && state.termConnecting.connId === activeConn.id) {
+      const tc = state.termConnecting;
+      const stepsHtml = tc.hops.map((h, i) => {
+        const cls = i < tc.stepIndex ? 'done' : (i === tc.stepIndex ? 'active' : '');
+        const label = i < tc.stepIndex ? '已完成' : (i === tc.stepIndex ? '连接中 (' + (i + 1) + '/' + tc.hops.length + ')…' : '等待中');
+        return (
+          '<div class="kt-hop-step ' + cls + '">' +
+            '<div style="min-width:0">' +
+              '<div style="font-weight:600">' + (h.isTarget ? '目标：' : '跳板：') + esc(h.name) + '</div>' +
+              '<div style="font-size:11px;color:var(--kt-muted)">' + esc(h.action) + '</div>' +
+            '</div>' +
+            '<span class="kt-hop-state">' + esc(label) + '</span>' +
+          '</div>'
+        );
+      }).join('');
+      overlayHtml =
+        '<div class="kt-term-overlay">' +
+          '<div class="kt-connect-card">' +
+            '<div style="display:flex;align-items:center;justify-content:space-between">' +
+              '<strong>正在建立 SSH ProxyJump 隧道</strong>' +
+              '<span class="kt-count-pill">' + (tc.stepIndex + 1) + ' / ' + tc.hops.length + '</span>' +
+            '</div>' +
+            '<div class="kt-hop-steps">' + stepsHtml + '</div>' +
+            '<div style="display:flex;justify-content:flex-end;gap:8px">' +
+              '<button type="button" class="kt-btn-secondary" id="btn-cancel-term-connect">取消建连</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+    }
+
+    const fwdRules = state.privateForwards.filter(f => f.connId === activeConn.id).map(r => Object.assign({}, r, { scope: '私有' }))
+      .concat(activeConn.group ? state.sharedForwards.filter(f => f.group === activeConn.group).map(r => Object.assign({}, r, { scope: '分组「' + activeConn.group + '」' })) : []);
+
+    const tunnelTooltip = chain.hopConns.length
+      ? '经由跳板机隧道：' + chain.hopConns.map(h => h.name).join(' → ')
+      : '当前为直连会话';
+
+    const pfCardsHtml = fwdRules.length
+      ? fwdRules.map(r => {
+          const isRemote = r.direction === 'remote';
+          const route = isRemote
+            ? '远端 ' + r.remoteHost + ':' + r.remotePort + ' → 本地 ' + r.localHost + ':' + r.localPort
+            : '本地 ' + r.localHost + ':' + r.localPort + ' → 远端 ' + r.remoteHost + ':' + r.remotePort;
+          return (
+            '<div class="kt-pf-card">' +
+              '<div class="kt-pf-card-top">' +
+                '<div class="kt-pf-title-wrap">' +
+                  '<span class="kt-status-dot' + (r.running ? ' on' : '') + '" style="margin:0"></span>' +
+                  '<span class="kt-pf-rule-name">' + esc(r.name) + '</span>' +
+                  '<span class="kt-pf-dir' + (isRemote ? ' remote' : '') + '">' + (isRemote ? '远端' : '本地') + '</span>' +
+                '</div>' +
+                '<button type="button" class="kt-icon-mini" data-toggle-pf="' + esc(r.id) + '" title="' + (r.running ? '停止转发' : '启动转发') + '">' +
+                  (r.running ? ICONS.stop : ICONS.play) +
+                '</button>' +
+              '</div>' +
+              '<div class="kt-pf-addr">' + esc(route) + '</div>' +
+              '<div class="kt-pf-meta' + (r.running ? ' running' : '') + '">' +
+                '<span>' + (r.running ? '运行中 · ↑' + esc(r.tx) + ' ↓' + esc(r.rx) : '未启动') + '</span>' +
+                '<span>' + esc(r.scope) + '</span>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join('')
+      : '<div class="kt-pop-empty">当前服务器暂无端口转发规则</div>';
+
+    return (
+      '<div class="kt-term-view">' +
+        '<section class="kt-term-stage">' +
+          '<div class="kt-term-tabs">' +
+            '<div class="kt-term-tab-list">' + tabsHtml + '</div>' +
+            '<div class="kt-term-actions">' +
+              '<button type="button" class="kt-term-btn" id="btn-replay-connect">重播建连过程</button>' +
+              '<button type="button" class="kt-term-btn" id="btn-back-conns">连接管理</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="kt-term-route-bar">' +
+            '<span style="display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+              ICONS.jump + '<span>' + esc(routeLabel) + '</span>' +
+            '</span>' +
+            '<span style="flex-shrink:0">' + (activeConn.connected ? '会话已就绪' : '待建连') + '</span>' +
+          '</div>' +
+          '<div class="kt-term-canvas">' +
+            '<div class="kt-term-line kt-term-dim">KunTerminal SSH Client (ProxyJump russh tunnel)</div>' +
+            (chain.hopConns.length
+              ? '<div class="kt-term-line kt-term-dim">Tunnel: ' + esc(chainLabelText(chain, activeConn.host + ':' + activeConn.port)) + '</div>'
+              : '<div class="kt-term-line kt-term-dim">Direct TCP: ' + esc(activeConn.host + ':' + activeConn.port) + '</div>') +
+            '<div class="kt-term-line" style="margin-top:8px"><span class="kt-term-prompt">' + esc(activeConn.user + '@' + activeConn.name) + ':~$</span> uname -a</div>' +
+            '<div class="kt-term-line">Linux prod-node 6.8.0-49-generic #49-Ubuntu SMP PREEMPT_DYNAMIC x86_64 GNU/Linux</div>' +
+            '<div class="kt-term-line" style="margin-top:6px"><span class="kt-term-prompt">' + esc(activeConn.user + '@' + activeConn.name) + ':~$</span> ss -tlnp | grep -E "22|3306|6379"</div>' +
+            '<div class="kt-term-line">LISTEN 0 128 127.0.0.1:3306 0.0.0.0:* users:(("mysqld",pid=2148,fd=24))</div>' +
+            '<div class="kt-term-line" style="margin-top:6px"><span class="kt-term-prompt">' + esc(activeConn.user + '@' + activeConn.name) + ':~$</span> <span style="opacity:.6">_</span></div>' +
+            overlayHtml +
+          '</div>' +
+        '</section>' +
+
+        '<aside class="kt-pf-drawer">' +
+          '<div class="kt-pf-head">' +
+            '<span style="display:flex;align-items:center;gap:6px">' + ICONS.forward + ' 端口转发 <span class="kt-count-pill">' + fwdRules.length + '</span></span>' +
+            '<span style="font-size:11px;font-weight:500;color:var(--kt-muted)">自动复用跳板隧道</span>' +
+          '</div>' +
+          '<div class="kt-pf-body">' +
+            '<div class="kt-pf-conn-strip">' +
+              '<div class="kt-pf-conn-info">' +
+                '<span class="kt-status-dot' + (activeConn.connected ? ' on' : '') + '" style="margin:0"></span>' +
+                '<span class="kt-pf-conn-text">' + esc(activeConn.name) + '</span>' +
+                '<span class="kt-pf-conn-host">' + esc(activeConn.user + '@' + activeConn.host + ':' + activeConn.port) + '</span>' +
+              '</div>' +
+              (chain.hopConns.length
+                ? '<span class="kt-pf-jh-icon" title="' + esc(tunnelTooltip) + '">' + ICONS.jump + '</span>'
+                : '') +
+            '</div>' +
+            fwdRulesHtml(pfCardsHtml) +
+          '</div>' +
+        '</aside>' +
+      '</div>'
+    );
+  }
+
+  function fwdRulesHtml(html) { return html; }
+
+  function renderModal() {
+    const slot = document.getElementById('modal-slot');
+    if (!state.modal) {
+      slot.innerHTML = '';
+      return;
+    }
+    const m = state.modal;
+
+    if (m.kind === 'conn') {
+      const f = m.form;
+      const isSshFamily = f.protocol === 'ssh' || f.protocol === 'sftp';
+      const groupJhId = f.group ? state.groupJumpHosts[f.group] : null;
+      const groupJh = groupJhId ? findConn(groupJhId) : null;
+      const customJh = f.jumpHostId ? findConn(f.jumpHostId) : null;
+      const previewChain = resolveJumpChain(Object.assign({}, f, { id: m.isNew ? '__draft__' : f.id }));
+      const deps = !m.isNew ? getBastionDependents(f.id) : { groups: [], affectedConns: [], totalCount: 0, summaryText: '' };
+
+      let authFields = '';
+      if (f.authType === 'key') {
+        authFields =
+          '<div class="kt-row2-even">' +
+            '<div class="kt-field"><label class="kt-label">私钥路径</label>' +
+              '<input class="kt-input" data-form-field="keyPath" value="' + esc(f.keyPath) + '" placeholder="~/.ssh/id_ed25519" /></div>' +
+            '<div class="kt-field"><label class="kt-label">私钥口令（可选）</label>' +
+              '<input class="kt-input" type="password" data-form-field="passphrase" value="' + esc(f.passphrase) + '" placeholder="无口令留空" /></div>' +
+          '</div>';
+      } else {
+        authFields =
+          '<div class="kt-field"><label class="kt-label">登录密码</label>' +
+            '<input class="kt-input" type="password" data-form-field="password" value="' + esc(f.password || '') + '" placeholder="' + (m.isNew ? '请输入连接密码' : '编辑留空则保留原密钥密码') + '" /></div>';
+      }
+
+      let bastionNoticeHtml = '';
+      if (deps.groups.length || deps.affectedConns.length) {
+        bastionNoticeHtml =
+          '<div class="kt-bastion-notice">' +
+            '<span style="flex-shrink:0;margin-top:1px">' + ICONS.info + '</span>' +
+            '<span>该连接正作为跳板机服务于 <strong>' + esc(deps.summaryText) + '</strong>，修改主机地址或认证信息将同步生效。</span>' +
+          '</div>';
+      }
+
+      let jumpSectionHtml = '';
+      if (!isSshFamily) {
+        jumpSectionHtml =
+          '<div class="kt-field"><label class="kt-label">跳板机（ProxyJump）</label>' +
+            '<div class="kt-jump-caption">FTP 协议不支持通过 SSH ProxyJump 转发，将始终采用直连。</div>' +
+          '</div>';
+      } else {
+        let detailHtml = '';
+        if (f.jumpMode === 'direct') {
+          detailHtml = '<div class="kt-jump-caption">当前为直连模式，直接连接目标主机，不经过分组或指定跳板机。</div>';
+        } else if (f.jumpMode === 'inherit') {
+          if (groupJh) {
+            if (!m.isNew && groupJh.id === f.id) {
+              detailHtml = '<div class="kt-jump-caption">当前连接自身即「' + esc(f.group) + '」默认跳板机，连接自身时自动直连。</div>';
+            } else {
+              detailHtml = '<div class="kt-jump-caption" title="' + esc(chainLabelText(previewChain, f.name || '目标主机')) + '">跟随「' + esc(f.group) + '」分组：' + esc(chainLabelText(previewChain, f.name || '目标主机')) + '</div>';
+            }
+          } else {
+            detailHtml = '<div class="kt-jump-caption">「' + esc(groupDisplay(f.group)) + '」分组暂未设置默认跳板机，当前将按直连建立会话。</div>';
+          }
+        } else {
+          const chainText = customJh
+            ? ['本地'].concat(previewChain.hopConns.map(h => h.name), [f.name || '当前主机'])
+                .map((name, i, arr) => '<span class="kt-node-chip' + (i === arr.length - 1 ? ' target' : '') + '">' + esc(name) + '</span>')
+                .join(ICONS.arrowRight)
+            : '<span style="color:var(--kt-muted);font-size:11.5px">尚未选择跳板机</span>';
+          detailHtml =
+            '<div class="kt-field">' +
+              '<button type="button" class="kt-select-btn" id="btn-modal-jump-picker">' +
+                '<span>' + esc(customJh ? customJh.name + ' (' + customJh.user + '@' + customJh.host + ':' + customJh.port + ')' : '请选择 SSH 跳板机…') + '</span>' +
+                ICONS.chevDown +
+              '</button>' +
+            '</div>' +
+            '<div class="kt-chain-box">' +
+              '<div class="kt-chain-nodes">' + chainText + '</div>' +
+              (customJh ? '<span class="kt-count-pill">经 ' + previewChain.hopConns.length + ' 级跳板</span>' : '') +
+            '</div>';
+        }
+
+        jumpSectionHtml =
+          '<div class="kt-field">' +
+            '<label class="kt-label">跳板机（ProxyJump）</label>' +
+            '<div class="kt-seg">' +
+              '<button type="button" class="kt-seg-btn' + (f.jumpMode === 'direct' ? ' active' : '') + '" data-jump-mode="direct">直连</button>' +
+              '<button type="button" class="kt-seg-btn' + (f.jumpMode === 'inherit' ? ' active' : '') + '" data-jump-mode="inherit">跟随分组' + (groupJh ? ' · ' + esc(groupJh.name) : '') + '</button>' +
+              '<button type="button" class="kt-seg-btn' + (f.jumpMode === 'custom' ? ' active' : '') + '" data-jump-mode="custom">指定跳板机</button>' +
+            '</div>' +
+            detailHtml +
+          '</div>';
+      }
+
+      slot.innerHTML =
+        '<div class="kt-modal-mask" data-modal-mask="1">' +
+          '<div class="kt-modal">' +
+            '<div class="kt-modal-head">' +
+              '<span>' + (m.isNew ? '新建连接' : '编辑连接') + '</span>' +
+              '<button type="button" class="kt-icon-mini" id="btn-close-modal">' + ICONS.close + '</button>' +
+            '</div>' +
+            '<div class="kt-modal-body">' +
+              bastionNoticeHtml +
+              '<div class="kt-row2-even">' +
+                '<div class="kt-field"><label class="kt-label">连接名称</label>' +
+                  '<input class="kt-input" data-form-field="name" value="' + esc(f.name) + '" placeholder="如：核心数据库" /></div>' +
+                '<div class="kt-field"><label class="kt-label">所属分组</label>' +
+                  '<button type="button" class="kt-select-btn" id="btn-modal-group-picker"><span>' + esc(groupDisplay(f.group)) + '</span>' + ICONS.chevDown + '</button></div>' +
+              '</div>' +
+              '<div class="kt-row-host">' +
+                '<div class="kt-field"><label class="kt-label">协议</label>' +
+                  '<button type="button" class="kt-select-btn" id="btn-modal-proto-picker"><span>' + esc(f.protocol.toUpperCase()) + '</span>' + ICONS.chevDown + '</button></div>' +
+                '<div class="kt-field"><label class="kt-label">主机地址</label>' +
+                  '<input class="kt-input" data-form-field="host" value="' + esc(f.host) + '" placeholder="10.0.2.18" /></div>' +
+                '<div class="kt-field"><label class="kt-label">端口</label>' +
+                  '<input class="kt-input" type="number" data-form-field="port" value="' + esc(f.port) + '" /></div>' +
+                '<div class="kt-field"><label class="kt-label">用户名</label>' +
+                  '<input class="kt-input" data-form-field="user" value="' + esc(f.user) + '" placeholder="root" /></div>' +
+              '</div>' +
+              '<div class="kt-field"><label class="kt-label">认证方式</label>' +
+                '<div class="kt-seg cols2">' +
+                  '<button type="button" class="kt-seg-btn' + (f.authType === 'key' ? ' active' : '') + '" data-auth-type="key">密钥</button>' +
+                  '<button type="button" class="kt-seg-btn' + (f.authType === 'password' ? ' active' : '') + '" data-auth-type="password">密码</button>' +
+                '</div>' +
+              '</div>' +
+              authFields +
+              jumpSectionHtml +
+            '</div>' +
+            '<div class="kt-modal-foot">' +
+              '<button type="button" class="kt-btn-secondary" id="btn-close-modal-foot">取消</button>' +
+              '<button type="button" class="kt-btn-primary" id="btn-save-conn">保存</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      return;
+    }
+
+    if (m.kind === 'hostkey') {
+      const node = findConn(m.nodeId);
+      const target = findConn(m.targetId);
+      slot.innerHTML =
+        '<div class="kt-modal-mask" data-modal-mask="1">' +
+          '<div class="kt-modal narrow">' +
+            '<div class="kt-modal-head">' +
+              '<span style="display:flex;align-items:center;gap:7px">' + ICONS.shield + ' 验证主机指纹</span>' +
+              '<button type="button" class="kt-icon-mini" id="btn-close-modal">' + ICONS.close + '</button>' +
+            '</div>' +
+            '<div class="kt-modal-body">' +
+              '<div style="font-size:12.5px">首次连接 <strong>' + esc(node.name) + '</strong>（' + esc(m.roleText) + '），请确认主机密钥指纹：</div>' +
+              '<div class="kt-chain-box" style="flex-direction:column;align-items:stretch;gap:4px">' +
+                '<div style="font-size:11.5px;color:var(--kt-muted)">目标：' + esc(target ? target.name : '') + ' · 节点：' + esc(node.user + '@' + node.host + ':' + node.port) + '</div>' +
+                '<div class="kt-mono" style="word-break:break-all">' + esc(node.fingerprint) + '</div>' +
+              '</div>' +
+              '<div style="font-size:11.5px;color:var(--kt-muted)">多跳建连时会逐级校验尚未信任的跳板机与目标主机指纹，并写入 known_hosts。</div>' +
+            '</div>' +
+            '<div class="kt-modal-foot">' +
+              '<button type="button" class="kt-btn-secondary" id="btn-close-modal-foot">取消连接</button>' +
+              '<button type="button" class="kt-btn-primary" id="btn-trust-hostkey">信任并继续连接</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      return;
+    }
+
+    if (m.kind === 'del-conn') {
+      const conn = findConn(m.connId);
+      const deps = getBastionDependents(m.connId);
+      const warnHtml = (deps.groups.length || deps.affectedConns.length)
+        ? '<div class="kt-warn-list">' +
+            '<strong>注意：该连接正被用作跳板机</strong>' +
+            (deps.groups.length ? '<div>· 以下分组将清除默认跳板机：' + esc(deps.groups.join('、')) + '</div>' : '') +
+            (deps.affectedConns.length ? '<div>· 以下连接链路将受影响（指定跳板回退为直连）：' + esc(deps.affectedConns.map(c => c.name).join('、')) + '</div>' : '') +
+          '</div>'
+        : '';
+      slot.innerHTML =
+        '<div class="kt-modal-mask" data-modal-mask="1">' +
+          '<div class="kt-modal narrow">' +
+            '<div class="kt-modal-head"><span>删除连接</span><button type="button" class="kt-icon-mini" id="btn-close-modal">' + ICONS.close + '</button></div>' +
+            '<div class="kt-modal-body">' +
+              '<div>确定要删除连接 <strong>' + esc(conn.name) + '</strong>（' + esc(conn.host + ':' + conn.port) + '）吗？</div>' +
+              warnHtml +
+            '</div>' +
+            '<div class="kt-modal-foot">' +
+              '<button type="button" class="kt-btn-secondary" id="btn-close-modal-foot">取消</button>' +
+              '<button type="button" class="kt-btn-danger" id="btn-confirm-del-conn">确认删除</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      return;
+    }
+
+    if (m.kind === 'group-create' || m.kind === 'group-rename') {
+      const isCreate = m.kind === 'group-create';
+      slot.innerHTML =
+        '<div class="kt-modal-mask" data-modal-mask="1">' +
+          '<div class="kt-modal narrow">' +
+            '<div class="kt-modal-head"><span>' + (isCreate ? '新建连接分组' : '重命名分组') + '</span><button type="button" class="kt-icon-mini" id="btn-close-modal">' + ICONS.close + '</button></div>' +
+            '<div class="kt-modal-body">' +
+              '<div class="kt-field"><label class="kt-label">分组名称</label>' +
+                '<input class="kt-input" id="input-group-name" value="' + esc(m.value || '') + '" placeholder="例如：测试环境" /></div>' +
+              (!isCreate && state.groupJumpHosts[m.oldGroup]
+                ? '<div class="kt-jump-caption">分组绑定的默认跳板机与共享端口转发规则将同步迁移到新名称。</div>'
+                : '') +
+            '</div>' +
+            '<div class="kt-modal-foot">' +
+              '<button type="button" class="kt-btn-secondary" id="btn-close-modal-foot">取消</button>' +
+              '<button type="button" class="kt-btn-primary" id="btn-save-group">' + (isCreate ? '创建' : '保存') + '</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      return;
+    }
+
+    if (m.kind === 'group-delete') {
+      const g = m.group;
+      const connCount = state.connections.filter(c => c.group === g).length;
+      const jhId = state.groupJumpHosts[g];
+      const jhConn = jhId ? findConn(jhId) : null;
+      const pfCount = state.sharedForwards.filter(f => f.group === g).length;
+      slot.innerHTML =
+        '<div class="kt-modal-mask" data-modal-mask="1">' +
+          '<div class="kt-modal narrow">' +
+            '<div class="kt-modal-head"><span>删除分组</span><button type="button" class="kt-icon-mini" id="btn-close-modal">' + ICONS.close + '</button></div>' +
+            '<div class="kt-modal-body">' +
+              '<div>确定要删除分组 <strong>「' + esc(g) + '」</strong> 吗？</div>' +
+              '<div class="kt-warn-list">' +
+                '<div>· 组内 <strong>' + connCount + '</strong> 个连接将移至「默认」分组（并取消分组跳板机继承）</div>' +
+                (jhConn ? '<div>· 将解除分组默认跳板机绑定：<strong>' + esc(jhConn.name) + '</strong></div>' : '') +
+                (pfCount ? '<div>· 将移除该分组下 <strong>' + pfCount + '</strong> 条共享端口转发规则</div>' : '') +
+              '</div>' +
+            '</div>' +
+            '<div class="kt-modal-foot">' +
+              '<button type="button" class="kt-btn-secondary" id="btn-close-modal-foot">取消</button>' +
+              '<button type="button" class="kt-btn-danger" id="btn-confirm-del-group">确认删除</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+    }
+  }
+
+  function renderPopover() {
+    const slot = document.getElementById('popover-slot');
+    if (!state.popover) {
+      slot.innerHTML = '';
+      return;
+    }
+    const p = state.popover;
+    const shell = document.getElementById('app').getBoundingClientRect();
+    let html = '';
+
+    if (p.kind === 'group-menu') {
+      html =
+        '<div class="kt-popover" style="min-width:152px;left:' + p.x + 'px;top:' + p.y + 'px">' +
+          '<button type="button" class="kt-pop-item" data-pop-group-rename="' + esc(p.group) + '"><span>重命名分组</span></button>' +
+          '<button type="button" class="kt-pop-item danger" data-pop-group-del="' + esc(p.group) + '"><span>删除分组</span></button>' +
+        '</div>';
+    } else if (p.kind === 'group-jh') {
+      const sshCandidates = state.connections.filter(c => c.protocol === 'ssh');
+      const curId = state.groupJumpHosts[p.group] || '';
+      const items = sshCandidates.map(c => {
+        const cycle = wouldCreateCycleForGroup(p.group, c.id);
+        const upstream = resolveJumpChain(c);
+        const sub = cycle
+          ? '会形成循环引用，不可选'
+          : (upstream.hopConns.length ? '上级链：' + upstream.hopConns.map(h => h.name).join(' → ') : c.user + '@' + c.host + ':' + c.port);
+        return (
+          '<button type="button" class="kt-pop-item' + (curId === c.id ? ' active' : '') + '"' +
+            (cycle ? ' disabled' : '') + ' data-pick-group-jh="' + esc(c.id) + '">' +
+            '<div style="min-width:0"><div>' + esc(c.name) + '</div><span class="kt-pop-sub">' + esc(sub) + '</span></div>' +
+            (curId === c.id ? '<span>✓</span>' : '') +
+          '</button>'
+        );
+      }).join('');
+      html =
+        '<div class="kt-popover" style="left:' + p.x + 'px;top:' + p.y + 'px">' +
+          '<div class="kt-pop-title">为「' + esc(p.group) + '」设置默认跳板机</div>' +
+          '<div class="kt-pop-list">' +
+            '<button type="button" class="kt-pop-item' + (!curId ? ' active' : '') + '" data-pick-group-jh="">' +
+              '<span>直连（不使用分组跳板机）</span>' + (!curId ? '<span>✓</span>' : '') +
+            '</button>' +
+            items +
+          '</div>' +
+        '</div>';
+    } else if (p.kind === 'modal-group') {
+      const cur = state.modal.form.group || '';
+      const items = allGroupKeys().map(k => (
+        '<button type="button" class="kt-pop-item' + (cur === k ? ' active' : '') + '" data-pick-modal-group="' + esc(k) + '">' +
+          '<span>' + esc(groupDisplay(k)) + '</span>' + (cur === k ? '<span>✓</span>' : '') +
+        '</button>'
+      )).join('');
+      html = '<div class="kt-popover" style="min-width:200px;z-index:90;left:' + p.x + 'px;top:' + p.y + 'px"><div class="kt-pop-list">' + items + '</div></div>';
+    } else if (p.kind === 'modal-proto') {
+      const cur = state.modal.form.protocol;
+      const items = ['ssh', 'sftp', 'ftp'].map(pr => (
+        '<button type="button" class="kt-pop-item' + (cur === pr ? ' active' : '') + '" data-pick-modal-proto="' + pr + '">' +
+          '<span>' + pr.toUpperCase() + '</span>' + (cur === pr ? '<span>✓</span>' : '') +
+        '</button>'
+      )).join('');
+      html = '<div class="kt-popover" style="min-width:140px;z-index:90;left:' + p.x + 'px;top:' + p.y + 'px"><div class="kt-pop-list">' + items + '</div></div>';
+    } else if (p.kind === 'modal-jump') {
+      const f = state.modal.form;
+      const selfId = state.modal.isNew ? null : f.id;
+      const candidates = state.connections.filter(c => c.protocol === 'ssh' && c.id !== selfId);
+      const listHtml = candidates.length
+        ? candidates.map(c => {
+            const cycle = selfId ? wouldCreateCycleForConnection(selfId, c.id) : false;
+            const sub = cycle ? '选择此跳板机将形成循环引用' : c.user + '@' + c.host + ':' + c.port;
+            return (
+              '<button type="button" class="kt-pop-item' + (f.jumpHostId === c.id ? ' active' : '') + '"' +
+                (cycle ? ' disabled' : '') + ' data-pick-modal-jump="' + esc(c.id) + '">' +
+                '<div style="min-width:0"><div>' + esc(c.name) + '</div><span class="kt-pop-sub">' + esc(sub) + '</span></div>' +
+                (f.jumpHostId === c.id ? '<span>✓</span>' : '') +
+              '</button>'
+            );
+          }).join('')
+        : '<div class="kt-pop-empty">暂无其他可用的 SSH 连接。<br/>请先新建一个跳板机连接后再指定。</div>';
+      html =
+        '<div class="kt-popover" style="z-index:90;left:' + p.x + 'px;top:' + p.y + 'px">' +
+          '<div class="kt-pop-title">选择 SSH 跳板机</div>' +
+          '<div class="kt-pop-list">' + listHtml + '</div>' +
+        '</div>';
+    }
+
+    slot.innerHTML = html;
+    const popEl = slot.firstElementChild;
+    if (popEl) {
+      const r = popEl.getBoundingClientRect();
+      if (r.right > shell.right - 8) {
+        popEl.style.left = Math.max(8, shell.width - r.width - 10) + 'px';
+      }
+      if (r.bottom > shell.bottom - 8) {
+        popEl.style.top = Math.max(8, shell.height - r.height - 10) + 'px';
+      }
+    }
+  }
+
+  function renderWorkspace() {
+    const slot = document.getElementById('workspace-slot');
+    slot.innerHTML = state.view === 'terminal' ? renderTerminalView() : renderConnectionsView();
+  }
+
+  function renderToasts() {
+    const wrap = document.getElementById('toast-wrap');
+    wrap.innerHTML = state.toasts.map(t => '<div class="kt-toast">' + esc(t.msg) + '</div>').join('');
+  }
+
+  function renderAll() {
+    const shell = document.getElementById('app');
+    shell.setAttribute('data-theme', state.theme);
+    document.body.classList.toggle('theme-dark', state.theme === 'dark');
+    renderRail();
+    renderWorkspace();
+    renderModal();
+    renderPopover();
+    renderToasts();
+  }
+
+  function posForEl(el) {
+    const shell = document.getElementById('app').getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    return {
+      x: Math.round(rect.left - shell.left),
+      y: Math.round(rect.bottom - shell.top + 4)
+    };
+  }
+
+  function openConnectionModal(conn) {
+    const isNew = !conn;
+    const defGroup = state.filter.kind === 'group' ? state.filter.group : '';
+    const hasGrpJh = defGroup && state.groupJumpHosts[defGroup];
+    state.popover = null;
+    state.modal = {
+      kind: 'conn',
+      isNew,
+      form: isNew
+        ? {
+            id: '',
+            name: '',
+            protocol: 'ssh',
+            host: '',
+            port: 22,
+            user: 'root',
+            group: defGroup,
+            authType: 'key',
+            keyPath: '~/.ssh/id_ed25519',
+            passphrase: '',
+            password: '',
+            jumpMode: hasGrpJh ? 'inherit' : 'direct',
+            jumpHostId: ''
+          }
+        : {
+            id: conn.id,
+            name: conn.name,
+            protocol: conn.protocol,
+            host: conn.host,
+            port: conn.port,
+            user: conn.user,
+            group: conn.group || '',
+            authType: conn.authType,
+            keyPath: conn.keyPath || '',
+            passphrase: conn.passphrase || '',
+            password: '',
+            jumpMode: conn.jumpMode || 'inherit',
+            jumpHostId: conn.jumpHostId || ''
+          }
+    };
+    renderModal();
+    renderPopover();
+  }
+
+  document.getElementById('app').addEventListener('input', function (e) {
+    if (e.target.id === 'search-input') {
+      state.search = e.target.value;
+      renderWorkspace();
+      const input = document.getElementById('search-input');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(state.search.length, state.search.length);
+      }
+      return;
+    }
+    const field = e.target.getAttribute('data-form-field');
+    if (field && state.modal && state.modal.kind === 'conn') {
+      state.modal.form[field] = field === 'port' ? (parseInt(e.target.value, 10) || 22) : e.target.value;
+      if (field === 'name') {
+        const nodesEl = document.querySelector('.kt-chain-nodes .kt-node-chip.target');
+        if (nodesEl) nodesEl.textContent = e.target.value || '当前主机';
+      }
+      return;
+    }
+    if (e.target.id === 'input-group-name' && state.modal) {
+      state.modal.value = e.target.value;
+    }
+  });
+
+  document.getElementById('app').addEventListener('click', function (e) {
+    const t = e.target;
+
+    // Popover close if clicking outside popover & trigger
+    const insidePopover = t.closest('#popover-slot');
+    if (insidePopover) {
+      const popGrpRen = t.closest('[data-pop-group-rename]');
+      if (popGrpRen) {
+        const g = popGrpRen.getAttribute('data-pop-group-rename');
+        state.popover = null;
+        state.modal = { kind: 'group-rename', oldGroup: g, value: g };
+        renderAll();
+        return;
+      }
+      const popGrpDel = t.closest('[data-pop-group-del]');
+      if (popGrpDel) {
+        const g = popGrpDel.getAttribute('data-pop-group-del');
+        state.popover = null;
+        state.modal = { kind: 'group-delete', group: g };
+        renderAll();
+        return;
+      }
+      const pickGrpJh = t.closest('[data-pick-group-jh]');
+      if (pickGrpJh && !pickGrpJh.disabled) {
+        const jhId = pickGrpJh.getAttribute('data-pick-group-jh');
+        const g = state.popover.group;
+        if (jhId) state.groupJumpHosts[g] = jhId;
+        else delete state.groupJumpHosts[g];
+        state.popover = null;
+        renderAll();
+        toast(jhId ? '已设置「' + g + '」默认跳板机：' + findConn(jhId).name : '已清除「' + g + '」默认跳板机');
+        return;
+      }
+      const pickModalGrp = t.closest('[data-pick-modal-group]');
+      if (pickModalGrp && state.modal && state.modal.kind === 'conn') {
+        const g = pickModalGrp.getAttribute('data-pick-modal-group');
+        state.modal.form.group = g;
+        if (state.modal.isNew) {
+          state.modal.form.jumpMode = (g && state.groupJumpHosts[g]) ? 'inherit' : 'direct';
+        }
+        state.popover = null;
+        renderModal();
+        renderPopover();
+        return;
+      }
+      const pickModalProto = t.closest('[data-pick-modal-proto]');
+      if (pickModalProto && state.modal && state.modal.kind === 'conn') {
+        const pr = pickModalProto.getAttribute('data-pick-modal-proto');
+        state.modal.form.protocol = pr;
+        if (pr === 'ftp' && state.modal.form.port === 22) state.modal.form.port = 21;
+        else if (pr !== 'ftp' && state.modal.form.port === 21) state.modal.form.port = 22;
+        state.popover = null;
+        renderModal();
+        renderPopover();
+        return;
+      }
+      const pickModalJump = t.closest('[data-pick-modal-jump]');
+      if (pickModalJump && !pickModalJump.disabled && state.modal && state.modal.kind === 'conn') {
+        state.modal.form.jumpHostId = pickModalJump.getAttribute('data-pick-modal-jump');
+        state.popover = null;
+        renderModal();
+        renderPopover();
+        return;
+      }
+      return;
+    }
+
+    if (t.closest('#btn-theme')) {
+      state.theme = state.theme === 'dark' ? 'light' : 'dark';
+      state.popover = null;
+      renderAll();
+      return;
+    }
+    if (t.closest('#rail-conn') || t.closest('#btn-back-conns')) {
+      state.view = 'connections';
+      state.popover = null;
+      renderAll();
+      return;
+    }
+    if (t.closest('#rail-term')) {
+      state.view = 'terminal';
+      state.popover = null;
+      renderAll();
+      return;
+    }
+    const deco = t.closest('.kt-rail-btn[data-decorative]');
+    if (deco) {
+      toast('当前原型聚焦「连接管理 ↔ 终端 + 端口转发」跳板链路；' + deco.getAttribute('data-decorative') + ' 将自动复用同一 ProxyJump 通道');
+      return;
+    }
+
+    // Prototype quick demos
+    if (t.closest('#btn-demo-term')) {
+      const target = findConn('prod-db');
+      if (target) target.trusted = true;
+      const inner = findConn('bastion-inner');
+      if (inner) inner.trusted = true;
+      startConnectionSequence('prod-db', { skipHostKey: true });
+      return;
+    }
+    if (t.closest('#btn-demo-fp')) {
+      const db = findConn('prod-db');
+      const inner = findConn('bastion-inner');
+      if (inner) inner.trusted = false;
+      if (db) db.trusted = false;
+      startConnectionSequence('prod-db', { forceHostKey: true });
+      return;
+    }
+    if (t.closest('#btn-demo-err')) {
+      state.view = 'connections';
+      state.filter = { kind: 'group', group: '生产环境' };
+      startConnectionSequence('prod-fail', { skipHostKey: true });
+      return;
+    }
+    if (t.closest('#btn-demo-del')) {
+      state.view = 'connections';
+      state.modal = { kind: 'del-conn', connId: 'bastion-pub' };
+      state.popover = null;
+      renderAll();
+      return;
+    }
+    if (t.closest('#btn-reset')) {
+      clearConnectTimers();
+      const theme = state.theme;
+      state = seedState();
+      state.theme = theme;
+      renderAll();
+      toast('演示数据已重置');
+      return;
+    }
+
+    // Navigation & groups
+    const navBtn = t.closest('[data-nav-filter]');
+    if (navBtn) {
+      state.filter = { kind: navBtn.getAttribute('data-nav-filter') };
+      state.popover = null;
+      renderAll();
+      return;
+    }
+    const grpMenuBtn = t.closest('[data-group-menu]');
+    if (grpMenuBtn) {
+      e.stopPropagation();
+      const g = grpMenuBtn.getAttribute('data-group-menu');
+      const pos = posForEl(grpMenuBtn);
+      state.popover = (state.popover && state.popover.kind === 'group-menu' && state.popover.group === g)
+        ? null
+        : { kind: 'group-menu', group: g, x: pos.x, y: pos.y };
+      renderAll();
+      return;
+    }
+    const grpCard = t.closest('[data-select-group]');
+    if (grpCard) {
+      state.filter = { kind: 'group', group: grpCard.getAttribute('data-select-group') };
+      state.popover = null;
+      renderAll();
+      return;
+    }
+
+    if (t.closest('#btn-new-group')) {
+      state.popover = null;
+      state.modal = { kind: 'group-create', value: '' };
+      renderAll();
+      return;
+    }
+    const jhPillBtn = t.closest('#btn-group-jh');
+    if (jhPillBtn) {
+      e.stopPropagation();
+      const g = state.filter.group;
+      const pos = posForEl(jhPillBtn);
+      state.popover = (state.popover && state.popover.kind === 'group-jh')
+        ? null
+        : { kind: 'group-jh', group: g, x: pos.x, y: pos.y };
+      renderPopover();
+      return;
+    }
+    if (t.closest('#btn-close-feedback')) {
+      state.feedback = null;
+      renderWorkspace();
+      return;
+    }
+    if (t.closest('#btn-add-conn')) {
+      openConnectionModal(null);
+      return;
+    }
+
+    // Table actions
+    const editBtn = t.closest('[data-edit-conn]');
+    if (editBtn) {
+      const c = findConn(editBtn.getAttribute('data-edit-conn'));
+      if (c) openConnectionModal(c);
+      return;
+    }
+    const delBtn = t.closest('[data-del-conn]');
+    if (delBtn) {
+      state.popover = null;
+      state.modal = { kind: 'del-conn', connId: delBtn.getAttribute('data-del-conn') };
+      renderAll();
+      return;
+    }
+    const connBtn = t.closest('[data-connect-conn]');
+    if (connBtn) {
+      const c = findConn(connBtn.getAttribute('data-connect-conn'));
+      if (!c) return;
+      if (c.connected && c.protocol === 'ssh') {
+        state.activeTermId = c.id;
+        state.view = 'terminal';
+        renderAll();
+      } else {
+        startConnectionSequence(c.id);
+      }
+      return;
+    }
+
+    // Terminal view controls
+    const termTab = t.closest('[data-term-tab]');
+    if (termTab) {
+      state.activeTermId = termTab.getAttribute('data-term-tab');
+      renderWorkspace();
+      return;
+    }
+    if (t.closest('#btn-replay-connect')) {
+      startConnectionSequence(state.activeTermId, { skipHostKey: true });
+      return;
+    }
+    if (t.closest('#btn-cancel-term-connect')) {
+      clearConnectTimers();
+      state.termConnecting = null;
+      renderWorkspace();
+      toast('已取消多跳建连');
+      return;
+    }
+    const pfToggle = t.closest('[data-toggle-pf]');
+    if (pfToggle) {
+      const pid = pfToggle.getAttribute('data-toggle-pf');
+      const r = state.sharedForwards.find(x => x.id === pid) || state.privateForwards.find(x => x.id === pid);
+      if (r) {
+        r.running = !r.running;
+        renderWorkspace();
+        toast((r.running ? '已启动端口转发「' : '已停止端口转发「') + r.name + '」');
+      }
+      return;
+    }
+
+    // Modal triggers & saves
+    if (t.closest('#btn-close-modal') || t.closest('#btn-close-modal-foot') || t.getAttribute('data-modal-mask') === '1') {
+      state.modal = null;
+      state.popover = null;
+      renderModal();
+      renderPopover();
+      return;
+    }
+    const authBtn = t.closest('[data-auth-type]');
+    if (authBtn && state.modal && state.modal.kind === 'conn') {
+      state.modal.form.authType = authBtn.getAttribute('data-auth-type');
+      renderModal();
+      return;
+    }
+    const jModeBtn = t.closest('[data-jump-mode]');
+    if (jModeBtn && state.modal && state.modal.kind === 'conn') {
+      state.modal.form.jumpMode = jModeBtn.getAttribute('data-jump-mode');
+      state.popover = null;
+      renderModal();
+      renderPopover();
+      return;
+    }
+    const grpPickBtn = t.closest('#btn-modal-group-picker');
+    if (grpPickBtn) {
+      e.stopPropagation();
+      const pos = posForEl(grpPickBtn);
+      state.popover = { kind: 'modal-group', x: pos.x, y: pos.y };
+      renderPopover();
+      return;
+    }
+    const protoPickBtn = t.closest('#btn-modal-proto-picker');
+    if (protoPickBtn) {
+      e.stopPropagation();
+      const pos = posForEl(protoPickBtn);
+      state.popover = { kind: 'modal-proto', x: pos.x, y: pos.y };
+      renderPopover();
+      return;
+    }
+    const jumpPickBtn = t.closest('#btn-modal-jump-picker');
+    if (jumpPickBtn) {
+      e.stopPropagation();
+      const pos = posForEl(jumpPickBtn);
+      state.popover = { kind: 'modal-jump', x: pos.x, y: pos.y };
+      renderPopover();
+      return;
+    }
+
+    if (t.closest('#btn-save-conn') && state.modal && state.modal.kind === 'conn') {
+      const f = state.modal.form;
+      if (!f.name.trim() || !f.host.trim() || !f.user.trim()) {
+        toast('请填写名称、主机地址与用户名');
+        return;
+      }
+      if (f.protocol !== 'ftp' && f.jumpMode === 'custom') {
+        if (!f.jumpHostId) {
+          toast('指定跳板机模式下请选择跳板主机');
+          return;
+        }
+        if (!state.modal.isNew && wouldCreateCycleForConnection(f.id, f.jumpHostId)) {
+          toast('跳板机引用不能构成循环');
+          return;
+        }
+      }
+      if (state.modal.isNew) {
+        const newId = 'conn-' + (++nextSeq);
+        state.connections.push({
+          id: newId,
+          name: f.name.trim(),
+          protocol: f.protocol,
+          host: f.host.trim(),
+          port: f.port || 22,
+          user: f.user.trim(),
+          group: f.group,
+          authType: f.authType,
+          keyPath: f.keyPath,
+          passphrase: f.passphrase,
+          jumpMode: f.protocol === 'ftp' ? 'direct' : f.jumpMode,
+          jumpHostId: f.protocol === 'ftp' ? '' : f.jumpHostId,
+          trusted: false,
+          fingerprint: 'SHA256:newKey' + nextSeq + 'AbCdEfGhIjKlMnOpQrStUvWxYz',
+          connected: false
+        });
+        toast('已新建连接「' + f.name.trim() + '」');
+      } else {
+        const existing = findConn(f.id);
+        if (existing) {
+          Object.assign(existing, {
+            name: f.name.trim(),
+            protocol: f.protocol,
+            host: f.host.trim(),
+            port: f.port || 22,
+            user: f.user.trim(),
+            group: f.group,
+            authType: f.authType,
+            keyPath: f.keyPath,
+            passphrase: f.passphrase,
+            jumpMode: f.protocol === 'ftp' ? 'direct' : f.jumpMode,
+            jumpHostId: f.protocol === 'ftp' ? '' : f.jumpHostId
+          });
+          toast('已保存连接「' + existing.name + '」');
+        }
+      }
+      state.modal = null;
+      state.popover = null;
+      renderAll();
+      return;
+    }
+
+    if (t.closest('#btn-trust-hostkey') && state.modal && state.modal.kind === 'hostkey') {
+      const m = state.modal;
+      const node = findConn(m.nodeId);
+      if (node) node.trusted = true;
+      state.modal = null;
+      renderAll();
+      toast('已信任指纹：' + (node ? node.name : ''));
+      startConnectionSequence(m.targetId, { stayInConnections: !m.afterTrustSwitchToTerm });
+      return;
+    }
+
+    if (t.closest('#btn-confirm-del-conn') && state.modal && state.modal.kind === 'del-conn') {
+      const id = state.modal.connId;
+      const target = findConn(id);
+      state.connections = state.connections.filter(c => c.id !== id);
+      Object.keys(state.groupJumpHosts).forEach(g => {
+        if (state.groupJumpHosts[g] === id) delete state.groupJumpHosts[g];
+      });
+      state.connections.forEach(c => {
+        if (c.jumpMode === 'custom' && c.jumpHostId === id) {
+          c.jumpMode = 'direct';
+          c.jumpHostId = '';
+        }
+      });
+      state.modal = null;
+      renderAll();
+      toast('已删除「' + (target ? target.name : id) + '」并清理跳板引用');
+      return;
+    }
+
+    if (t.closest('#btn-save-group') && state.modal) {
+      const name = (state.modal.value || '').trim();
+      if (!name || name === '默认') {
+        toast('分组名称不能为空且不能为「默认」');
+        return;
+      }
+      const existing = allGroupKeys();
+      if (state.modal.kind === 'group-create') {
+        if (existing.includes(name)) {
+          toast('分组「' + name + '」已存在');
+          return;
+        }
+        state.explicitGroups.push(name);
+        state.filter = { kind: 'group', group: name };
+        state.modal = null;
+        renderAll();
+        toast('已新建分组「' + name + '」');
+        return;
+      }
+      if (state.modal.kind === 'group-rename') {
+        const oldName = state.modal.oldGroup;
+        if (name !== oldName && existing.includes(name)) {
+          toast('分组「' + name + '」已存在');
+          return;
+        }
+        state.explicitGroups = state.explicitGroups.map(g => g === oldName ? name : g);
+        state.connections.forEach(c => { if (c.group === oldName) c.group = name; });
+        state.sharedForwards.forEach(f => { if (f.group === oldName) f.group = name; });
+        if (state.groupJumpHosts[oldName]) {
+          state.groupJumpHosts[name] = state.groupJumpHosts[oldName];
+          delete state.groupJumpHosts[oldName];
+        }
+        if (state.filter.kind === 'group' && state.filter.group === oldName) {
+          state.filter.group = name;
+        }
+        state.modal = null;
+        renderAll();
+        toast('已重命名为「' + name + '」');
+        return;
+      }
+    }
+
+    if (t.closest('#btn-confirm-del-group') && state.modal && state.modal.kind === 'group-delete') {
+      const g = state.modal.group;
+      state.explicitGroups = state.explicitGroups.filter(x => x !== g);
+      delete state.groupJumpHosts[g];
+      state.sharedForwards = state.sharedForwards.filter(f => f.group !== g);
+      state.connections.forEach(c => {
+        if (c.group === g) {
+          c.group = '';
+          if (c.jumpMode === 'inherit') c.jumpMode = 'direct';
+        }
+      });
+      if (state.filter.kind === 'group' && state.filter.group === g) {
+        state.filter = { kind: 'all' };
+      }
+      state.modal = null;
+      renderAll();
+      toast('已删除分组「' + g + '」，成员已移至默认分组');
+      return;
+    }
+
+    if (state.popover) {
+      const wasGrpMenu = state.popover.kind === 'group-menu';
+      state.popover = null;
+      if (wasGrpMenu) renderWorkspace();
+      renderPopover();
+    }
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

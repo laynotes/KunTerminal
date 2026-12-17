@@ -774,12 +774,13 @@ impl KunTerminalApp {
                 match prompt.kind {
                     IdePromptKind::Navigate => unreachable!("navigation handled above"),
                     IdePromptKind::User => {
-                        let profile = store.resolve_connection_with_secrets(profile);
+                        let (profile, hops) = store.resolve_ssh_route_with_secrets(profile)?;
                         let client = if profile.username == name {
-                            backend.open_sftp(&profile, keepalive)?
+                            backend.open_sftp_with_hops(&profile, &hops, keepalive)?
                         } else {
-                            SftpConnection::connect_as(
+                            SftpConnection::connect_as_with_hops(
                                 &profile,
+                                &hops,
                                 keepalive,
                                 &kun_core::default_known_hosts_path(),
                                 &name,
