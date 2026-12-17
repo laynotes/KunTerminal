@@ -776,6 +776,7 @@ fn editable_path(
     theme: &KunTheme,
     app: &WeakEntity<KunTerminalApp>,
 ) -> AnyElement {
+    let outside_app = app.clone();
     let app = app.clone();
     div()
         .id("sftp-edit-path")
@@ -789,6 +790,10 @@ fn editable_path(
         .flex()
         .items_center()
         .gap(px(8.0))
+        .on_mouse_down_out(move |_, window, cx| {
+            // Blank areas don't take focus, so an outside click may not produce a blur event.
+            dispatch(&outside_app, SftpAction::CancelAddress(side), window, cx);
+        })
         .capture_key_down(move |event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
                 cx.stop_propagation();

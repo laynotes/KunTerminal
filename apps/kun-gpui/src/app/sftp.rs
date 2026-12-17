@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, ScrollStrategy, UniformListScrollHandle, Window};
+use gpui_kit::{
+    App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollStrategy, UniformListScrollHandle,
+    Window,
+};
 use kun_core::CoreError;
 use kun_core::sftp::{ConflictPolicy, Directory, DirectoryEntry, EntryKind, FileEndpoint, FtpConnection, RemotePath, SftpConnection, TransferConflict, TransferOptions, TransferProgress, list_local, local_home};
 use kun_proto::Connection;
@@ -358,6 +361,14 @@ impl SftpUi {
         match side { Side::Left => &mut self.left, Side::Right => &mut self.right }
     }
 
+    fn end_address_edit(&mut self, window: &mut Window, cx: &mut App) {
+        let Some(side) = self.editing_address.take() else { return };
+        let address = &self.pane(side).files.address;
+        if address.read(cx).focus_handle(cx).is_focused(window) {
+            window.blur(cx);
+        }
+    }
+
     pub fn conflict(&self) -> Option<&PendingConflict> { self.conflicts.front() }
 
     pub fn can_choose_server(&self, side: Side) -> bool {
@@ -410,7 +421,7 @@ impl KunTerminalApp {
             }
             SftpAction::Disconnect(side) if self.sftp.can_choose_server(side) => {
                 self.sftp.pane_mut(side).reset(false, None);
-                self.sftp.editing_address = None;
+                self.sftp.end_address_edit(window, cx);
             }
             SftpAction::DismissEndpointFeedback(side) => self.sftp.pane_mut(side).feedback = None,
             SftpAction::LocalHome(side) if self.sftp.can_choose_server(side) => {
@@ -425,7 +436,9 @@ impl KunTerminalApp {
                 cx.focus_view(&address, window);
                 address.update(cx, |input, cx| { input.set_value(path, window, cx); input.select_all(window, cx); });
             }
-            SftpAction::CancelAddress(side) if self.sftp.editing_address == Some(side) => self.sftp.editing_address = None,
+            SftpAction::CancelAddress(side) if self.sftp.editing_address == Some(side) => {
+                self.sftp.end_address_edit(window, cx);
+            }
             SftpAction::Address(side) if self.sftp.editing_address == Some(side) && self.sftp.can_browse(side) => {
                 let pane = self.sftp.pane(side);
                 let text = pane.files.address.read(cx).value();
@@ -449,7 +462,7 @@ impl KunTerminalApp {
                         if input == "~" { home.clone() } else if let Some(suffix) = input.strip_prefix("~/") { home.join(suffix) } else { base.join(input) }
                     } else { base.join(input) }),
                 };
-                self.sftp.editing_address = None;
+                self.sftp.end_address_edit(window, cx);
                 self.read_file_directory(side, path, window, cx);
             }
             SftpAction::Parent(side) if self.sftp.can_browse(side) && self.sftp.has_parent(side) => {
@@ -658,6 +671,125 @@ pub(crate) fn display_local_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::ai_settings::AiProviders;
+    use crate::persistence::DesktopRuntime;
+    use gpui_kit::{
+        MouseButton, Pixels, Point, TestAppContext, VisualTestContext, base::Root, point,
+        test::{TestEventExt, TestWindowExt},
+    };
+
+    fn file_manager<'a>(
+        cx: &'a mut TestAppContext,
+        dir: &Path,
+    ) -> (Entity<KunTerminalApp>, &'a mut VisualTestContext) {
+        let store = kun_core::ConfigStore::at(dir.join("config.json"));
+        cx.update(|cx| {
+            cx.set_global(DesktopRuntime::with_config(store));
+            cx.set_global(AiProviders::default());
+            gpui_kit::init(cx);
+        });
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = KunTerminalApp::new(None, None, window, cx);
+                view.current_tab = MainTab::Sftp;
+                for side in [Side::Left, Side::Right] {
+                    let pane = view.sftp.pane_mut(side);
+                    pane.is_local = true;
+                    pane.files.directory = Some(Arc::new(Directory {
+                        path: BrowsePath::Local("workspace".into()),
+                        entries: vec![],
+                    }));
+                }
+                view
+            });
+            app = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        (app.unwrap(), cx)
+    }
+
+    fn click(window: &mut Window, at: Point<Pixels>, cx: &mut App) {
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    }
+
+    #[gpui_kit::test]
+    fn clicking_outside_the_path_editor_cancels_without_navigating(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, cx) = file_manager(cx, dir.path());
+        for (index, side) in [Side::Left, Side::Right].into_iter().enumerate() {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                let crumb = window.find_all("crumb-0")[index].bounds().center();
+                let parent = window.find_all("parent")[index].bounds().center();
+                let folder = window.find_all("new-folder")[index].bounds().center();
+                let blank = point((parent.x + folder.x) / 2., parent.y);
+                click(window, crumb, cx);
+                assert_eq!(app.read(cx).sftp.editing_address, Some(side));
+                window.input("draft", cx);
+                click(window, point(blank.x, crumb.y), cx);
+                assert_eq!(app.read(cx).sftp.editing_address, Some(side));
+                let address = &app.read(cx).sftp.pane(side).files.address;
+                assert_eq!(address.read(cx).value().as_ref(), "draft");
+                click(window, blank, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let state = &app.read(cx).sftp;
+                assert_eq!(state.editing_address, None);
+                let address = &state.pane(side).files.address;
+                assert!(!address.read(cx).focus_handle(cx).is_focused(window));
+                assert_eq!(state.pane(side).path().label(), "workspace");
+                assert!(!state.pane(side).files.loading);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn path_editor_switches_sides_and_respects_escape_and_enter(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, cx) = file_manager(cx, dir.path());
+        let [left, right] = cx.update(|window, cx| {
+            let crumbs = window.find_all("crumb-0");
+            let positions = [0, 1].map(|i| crumbs[i].bounds().center());
+            click(window, positions[0], cx);
+            click(window, positions[1], cx);
+            positions
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let state = &app.read(cx).sftp;
+            assert_eq!(state.editing_address, Some(Side::Right));
+            let focus = state.right.files.address.read(cx).focus_handle(cx);
+            assert!(focus.is_focused(window));
+            window.press("escape", cx);
+            assert_eq!(app.read(cx).sftp.editing_address, None);
+            assert!(!focus.is_focused(window));
+
+            click(window, right, cx);
+            let folder = window.find_all("new-folder")[1].bounds().center();
+            click(window, folder, cx);
+            assert!(app.read(cx).sftp.file_operation.is_some());
+            assert_eq!(app.read(cx).sftp.editing_address, None);
+            window.press("escape", cx);
+            click(window, left, cx);
+            let address = app.read(cx).sftp.left.files.address.clone();
+            address.update(cx, |input, cx| {
+                input.set_value(display_local_path(dir.path()), window, cx);
+            });
+            window.press("enter", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let state = &app.read(cx).sftp;
+            assert_eq!(state.editing_address, None);
+            let address = &state.left.files.address;
+            assert!(!address.read(cx).focus_handle(cx).is_focused(window));
+            assert!(state.left.path() == BrowsePath::Local(dir.path().canonicalize().unwrap()));
+        });
+    }
 
     #[test]
     fn drive_only_input_maps_to_root() {
