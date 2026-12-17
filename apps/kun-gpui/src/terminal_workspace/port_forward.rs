@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Checkbox, CheckboxState, FocusTrapElement, Popover};
+use gpui_kit::base::{Checkbox, CheckboxState, FocusTrapElement, Popover, TestSupportExt};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -23,7 +23,7 @@ use kun_core::forward::{
 use kun_proto::{Connection, PortForwardDirection, PortForwardRule, PortForwardScope};
 use uuid::Uuid;
 
-use super::{KunTheme, TerminalWorkspace};
+use super::{KunTheme, PanelScroll, TerminalWorkspace};
 use crate::i18n::{Message, english, tr};
 use crate::persistence::DesktopRuntime;
 use crate::terminal_view::{DetectedPortEvent, TerminalSessionStatus};
@@ -73,6 +73,7 @@ pub(super) struct PortForwardModal {
 
 pub(super) struct PortForwardPanel {
     rules: Vec<PortForwardRule>,
+    rules_scroll: PanelScroll,
     selected_connection_id: Option<String>,
     detected: HashMap<String, DetectedServices>,
     suggested_ports: HashMap<(String, String), u16>,
@@ -95,6 +96,7 @@ impl PortForwardPanel {
         .detach();
         Self {
             rules: Vec::new(),
+            rules_scroll: PanelScroll::default(),
             selected_connection_id: None,
             detected: HashMap::new(),
             suggested_ports: HashMap::new(),
@@ -462,6 +464,7 @@ impl TerminalWorkspace {
                 hops.clone(),
                 keepalive,
                 false,
+                None,
                 window,
                 cx,
             );
@@ -640,6 +643,8 @@ impl TerminalWorkspace {
             hops,
             keepalive,
             allow_open_browser,
+            self.is_port_forward_open
+                .then(|| self.port_forwards.rules_scroll.handle.offset().y),
             window,
             cx,
         );
@@ -653,6 +658,7 @@ impl TerminalWorkspace {
         hops: Vec<Connection>,
         keepalive: i32,
         allow_open_browser: bool,
+        manual_scroll_offset: Option<gpui_kit::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -677,6 +683,17 @@ impl TerminalWorkspace {
             let result = work.await;
             let _ = this.update_in(cx, |ws, window, cx| {
                 ws.port_forwards.starting.remove(&key);
+                // Only follow a user-initiated result while the same list is
+                // still in view. Background starts and ticker updates stay put.
+                if ws.is_port_forward_open
+                    && manual_scroll_offset == Some(ws.port_forwards.rules_scroll.handle.offset().y)
+                    && ws.port_forwards.pending_delete.is_none()
+                    && ws.active_target_connection(cx).is_some_and(|(target, _, _)| {
+                        target.id == conn_id && rule.applies_to(&target)
+                    })
+                {
+                    ws.port_forwards.rules_scroll.request(rule_id.clone());
+                }
                 match result {
                     Ok(()) => {
                         ws.port_forwards.suggested_ports.remove(&key);
@@ -1003,6 +1020,9 @@ impl TerminalWorkspace {
         self.stop_overridden_shared_rules_on_connection(&new_rule, connection, cx);
         let rule_for_save = new_rule.clone();
         if self.persist_port_forwards(|list| list.push(rule_for_save), cx) {
+            if self.is_port_forward_open {
+                self.port_forwards.rules_scroll.request(new_rule.id.clone());
+            }
             self.start_port_forward_rule(new_rule, &connection.id, service.web, window, cx);
         }
     }
@@ -1848,6 +1868,12 @@ impl TerminalWorkspace {
             .retain(|(rid, _), _| rid != &rule.id);
         self.port_forwards.modal = None;
 
+        if self.is_port_forward_open
+            && self.active_target_connection(cx)
+                .is_some_and(|(conn, _, _)| rule.applies_to(&conn))
+        {
+            self.port_forwards.rules_scroll.request(rule_id);
+        }
         if !rule.is_shared() {
             self.stop_overridden_shared_rules_on_connection(&rule, &modal_conn, cx);
         }
@@ -2645,6 +2671,8 @@ impl TerminalWorkspace {
             let conn = target.as_ref().map(|(c, _, _)| c.clone());
             div()
                 .flex_shrink_0()
+                // Keep room for the rules and their actions on short windows.
+                .max_h(gpui_kit::relative(0.30))
                 .px(px(12.0))
                 .pt(px(10.0))
                 .flex()
@@ -2667,6 +2695,7 @@ impl TerminalWorkspace {
                 .child(
                     div()
                         .id("pf-detected-scroll")
+                        .min_h_0()
                         .max_h(px(156.0))
                         .overflow_y_scrollbar()
                         .flex()
@@ -2921,12 +2950,9 @@ impl TerminalWorkspace {
                             })),
                     ),
             )
-            .child(
+            .child(self.port_forwards.rules_scroll.viewport(
+                "pf-rules-scroll",
                 div()
-                    .id("pf-rules-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
                     .px(px(12.0))
                     .pt(px(2.0))
                     .pb(px(16.0))
@@ -3020,7 +3046,7 @@ impl TerminalWorkspace {
                             cx,
                         )
                     })),
-            );
+            ));
 
         if animate_enter {
             enter_panel(panel, "port-forward-panel-enter", cx)
@@ -3416,10 +3442,12 @@ impl TerminalWorkspace {
                             false,
                             &menu_theme,
                         )
+                        .test_support()
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             let _ = pop_delete.update(cx, |pop, cx| pop.dismiss(window, cx));
                             let _ = ws_delete.update(cx, |this, cx| {
+                                this.port_forwards.rules_scroll.request(del_id.clone());
                                 this.port_forwards.pending_delete = Some(del_id.clone());
                                 cx.notify();
                             });
@@ -3678,11 +3706,16 @@ impl TerminalWorkspace {
 
         let del_confirm_id = SharedString::from(format!("pf-del-confirm-{}", confirm_rule.id));
         div()
+            .flex_shrink_0()
             .flex()
             .flex_col()
-            .child(card)
+            .child(if confirming_delete {
+                card.into_any_element()
+            } else {
+                self.port_forwards.rules_scroll.reveal(&rule.id, card)
+            })
             .when(confirming_delete, |el| {
-                el.child(enter_feedback(
+                let confirmation = enter_feedback(
                     div()
                         .mb(px(8.0))
                         .p(px(9.0))
@@ -3728,6 +3761,7 @@ impl TerminalWorkspace {
                                         tr("取消"),
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        this.port_forwards.rules_scroll.restore();
                                         this.port_forwards.pending_delete = None;
                                         cx.notify();
                                     })),
@@ -3753,7 +3787,8 @@ impl TerminalWorkspace {
                         ),
                     del_confirm_id,
                     cx,
-                ))
+                );
+                el.child(self.port_forwards.rules_scroll.reveal(&rule.id, confirmation))
             })
             .into_any_element()
     }
@@ -3987,6 +4022,9 @@ impl TerminalWorkspace {
             )
             .child(
                 div()
+                    .id("pf-modal-fields")
+                    .min_h_0()
+                    .overflow_y_scrollbar()
                     .px(px(18.0))
                     .pt(px(16.0))
                     .pb(px(6.0))
@@ -4398,66 +4436,6 @@ impl TerminalWorkspace {
                             el.child(local_row).child(remote_row)
                         }
                     })
-                    .when_some(inline_warn, |el, (msg, alt)| {
-                        el.child(
-                            div()
-                                .ml(px(indent_w))
-                                .mt(px(-4.0))
-                                .px(px(8.0))
-                                .py(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(theme.warning_soft)
-                                .text_xs()
-                                .text_color(theme.warning_text())
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    Icon::new(IconName::TriangleAlert)
-                                        .size(px(13.0))
-                                        .flex_shrink_0()
-                                        .text_color(theme.warning_text()),
-                                )
-                                .child(div().flex_1().min_w_0().child(msg))
-                                .when_some(alt, |el, (next_port, targets_remote)| {
-                                    let fix_label = if english() {
-                                        format!("Use {next_port}")
-                                    } else {
-                                        format!("改用 {next_port}")
-                                    };
-                                    let fix_input = if targets_remote {
-                                        remote_port_entity.clone()
-                                    } else {
-                                        local_port_entity.clone()
-                                    };
-                                    el.child(
-                                        micro_button("pf-modal-fix-port", fix_label)
-                                            .h(px(22.0))
-                                            .px(px(7.0))
-                                            .bg(theme.surface)
-                                            .text_color(theme.warning_text())
-                                            .on_click(move |_, window, cx| {
-                                                fix_input.update(cx, |input, cx| {
-                                                    input.set_value(
-                                                        next_port.to_string(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                                let _ = ws_fix.update(cx, |this, cx| {
-                                                    if let Some(modal) = &mut this.port_forwards.modal
-                                                    {
-                                                        modal.error = None;
-                                                    }
-                                                    this.refresh_modal_port_warning(cx);
-                                                    cx.focus_view(&fix_input, window);
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    )
-                                }),
-                        )
-                    })
                     .when_some(override_notice, |el, msg| {
                         el.child(
                             div()
@@ -4551,6 +4529,67 @@ impl TerminalWorkspace {
                             })
                     }),
             )
+            // Keep validation and the suggested port action above the fixed footer.
+            .when_some(inline_warn, |el, (msg, alt)| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .mx(px(18.0))
+                        .mt(px(6.0))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(theme.warning_soft)
+                        .text_xs()
+                        .text_color(theme.warning_text())
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(px(13.0))
+                                .flex_shrink_0()
+                                .text_color(theme.warning_text()),
+                        )
+                        .child(div().flex_1().min_w_0().child(msg))
+                        .when_some(alt, |el, (next_port, targets_remote)| {
+                            let fix_label = if english() {
+                                format!("Use {next_port}")
+                            } else {
+                                format!("改用 {next_port}")
+                            };
+                            let fix_input = if targets_remote {
+                                remote_port_entity.clone()
+                            } else {
+                                local_port_entity.clone()
+                            };
+                            el.child(
+                                micro_button("pf-modal-fix-port", fix_label)
+                                    .h(px(22.0))
+                                    .px(px(7.0))
+                                    .bg(theme.surface)
+                                    .text_color(theme.warning_text())
+                                    .on_click(move |_, window, cx| {
+                                        fix_input.update(cx, |input, cx| {
+                                            input.set_value(
+                                                next_port.to_string(),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                        let _ = ws_fix.update(cx, |this, cx| {
+                                            if let Some(modal) = &mut this.port_forwards.modal {
+                                                modal.error = None;
+                                            }
+                                            this.refresh_modal_port_warning(cx);
+                                            cx.focus_view(&fix_input, window);
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .px(px(18.0))
@@ -4959,6 +4998,123 @@ mod tests {
             protocol: "ssh".into(),
             ..Default::default()
         }
+    }
+
+    #[gpui_kit::test]
+    fn short_forward_dialog_keeps_port_suggestion_and_footer_visible(cx: &mut TestAppContext) {
+        use gpui_kit::{Render, base::Root, test::TestWindowExt};
+
+        struct Dialog(Entity<TerminalWorkspace>);
+        impl Render for Dialog {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().relative().children(
+                    self.0.read(cx).render_port_forward_modal(
+                        self.0.downgrade(), &[], &[], &KunTheme::light(), cx,
+                    ),
+                )
+            }
+        }
+
+        let ws = test_workspace(cx);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.set_reduce_motion(true);
+            ws.update(cx, |ws, cx| {
+                ws.open_edit_port_forward_modal(
+                    ssh_conn("test", "Server", "test.invalid", 22, "team"),
+                    PortForwardRule { id: "edit".into(), ..Default::default() },
+                    window,
+                    cx,
+                );
+                ws.port_forwards.modal.as_mut().unwrap().port_warning =
+                    Some(ModalPortWarning::LocalPortInUse { port: 3000, suggested: 3001 });
+            });
+            let view = cx.new(|_| Dialog(ws));
+            Root::new(view, window, cx)
+        });
+        cx.simulate_resize(size(px(720.), px(400.)));
+        cx.update(|window, app| {
+            window.render_frame(app);
+            let action = window.find("pf-modal-fix-port").bounds();
+            let submit = window.find("pf-modal-submit").bounds();
+            assert!(action.top() > window.find("pf-modal-close").bounds().bottom());
+            assert!(action.bottom() < submit.top());
+            assert!(submit.bottom() <= window.fully_visible_bounds().bottom());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn last_forward_delete_reveals_both_actions_and_cancel_restores_the_row(cx: &mut TestAppContext) {
+        use crate::app::{KunTerminalApp, ai_settings::AiProviders};
+        use gpui_kit::{base::Root, test::TestWindowExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        store.save_connection(ssh_conn("test", "Server", "test.invalid", 22, "team")).unwrap();
+        cx.update(|cx| {
+            cx.set_global(DesktopRuntime::with_config(store));
+            cx.set_global(AiProviders::default());
+            gpui_kit::init(cx);
+        });
+        let mut fixture = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            // Keep the app's profile store, but mount an empty workspace so
+            // no real SSH or local terminal session starts.
+            let app = cx.new(|cx| KunTerminalApp::new(None, None, window, cx));
+            cx.set_reduce_motion(true);
+            let ws = cx.new(|cx| {
+                let mut ws = TerminalWorkspace::new(
+                    std::sync::Arc::new(kun_core::InProcessBackend::new()),
+                    crate::theme::ThemeMode::Light,
+                    14.,
+                    Default::default(),
+                    app.downgrade(),
+                    window,
+                    cx,
+                );
+                ws.is_port_forward_open = true;
+                for i in 0..8 {
+                    ws.record_detected_port(&detected_port(3000 + i), cx);
+                    ws.port_forwards.rules.push(PortForwardRule {
+                        id: i.to_string(),
+                        name: format!("Shared service {i}"),
+                        scope: PortForwardScope::Shared,
+                        group: "team".into(),
+                        local_port: 4000 + i,
+                        remote_port: 4000 + i,
+                        ..Default::default()
+                    });
+                }
+                ws
+            });
+            fixture = Some((app, ws.clone()));
+            Root::new(ws, window, cx)
+        });
+        let (_app, ws) = fixture.unwrap();
+        cx.update(|window, cx| {
+            window.resize(size(px(790.), px(400.)));
+            window.bounds_changed(cx);
+            let handle = ws.read(cx).port_forwards.rules_scroll.handle.clone();
+            handle.scroll_to_bottom();
+            window.render_frame(cx);
+            let before = handle.offset();
+            assert!(before.y < px(0.));
+            assert!(handle.bounds().size.height >= px(80.));
+            window.click("pf-menu-7", cx);
+            window.render_frame(cx);
+            window.click("pf-menu-del-7", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(handle.offset().y < before.y);
+            for id in ["pf-confirm-del-7", "pf-cancel-del-7"] {
+                let button = window.find(id).bounds();
+                assert!(button.bottom() <= handle.bounds().bottom());
+                assert!(button.top() >= handle.bounds().top());
+            }
+            window.click("pf-cancel-del-7", cx);
+            window.render_frame(cx);
+            assert_eq!(handle.offset(), before);
+            assert!(window.find_all("pf-confirm-del-7").is_empty());
+        });
     }
 
     #[test]

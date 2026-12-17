@@ -17,14 +17,14 @@ use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::{Disableable, Icon, Selectable};
 use gpui_kit::{
     Anchor, AnyElement, AppContext, Context, Entity, FontWeight, ImageSource, PathPromptOptions,
-    ScrollHandle, SharedString, Window, div, prelude::*, px,
+    SharedString, Window, div, prelude::*, px,
 };
 use kun_core::ConfigStore;
 use kun_core::ai::{
     AGENTS, Attachment, ChatRequest, Message, PLAYBOOKS, Reply, redact, start_chat,
 };
 
-use super::TerminalWorkspace;
+use super::{PanelScroll, TerminalWorkspace};
 use crate::app::ai_settings::AiProviders;
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
@@ -39,7 +39,7 @@ const IMAGE_LIMIT: usize = 5 * 1024 * 1024;
 
 pub(super) struct Copilot {
     input: Entity<TextareaState>,
-    scroll: ScrollHandle,
+    scroll: PanelScroll,
     model_picker: model_picker::ModelPicker,
     task_mode: bool,
     agent: usize,
@@ -87,7 +87,7 @@ impl Copilot {
         .detach();
         Self {
             input,
-            scroll: ScrollHandle::new(),
+            scroll: PanelScroll::default(),
             model_picker: model_picker::ModelPicker::new(workspace, window, cx),
             task_mode: false,
             transcript: Vec::new(),
@@ -229,7 +229,7 @@ impl TerminalWorkspace {
                     role: "user".into(),
                     content: redact(&prompt),
                 });
-                self.copilot.scroll.scroll_to_bottom();
+                self.copilot.scroll.handle.scroll_to_bottom();
                 let goal = redact(&prompt);
                 cx.spawn(async move |this, cx| {
                     let result = job.await;
@@ -258,7 +258,7 @@ impl TerminalWorkspace {
                             }
                             Err(_) => {}
                         }
-                        workspace.copilot.scroll.scroll_to_bottom();
+                        workspace.copilot.scroll.handle.scroll_to_bottom();
                         cx.notify();
                     });
                 })
@@ -548,7 +548,7 @@ impl TerminalWorkspace {
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
-                    .track_scroll(&state.scroll)
+                    .track_scroll(&state.scroll.handle)
                     .flex()
                     .flex_col()
                     .gap(px(12.0))

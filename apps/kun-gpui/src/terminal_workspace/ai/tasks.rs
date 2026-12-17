@@ -14,6 +14,8 @@ use crate::terminal_view::CapturedCommand;
 use crate::theme::KunTheme;
 use crate::views::controls::{compact_button, icon_button, icon_tile, micro_button};
 
+const TASK_ACTIONS: &str = "ai-task-actions";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
     Waiting,
@@ -214,6 +216,7 @@ impl TerminalWorkspace {
             terminal.filter(|pane| task.session.as_deref() == Some(&pane.read(cx).session_id))
         else {
             self.copilot.error = Some("原终端会话已关闭或更换。".into());
+            self.copilot.scroll.request(TASK_ACTIONS.into());
             cx.notify();
             return;
         };
@@ -236,6 +239,7 @@ impl TerminalWorkspace {
             }
             Err(err) => self.copilot.error = Some(err),
         }
+        self.copilot.scroll.request(TASK_ACTIONS.into());
         cx.notify();
     }
 
@@ -269,6 +273,12 @@ impl TerminalWorkspace {
             self.copilot.error = Some(err.to_string());
         }
         task.advance();
+        // A result can add several rows while the user is reading older
+        // messages. Follow only if the action row was still at the bottom.
+        let scroll = &self.copilot.scroll.handle;
+        if task.pending() && scroll.max_offset().y + scroll.offset().y <= px(24.0) {
+            self.copilot.scroll.request(TASK_ACTIONS.into());
+        }
         self.save_ai_task(cx);
         cx.notify();
     }
@@ -282,6 +292,9 @@ impl TerminalWorkspace {
         {
             task.steps[task.index].result = Some("已跳过。".into());
             task.advance();
+            if task.pending() {
+                self.copilot.scroll.request(TASK_ACTIONS.into());
+            }
             self.save_ai_task(cx);
             cx.notify();
         }
@@ -295,6 +308,7 @@ impl TerminalWorkspace {
                 Phase::Paused => task.phase = Phase::Waiting,
                 _ => return,
             }
+            self.copilot.scroll.request(TASK_ACTIONS.into());
             self.save_ai_task(cx);
             cx.notify();
         }
@@ -465,20 +479,32 @@ impl TerminalWorkspace {
                         .on_click(cx.listener(
                             move |workspace, _, _, cx| {
                                 if let Some(task) = &mut workspace.copilot.task {
-                                    task.expanded_result =
-                                        if expanded { None } else { Some(index) };
+                                    task.expanded_result = if expanded {
+                                        workspace.copilot.scroll.restore();
+                                        None
+                                    } else {
+                                        workspace
+                                            .copilot
+                                            .scroll
+                                            .request(format!("ai-output-{index}"));
+                                        Some(index)
+                                    };
                                     cx.notify();
                                 }
                             },
                         ));
-                        el.child(div().ml(px(23.0)).flex().child(toggle))
+                        let detail = div()
+                            .ml(px(23.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().flex().child(toggle))
                             .when(expanded, |el| {
                                 el.child(
                                     div()
                                         .id(SharedString::from(format!(
                                             "ai-output-content-{index}"
                                         )))
-                                        .ml(px(23.0))
                                         .max_h(px(140.0))
                                         .overflow_y_scroll()
                                         .rounded(px(4.0))
@@ -488,7 +514,12 @@ impl TerminalWorkspace {
                                         .text_size(px(11.0))
                                         .child(display_result(output)),
                                 )
-                            })
+                            });
+                        el.child(
+                            self.copilot
+                                .scroll
+                                .reveal_start(&format!("ai-output-{index}"), detail),
+                        )
                     })
             }));
         Some(
@@ -600,7 +631,8 @@ impl TerminalWorkspace {
                                             workspace.confirm_ai_command(window, cx)
                                         })),
                                 )
-                            }),
+                            })
+                            .map(|actions| self.copilot.scroll.reveal(TASK_ACTIONS, actions)),
                     )
                 })
                 .into_any_element(),
@@ -611,6 +643,110 @@ impl TerminalWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::ai_settings::AiProviders;
+    use gpui_kit::{
+        AppContext, Entity, TestAppContext, VisualTestContext, WeakEntity, base::Root,
+        test::TestWindowExt,
+    };
+
+    fn task_panel(
+        cx: &mut TestAppContext,
+        completed: bool,
+    ) -> (Entity<TerminalWorkspace>, &mut VisualTestContext) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            app.set_global(AiProviders::default());
+            app.set_reduce_motion(true);
+        });
+        let mut workspace = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = TerminalWorkspace::new(
+                    std::sync::Arc::new(kun_core::InProcessBackend::new()),
+                    crate::theme::ThemeMode::Light,
+                    14.,
+                    Default::default(),
+                    WeakEntity::new_invalid(),
+                    window,
+                    cx,
+                );
+                ws.is_ai_open = true;
+                for _ in 0..25 {
+                    ws.copilot.transcript.push(kun_core::ai::Message {
+                        role: "user".into(),
+                        content: "Earlier message".into(),
+                    });
+                }
+                let mut task = Task::new(
+                    "Demo".into(),
+                    None,
+                    None,
+                    vec![SuggestedCommand {
+                        description: "Check status".into(),
+                        command: "whoami".into(),
+                    }],
+                );
+                if completed {
+                    task.steps[0].result = Some("Exit 0\n".to_owned() + &"line\n".repeat(25));
+                    task.advance();
+                }
+                ws.copilot.task = Some(task);
+                ws
+            });
+            workspace = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            workspace.read(app).copilot.scroll.handle.scroll_to_bottom();
+            window.render_frame(app);
+        });
+        (workspace, cx)
+    }
+
+    #[gpui_kit::test]
+    fn task_controls_remain_visible_when_an_error_shrinks_the_transcript(cx: &mut TestAppContext) {
+        let (workspace, cx) = task_panel(cx, false);
+        cx.update(|window, app| {
+            let scroll = workspace.read(app).copilot.scroll.handle.clone();
+            let old_bottom = scroll.bounds().bottom();
+            // No terminal is attached. The failed attempt adds an error below
+            // the transcript without sending a command or saving a task.
+            workspace.update(app, |ws, cx| {
+                let task = ws.copilot.task.as_ref().unwrap();
+                ws.run_ai_command(task.id, 0, cx);
+            });
+            window.render_frame(app);
+            window.render_frame(app);
+            assert!(scroll.bounds().bottom() < old_bottom);
+            assert!(window.find("ai-step-run").bounds().bottom() <= scroll.bounds().bottom());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn bottom_output_reveals_itself_and_collapse_restores_position(cx: &mut TestAppContext) {
+        let (workspace, cx) = task_panel(cx, true);
+        cx.update(|window, app| {
+            let scroll = workspace.read(app).copilot.scroll.handle.clone();
+            let before = scroll.offset();
+            let old_extent = scroll.max_offset().y;
+            assert!(before.y < px(0.));
+            window.click("ai-output-0", app);
+            window.render_frame(app);
+            let viewport = scroll.bounds();
+            let toggle = window.find("ai-output-0").bounds();
+            // Only the inline output and the gap beneath the toggle were added.
+            let expanded_height = scroll.max_offset().y - old_extent;
+            assert!(expanded_height > px(100.));
+            assert!(scroll.offset().y < before.y);
+            assert!(toggle.top() >= viewport.top());
+            assert!(toggle.bottom() + expanded_height <= viewport.bottom());
+            window.click("ai-output-0", app);
+            window.render_frame(app);
+            assert_eq!(scroll.offset(), before);
+        });
+    }
 
     #[test]
     fn task_report_translates_the_interface_but_preserves_shell_output_and_ids() {

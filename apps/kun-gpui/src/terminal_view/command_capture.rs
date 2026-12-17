@@ -65,7 +65,7 @@ impl TerminalView {
     }
 
     pub(crate) fn run_confirmed_command(&mut self, command: &str, cx: &mut Context<Self>) -> Result<Receiver<Result<CapturedCommand, String>>, String> {
-        if self.capture.is_some() || self.status != TerminalSessionStatus::Active {
+        if self.capture.is_some() || self.command_run.is_some() || self.status != TerminalSessionStatus::Active {
             return Err(crate::i18n::tr("终端未连接或仍在等待上一条命令。").into());
         }
         if command.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {

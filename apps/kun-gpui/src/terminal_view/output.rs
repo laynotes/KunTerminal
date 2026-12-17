@@ -139,6 +139,14 @@ impl TerminalView {
             while let Some(event) = next.take() {
                 let updated = match event {
                     PtyEvent::Replay(chunks) => this.update(cx, |view, cx| {
+                        // A newly created daemon session can already have printed its
+                        // first prompt before we attach. Never drive later steps or a
+                        // restored session from scrollback.
+                        if !restored && view.awaiting_login_prompt() {
+                            for chunk in &chunks {
+                                view.observe_command_output(&chunk.data, cx);
+                            }
+                        }
                         view.output.replay(&mut view.engine, chunks);
                         if restored {
                             let _ = view.engine.take_pty_responses();
@@ -176,6 +184,7 @@ impl TerminalView {
                                 cx.emit(BackgroundOutput);
                             }
                             view.respond_to_pty();
+                            view.observe_command_output(&bytes, cx);
                             cx.notify();
                         })
                     }

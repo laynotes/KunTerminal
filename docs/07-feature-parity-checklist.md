@@ -39,6 +39,7 @@
 - [x] 终端滚动条、缓冲区关键字搜索和 URL／OSC 8 链接。按 Cmd 或 Ctrl 点击打开链接。 [终端交互](../apps/kun-gpui/src/terminal_view/interaction.rs)
 - [x] 从命令面板发送内置命令和从旧配置读入的自定义命令。 [命令面板](../apps/kun-gpui/src/terminal_workspace.rs)
 - [x] 快捷命令搜索、分组折叠、新建分组和命令、删除自定义命令、复制命令、隐藏内置命令，并保存修改。 [快捷命令](../apps/kun-gpui/src/terminal_workspace/commands.rs)
+- [x] 顶部和分组内的「新建命令」共用普通命令、切换用户、多步交互三种类型。可绑定到 SSH 连接，登录后自动运行。切换用户由服务器在 root 认证成功后执行，兼容旧模板。 [步骤编辑](../apps/kun-gpui/src/terminal_workspace/commands/steps.rs) · [切换用户](../apps/kun-gpui/src/terminal_view/command_run/switch_user.rs) · [终端执行](../apps/kun-gpui/src/terminal_view/command_run.rs)
 
 ### 连接、设置与传输扩展
 

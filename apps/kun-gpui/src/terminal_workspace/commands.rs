@@ -1,19 +1,26 @@
+mod steps;
+#[cfg(test)]
+mod scroll_tests;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, Entity, FontWeight,
     KeyDownEvent, SharedString, Window, div, prelude::*, px,
 };
-use kun_core::ConfigStore;
 use kun_proto::{CommandGroup, CommandState, CustomCommand};
 use uuid::Uuid;
 
-use super::{KunTheme, TerminalWorkspace};
-use crate::terminal_view::TerminalSessionStatus;
+#[cfg(test)]
+use self::steps::su_template;
+use self::steps::{StepDraft, SwitchDraft};
+use super::{KunTheme, PanelScroll, TerminalWorkspace};
+use crate::i18n::tr;
+use crate::persistence::DesktopRuntime;
+use crate::terminal_view::{TerminalSessionStatus, su_target};
 use crate::views::controls::{
     action_button, compact_button, enter_panel, icon_button, icon_tile, micro_button,
     notice_notification, small_icon_button,
@@ -68,6 +75,7 @@ enum PendingDelete {
 
 pub(super) struct CommandPanel {
     state: CommandState,
+    scroll: PanelScroll,
     search: Entity<InputState>,
     draft: Option<Draft>,
     pending_delete: Option<PendingDelete>,
@@ -76,9 +84,84 @@ pub(super) struct CommandPanel {
 
 struct Draft {
     title: Entity<InputState>,
-    command: Option<Entity<TextareaState>>,
-    description: Option<Entity<InputState>>,
-    group: Option<Entity<InputState>>,
+    command: Option<CommandDraft>,
+}
+
+impl Draft {
+    fn refresh_title_hint(&self, window: &mut Window, cx: &mut App) {
+        let hint = match self.command.as_ref().map(|cmd| cmd.mode) {
+            Some(CommandMode::SwitchUser) => "命令名称（留空时按目标用户命名）",
+            Some(_) => "命令名称",
+            None => "分组名称",
+        };
+        self.title.update(cx, |input, cx| {
+            input.set_placeholder(tr(hint), window, cx);
+        });
+    }
+
+    fn title(&self, cx: &App) -> String {
+        let title = self.title.read(cx).value();
+        if title.trim().is_empty()
+            && let Some(cmd) = &self.command
+            && cmd.mode == CommandMode::SwitchUser
+        {
+            return cmd.switch.default_title(cx);
+        }
+        title.trim().to_owned()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommandMode {
+    Plain,
+    Interactive,
+    SwitchUser,
+}
+
+struct CommandDraft {
+    id: String,
+    description: Entity<InputState>,
+    group: Entity<InputState>,
+    mode: CommandMode,
+    // Each mode keeps its own inputs. Only the selected mode is serialized.
+    body: Entity<TextareaState>,
+    steps: Vec<StepDraft>,
+    switch: SwitchDraft,
+    scroll: PanelScroll,
+}
+
+impl CommandDraft {
+    fn read(&self, title: &str, cx: &App) -> Result<CustomCommand, &'static str> {
+        let (command, steps) = match self.mode {
+            CommandMode::SwitchUser => (String::new(), self.switch.read(cx)?),
+            CommandMode::Interactive => {
+                let steps = self
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .map(|(index, step)| {
+                        step.read(index, cx).inspect_err(|_| {
+                            self.scroll.request(step.id.clone());
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                (String::new(), steps)
+            }
+            CommandMode::Plain => (self.body.read(cx).value().to_string(), Vec::new()),
+        };
+        if command.trim().is_empty() && steps.is_empty() {
+            return Err("请填写名称和命令内容。");
+        }
+        Ok(CustomCommand {
+            id: self.id.clone(),
+            name: title.to_owned(),
+            title: title.to_owned(),
+            description: self.description.read(cx).value().trim().to_owned(),
+            command,
+            steps,
+            ..Default::default()
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +171,7 @@ struct CommandItem {
     command: String,
     description: String,
     builtin: bool,
+    interactive: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +193,7 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
             command: (*body).into(),
             description: String::new(),
             builtin: true,
+            interactive: false,
         })
         .collect();
     let mut groups = vec![CommandGroupView {
@@ -127,7 +212,11 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
             total_count: 0,
         });
     }
-    for command in state.commands.iter().filter(|cmd| !cmd.command.is_empty()) {
+    for command in state
+        .commands
+        .iter()
+        .filter(|cmd| !cmd.command.is_empty() || !cmd.steps.is_empty())
+    {
         let key = format!("custom-{}", command.group_id);
         let index = if let Some(index) = groups.iter().position(|group| group.key == key) {
             index
@@ -153,9 +242,27 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
             } else {
                 command.title.clone()
             },
-            command: command.command.clone(),
+            command: if let Some(target) = su_target(command) {
+                format!("su - root → su - {target}")
+            } else if command.steps.is_empty() {
+                command.command.clone()
+            } else {
+                command
+                    .steps
+                    .iter()
+                    .map(|step| {
+                        if step.secret {
+                            "••••••"
+                        } else {
+                            step.send.as_str()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" → ")
+            },
             description: command.description.clone(),
             builtin: false,
+            interactive: !command.steps.is_empty(),
         });
     }
     for group in &mut groups {
@@ -195,19 +302,37 @@ impl CommandPanel {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx));
         crate::i18n::placeholder(&search, "搜索命令", window, cx);
-        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+        cx.observe_global_in::<crate::i18n::Language>(window, |ws, window, cx| {
+            if let Some(draft) = &ws.command_panel.draft {
+                draft.refresh_title_hint(window, cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&search, |ws, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                ws.command_panel.dismiss_delete();
                 cx.notify();
             }
         })
         .detach();
         Self {
             state,
+            scroll: PanelScroll::default(),
             search,
             draft: None,
             pending_delete: None,
             error: None,
         }
+    }
+
+    fn dismiss_delete(&mut self) {
+        if self.pending_delete.take().is_some() {
+            self.scroll.restore();
+        }
+    }
+
+    fn command_draft_mut(&mut self) -> Option<&mut CommandDraft> {
+        self.draft.as_mut()?.command.as_mut()
     }
 
     fn groups(&self, query: &str) -> Vec<CommandGroupView> {
@@ -221,7 +346,7 @@ impl TerminalWorkspace {
         edit: impl FnOnce(&mut CommandState),
         cx: &mut Context<Self>,
     ) -> bool {
-        match ConfigStore::default_store().update_commands(edit) {
+        match cx.global::<DesktopRuntime>().config.update_commands(edit) {
             Ok(state) => {
                 self.command_panel.state = state;
                 self.command_panel.error = None;
@@ -230,6 +355,9 @@ impl TerminalWorkspace {
             }
             Err(err) => {
                 self.command_panel.error = Some(err.to_string());
+                if self.command_panel.draft.is_none() {
+                    self.command_panel.scroll.request("error".into());
+                }
                 cx.notify();
                 false
             }
@@ -238,37 +366,22 @@ impl TerminalWorkspace {
 
     fn open_command_draft(
         &mut self,
-        create_command: bool,
+        original: Option<CustomCommand>,
         preset_group: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.command_panel.pending_delete = None;
-        let title = cx.new(|cx| InputState::new(window, cx));
-        let title_hint = if create_command { "命令名称" } else { "分组名称" };
-        crate::i18n::placeholder(&title, title_hint, window, cx);
-        let command = create_command.then(|| {
-            let body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 6));
-            crate::i18n::placeholder(&body, "命令内容", window, cx);
-            body
+        self.command_panel.dismiss_delete();
+        let create_command = original.is_some();
+        let name = original.as_ref().map(|cmd| {
+            if cmd.title.is_empty() {
+                cmd.name.clone()
+            } else {
+                cmd.title.clone()
+            }
         });
-        let description = create_command.then(|| {
-            let input = cx.new(|cx| InputState::new(window, cx));
-            crate::i18n::placeholder(&input, "说明（可选）", window, cx);
-            input
-        });
-        let group = create_command.then(|| {
-            let input = cx.new(|cx| {
-                let state = InputState::new(window, cx);
-                if let Some(name) = preset_group.as_deref() {
-                    state.default_value(name)
-                } else {
-                    state
-                }
-            });
-            crate::i18n::placeholder(&input, "分组名称（可选）", window, cx);
-            input
-        });
+        let title =
+            cx.new(|cx| InputState::new(window, cx).default_value(name.unwrap_or_default()));
         cx.subscribe_in(
             &title,
             window,
@@ -281,8 +394,40 @@ impl TerminalWorkspace {
             },
         )
         .detach();
-        if let Some(body) = &command {
-            cx.subscribe_in(body, window, |workspace, _, event, _, cx| match event {
+        let command = original.map(|cmd| {
+            let group_name = preset_group.or_else(|| {
+                self.command_panel
+                    .state
+                    .groups
+                    .iter()
+                    .find(|group| group.id == cmd.group_id)
+                    .map(|group| group.name.clone())
+            });
+            let group = cx.new(|cx| {
+                InputState::new(window, cx).default_value(group_name.unwrap_or_default())
+            });
+            crate::i18n::placeholder(&group, "分组名称（可选）", window, cx);
+            let target = su_target(&cmd);
+            let mode = if target.is_some() {
+                CommandMode::SwitchUser
+            } else if cmd.steps.is_empty() {
+                CommandMode::Plain
+            } else {
+                CommandMode::Interactive
+            };
+            let switch =
+                SwitchDraft::new(target.map(|user| (user, cmd.steps.as_slice())), window, cx);
+            let body = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(3, 6)
+                    .default_value(if mode == CommandMode::Plain {
+                        cmd.command
+                    } else {
+                        String::new()
+                    })
+            });
+            crate::i18n::placeholder(&body, "命令内容", window, cx);
+            cx.subscribe_in(&body, window, |workspace, _, event, _, cx| match event {
                 InputEvent::PressEnter {
                     secondary: true, ..
                 } => workspace.save_command_draft(cx),
@@ -290,14 +435,33 @@ impl TerminalWorkspace {
                 _ => {}
             })
             .detach();
-        }
-        cx.focus_view(&title, window);
-        self.command_panel.draft = Some(Draft {
-            title,
-            command,
-            group,
-            description,
+            let steps = if mode == CommandMode::Interactive {
+                cmd.steps
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, step)| StepDraft::new(step, index == 0, window, cx))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let description =
+                cx.new(|cx| InputState::new(window, cx).default_value(cmd.description));
+            crate::i18n::placeholder(&description, "说明（可选）", window, cx);
+            CommandDraft {
+                id: cmd.id,
+                description,
+                group,
+                mode,
+                body,
+                steps,
+                switch,
+                scroll: PanelScroll::default(),
+            }
         });
+        let draft = Draft { title, command };
+        draft.refresh_title_hint(window, cx);
+        cx.focus_view(&draft.title, window);
+        self.command_panel.draft = Some(draft);
         self.command_panel.error = None;
         cx.notify();
     }
@@ -306,34 +470,36 @@ impl TerminalWorkspace {
         let Some(draft) = &self.command_panel.draft else {
             return;
         };
-        let title = draft.title.read(cx).value().trim().to_owned();
-        let body = draft
-            .command
-            .as_ref()
-            .map(|input| input.read(cx).value().to_string());
-        let description = draft
-            .description
-            .as_ref()
-            .map(|input| input.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
-        if title.is_empty() || body.as_ref().is_some_and(|value| value.trim().is_empty()) {
+        let title = draft.title(cx);
+        if title.is_empty() {
             self.command_panel.error = Some("请填写名称和命令内容。".into());
             cx.notify();
             return;
         }
-        let group = draft
-            .group
+        let command = match draft
+            .command
             .as_ref()
-            .map(|input| input.read(cx).value().trim().to_owned());
+            .map(|cmd| cmd.read(&title, cx))
+            .transpose()
+        {
+            Ok(command) => command,
+            Err(message) => {
+                self.command_panel.error = Some(message.into());
+                cx.notify();
+                return;
+            }
+        };
+        let group_name = draft.command.as_ref().map_or(title, |cmd| {
+            let name = cmd.group.read(cx).value();
+            if name.trim().is_empty() {
+                tr("我的命令").to_owned()
+            } else {
+                name.trim().to_owned()
+            }
+        });
+        let mut saved_item = None;
         if self.change_commands(
-            move |state| {
-                let group_name = if body.is_some() {
-                    group
-                        .filter(|v| !v.is_empty())
-                        .unwrap_or_else(|| crate::i18n::tr("我的命令").into())
-                } else {
-                    title.clone()
-                };
+            |state| {
                 let group_id = if let Some(group) = state
                     .groups
                     .iter()
@@ -349,47 +515,41 @@ impl TerminalWorkspace {
                     id
                 };
                 state.collapsed_groups.open_key = format!("custom-{group_id}");
-                if let Some(command) = body {
-                    state.commands.push(CustomCommand {
-                        id: Uuid::new_v4().to_string(),
-                        name: title.clone(),
-                        title,
-                        command,
-                        group_id,
-                        description,
-                    });
+                if let Some(mut command) = command {
+                    command.group_id = group_id;
+                    if command.id.is_empty() {
+                        command.id = Uuid::new_v4().to_string();
+                        saved_item = Some(format!("item-{}", command.id));
+                        state.commands.push(command);
+                    } else if let Some(previous) =
+                        state.commands.iter_mut().find(|item| item.id == command.id)
+                    {
+                        saved_item = Some(format!("item-{}", command.id));
+                        *previous = command;
+                    }
+                } else {
+                    saved_item = Some(state.collapsed_groups.open_key.clone());
                 }
             },
             cx,
         ) {
             self.command_panel.draft = None;
+            if let Some(target) = saved_item {
+                self.command_panel.scroll.request(target);
+            }
             cx.notify();
         }
     }
 
-    fn request_delete_group(&mut self, group_id: String, cx: &mut Context<Self>) {
+    fn request_delete(&mut self, target: PendingDelete, cx: &mut Context<Self>) {
         self.command_panel.draft = None;
         self.command_panel.error = None;
-        let target = PendingDelete::Group(group_id);
-        self.command_panel.pending_delete =
-            if self.command_panel.pending_delete.as_ref() == Some(&target) {
-                None
-            } else {
-                Some(target)
-            };
-        cx.notify();
-    }
-
-    fn request_delete_command(&mut self, command_id: String, cx: &mut Context<Self>) {
-        self.command_panel.draft = None;
-        self.command_panel.error = None;
-        let target = PendingDelete::Command(command_id);
-        self.command_panel.pending_delete =
-            if self.command_panel.pending_delete.as_ref() == Some(&target) {
-                None
-            } else {
-                Some(target)
-            };
+        if self.command_panel.pending_delete.as_ref() == Some(&target) {
+            self.command_panel.dismiss_delete();
+        } else {
+            self.command_panel.pending_delete = Some(target);
+            self.command_panel.scroll.request("delete".into());
+        }
         cx.notify();
     }
 
@@ -448,7 +608,11 @@ impl TerminalWorkspace {
     }
 
     pub(super) fn focus_command_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.focus_view(&self.command_panel.search, window);
+        if let Some(draft) = &self.command_panel.draft {
+            cx.focus_view(&draft.title, window);
+        } else {
+            cx.focus_view(&self.command_panel.search, window);
+        }
     }
 
     pub(super) fn render_commands_panel(
@@ -476,50 +640,58 @@ impl TerminalWorkspace {
         let searched = !query.is_empty();
         let workspace = cx.weak_entity();
         let has_hidden = !panel.state.hidden_builtin_commands.is_empty();
-        let add = icon_button("commands-add", IconName::Plus, crate::i18n::tr("新建快捷命令或分组")).dropdown_menu(
-            move |menu, _, _| {
-                let app = workspace.clone();
-                let group_app = workspace.clone();
-                let restore_app = workspace.clone();
-                menu.item(
-                    PopupMenuItem::new(crate::i18n::tr("新建命令"))
-                        .icon(Icon::new(IconName::Terminal))
-                        .on_click(move |_, window, cx| {
-                            let _ = app.update(cx, |workspace, cx| {
-                                workspace.open_command_draft(true, None, window, cx)
+        let add = icon_button(
+            "commands-add",
+            IconName::Plus,
+            crate::i18n::tr("新建快捷命令或分组"),
+        )
+        .dropdown_menu(move |menu, _, _| {
+            let app = workspace.clone();
+            let group_app = workspace.clone();
+            let restore_app = workspace.clone();
+            menu.item(
+                PopupMenuItem::new(crate::i18n::tr("新建命令"))
+                    .icon(Icon::new(IconName::Terminal))
+                    .on_click(move |_, window, cx| {
+                        let _ = app.update(cx, |workspace, cx| {
+                            workspace.open_command_draft(
+                                Some(CustomCommand::default()),
+                                None,
+                                window,
+                                cx,
+                            )
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(crate::i18n::tr("新建分组"))
+                    .icon(Icon::new(IconName::FolderPlus))
+                    .on_click(move |_, window, cx| {
+                        let _ = group_app.update(cx, |workspace, cx| {
+                            workspace.open_command_draft(None, None, window, cx)
+                        });
+                    }),
+            )
+            .when(has_hidden, |menu| {
+                menu.separator().item(
+                    PopupMenuItem::new(crate::i18n::tr("恢复内置命令"))
+                        .icon(Icon::new(IconName::Undo2))
+                        .on_click(move |_, _, cx| {
+                            let _ = restore_app.update(cx, |workspace, cx| {
+                                workspace.change_commands(
+                                    |state| state.hidden_builtin_commands.clear(),
+                                    cx,
+                                );
                             });
                         }),
                 )
-                .item(
-                    PopupMenuItem::new(crate::i18n::tr("新建分组"))
-                        .icon(Icon::new(IconName::FolderPlus))
-                        .on_click(move |_, window, cx| {
-                            let _ = group_app.update(cx, |workspace, cx| {
-                                workspace.open_command_draft(false, None, window, cx)
-                            });
-                        }),
-                )
-                .when(has_hidden, |menu| {
-                    menu.separator().item(
-                        PopupMenuItem::new(crate::i18n::tr("恢复内置命令"))
-                            .icon(Icon::new(IconName::Undo2))
-                            .on_click(move |_, _, cx| {
-                                let _ = restore_app.update(cx, |workspace, cx| {
-                                    workspace.change_commands(
-                                        |state| state.hidden_builtin_commands.clear(),
-                                        cx,
-                                    );
-                                });
-                            }),
-                    )
-                })
-            },
-        );
+            })
+        });
         let session_active = self
             .focused_pane_entity()
             .is_some_and(|pane| pane.read(cx).status == TerminalSessionStatus::Active);
 
-        let panel = div()
+        let header = div()
             .id("command-workspace")
             .w(px(360.0))
             .h_full()
@@ -536,7 +708,7 @@ impl TerminalWorkspace {
                         || workspace.command_panel.pending_delete.is_some())
                 {
                     workspace.command_panel.draft = None;
-                    workspace.command_panel.pending_delete = None;
+                    workspace.command_panel.dismiss_delete();
                     workspace.command_panel.error = None;
                     workspace.focus_command_search(window, cx);
                     cx.stop_propagation();
@@ -575,7 +747,7 @@ impl TerminalWorkspace {
                                     .child(header_subtitle),
                             ),
                     )
-                    .child(add)
+                    .when(panel.draft.is_none(), |el| el.child(add))
                     .child(
                         icon_button("commands-clear", IconName::Eraser, crate::i18n::tr("清屏"))
                             .disabled(!session_active)
@@ -586,7 +758,13 @@ impl TerminalWorkspace {
                                 }
                             })),
                     ),
-            )
+            );
+        if let Some(draft) = &panel.draft {
+            return header
+                .child(self.render_command_draft(draft, theme, cx))
+                .into_any_element();
+        }
+        let panel = header
             .child(
                 div().px(px(12.0)).pt(px(10.0)).pb(px(8.0)).flex_shrink_0().child(
                     Input::new(&panel.search)
@@ -614,25 +792,17 @@ impl TerminalWorkspace {
                         }),
                 ),
             )
-            .child(
+            .child(panel.scroll.viewport(
+                "commands-list-viewport",
                 div()
-                    .id("commands-list-viewport")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
                     .px(px(12.0))
                     .pb(px(12.0))
-                    .children(
-                        panel
-                            .draft
-                            .as_ref()
-                            .map(|draft| self.render_command_draft(draft, theme, cx)),
-                    )
                     .when_some(panel.error.clone(), |el, err| {
-                        el.child(
+                        el.child(panel.scroll.reveal_start(
+                            "error",
                             div()
                                 .flex_shrink_0()
                                 .px(px(8.0))
@@ -642,7 +812,7 @@ impl TerminalWorkspace {
                                 .text_xs()
                                 .text_color(theme.error_text())
                                 .child(crate::i18n::error(&err)),
-                        )
+                        ))
                     })
                     .when(groups.is_empty(), |el| {
                         el.child(
@@ -756,6 +926,10 @@ impl TerminalWorkspace {
                                         .justify_start()
                                         .gap(px(6.0))
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.command_panel.dismiss_delete();
+                                            if !open {
+                                                this.command_panel.scroll.request(key.clone());
+                                            }
                                             let key = key.clone();
                                             this.change_commands(
                                                 |state| {
@@ -816,7 +990,7 @@ impl TerminalWorkspace {
                                             .focus_visible(|el| el.opacity(1.0))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_command_draft(
-                                                    true,
+                                                    Some(CustomCommand::default()),
                                                     Some(add_name.clone()),
                                                     window,
                                                     cx,
@@ -841,7 +1015,7 @@ impl TerminalWorkspace {
                                                     .focus_visible(|el| el.opacity(1.0))
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.request_delete_group(del_gid.clone(), cx);
+                                                this.request_delete(PendingDelete::Group(del_gid.clone()), cx);
                                             })),
                                         )
                                     })
@@ -893,11 +1067,12 @@ impl TerminalWorkspace {
                                 let confirm_name = group.title.clone();
                                 el.child(
                                     div().ml(px(6.0)).child(render_delete_confirm(
+                                        &panel.scroll,
                                         &format!("group-{}", group.key),
                                         confirm_text,
                                         theme,
                                         cx.listener(|this, _, _, cx| {
-                                            this.command_panel.pending_delete = None;
+                                            this.command_panel.dismiss_delete();
                                             cx.notify();
                                         }),
                                         cx.listener(move |this, _, window, cx| {
@@ -943,7 +1118,7 @@ impl TerminalWorkspace {
                                                 )
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.open_command_draft(
-                                                        true,
+                                                        Some(CustomCommand::default()),
                                                         Some(empty_name.clone()),
                                                         window,
                                                         cx,
@@ -983,8 +1158,9 @@ impl TerminalWorkspace {
                                     ),
                                 )
                             })
+                            .map(|block| panel.scroll.reveal_start(&group.key, block))
                     })),
-            );
+            ));
         if animate_enter {
             enter_panel(panel, "commands-panel-enter", cx)
         } else {
@@ -998,12 +1174,12 @@ impl TerminalWorkspace {
         theme: &KunTheme,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let has_title = !draft.title.read(cx).value().trim().is_empty();
-        let has_body = draft
-            .command
-            .as_ref()
-            .is_none_or(|body| !body.read(cx).value().trim().is_empty());
+        let has_title = !draft.title(cx).is_empty();
+        let has_body = draft.command.as_ref().is_none_or(|cmd| {
+            cmd.mode != CommandMode::Plain || !cmd.body.read(cx).value().trim().is_empty()
+        });
         let command_form = draft.command.is_some();
+        let editing = draft.command.as_ref().is_some_and(|cmd| !cmd.id.is_empty());
         let groups: Vec<String> = self
             .command_panel
             .state
@@ -1011,7 +1187,7 @@ impl TerminalWorkspace {
             .iter()
             .map(|group| group.name.clone())
             .collect();
-        div()
+        let form = div()
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -1025,12 +1201,22 @@ impl TerminalWorkspace {
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(if command_form {
+                    .child(if editing {
+                        tr("编辑命令")
+                    } else if command_form {
                         crate::i18n::tr("新建命令")
                     } else {
                         crate::i18n::tr("新建分组")
                     }),
             )
+            .when(editing, |form| {
+                form.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(tr("保存后，所有绑定此命令的连接都会使用新内容。")),
+                )
+            })
             .child(
                 Input::new(&draft.title)
                     .small()
@@ -1042,21 +1228,22 @@ impl TerminalWorkspace {
             )
             .children(
                 draft
-                    .description
+                    .command
                     .as_ref()
-                    .map(|description| Input::new(description).small().aria_label(crate::i18n::tr("说明"))),
+                    .map(|cmd| Input::new(&cmd.description).small().aria_label(tr("说明"))),
             )
-            .children(draft.group.as_ref().map(|group| {
-                let group = group.clone();
+            .children(draft.command.as_ref().map(|cmd| {
+                let group = cmd.group.clone();
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.0))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&group).small().aria_label(crate::i18n::tr("命令分组"))),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&group)
+                                .small()
+                                .aria_label(crate::i18n::tr("命令分组")),
+                        ),
                     )
                     .when(!groups.is_empty(), |el| {
                         el.child(
@@ -1081,15 +1268,42 @@ impl TerminalWorkspace {
                         )
                     })
             }))
-            .children(draft.command.as_ref().map(|command| {
-                Textarea::new(command)
-                    .h(px(66.0))
-                    .small()
-                    .font_family("monospace")
-                    .aria_label(crate::i18n::tr("命令内容"))
-            }))
+            .children(draft.command.as_ref().map(|cmd| {
+                cmd.scroll.reveal_start("mode", self.render_command_body(cmd, theme, cx))
+            }));
+        let editor = if let Some(cmd) = &draft.command
+            && cmd.mode == CommandMode::Interactive
+        {
+            cmd.scroll.viewport("commands-editor", form)
+        } else {
+            // Keep Save next to a short form, still scroll on small windows.
+            div()
+                .id("commands-editor")
+                .min_h_0()
+                .overflow_y_scroll()
+                .when_some(draft.command.as_ref(), |el, cmd| el.track_scroll(&cmd.scroll.handle))
+                .child(form)
+                .into_any_element()
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(12.0))
+            .child(editor)
+            .when_some(self.command_panel.error.as_ref(), |el, err| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.error_text())
+                        .child(crate::i18n::error(err)),
+                )
+            })
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .justify_end()
                     .gap(px(5.0))
@@ -1128,6 +1342,8 @@ impl TerminalWorkspace {
     ) -> AnyElement {
         let body = item.command.clone();
         let copy = body.clone();
+        let interactive = item.interactive;
+        let run_command_id = item.id.clone();
         let id = item.id.clone();
         let item_title = item.title.clone();
         let builtin = item.builtin;
@@ -1146,10 +1362,32 @@ impl TerminalWorkspace {
                 .group_hover("command-card", |el| el.opacity(1.0))
                 .focus_visible(|el| el.opacity(1.0))
         };
-        let menu = secondary(action_id, IconName::Ellipsis, crate::i18n::tr("命令操作")).dropdown_menu(
-            move |menu, _, _| {
+        let menu = secondary(action_id, IconName::Ellipsis, crate::i18n::tr("命令操作"))
+            .dropdown_menu(move |menu, _, _| {
                 let app = workspace.clone();
                 let id = id.clone();
+                let menu = menu.when(!builtin, |menu| {
+                    let editor = workspace.clone();
+                    let edit_id = id.clone();
+                    menu.item(
+                        PopupMenuItem::new(tr("编辑命令"))
+                            .icon(Icon::new(IconName::Pencil))
+                            .on_click(move |_, window, cx| {
+                                let _ = editor.update(cx, |workspace, cx| {
+                                    if let Some(cmd) = workspace
+                                        .command_panel
+                                        .state
+                                        .commands
+                                        .iter()
+                                        .find(|command| command.id == edit_id)
+                                        .cloned()
+                                    {
+                                        workspace.open_command_draft(Some(cmd), None, window, cx);
+                                    }
+                                });
+                            }),
+                    )
+                });
                 menu.item(
                     PopupMenuItem::new(if builtin {
                         crate::i18n::tr("隐藏内置命令")
@@ -1174,13 +1412,12 @@ impl TerminalWorkspace {
                                     cx,
                                 );
                             } else {
-                                workspace.request_delete_command(id, cx);
+                                workspace.request_delete(PendingDelete::Command(id), cx);
                             }
                         });
                     }),
                 )
-            },
-        );
+            });
         let run = gpui_kit::base::Button::new(run_id)
             .accessibility_label(format!("{} · {}", crate::i18n::tr("运行命令"), item.title))
             .disabled(!session_active)
@@ -1199,7 +1436,13 @@ impl TerminalWorkspace {
                 if let Some(pane) = workspace.focused_pane_entity()
                     && pane.read(cx).status == TerminalSessionStatus::Active
                 {
-                    pane.update(cx, |view, cx| view.run_command_snippet(&body, cx));
+                    pane.update(cx, |view, cx| {
+                        if interactive {
+                            view.run_interactive_command(&run_command_id, cx);
+                        } else {
+                            view.run_command_snippet(&body, cx);
+                        }
+                    });
                     workspace.focus_active_terminal(window, cx);
                 }
             }))
@@ -1226,13 +1469,17 @@ impl TerminalWorkspace {
                                 theme.surface
                             })
                             .child(
-                                Icon::new(IconName::Play)
-                                    .size(px(11.0))
-                                    .text_color(if session_active {
-                                        theme.accent_text()
-                                    } else {
-                                        theme.secondary_text()
-                                    }),
+                                Icon::new(if interactive {
+                                    IconName::ListChecks
+                                } else {
+                                    IconName::Play
+                                })
+                                .size(px(11.0))
+                                .text_color(if session_active {
+                                    theme.accent_text()
+                                } else {
+                                    theme.secondary_text()
+                                }),
                             ),
                     )
                     .child(
@@ -1268,31 +1515,30 @@ impl TerminalWorkspace {
                     .child(item.command),
             );
         // Keep secondary actions outside the run target, including while a menu is open.
-        let card = div()
-            .group("command-card")
-            .relative()
-            .child(run)
-            .child(
-                div()
-                    .absolute()
-                    .top(px(7.0))
-                    .right(px(7.0))
-                    .occlude()
-                    .flex()
-                    .gap(px(2.0))
-                    .child(
-                        secondary(copy_id, IconName::Copy, crate::i18n::tr("复制命令"))
-                            .on_click(move |_, window, cx| {
+        let card = div().group("command-card").relative().child(run).child(
+            div()
+                .absolute()
+                .top(px(7.0))
+                .right(px(7.0))
+                .occlude()
+                .flex()
+                .gap(px(2.0))
+                .when(!interactive, |el| {
+                    el.child(
+                        secondary(copy_id, IconName::Copy, crate::i18n::tr("复制命令")).on_click(
+                            move |_, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                                 window.push_notification(
                                     notice_notification(crate::i18n::tr("命令已复制"), cx)
                                         .id::<CommandItem>(),
                                     cx,
                                 );
-                            }),
+                            },
+                        ),
                     )
-                    .child(menu),
-            );
+                })
+                .child(menu),
+        );
         let confirm_id = item.id.clone();
         let confirm_title = item_title;
         let confirm_msg = if crate::i18n::english() {
@@ -1308,11 +1554,12 @@ impl TerminalWorkspace {
             .child(card)
             .when(confirming_delete, |el| {
                 el.child(render_delete_confirm(
+                    &self.command_panel.scroll,
                     &format!("command-{}", confirm_id),
                     confirm_msg,
                     theme,
                     cx.listener(|this, _, _, cx| {
-                        this.command_panel.pending_delete = None;
+                        this.command_panel.dismiss_delete();
                         cx.notify();
                     }),
                     cx.listener(move |this, _, window, cx| {
@@ -1320,11 +1567,14 @@ impl TerminalWorkspace {
                     }),
                 ))
             })
-            .into_any_element()
+            .map(|card| {
+                self.command_panel.scroll.reveal_start(&format!("item-{}", item.id), card)
+            })
     }
 }
 
 fn render_delete_confirm(
+    scroll: &PanelScroll,
     id_suffix: &str,
     message: String,
     theme: &KunTheme,
@@ -1382,13 +1632,38 @@ fn render_delete_confirm(
                     .on_click(on_confirm),
                 ),
         )
-        .into_any_element()
+        .map(|confirm| scroll.reveal("delete", confirm))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use kun_proto::CommandCollapseState;
+
+    #[test]
+    fn interactive_cards_show_only_safe_step_previews_and_search_terms() {
+        let mut command = su_template();
+        command.id = "test".into();
+        command.steps[1].send = "example-secret".into();
+        let state = CommandState {
+            commands: vec![command],
+            ..Default::default()
+        };
+
+        let groups = build_command_groups(&state, "su - capaa");
+        let card = &groups[0].items[0];
+        assert!(card.interactive);
+        assert_eq!(card.command, "su - root → su - capaa");
+        assert!(build_command_groups(&state, "example-secret").is_empty());
+        let mut generic = state;
+        generic.commands[0].steps[0].send = "su - other".into();
+        let groups = build_command_groups(&generic, "su - other");
+        assert_eq!(
+            groups[0].items[0].command,
+            "su - other → •••••• → su - capaa"
+        );
+        assert!(build_command_groups(&generic, "example-secret").is_empty());
+    }
 
     #[test]
     fn remove_custom_group_deletes_group_commands_and_resets_open_key() {
@@ -1409,6 +1684,7 @@ mod tests {
                     name: "Status".into(),
                     title: "Status".into(),
                     description: String::new(),
+                    steps: Vec::new(),
                     command: "systemctl status app".into(),
                     group_id: "g1".into(),
                 },
@@ -1417,6 +1693,7 @@ mod tests {
                     name: "Logs".into(),
                     title: "Logs".into(),
                     description: String::new(),
+                    steps: Vec::new(),
                     command: "journalctl -u app".into(),
                     group_id: "g1".into(),
                 },
@@ -1425,6 +1702,7 @@ mod tests {
                     name: "Release".into(),
                     title: "Release".into(),
                     description: String::new(),
+                    steps: Vec::new(),
                     command: "./deploy.sh".into(),
                     group_id: "g2".into(),
                 },
@@ -1463,6 +1741,7 @@ mod tests {
                     name: "Orphan".into(),
                     title: "Orphan".into(),
                     description: String::new(),
+                    steps: Vec::new(),
                     command: "echo orphan".into(),
                     group_id: "missing-group".into(),
                 },
@@ -1471,6 +1750,7 @@ mod tests {
                     name: "Check Cluster".into(),
                     title: "Check Cluster".into(),
                     description: String::new(),
+                    steps: Vec::new(),
                     command: "kubectl get pods".into(),
                     group_id: "dsc".into(),
                 },
@@ -1479,6 +1759,7 @@ mod tests {
                     name: "Tail Logs".into(),
                     title: "Tail Logs".into(),
                     description: String::new(),
+                    steps: Vec::new(),
                     command: "kubectl logs -f app".into(),
                     group_id: "dsc".into(),
                 },

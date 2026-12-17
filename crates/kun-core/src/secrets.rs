@@ -5,7 +5,7 @@ use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use kun_proto::{Connection, Settings};
+use kun_proto::{CommandState, Connection, Settings};
 use rand::RngCore;
 use thiserror::Error;
 
@@ -76,6 +76,11 @@ pub fn encrypt_secret(config_dir: &Path, value: &str) -> Result<String, SecretEr
     if value.is_empty() || value.starts_with(ENCRYPTED_SECRET_PREFIX) {
         return Ok(value.to_string());
     }
+    encrypt_plaintext(config_dir, value)
+}
+
+/// Always seal new input, including a literal password that starts with `enc:v1:`.
+pub(crate) fn encrypt_plaintext(config_dir: &Path, value: &str) -> Result<String, SecretError> {
     let key = load_or_create_secret_key(config_dir)?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| SecretError::EncryptFailed)?;
 
@@ -124,6 +129,16 @@ pub fn redact_connection(mut conn: Connection) -> Connection {
     conn.password.clear();
     conn.passphrase.clear();
     conn
+}
+
+pub(crate) fn redact_command_secrets(state: &mut CommandState) {
+    for command in &mut state.commands {
+        for step in &mut command.steps {
+            if step.secret {
+                step.send.clear();
+            }
+        }
+    }
 }
 
 pub fn redact_settings(mut settings: Settings) -> Settings {

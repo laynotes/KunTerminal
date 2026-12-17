@@ -1,5 +1,6 @@
 mod ai;
 mod commands;
+mod panel_scroll;
 mod picker;
 mod port_forward;
 
@@ -18,9 +19,10 @@ use gpui_kit::{
     AnyElement, App, Context, CursorStyle, DragMoveEvent, Entity, KeyDownEvent, ScrollHandle,
     SharedString, WeakEntity, Window, div, prelude::*, px,
 };
-use kun_core::SessionBackend;
+use kun_core::session::AttachedTerminal;
+use kun_core::{CoreError, SessionBackend};
 use kun_layout::{LayoutNode, PaneKind, SplitDirection};
-use kun_proto::{CommandState, Connection, SessionInfo};
+use kun_proto::{CommandState, Connection, CustomCommand, SessionInfo};
 use kun_terminal::{PtyError, PtyEvent, TerminalTransport};
 use uuid::Uuid;
 
@@ -36,6 +38,7 @@ use crate::views::controls::{
 };
 use ai::Copilot;
 use commands::CommandPanel;
+use panel_scroll::PanelScroll;
 use picker::TerminalPicker;
 use port_forward::PortForwardPanel;
 
@@ -490,9 +493,8 @@ impl TerminalWorkspace {
     pub(crate) fn attach_pane(
         &mut self,
         pane_id: &str,
-        info: SessionInfo,
-        transport: Arc<dyn TerminalTransport>,
-        rx: Receiver<PtyEvent>,
+        (info, transport, rx): AttachedTerminal,
+        login: Result<Option<CustomCommand>, CoreError>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(pane) = self.panes.get(pane_id) else { return false };
@@ -507,7 +509,14 @@ impl TerminalWorkspace {
             .find_map(|tab| tab.layout.pane_mut(pane_id)) else { return false };
         *session_id = Some(info.id.clone());
         pane.update(cx, |view, cx| {
-            view.attach_session(info.id, info.os_type, transport, rx, cx)
+            view.attach_session(info.id, info.os_type, transport, rx, cx);
+            if connection.is_some() {
+                match login {
+                    Ok(Some(command)) => view.start_login_command(command, cx),
+                    Ok(None) => {}
+                    Err(err) => view.notice(&crate::i18n::error(&err), cx),
+                }
+            }
         });
         cx.notify();
         true
@@ -551,7 +560,7 @@ impl TerminalWorkspace {
                 Ok((info, transport, rx)) => {
                     let session = info.id.clone();
                     let attached = this.update(cx, |ws, cx| {
-                        let attached = ws.attach_pane(&id, info, transport, rx, cx);
+                        let attached = ws.attach_pane(&id, (info, transport, rx), Ok(None), cx);
                         if attached {
                             ws.emit_log("success", "已启动本地终端会话", cx);
                         }

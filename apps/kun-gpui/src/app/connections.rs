@@ -1,13 +1,12 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use async_channel::Receiver;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, Window};
 use kun_core::sftp::{Directory, FtpConnection, RemotePath, SftpConnection};
 use kun_core::{BastionDependents, CoreError, HostKeyConflict, JumpConnectStage};
-use kun_proto::{Connection, ConnectionTestResult, JumpHostMode, PortForwardRule, SessionInfo};
-use kun_terminal::{PtyEvent, TerminalTransport};
+use kun_core::session::AttachedTerminal;
+use kun_proto::{Connection, ConnectionTestResult, CustomCommand, JumpHostMode, PortForwardRule};
 
 use super::sftp::{RemoteClient, Side, endpoint_name};
 use super::{Feedback, KunTerminalApp, MainTab};
@@ -64,6 +63,7 @@ pub(crate) enum ConnectionAction {
     MoveToGroup(String, String),
     Run(String, SshOperation),
     SetKeyAuth(bool),
+    SetLoginCommand(String),
     SetJumpMode(JumpHostMode),
     SetJumpHostId(String),
     SetGroupJumpHost(String, Option<String>),
@@ -104,7 +104,7 @@ enum SshOrigin {
 
 enum SshOutcome {
     Tested(ConnectionTestResult),
-    Connected(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>),
+    Connected(AttachedTerminal, Result<Option<CustomCommand>, CoreError>),
     Sftp(Side, RemoteClient, RemotePath, Result<Directory<RemotePath>, CoreError>),
     IdeFiles(SftpConnection, Directory<RemotePath>),
 }
@@ -186,6 +186,12 @@ pub(crate) fn group_name(conn: &Connection) -> &str {
 }
 
 impl KunTerminalApp {
+    pub(crate) fn connection_target_changed(&mut self) {
+        if let Some(editor) = &mut self.connection_ui.editor {
+            editor.login_command.target_changed();
+        }
+    }
+
     pub(crate) fn clear_group_editor_error(&mut self) {
         if let Some(editor) = &mut self.connection_ui.group_editor {
             editor.error = None;
@@ -249,6 +255,7 @@ impl KunTerminalApp {
             ConnectionAction::Duplicate(id) => {
                 if let Some(mut connection) = self.saved_connection(&id).cloned() {
                     connection.id.clear();
+                    connection.login_command_id.clear();
                     connection.name.push_str(tr(" 副本"));
                     connection.last_connected.clear();
                     connection.status = "disconnected".into();
@@ -354,6 +361,12 @@ impl KunTerminalApp {
             ConnectionAction::SetKeyAuth(use_key) => {
                 if let Some(editor) = &mut self.connection_ui.editor {
                     editor.use_key = use_key;
+                    editor.feedback = None;
+                }
+            }
+            ConnectionAction::SetLoginCommand(id) => {
+                if let Some(editor) = &mut self.connection_ui.editor {
+                    editor.login_command.select(id);
                     editor.feedback = None;
                 }
             }
@@ -830,7 +843,9 @@ impl KunTerminalApp {
         cx: &mut Context<Self>,
     ) {
         self.connection_ui.return_focus = window.focused(cx);
-        let editor = ConnectionEditor::new(connection, window, cx);
+        // The terminal panel saves changes independently of the app's startup snapshot.
+        let commands = self.config_store.load_readonly().state.commands;
+        let editor = ConnectionEditor::new(connection, commands, window, cx);
         editor.focus(window, cx);
         self.connection_ui.editor = Some(editor);
     }
@@ -1334,7 +1349,16 @@ impl KunTerminalApp {
                         .map(SshOutcome::Tested),
                     SshOperation::Connect | SshOperation::IdeTerminal => worker_backend
                         .create_ssh_session_with_hops(&conn, &hops, keepalive, cols, rows, progress_cb)
-                        .map(|(info, transport, rx)| SshOutcome::Connected(info, transport, rx)),
+                        .map(|session| {
+                            // Resolve on the worker after host verification. A missing
+                            // command/key must never break a successful SSH login.
+                            let login = if request.operation == SshOperation::Connect {
+                                store.read_login_command_with_secrets(&conn)
+                            } else {
+                                Ok(None)
+                            };
+                            SshOutcome::Connected(session, login)
+                        }),
                     SshOperation::IdeFiles => {
                         let client = worker_backend.open_sftp_with_hops(&conn, &hops, keepalive)?;
                         let directory = client.list(&RemotePath::from("."))?;
@@ -1361,7 +1385,7 @@ impl KunTerminalApp {
         cx.spawn_in(window, async move |this, cx| {
             let (request, outcome) = work.await;
             let session_id = match &outcome {
-                Ok(SshOutcome::Connected(info, _, _)) => Some(info.id.clone()),
+                Ok(SshOutcome::Connected((info, _, _), _)) => Some(info.id.clone()),
                 _ => None,
             };
             if this
@@ -1386,7 +1410,7 @@ impl KunTerminalApp {
     ) {
         if let SshOrigin::Terminal(pane_id) = &request.origin {
             if !self.terminal_workspace.read(cx).is_connecting(pane_id, cx) {
-                if let Ok(SshOutcome::Connected(info, _, _)) = outcome {
+                if let Ok(SshOutcome::Connected((info, _, _), _)) = outcome {
                     let _ = self.backend.close_session(&info.id);
                     ConnectedProfiles::refresh(cx);
                 }
@@ -1404,13 +1428,13 @@ impl KunTerminalApp {
                 let message = Message::Test(result.message, result.latency);
                 self.report_ssh_result(&request, result.ok, message, cx);
             }
-            Ok(SshOutcome::Connected(info, transport, rx)) => {
+            Ok(SshOutcome::Connected((info, transport, rx), login)) => {
                 if request.operation == SshOperation::IdeTerminal {
                     self.set_ide_terminal(info, transport, rx, window, cx);
                 } else if let SshOrigin::Terminal(pane_id) = &request.origin {
                     let session_id = info.id.clone();
                     let connected = self.terminal_workspace.update(cx, |ws, cx| {
-                        ws.attach_pane(pane_id, info, transport, rx, cx)
+                        ws.attach_pane(pane_id, (info, transport, rx), login, cx)
                     });
                     if connected {
                         let conn_id = request.conn.id.clone();
@@ -1535,5 +1559,95 @@ impl KunTerminalApp {
         } else {
             self.connection_ui.feedback = feedback;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::ai_settings::AiProviders;
+    use crate::persistence::DesktopRuntime;
+    use gpui_kit::{TestAppContext, base::Root, test::TestWindowExt};
+    use kun_core::ConfigStore;
+
+    #[gpui_kit::test]
+    fn login_command_picker_reads_new_commands_and_clears_on_host_change(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let profile = store
+            .save_connection(Connection {
+                name: "Server".into(),
+                host: "server.invalid".into(),
+                username: "user".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        cx.update(|cx| {
+            cx.set_global(DesktopRuntime::with_config(store.clone()));
+            cx.set_global(AiProviders::default());
+            gpui_kit::init(cx);
+        });
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = KunTerminalApp::new(None, None, window, cx);
+                view.current_tab = MainTab::Connections;
+                view
+            });
+            app = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        store
+            .update_commands(|state| {
+                state.commands.push(CustomCommand {
+                    id: "after-start".into(),
+                    title: "Current user".into(),
+                    command: "whoami".into(),
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+        let edit = |window: &mut Window, cx: &mut App| {
+            app.update(cx, |app, cx| {
+                app.handle_connection_action(ConnectionAction::Edit(profile.id.clone()), window, cx);
+            });
+            window.render_frame(cx);
+        };
+        cx.update(|window, cx| {
+            edit(window, cx);
+            window.click("connection-login-command", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find_all("popup-menu").len(), 1);
+            window.press("up", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            window.click("connection-save", cx);
+        });
+        assert_eq!(
+            store.load_readonly().state.connections[0].login_command_id,
+            "after-start"
+        );
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let duplicate = ConnectionAction::Duplicate(profile.id.clone());
+                app.handle_connection_action(duplicate, window, cx);
+                let editor = app.connection_ui.editor.as_ref().unwrap();
+                assert!(editor.connection(cx).unwrap().login_command_id.is_empty());
+                app.handle_connection_action(ConnectionAction::Cancel, window, cx);
+            });
+            edit(window, cx);
+            let editor = app.read(cx).connection_ui.editor.as_ref().unwrap();
+            assert_eq!(editor.connection(cx).unwrap().login_command_id, "after-start");
+            window.press("tab", cx);
+            window.input("new-", cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("connection-save", cx);
+        });
+        let changed = &store.load_readonly().state.connections[0];
+        assert_ne!(changed.host, profile.host);
+        assert!(changed.login_command_id.is_empty());
     }
 }

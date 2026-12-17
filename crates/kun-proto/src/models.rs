@@ -115,6 +115,8 @@ pub struct Connection {
     pub jump_mode: JumpHostMode,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub jump_host_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub login_command_id: String,
 }
 
 fn default_ssh_port() -> i32 {
@@ -156,6 +158,35 @@ pub struct CustomCommand {
     pub command: String,
     #[serde(default)]
     pub group_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<CommandStep>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CommandStep {
+    pub id: String,
+    pub wait_for: String,
+    pub send: String,
+    pub secret: bool,
+}
+
+impl std::fmt::Debug for CommandStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandStep")
+            .field("id", &self.id)
+            .field("wait_for", &self.wait_for)
+            .field(
+                "send",
+                &if self.secret {
+                    "[redacted]"
+                } else {
+                    &self.send
+                },
+            )
+            .field("secret", &self.secret)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -526,6 +557,35 @@ mod tests {
         assert!(roundtrip.get("openAIModel").is_some());
         assert!(roundtrip.get("openAIModels").is_some());
         assert!(roundtrip.get("openAIMultiModal").is_some());
+    }
+
+    #[test]
+    fn quick_command_steps_and_login_binding_are_optional_in_legacy_configs() {
+        let legacy: LegacyConfigState = serde_json::from_str(
+            r#"{"connections":[{"id":"c1"}],"commands":{"commands":[{"id":"run","command":"pwd"}]}}"#,
+        )
+        .unwrap();
+        assert!(legacy.connections[0].login_command_id.is_empty());
+        assert!(legacy.commands.commands[0].steps.is_empty());
+        let mut json = serde_json::to_value(legacy).unwrap();
+        assert!(json["connections"][0].get("loginCommandId").is_none());
+        assert!(json["commands"]["commands"][0].get("steps").is_none());
+
+        json["connections"][0]["loginCommandId"] = "switch".into();
+        json["commands"]["commands"][0] = serde_json::json!({
+            "id": "switch",
+            "steps": [
+                {"id": "a", "send": "su - root"},
+                {"id": "b", "waitFor": "Password:", "send": "private-input", "secret": true}
+            ]
+        });
+        let parsed: LegacyConfigState = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.connections[0].login_command_id, "switch");
+        let command = &parsed.commands.commands[0];
+        assert!(command.command.is_empty());
+        assert!(!command.steps[0].secret);
+        assert_eq!(command.steps[1].wait_for, "Password:");
+        assert!(!format!("{command:?}").contains("private-input"));
     }
 
     #[test]

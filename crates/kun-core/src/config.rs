@@ -1,12 +1,12 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use kun_proto::{
-    AIProviderSettings, AiApiProvider, CommandState, Connection, JumpHostMode, LegacyConfigState,
-    PortForwardDirection, PortForwardRule, PortForwardScope, Settings,
+    AIProviderSettings, AiApiProvider, CommandState, Connection, CustomCommand, JumpHostMode,
+    LegacyConfigState, PortForwardDirection, PortForwardRule, PortForwardScope, Settings,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -16,7 +16,8 @@ use crate::jump::{
     would_create_cycle_for_group,
 };
 use crate::secrets::{
-    decrypt_secret, encrypt_secret, redact_connection, redact_settings, resolve_connection_secrets,
+    ENCRYPTED_SECRET_PREFIX, decrypt_secret, encrypt_plaintext, encrypt_secret,
+    redact_command_secrets, redact_connection, redact_settings, resolve_connection_secrets,
 };
 use crate::session::CoreError;
 
@@ -68,7 +69,7 @@ impl ConfigStore {
     }
 
     /// Reads existing `KunTerminal/config.json` in read-only mode so legacy Go configurations
-    /// are never modified or overwritten on startup. Returns redacted connections and settings.
+    /// are never modified or overwritten on startup. Returns redacted credentials.
     pub fn load_readonly(&self) -> ConfigLoadResult {
         if !self.path.exists() {
             return ConfigLoadResult {
@@ -105,6 +106,7 @@ impl ConfigStore {
 
         parsed.settings = normalize_settings(parsed.settings);
         parsed.settings = redact_settings(parsed.settings);
+        redact_command_secrets(&mut parsed.commands);
         parsed.connections = parsed
             .connections
             .into_iter()
@@ -288,18 +290,121 @@ impl ConfigStore {
         Ok(redact_settings(normalize_settings(parsed.settings)))
     }
 
-    pub fn update_commands(&self, edit: impl FnOnce(&mut CommandState)) -> Result<CommandState, CoreError> {
+    /// Only the runner should receive decrypted steps. Editors use the redacted state.
+    pub fn read_command_with_secrets(&self, id: &str) -> Result<CustomCommand, CoreError> {
+        self.resolve_command(&self.read_raw_state_or_default()?, id)
+    }
+
+    /// Check the binding and resolve its command from the same snapshot. An open pane
+    /// may still hold an old profile after its target or automatic command changed.
+    pub fn read_login_command_with_secrets(
+        &self,
+        conn: &Connection,
+    ) -> Result<Option<CustomCommand>, CoreError> {
+        if conn.id.trim().is_empty()
+            || conn.login_command_id.trim().is_empty()
+            || !is_ssh_capable(conn)
+        {
+            return Ok(None);
+        }
+        let raw = self.read_raw_state_or_default()?;
+        let stored = parse_raw_connections(&raw)?;
+        let Some(saved) = stored.iter().find(|saved| saved.id == conn.id) else {
+            return Ok(None);
+        };
+        if !is_ssh_capable(saved)
+            || saved.host != conn.host
+            || saved.port != conn.port
+            || saved.username != conn.username
+            || saved.login_command_id != conn.login_command_id
+        {
+            return Ok(None);
+        }
+        self.resolve_command(&raw, &saved.login_command_id)
+            .map(Some)
+    }
+
+    fn resolve_command(
+        &self,
+        raw: &Map<String, Value>,
+        id: &str,
+    ) -> Result<CustomCommand, CoreError> {
+        let mut command = parse_commands(raw)?
+            .commands
+            .into_iter()
+            .find(|command| !id.trim().is_empty() && command.id == id)
+            .ok_or_else(|| CoreError::Validation("找不到指定的快捷命令".into()))?;
+        for step in command.steps.iter_mut().filter(|step| step.secret) {
+            if !step.send.starts_with(ENCRYPTED_SECRET_PREFIX) {
+                return Err(CoreError::Validation("请重新设置快捷命令密码".into()));
+            }
+            step.send = decrypt_secret(self.config_dir(), &step.send)
+                .map_err(|_| CoreError::Internal("解密快捷命令密码失败".into()))?;
+        }
+        Ok(command)
+    }
+
+    pub fn update_commands(
+        &self,
+        edit: impl FnOnce(&mut CommandState),
+    ) -> Result<CommandState, CoreError> {
         let _lock = lock_config()?;
         let mut raw = self.read_raw_state_or_default()?;
-        let parsed: LegacyConfigState = serde_json::from_value(Value::Object(raw.clone()))
-            .map_err(|err| CoreError::Internal(format!("读取命令配置失败: {err}")))?;
-        let mut commands = parsed.commands;
+        let stored = parse_commands(&raw)?;
+        let mut commands = stored.clone();
+        redact_command_secrets(&mut commands);
         edit(&mut commands);
-        let entry = raw.entry("commands").or_insert_with(|| Value::Object(Map::new()));
+        for command in &mut commands.commands {
+            if command.steps.is_empty() {
+                continue;
+            }
+            command.command.clear();
+            let prior = stored.commands.iter().find(|old| old.id == command.id);
+            let mut ids = HashSet::new();
+            for step in &mut command.steps {
+                if command.id.trim().is_empty()
+                    || step.id.trim().is_empty()
+                    || !ids.insert(&step.id)
+                {
+                    return Err(CoreError::Validation("快捷命令步骤标识无效".into()));
+                }
+                if !step.secret {
+                    continue;
+                }
+                // A masked field left blank preserves only its own saved ciphertext,
+                // even after inserting or reordering steps.
+                step.send = if step.send.is_empty() {
+                    prior
+                        .and_then(|old| old.steps.iter().find(|s| s.id == step.id && s.secret))
+                        .filter(|s| s.send.starts_with(ENCRYPTED_SECRET_PREFIX))
+                        .ok_or_else(|| CoreError::Validation("请填写快捷命令密码".into()))?
+                        .send
+                        .clone()
+                } else {
+                    encrypt_plaintext(self.config_dir(), &step.send)
+                        .map_err(|_| CoreError::Internal("加密快捷命令密码失败".into()))?
+                };
+            }
+        }
+        let remaining: HashSet<_> = commands.commands.iter().map(|c| c.id.as_str()).collect();
+        if let Some(connections) = raw.get_mut("connections").and_then(Value::as_array_mut) {
+            for conn in connections.iter_mut().filter_map(Value::as_object_mut) {
+                if let Some(id) = conn.get("loginCommandId").and_then(Value::as_str)
+                    && !remaining.contains(id)
+                    && stored.commands.iter().any(|old| old.id == id)
+                {
+                    conn.remove("loginCommandId");
+                }
+            }
+        }
+        let entry = raw
+            .entry("commands")
+            .or_insert_with(|| Value::Object(Map::new()));
         let mut fields = entry.as_object().cloned().unwrap_or_default();
         fields.extend(encode_object(&commands)?);
         *entry = Value::Object(fields);
         self.write_raw_state(&raw)?;
+        redact_command_secrets(&mut commands);
         Ok(commands)
     }
 
@@ -502,6 +607,7 @@ impl ConfigStore {
         conn.private_key_path = conn.private_key_path.trim().to_string();
         conn.private_key_name = conn.private_key_name.trim().to_string();
         conn.jump_host_id = conn.jump_host_id.trim().to_string();
+        conn.login_command_id = conn.login_command_id.trim().to_string();
 
         if conn.name.is_empty() || conn.host.is_empty() || conn.username.is_empty() {
             return Err(CoreError::Validation(
@@ -521,6 +627,7 @@ impl ConfigStore {
         if !is_ssh_capable(&conn) {
             conn.jump_mode = JumpHostMode::Direct;
             conn.jump_host_id.clear();
+            conn.login_command_id.clear();
         } else if conn.jump_mode != JumpHostMode::Custom {
             conn.jump_host_id.clear();
         }
@@ -541,6 +648,14 @@ impl ConfigStore {
         }
         let existing_conns = parse_raw_connections(&state)?;
         let group_jumps = read_group_jump_hosts(&state);
+        if !conn.login_command_id.is_empty()
+            && !parse_commands(&state)?
+                .commands
+                .iter()
+                .any(|c| c.id == conn.login_command_id)
+        {
+            return Err(CoreError::Validation("找不到指定的快捷命令".into()));
+        }
         if is_ssh_capable(&conn) {
             match conn.jump_mode {
                 JumpHostMode::Custom => {
@@ -638,6 +753,7 @@ impl ConfigStore {
                 "privateKeyName",
                 "jumpMode",
                 "jumpHostId",
+                "loginCommandId",
             ] {
                 existing.remove(field);
             }
@@ -962,6 +1078,14 @@ fn connection_id(value: &Value) -> Option<&str> {
     value.get("id").and_then(Value::as_str)
 }
 
+fn parse_commands(state: &Map<String, Value>) -> Result<CommandState, CoreError> {
+    match state.get("commands") {
+        None => Ok(CommandState::default()),
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|_| CoreError::Internal("读取命令配置失败".into())),
+    }
+}
+
 fn parse_raw_connections(state: &Map<String, Value>) -> Result<Vec<Connection>, CoreError> {
     match state.get("connections") {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -1067,7 +1191,229 @@ fn default_state() -> LegacyConfigState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::ENCRYPTED_SECRET_PREFIX;
+    use kun_proto::CommandStep;
+
+    fn switch_command(password: &str) -> CustomCommand {
+        CustomCommand {
+            id: "switch".into(),
+            steps: vec![
+                CommandStep {
+                    id: "start".into(),
+                    send: "su - root".into(),
+                    ..Default::default()
+                },
+                CommandStep {
+                    id: "password".into(),
+                    wait_for: "Password:".into(),
+                    send: password.into(),
+                    secret: true,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn command_edits_redact_and_preserve_secrets_by_step_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let password = "enc:v1:literal-password ";
+        let saved = store
+            .update_commands(|state| state.commands.push(switch_command(password)))
+            .unwrap();
+        assert_eq!(saved.commands[0], switch_command(""));
+        assert_eq!(store.load_readonly().state.commands, saved);
+        let raw = fs::read_to_string(store.path()).unwrap();
+        assert!(!raw.contains(password));
+        let stored: LegacyConfigState = serde_json::from_str(&raw).unwrap();
+        let ciphertext = &stored.commands.commands[0].steps[1].send;
+        assert!(ciphertext.starts_with(ENCRYPTED_SECRET_PREFIX));
+        assert_eq!(
+            store.read_command_with_secrets("switch").unwrap(),
+            switch_command(password)
+        );
+
+        let updated = store
+            .update_commands(|state| {
+                assert_eq!(*state, saved);
+                let command = &mut state.commands[0];
+                command.title = "Renamed".into();
+                command.steps.insert(
+                    0,
+                    CommandStep {
+                        id: "new".into(),
+                        send: "whoami".into(),
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+        assert!(updated.commands[0].steps[2].send.is_empty());
+        assert!(
+            fs::read_to_string(store.path())
+                .unwrap()
+                .contains(ciphertext)
+        );
+        assert_eq!(
+            store.read_command_with_secrets("switch").unwrap().steps[2].send,
+            password
+        );
+
+        store
+            .update_commands(|state| {
+                state.commands[0].steps[2].send = "changed".into();
+            })
+            .unwrap();
+        assert_eq!(
+            store.read_command_with_secrets("switch").unwrap().steps[2].send,
+            "changed"
+        );
+        assert!(
+            !fs::read_to_string(store.path())
+                .unwrap()
+                .contains("changed")
+        );
+        store
+            .update_commands(|state| {
+                state.commands[0].steps[2].secret = false;
+            })
+            .unwrap();
+        assert!(
+            store.read_command_with_secrets("switch").unwrap().steps[2]
+                .send
+                .is_empty()
+        );
+        assert!(
+            !fs::read_to_string(store.path())
+                .unwrap()
+                .contains(ENCRYPTED_SECRET_PREFIX)
+        );
+    }
+
+    #[test]
+    fn command_secrets_fail_closed_on_unrelated_ids_and_invalid_ciphertext() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        store
+            .update_commands(|state| state.commands.push(switch_command("test-secret")))
+            .unwrap();
+        assert!(
+            store
+                .update_commands(|state| state.commands[0].id = "other".into())
+                .is_err()
+        );
+        assert!(
+            store
+                .update_commands(|state| state.commands[0].steps[1].id = "other".into())
+                .is_err()
+        );
+        assert!(
+            store
+                .update_commands(|state| state.commands[0].steps[1].id = "start".into())
+                .is_err()
+        );
+        assert!(store.read_command_with_secrets("other").is_err());
+        assert_eq!(
+            store.read_command_with_secrets("switch").unwrap(),
+            switch_command("test-secret")
+        );
+        let mut raw = store.read_raw_state_or_default().unwrap();
+        for malformed in ["enc:v1:broken", "plaintext"] {
+            raw["commands"]["commands"][0]["steps"][1]["send"] = malformed.into();
+            store.write_raw_state(&raw).unwrap();
+            let err = store.read_command_with_secrets("switch").unwrap_err();
+            assert!(!err.to_string().contains(malformed));
+            assert!(
+                store.load_readonly().state.commands.commands[0].steps[1]
+                    .send
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn login_command_checks_profile_and_clears_binding_on_disable_or_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        store
+            .update_commands(|state| {
+                state.commands.push(switch_command("test-secret"));
+                state.commands.push(CustomCommand {
+                    id: "pwd".into(),
+                    command: "pwd".into(),
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+        let mut conn = store
+            .save_connection(Connection {
+                name: "Example".into(),
+                host: "example.test".into(),
+                username: "tester".into(),
+                login_command_id: "switch".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let read = |c: &Connection| store.read_login_command_with_secrets(c).unwrap();
+        assert_eq!(read(&conn), Some(switch_command("test-secret")));
+        for stale in [
+            Connection {
+                id: String::new(),
+                ..conn.clone()
+            },
+            Connection {
+                host: "other.test".into(),
+                ..conn.clone()
+            },
+            Connection {
+                port: 2222,
+                ..conn.clone()
+            },
+            Connection {
+                username: "other".into(),
+                ..conn.clone()
+            },
+            Connection {
+                login_command_id: "pwd".into(),
+                ..conn.clone()
+            },
+            Connection {
+                protocol: "ftp".into(),
+                ..conn.clone()
+            },
+        ] {
+            assert!(read(&stale).is_none());
+        }
+        let old = conn.clone();
+        conn.login_command_id.clear();
+        store.save_connection(conn.clone()).unwrap();
+        assert!(read(&old).is_none());
+        conn.login_command_id = "pwd".into();
+        store.save_connection(conn.clone()).unwrap();
+        assert_eq!(read(&conn).unwrap().command, "pwd");
+        store
+            .update_commands(|state| state.commands.retain(|command| command.id == "pwd"))
+            .unwrap();
+        assert_eq!(read(&conn).unwrap().command, "pwd");
+        store
+            .update_commands(|state| state.commands.clear())
+            .unwrap();
+        assert!(read(&conn).is_none());
+        assert!(
+            store.load_readonly().state.connections[0]
+                .login_command_id
+                .is_empty()
+        );
+        assert!(store.save_connection(conn.clone()).is_err());
+        conn.protocol = "ftp".into();
+        assert!(
+            store
+                .save_connection(conn)
+                .unwrap()
+                .login_command_id
+                .is_empty()
+        );
+    }
 
     #[test]
     fn reads_legacy_config_readonly_and_redacts_secrets() {

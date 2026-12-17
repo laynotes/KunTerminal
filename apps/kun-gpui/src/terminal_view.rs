@@ -1,5 +1,6 @@
 mod interaction;
 mod command_capture;
+mod command_run;
 mod output;
 mod scrollbar;
 
@@ -25,6 +26,7 @@ use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb, hsla_from_termin
 use interaction::TerminalSearch;
 use command_capture::CommandCapture;
 pub(crate) use command_capture::CapturedCommand;
+pub(crate) use command_run::{su_target, valid_su_user, validate_step};
 pub(crate) use output::{BackgroundOutput, DetectedPortEvent};
 
 const TERMINAL_KEY_CONTEXT: &str = "TerminalView";
@@ -98,6 +100,7 @@ pub struct TerminalView {
     scrollbar: scrollbar::TerminalScrollbar,
     hovered_link: bool,
     capture: Option<CommandCapture>,
+    command_run: Option<command_run::CommandRun>,
     pub(crate) shell_os: String,
 }
 
@@ -209,6 +212,7 @@ impl TerminalView {
             scrollbar: scrollbar::TerminalScrollbar::default(),
             hovered_link: false,
             capture: None,
+            command_run: None,
             shell_os: String::new(),
         }
     }
@@ -237,6 +241,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         let first_connection = self.session_id.is_empty();
+        self.command_run = None;
         if !first_connection
             && self.session_id != session_id
             && let Some(backend) = &self.close_on_drop
@@ -316,6 +321,11 @@ impl TerminalView {
         if bytes.is_empty() || self.status != TerminalSessionStatus::Active {
             return;
         }
+        // Manual input always takes control, including paste and Ctrl+C.
+        if self.cancel_command_run() && bytes == b"\x03" {
+            cx.notify();
+            return;
+        }
         self.engine.reset_scroll();
         self.drag_anchor = None;
         self.selection = None;
@@ -324,6 +334,7 @@ impl TerminalView {
     }
 
     pub fn clear_buffer(&mut self, cx: &mut Context<Self>) {
+        self.cancel_command_run();
         self.engine.clear_history();
         self.scrollbar = scrollbar::TerminalScrollbar::default();
         self.drag_anchor = None;
@@ -358,6 +369,9 @@ impl TerminalView {
     }
 
     pub(crate) fn run_command_snippet(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.command_run.is_some() {
+            return;
+        }
         let text = text.trim_end_matches(['\r', '\n']);
         if !text.is_empty() {
             self.send_pasted_text(text, cx);
@@ -386,6 +400,7 @@ impl TerminalView {
     }
 
     fn mark_closed(&mut self, reason: &str, cx: &mut Context<Self>) {
+        self.command_run = None;
         if let Some(capture) = self.capture.take() {
             capture.fail(crate::i18n::tr("终端连接已关闭。"));
         }
@@ -825,6 +840,7 @@ impl EntityInputHandler for TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_command_run();
         self.ime_marked_text = new_text.to_string();
         cx.notify();
     }
@@ -1351,7 +1367,11 @@ impl Render for TerminalView {
             .track_focus(&self.focus_handle)
             .cursor(if self.hovered_link { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && view.search.is_some() {
+                if event.keystroke.key == "escape" && view.command_run.is_some() {
+                    view.cancel_command_run();
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && view.search.is_some() {
                     view.close_search(window, cx);
                     cx.stop_propagation();
                 }
@@ -1368,6 +1388,7 @@ impl Render for TerminalView {
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                 .child(TerminalElement { view: cx.entity() }))
             .child(self.render_scrollbar(&theme, window, cx))
+            .children(self.render_command_status(&theme, cx))
             .children(self.render_search(&theme, cx))
             .when(self.hovered_link, |el| el.child(div().absolute().bottom(px(8.0)).right(px(17.0))
                 .px(px(7.0)).py(px(4.0)).rounded(px(4.0)).bg(theme.surface).border_1().border_color(theme.line)
@@ -1378,6 +1399,7 @@ impl Render for TerminalView {
 
 impl Drop for TerminalView {
     fn drop(&mut self) {
+        self.cancel_command_run();
         if !self.session_id.is_empty()
             && let Some(backend) = &self.close_on_drop
         {

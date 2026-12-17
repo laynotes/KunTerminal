@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{FocusTrapElement, Popover};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
@@ -18,7 +19,7 @@ use kun_core::{
     BastionDependents, HostKeyConflict, HostKeyConflictKind, bastion_dependents, is_ssh_capable,
     resolve_jump_chain, would_create_cycle_for_connection, would_create_cycle_for_group,
 };
-use kun_proto::{Connection, JumpHostMode, PortForwardDirection, PortForwardRule};
+use kun_proto::{CommandState, Connection, JumpHostMode, PortForwardDirection, PortForwardRule};
 
 use super::controls::{
     Button, action_button, compact_button, enter_backdrop, enter_feedback,
@@ -309,6 +310,91 @@ impl GroupEditor {
     }
 }
 
+struct LoginCommandChoice {
+    id: String,
+    label: String,
+    sends_secret: bool,
+}
+
+pub(crate) struct LoginCommandPicker {
+    choices: Rc<[LoginCommandChoice]>,
+    selected: String,
+    warning: Option<&'static str>,
+}
+
+impl LoginCommandPicker {
+    fn new(commands: &CommandState, id: String) -> Self {
+        // Keep only display metadata. Never use a command body as the fallback title.
+        let choices = commands
+            .commands
+            .iter()
+            .filter_map(|command| {
+                let title = if command.title.trim().is_empty() {
+                    command.name.trim()
+                } else {
+                    command.title.trim()
+                };
+                if command.id.trim().is_empty()
+                    || title.is_empty()
+                    || (command.command.trim().is_empty() && command.steps.is_empty())
+                {
+                    return None;
+                }
+                let mut label = commands
+                    .groups
+                    .iter()
+                    .find(|group| group.id == command.group_id && !group.name.is_empty())
+                    .map_or_else(
+                        || title.to_owned(),
+                        |group| format!("{} / {title}", group.name),
+                    );
+                if !command.steps.is_empty() {
+                    label.push_str(" · ");
+                    label.push_str(tr(if crate::terminal_view::su_target(command).is_some() {
+                        "切换用户"
+                    } else {
+                        "多步交互"
+                    }));
+                }
+                Some(LoginCommandChoice {
+                    id: command.id.clone(),
+                    label,
+                    sends_secret: command.steps.iter().any(|step| step.secret),
+                })
+            })
+            .collect();
+        let mut picker = Self {
+            choices,
+            selected: String::new(),
+            warning: None,
+        };
+        picker.select(id);
+        picker
+    }
+
+    pub(crate) fn select(&mut self, id: String) {
+        self.warning = None;
+        self.selected = id;
+        if !self.selected.is_empty() && self.choice().is_none() {
+            self.selected.clear();
+            self.warning = Some("原命令已删除或不可用，保存后将解除绑定。");
+        }
+    }
+
+    pub(crate) fn target_changed(&mut self) {
+        if !self.selected.is_empty() {
+            self.selected.clear();
+            self.warning = Some("目标主机或账号已更改，请重新选择登录命令。");
+        }
+    }
+
+    fn choice(&self) -> Option<&LoginCommandChoice> {
+        self.choices
+            .iter()
+            .find(|choice| choice.id == self.selected)
+    }
+}
+
 pub(crate) struct ConnectionEditor {
     original: Connection,
     name: Entity<InputState>,
@@ -320,6 +406,7 @@ pub(crate) struct ConnectionEditor {
     key_path: Entity<InputState>,
     passphrase: Entity<InputState>,
     pub use_key: bool,
+    pub login_command: LoginCommandPicker,
     pub jump_mode: JumpHostMode,
     pub jump_host_id: String,
     pub feedback: Option<Feedback>,
@@ -328,6 +415,7 @@ pub(crate) struct ConnectionEditor {
 impl ConnectionEditor {
     pub fn new(
         original: Connection,
+        commands: CommandState,
         window: &mut Window,
         cx: &mut Context<KunTerminalApp>,
     ) -> Self {
@@ -340,6 +428,7 @@ impl ConnectionEditor {
             22
         };
         let use_key = original.auth_type.trim().eq_ignore_ascii_case("key");
+        let login_command = LoginCommandPicker::new(&commands, original.login_command_id.clone());
         let jump_mode = original.jump_mode;
         let jump_host_id = original.jump_host_id.clone();
         let mut input = |value: &str, placeholder: &'static str, masked| {
@@ -375,9 +464,13 @@ impl ConnectionEditor {
             },
             true,
         );
-        for watched in [&name, &host, &port_input, &group] {
-            cx.subscribe(watched, |_, _, event: &InputEvent, cx| {
+        for watched in [&name, &host, &port_input, &username, &group] {
+            let target_field = watched == &host || watched == &port_input || watched == &username;
+            cx.subscribe(watched, move |app, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    if target_field {
+                        app.connection_target_changed();
+                    }
                     cx.notify();
                 }
             })
@@ -394,6 +487,7 @@ impl ConnectionEditor {
             passphrase,
             original,
             use_key,
+            login_command,
             jump_mode,
             jump_host_id,
             feedback: None,
@@ -438,9 +532,11 @@ impl ConnectionEditor {
             conn.password = value(&self.password);
         }
         if is_ftp(&conn) {
+            conn.login_command_id.clear();
             conn.jump_mode = JumpHostMode::Direct;
             conn.jump_host_id.clear();
         } else {
+            conn.login_command_id = self.login_command.selected.clone();
             conn.jump_mode = self.jump_mode;
             if self.jump_mode == JumpHostMode::Custom {
                 let jump_id = self.jump_host_id.trim();
@@ -3477,6 +3573,9 @@ fn editor_fields(
                     .child(custom_jump_section)
                 }),
         )
+        .when(!draft_is_ftp, |el| {
+            el.child(login_command_field(&editor.login_command, busy, theme, cx))
+        })
         .children(render_feedback(
             "connection-editor-feedback-enter",
             progress,
@@ -3484,6 +3583,89 @@ fn editor_fields(
             theme,
             cx,
         ))
+}
+
+fn login_command_field(
+    picker: &LoginCommandPicker,
+    busy: bool,
+    theme: &KunTheme,
+    cx: &mut Context<KunTerminalApp>,
+) -> AnyElement {
+    let label = tr("登录后自动运行快捷命令");
+    let off = tr("不运行");
+    let choice = picker.choice();
+    let current = choice.map_or(off, |item| item.label.as_str());
+    let trigger = compact_button("connection-login-command", current.to_owned())
+        .outline()
+        .w_full()
+        .h(px(32.0))
+        .dropdown_caret(true);
+    let field = if busy || picker.choices.is_empty() {
+        trigger.disabled(true).into_any_element()
+    } else {
+        let app = cx.weak_entity();
+        let choices = picker.choices.clone();
+        let selected = picker.selected.clone();
+        trigger
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                let item = |id: &str, text: &str| {
+                    let app = app.clone();
+                    let id = id.to_owned();
+                    PopupMenuItem::new(text.to_owned())
+                        .checked(id == selected)
+                        .on_click(move |_, window, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                app.handle_connection_action(
+                                    ConnectionAction::SetLoginCommand(id.clone()),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        })
+                };
+                let mut menu = menu
+                    .accessibility_label(label)
+                    .min_w(px(300.0))
+                    .max_w(px(480.0))
+                    .max_h(px(210.0))
+                    .scrollable(true)
+                    .item(item("", off))
+                    .separator();
+                for command in choices.iter() {
+                    menu = menu.item(item(&command.id, &command.label));
+                }
+                menu
+            })
+            .into_any_element()
+    };
+    let warning = picker.warning.or_else(|| {
+        choice
+            .filter(|item| item.sends_secret)
+            .map(|_| "此命令会向服务器发送密码，请确认主机可信。")
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .text_xs()
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_strong)
+                .child(label),
+        )
+        .child(field)
+        .when_some(warning, |el, text| {
+            el.child(div().text_color(theme.warning_text()).child(tr(text)))
+        })
+        .when(warning.is_none() && picker.choices.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_color(theme.secondary_text())
+                    .child(tr("请先在终端的快捷命令面板中新建命令。")),
+            )
+        })
+        .into_any_element()
 }
 
 fn field(label: &'static str, input: Input, theme: &KunTheme) -> gpui_kit::Div {
@@ -3745,6 +3927,80 @@ fn dispatch_button(
 mod locale_tests {
     use super::*;
     use gpui_kit::{Render, TestAppContext, test::TestWindowExt};
+
+    #[test]
+    fn login_choices_use_stable_ids_and_never_display_payloads() {
+        use kun_proto::{CommandGroup, CommandStep, CustomCommand};
+
+        let commands = CommandState {
+            groups: vec![CommandGroup {
+                id: "ops".into(),
+                name: "Ops".into(),
+            }],
+            commands: vec![
+                CustomCommand {
+                    id: "plain".into(),
+                    name: "pwd".into(),
+                    command: "plain body".into(),
+                    ..Default::default()
+                },
+                CustomCommand {
+                    id: "interactive".into(),
+                    title: "Switch user".into(),
+                    group_id: "ops".into(),
+                    steps: vec![CommandStep {
+                        send: "secret body".into(),
+                        secret: true,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                CustomCommand {
+                    id: "untitled".into(),
+                    command: "untitled body".into(),
+                    ..Default::default()
+                },
+                CustomCommand {
+                    title: "No stable ID".into(),
+                    command: "ignored".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut picker = LoginCommandPicker::new(&commands, "interactive".into());
+        assert_eq!(picker.choices.len(), 2);
+        assert!(
+            picker
+                .choices
+                .iter()
+                .all(|item| !item.label.contains("body"))
+        );
+        assert!(
+            picker
+                .choice()
+                .unwrap()
+                .label
+                .starts_with("Ops / Switch user")
+        );
+        assert!(picker.choice().unwrap().sends_secret);
+        picker.target_changed();
+        assert!(picker.selected.is_empty());
+        assert!(picker.warning.is_some());
+        picker.select("plain".into());
+        assert_eq!(picker.choice().unwrap().label, "pwd");
+        assert!(picker.warning.is_none());
+        picker.select(String::new());
+        assert!(picker.choice().is_none());
+        assert!(picker.warning.is_none());
+    }
+
+    #[test]
+    fn deleted_login_command_is_unbound_on_save_with_a_warning() {
+        let picker = LoginCommandPicker::new(&CommandState::default(), "deleted".into());
+        assert!(picker.selected.is_empty());
+        assert!(picker.warning.is_some());
+    }
 
     #[gpui_kit::test]
     fn host_key_warning_and_long_host_wrap_inside_the_dialog(cx: &mut TestAppContext) {

@@ -4666,11 +4666,13 @@ dependencies = [
  "kun-layout",
  "kun-proto",
  "kun-terminal",
+ "portable-pty",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "uuid",
+ "vte",
 ]
 
 [[package]]

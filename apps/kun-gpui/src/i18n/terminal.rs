@@ -9,6 +9,73 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "AI 助手" => "AI Copilot",
         "说明（可选）" => "Description (optional)",
         "新建快捷命令或分组" => "New command or group",
+        "编辑命令" => "Edit command",
+        "保存后，所有绑定此命令的连接都会使用新内容。" => {
+            "Saving updates this command for all linked connections."
+        }
+        "普通命令" => "Plain",
+        "多步交互" => "Interactive",
+        "命令名称（留空时按目标用户命名）" => "Name (defaults to the target user)",
+        "切换用户" => "Switch user",
+        "目标用户" => "Target user",
+        "root 密码" => "Root password",
+        "root 认证成功后，服务器会直接切换到目标用户。" => {
+            "After root authentication, the server switches directly to the target user."
+        }
+        "仅在可信的 Linux 主机上使用。" => "Use only on trusted Linux hosts.",
+        "正在切换用户…" => "Switching user…",
+        "切换用户需要 Linux、Bash 和 su，未发送密码" => {
+            "Switching users requires Linux, Bash and su. No password was sent."
+        }
+        "切换用户超时，未发送密码" => "Switch timed out. No password was sent.",
+        "切换用户已中断，未发送密码" => "Switch interrupted. No password was sent.",
+        "请输入有效的目标用户名。" => "Enter a valid target username.",
+        "请输入 root 密码。" => "Enter the root password.",
+        "添加步骤" => "Add step",
+        "添加密码步骤" => "Add password step",
+        "删除步骤" => "Remove step",
+        "等待文本" => "Wait for text",
+        "等待" => "Wait for",
+        "留空立即发送" => "Leave blank to send immediately",
+        "发送内容" => "Text to send",
+        "等待密码提示" => "Waiting for a password prompt",
+        "等待提示" => "Waiting for a prompt",
+        "等待登录提示符" => "Waiting for the shell prompt",
+        "取消 · Esc" => "Cancel · Esc",
+        "每步自动回车。仅在可信主机上运行。" => {
+            "Each step sends Enter. Use only on trusted hosts."
+        }
+        "每个步骤都需要填写发送内容。" => "Enter text to send for every step.",
+        "除第一步外，必须填写等待文本。" => "Only the first step can have an empty prompt.",
+        "密码提示请使用密码步骤。" => "Use a password step for password prompts.",
+        "步骤请使用单行文本，等待文本不能超过 512 字节。" => {
+            "Use one line per step. Prompts must be 512 bytes or fewer."
+        }
+        "等待提示超时，快捷命令已停止" => "Command stopped. Timed out waiting for a prompt.",
+        "未收到预期提示，快捷命令已停止" => "Command stopped. Unexpected prompt.",
+        "认证或授权失败，快捷命令已停止" => "Command stopped. Authentication or authorization failed.",
+        "发送失败，快捷命令已停止" => "Command stopped. Could not write to the terminal.",
+        "找不到指定的快捷命令" => "Quick command not found",
+        "请重新设置快捷命令密码" => "Set the quick command password again",
+        "解密快捷命令密码失败" => "Could not decrypt the quick command password",
+        "快捷命令步骤标识无效" => "Invalid quick command step ID",
+        "请填写快捷命令密码" => "Enter the quick command password",
+        "加密快捷命令密码失败" => "Could not encrypt the quick command password",
+        "读取命令配置失败" => "Could not load quick commands",
+        "登录后自动运行快捷命令" => "Run a quick command after login",
+        "不运行" => "Don't run",
+        "原命令已删除或不可用，保存后将解除绑定。" => {
+            "The command is unavailable. Saving will remove the binding."
+        }
+        "目标主机或账号已更改，请重新选择登录命令。" => {
+            "Host or account changed. Select the login command again."
+        }
+        "请先在终端的快捷命令面板中新建命令。" => {
+            "Create a command in the terminal’s Commands panel first."
+        }
+        "此命令会向服务器发送密码，请确认主机可信。" => {
+            "This command sends a password to the server. Use only on trusted hosts."
+        }
         "恢复内置命令" => "Restore built-in commands",
         "清除搜索" => "Clear search",
         "说明" => "Description",
