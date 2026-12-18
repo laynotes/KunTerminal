@@ -214,14 +214,12 @@ pub fn render_settings_view(
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
-                        .p(px(20.0))
+                        .p(px(16.0))
                         .flex()
                         .flex_col()
                         .overflow_y_scrollbar()
                         .child(
-                            div().w_full().max_w(px(860.0))
-                            .when(active_tab == SettingsTab::About, |el| el.mx_auto())
-                            .child(match active_tab {
+                            div().w_full().min_w_0().child(match active_tab {
                                 SettingsTab::Basic => div()
                                     .flex()
                                     .flex_col()

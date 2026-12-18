@@ -429,66 +429,40 @@ impl Render for StatusBar {
                     .child(account),
             )
         };
-        let cwd = view.reported_directory().map(ToString::to_string);
-        let directory = cwd.as_deref().unwrap_or_else(|| {
-            if view.shell_os == "windows" {
-                t("目录未知", "Folder unknown")
-            } else {
-                t("启用目录联动", "Track folder")
-            }
-        });
-        let reveal = cwd.is_some();
-        let directory_tip = if !reveal {
-            t(
-                "仅为当前 Bash 或 Zsh 会话启用 Shell 集成",
-                "Enable shell integration for this Bash or Zsh session",
-            )
-            .into()
-        } else if ssh {
-            format!(
-                "{}  ·  {directory}",
-                t("用登录账号在 SFTP 中打开", "Open in SFTP as the login user")
-            )
-        } else {
-            directory.to_owned()
-        };
-        let folder = div().flex_1().min_w_0().overflow_hidden().child(
-            if (reveal && !ssh) || view.shell_os == "windows" {
-                div()
-                    .truncate()
-                    .child(directory.to_owned())
-                    .into_any_element()
+        let mut folder = div().flex_1().min_w_0().overflow_hidden();
+        if let Some(cwd) = view.reported_directory() {
+            let directory = cwd.to_string();
+            if !ssh || view.shell_os == "windows" {
+                folder = folder.child(div().truncate().child(directory));
             } else {
                 let ws = self.workspace.clone();
                 let origin = origin.clone();
-                micro_button(
-                    "status-directory",
-                    short(directory, if compact { 16 } else { 36 }),
-                )
-                .ghost()
-                .px(px(4.))
-                .tooltip(directory_tip)
-                .on_click(move |_, window, cx| {
-                    let _ = ws.update(cx, |ws, cx| {
-                        if origin.current(ws, cx).is_none() {
-                            return;
-                        }
-                        if reveal {
-                            if let Some(index) = ws
-                                .tabs
-                                .iter()
-                                .position(|tab| tab.focused_pane_id == origin.pane)
+                folder = folder.child(
+                    micro_button(
+                        "status-directory",
+                        short(&directory, if compact { 16 } else { 36 }),
+                    )
+                    .ghost()
+                    .px(px(4.))
+                    .tooltip(format!(
+                        "{}  ·  {directory}",
+                        t("用登录账号在 SFTP 中打开", "Open in SFTP as the login user")
+                    ))
+                    .on_click(move |_, window, cx| {
+                        let _ = ws.update(cx, |ws, cx| {
+                            if origin.current(ws, cx).is_some()
+                                && let Some(index) = ws
+                                    .tabs
+                                    .iter()
+                                    .position(|tab| tab.focused_pane_id == origin.pane)
                             {
                                 ws.open_tab_files(index, true, window, cx);
                             }
-                        } else {
-                            ws.setup_history_integration(window, cx);
-                        }
-                    });
-                })
-                .into_any_element()
-            },
-        );
+                        });
+                    }),
+                );
+            }
+        }
         bar = bar.child(folder);
         if let Some(id) = view.connection_id.as_ref() {
             let count = cx

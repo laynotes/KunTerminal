@@ -358,7 +358,12 @@ fn drawer_resize_switch_escape_and_scroll_are_independent(cx: &mut TestAppContex
         crate::terminal_view::history::History::init(cx);
         cx.set_global(crate::app::ai_settings::AiProviders::default());
         scroll_to_bottom(window, cx);
-        let grip = window.find("commands-resize").bounds().center();
+        let original = ws.read(cx).widths.commands_width;
+        let handle = window.find("commands-resize").bounds();
+        let grip = handle.center();
+        assert_eq!(handle.size.width, px(5.));
+        let edge = window.viewport_size().width - px(original);
+        assert!(handle.left() < edge && edge < handle.right());
         window.drag(grip, point(grip.x - px(65.), grip.y), cx);
         draw(window, cx);
         let resized = ws.read(cx).widths.commands_width;
@@ -378,5 +383,9 @@ fn drawer_resize_switch_escape_and_scroll_are_independent(cx: &mut TestAppContex
         }
         assert_eq!(ws.read(cx).widths.commands_width, resized);
         assert_eq!(ws.read(cx).widths.ai_width, 380.);
+        window.click(Drawer::Commands.button(), cx);
+        draw(window, cx);
+        window.double_click("commands-resize", cx);
+        assert_eq!(ws.read(cx).widths.commands_width, original);
     });
 }

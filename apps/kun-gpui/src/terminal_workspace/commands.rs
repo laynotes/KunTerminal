@@ -727,8 +727,6 @@ impl TerminalWorkspace {
             .flex()
             .flex_col()
             .bg(theme.surface)
-            .border_l_1()
-            .border_color(theme.line)
             .capture_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     if workspace.command_panel.draft.is_some()

@@ -156,32 +156,43 @@ impl TerminalWorkspace {
                 );
                 continue;
             }
+            // Center the hit area on the edge without reserving a gutter in the terminal.
+            let active = theme.primary;
+            let grip = div()
+                .id(kind.grip())
+                .absolute()
+                .left(px(-2.))
+                .top_0()
+                .bottom_0()
+                .w(px(5.))
+                .occlude()
+                .group("drawer-resize")
+                .flex()
+                .justify_center()
+                .cursor(CursorStyle::ResizeLeftRight)
+                .aria_label(tr("拖动调整侧栏宽度，双击还原"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |ws, e: &gpui_kit::MouseDownEvent, _, cx| {
+                        if e.click_count == 2 {
+                            *kind.preference(&mut ws.widths) =
+                                *kind.preference(&mut PanelWidths::default());
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_drag(Resize(kind), |_, _, _, cx| cx.new(|_| SplitDragPreview))
+                .child(
+                    div()
+                        .w(px(1.))
+                        .h_full()
+                        .bg(theme.line)
+                        .group_hover("drawer-resize", move |el| el.bg(active).w(px(2.))),
+                )
+                .test_support();
             items.push(
                 div()
-                    .id(kind.grip())
-                    .w(px(5.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .bg(theme.line_soft)
-                    .hover(|el| el.bg(theme.primary))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .aria_label(tr("拖动调整侧栏宽度，双击还原"))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |ws, e: &gpui_kit::MouseDownEvent, _, cx| {
-                            if e.click_count == 2 {
-                                *kind.preference(&mut ws.widths) =
-                                    *kind.preference(&mut PanelWidths::default());
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .on_drag(Resize(kind), |_, _, _, cx| cx.new(|_| SplitDragPreview))
-                    .test_support()
-                    .into_any_element(),
-            );
-            items.push(
-                div()
+                    .relative()
                     .track_focus(&self.drawer_focus)
                     .w(px(width))
                     .h_full()
@@ -201,6 +212,7 @@ impl TerminalWorkspace {
                         }))
                     })
                     .child(panel)
+                    .child(grip)
                     .into_any_element(),
             );
         }

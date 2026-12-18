@@ -510,7 +510,7 @@ impl TerminalWorkspace {
             });
         let panel = div()
             .id("history-panel").w(px(width)).h_full().min_h_0().flex_shrink_0().flex().flex_col()
-            .border_l_1().border_color(theme.line).bg(theme.surface).text_color(theme.text).text_xs()
+            .bg(theme.surface).text_color(theme.text).text_xs()
             .child(header)
             .when(log.failed, |el|el.child(div().px(px(12.)).py(px(6.)).text_color(theme.error_text())
                 .child(t("命令历史读写失败，请检查配置目录及加密密钥。","History file unavailable. Check the config directory and encryption key."))))

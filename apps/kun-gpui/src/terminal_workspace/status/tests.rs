@@ -138,6 +138,7 @@ fn live_status_actions_use_the_original_ssh_session(cx: &mut TestAppContext) {
             "server.example.invalid"
         );
         assert!(window.find("status-user").label().unwrap().contains("clog"));
+        assert!(window.find_all("status-directory").is_empty());
     });
     tx.try_send(PtyEvent::Data(b"\x1b]7;file://localhost/srv/test\x07\x1b]133;A\x07\x1b]777;KunUser;root\x07host# \x1b]133;B\x07".to_vec())).unwrap();
     cx.run_until_parked();

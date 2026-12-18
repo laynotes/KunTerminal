@@ -195,6 +195,11 @@ fn update_actions_align_and_notes_follow_the_offered_version(cx: &mut TestAppCon
         assert_eq!(history.size.height, check.size.height);
         assert_eq!(history.top(), check.top());
         assert!(history.right() < check.left());
+        let right_gap = window.viewport_size().width - check.right();
+        assert!(
+            (px(28.)..=px(48.)).contains(&right_gap),
+            "unexpected gap from check button to window edge: {right_gap:?}"
+        );
         assert!(window.try_find("update-notes").is_some());
         window.click("update-notes-toggle", cx);
         window.render_frame(cx);

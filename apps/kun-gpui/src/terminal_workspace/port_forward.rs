@@ -2885,8 +2885,6 @@ impl TerminalWorkspace {
             .flex()
             .flex_col()
             .bg(theme.surface)
-            .border_l_1()
-            .border_color(theme.line)
             .child(
                 div()
                     .h(px(44.0))
