@@ -219,7 +219,9 @@ pub fn render_settings_view(
                         .flex_col()
                         .overflow_y_scrollbar()
                         .child(
-                            div().w_full().max_w(px(860.0)).child(match active_tab {
+                            div().w_full().max_w(px(860.0))
+                            .when(active_tab == SettingsTab::About, |el| el.mx_auto())
+                            .child(match active_tab {
                                 SettingsTab::Basic => div()
                                     .flex()
                                     .flex_col()
@@ -277,7 +279,7 @@ pub fn render_settings_view(
                                     .flex()
                                     .flex_col()
                                     .gap(px(12.0))
-                                    .child(crate::app::updates::render(theme, cx))
+                                    .child(crate::app::updates::render(theme, window, cx))
                                     .child(render_about_panel(theme, config_info, daemon_running))
                                     .child(font_licenses(theme, preferences.font_license, app))
                                     .into_any_element(),
@@ -1087,43 +1089,34 @@ fn render_about_panel(
     config_info: &ConfigLoadResult,
     daemon_running: bool,
 ) -> AnyElement {
+    let mode = if daemon_running {
+        tr("当前运行模式：独立会话服务")
+    } else {
+        tr("当前运行模式：进程内会话")
+    };
+    let row = |label: &'static str, value: String| {
+        div().flex().flex_wrap().items_center().justify_between().gap(px(6.))
+            .child(div().text_color(theme.secondary_text()).child(label))
+            .child(div().min_w_0().child(value))
+    };
     setting_card(
         theme,
-        "KunTerminal",
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .text_xs()
-            .text_color(theme.muted_strong)
-            .child(format!("{}: GPUI (gpui-kit 0.13.0 / gpui-pre 0.3.16)", tr("UI 框架")))
-            .child(format!("{}: alacritty_terminal 0.26.0 + portable-pty 0.9.0", tr("终端引擎")))
-            .child(if daemon_running {
-                tr("当前运行模式：独立会话服务")
-            } else {
-                tr("当前运行模式：进程内会话")
-            })
-            .when(
-                config_info.state.settings.background_session_service != daemon_running,
-                |el| {
-                    el.child(
-                        div()
-                            .text_color(theme.warning_text())
-                            .child(tr("配置已更改，重启应用后生效")),
-                    )
-                },
-            )
-            .child(format!(
-                "{}: {}  ·  {}: {}",
-                tr("已识别旧配置命令数"),
-                config_info.state.commands.commands.len(),
-                tr("连接数"),
-                config_info.state.connections.len()
-            ))
+        "运行信息",
+        div().flex().flex_col().gap(px(9.)).text_xs()
+            .child(div().flex().flex_wrap().items_center().gap(px(8.))
+                .child(div().size(px(6.)).rounded_full().bg(theme.success))
+                .child(mode)
+                .when(config_info.state.settings.background_session_service != daemon_running, |el| {
+                    el.child(div().text_color(theme.warning_text()).child(tr("配置已更改，重启应用后生效")))
+                }))
+            .child(div().h(px(1.)).bg(theme.line_soft))
+            .child(row(tr("UI 框架"), "GPUI (gpui-kit 0.13.0 / gpui-pre 0.3.16)".into()))
+            .child(row(tr("终端引擎"), "alacritty_terminal 0.26.0 + portable-pty 0.9.0".into()))
+            .child(row(tr("连接数"), config_info.state.connections.len().to_string()))
+            .child(row(tr("已识别旧配置命令数"), config_info.state.commands.commands.len().to_string()))
             .into_any_element(),
     )
 }
-
 
 fn font_licenses(
     theme: &KunTheme,

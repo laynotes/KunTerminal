@@ -173,3 +173,76 @@ fn install_rechecks_other_windows_and_never_quits_on_cancel(cx: &mut TestAppCont
         assert_eq!(a.read(cx).current_tab, MainTab::Settings);
     });
 }
+
+#[gpui_kit::test]
+fn update_actions_align_and_notes_follow_the_offered_version(cx: &mut TestAppContext) {
+    let _dir = setup(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = KunTerminalApp::new(None, None, window, cx);
+            app.current_tab = MainTab::Settings;
+            app.settings_tab = SettingsTab::About;
+            app
+        });
+        Root::new(view, window, cx)
+    });
+    cx.simulate_resize(size(px(1280.), px(880.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let history = window.find("update-history").bounds();
+        let check = window.find("update-check").bounds();
+        assert_eq!(history.size.height, check.size.height);
+        assert_eq!(history.top(), check.top());
+        assert!(history.right() < check.left());
+        assert!(window.try_find("update-notes").is_some());
+        window.click("update-notes-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("update-notes").is_none());
+
+        let center = cx.global_mut::<Center>();
+        center.in_place = true;
+        center.finish_check(Ok(Some(offer())), false);
+        window.render_frame(cx);
+        assert!(window.try_find("update-notes").is_some());
+        assert_eq!(
+            window.find("update-download").bounds().right(),
+            check.right()
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        cx.global_mut::<Center>().activity = Activity::Downloading {
+            bytes: 2,
+            cancel: cancel.clone(),
+        };
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("update-cancel").bounds().size.height,
+            check.size.height
+        );
+        assert!(window.try_find("update-skip").is_none());
+        window.click("update-cancel", cx);
+        assert!(cancel.load(Ordering::Acquire));
+        let state = cx.global_mut::<Center>();
+        state.activity = Activity::Idle;
+        let dir = tempfile::tempdir().unwrap();
+        state.package = Some(Arc::new(Package {
+            path: dir.path().join("test"),
+            _directory: dir,
+        }));
+    });
+    cx.simulate_resize(size(px(620.), px(480.)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let install = window.find("update-install").bounds();
+        let history = window.find("update-history").bounds();
+        assert!(
+            install.right() <= px(620.) && install.left() > px(275.),
+            "{install:?}"
+        );
+        assert!(
+            history.right() <= install.left() || history.bottom() <= install.top(),
+            "{history:?} {install:?}"
+        );
+        assert!(window.find("update-notes-toggle").bounds().top() >= install.bottom());
+    });
+}

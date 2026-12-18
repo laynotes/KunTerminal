@@ -35,10 +35,14 @@ fn main() {
     if cfg!(target_os = "windows") {
         let manifest_dir =
             std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo");
+        // canonicalize() produces Windows verbatim paths, which no longer
+        // work when converted to forward slashes for the resource script.
         let icon = Path::new(&manifest_dir)
-            .join("../../packaging/windows/icon.ico")
-            .canonicalize()
-            .expect("packaging/windows/icon.ico must exist");
+            .parent()
+            .and_then(Path::parent)
+            .expect("kun-gpui must be under apps/")
+            .join("packaging/windows/icon.ico");
+        assert!(icon.is_file(), "packaging/windows/icon.ico must exist");
         let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR is set by Cargo");
         let rc = Path::new(&out_dir).join("kunterminal-icons.rc");
         let icon_path = icon.display().to_string().replace('\\', "/");

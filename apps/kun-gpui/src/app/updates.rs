@@ -1,5 +1,6 @@
 //! One release check and download per process, shared by all desktop windows.
 mod install;
+mod notes;
 mod view;
 
 use std::{

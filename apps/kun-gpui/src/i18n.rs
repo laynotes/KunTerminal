@@ -58,6 +58,7 @@ pub fn tr(label: &str) -> &str {
         return label;
     }
     match label {
+        "运行信息" => "Runtime details",
         "关于与更新" => "About & updates",
         "版本、软件更新与运行模式" => "Version, updates and runtime",
         "终端" => "Terminal",

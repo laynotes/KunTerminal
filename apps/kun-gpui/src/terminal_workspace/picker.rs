@@ -1,10 +1,10 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Button, Popover};
+use gpui_kit::base::{Button, Popover, TestSupportExt};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, Bounds, Context, ElementId, Entity, Focusable, FontWeight, SharedString,
+    Anchor, AnyElement, Bounds, Context, ElementId, Entity, Focusable, FontWeight, SharedString,
     WeakEntity, Window, div, point, prelude::*, px, size,
 };
 
@@ -53,8 +53,9 @@ impl TerminalPicker {
         cx: &Context<TerminalWorkspace>,
     ) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let left = px(SIDEBAR_WIDTH);
-        let width = (viewport.width - left - px(8.0)).clamp(px(1.0), px(360.0));
+        let left = px(SIDEBAR_WIDTH + 8.0);
+        let available = (viewport.width - left - px(8.0)).max(px(1.0));
+        let width = available.min(px(360.0));
         let titlebar = if cfg!(target_os = "macos") && !window.is_fullscreen() {
             38.0
         } else {
@@ -67,40 +68,33 @@ impl TerminalPicker {
         let app = self.app.clone();
         let theme = theme.clone();
         let trigger_theme = theme.clone();
+        let line = theme.line;
 
-        Popover::new("terminal-picker")
-            .flex_shrink_0()
-            // Constrain the panel to the workspace's leading edge, as in the original tab strip.
+        // Anchor to the measured button, not its padded toolbar cell. Only
+        // clamp to the workspace edges when the menu cannot fit to its left.
+        let picker = Popover::new("terminal-picker")
+            .anchor(Anchor::TopRight)
             .boundary(Bounds::new(
                 point(left, px(0.0)),
-                size(width, viewport.height),
+                size(available, viewport.height),
             ))
             .offset(px(8.0))
             .track_focus(&focus)
             .trigger_with(move |open, _, _| {
-                div()
-                    .h(px(36.0))
-                    .px(px(4.0))
-                    .flex()
-                    .items_center()
-                    .border_r_1()
-                    .border_color(trigger_theme.line)
-                    .child(
-                        icon_button(
-                            "new-terminal-tab-btn",
-                            IconName::Plus,
-                            crate::i18n::tr("连接服务器"),
-                        )
-                        .selected(open)
-                        .tint(trigger_theme.surface_hover, trigger_theme.primary)
-                        .text_color(if open {
-                            trigger_theme.accent_text()
-                        } else {
-                            trigger_theme.secondary_text()
-                        })
-                        .when(open, |button| button.bg(trigger_theme.primary_soft)),
-                    )
-                    .into_any_element()
+                icon_button(
+                    "new-terminal-tab-btn",
+                    IconName::Plus,
+                    crate::i18n::tr("连接服务器"),
+                )
+                .selected(open)
+                .tint(trigger_theme.surface_hover, trigger_theme.primary)
+                .text_color(if open {
+                    trigger_theme.accent_text()
+                } else {
+                    trigger_theme.secondary_text()
+                })
+                .when(open, |button| button.bg(trigger_theme.primary_soft))
+                .into_any_element()
             })
             .on_open_change(move |open, window, cx| {
                 if !open {
@@ -156,6 +150,7 @@ impl TerminalPicker {
                 enter_popover(
                     div()
                         .id("terminal-picker-panel")
+                        .test_support()
                         .w(width)
                         .max_h(max_height)
                         .flex()
@@ -197,6 +192,7 @@ impl TerminalPicker {
                     .child(
                         div()
                             .id("terminal-picker-options")
+                            .test_support()
                             .p(px(4.0))
                             .flex()
                             .flex_col()
@@ -291,7 +287,16 @@ impl TerminalPicker {
                     "terminal-picker-enter",
                     cx,
                 )
-            })
+            });
+        div()
+            .h(px(36.0))
+            .px(px(4.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .border_r_1()
+            .border_color(line)
+            .child(picker)
     }
 }
 
@@ -383,3 +388,6 @@ fn row(
                 .child(badge),
         )
 }
+
+#[cfg(test)]
+mod tests;

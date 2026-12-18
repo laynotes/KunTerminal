@@ -86,6 +86,20 @@ jobs:
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxi-dev libxcb1-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libdbus-1-dev libvulkan-dev \
             libasound2-dev libfuse2t64 patchelf desktop-file-utils
+      - name: Install NASM for Windows x64 crypto dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Get-Command nasm.exe -ErrorAction SilentlyContinue)) {
+            choco install nasm --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'NASM installation failed' }
+            $nasmDir = Join-Path $env:ProgramFiles 'NASM'
+            $env:PATH = "$nasmDir;$env:PATH"
+          }
+          $nasm = Get-Command nasm.exe -ErrorAction Stop
+          & $nasm.Source -v
+          if ($LASTEXITCODE -ne 0) { throw 'NASM verification failed' }
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $nasm.Source)
       - name: Install cargo-packager
         if: runner.os != 'macOS'
         run: cargo install cargo-packager --locked --version 0.11.8
@@ -201,7 +215,8 @@ jobs:
           find packages -type f -exec mv -t assets -- {} +
           node scripts/release.mjs check-assets assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.event_name == 'push' || inputs.mode == 'draft'
+        # A successful check also makes the exact, validated packages
+        # available for signing locally without sending the key to CI.
         with:
           name: release-assets
           path: assets
