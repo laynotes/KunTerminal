@@ -4627,7 +4627,7 @@ dependencies = [
 
 [[package]]
 name = "kun-core"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "aes-gcm 0.10.3",
  "async-channel",
@@ -4664,7 +4664,7 @@ dependencies = [
 
 [[package]]
 name = "kun-gpui"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -4689,7 +4689,7 @@ dependencies = [
 
 [[package]]
 name = "kun-layout"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -4698,7 +4698,7 @@ dependencies = [
 
 [[package]]
 name = "kun-proto"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -4707,7 +4707,7 @@ dependencies = [
 
 [[package]]
 name = "kun-terminal"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
