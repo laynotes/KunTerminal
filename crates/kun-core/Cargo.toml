@@ -9,18 +9,23 @@ aes-gcm.workspace = true
 async-channel.workspace = true
 base64.workspace = true
 dirs.workspace = true
+ed25519-dalek = "3"
 kun-proto.workspace = true
 kun-terminal.workspace = true
 http-body-util = "0.1"
 hyper = "1"
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "tokio"] }
+jiff = "1"
 rand.workspace = true
 regex = "1"
 russh.workspace = true
 russh-sftp.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 shell-words = "1"
 suppaftp = { version = "13.0.0", default-features = false }
 tempfile = "3"
@@ -31,6 +36,9 @@ which = "8"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+system-configuration = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

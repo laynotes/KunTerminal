@@ -1,8 +1,40 @@
 use std::path::Path;
 
 fn main() {
+    // The verification key travels with the binary. A release job cannot
+    // silently replace the trusted key in a checkout that already pins one.
+    let key_file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/update-public-key.txt");
+    println!("cargo:rerun-if-env-changed=KUN_UPDATE_PUBLIC_KEY");
+    println!("cargo:rerun-if-changed={}", key_file.display());
+    let pinned = match std::fs::read_to_string(key_file) {
+        Ok(key) => key,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => panic!("Cannot read update verification key: {err}"),
+    };
+    let provided = std::env::var("KUN_UPDATE_PUBLIC_KEY").unwrap_or_default();
+    let key = if pinned.trim().is_empty() {
+        provided.trim()
+    } else {
+        pinned.trim()
+    };
+    assert!(
+        provided.trim().is_empty() || provided.trim() == key,
+        "KUN_UPDATE_PUBLIC_KEY does not match the pinned public key"
+    );
+    assert!(
+        key.is_empty()
+            || (key.len() == 44
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))),
+        "Invalid Ed25519 update public key"
+    );
+    println!("cargo:rustc-env=KUN_UPDATE_PUBLIC_KEY={key}");
+
     if cfg!(target_os = "windows") {
-        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo");
+        let manifest_dir =
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo");
         let icon = Path::new(&manifest_dir)
             .join("../../packaging/windows/icon.ico")
             .canonicalize()

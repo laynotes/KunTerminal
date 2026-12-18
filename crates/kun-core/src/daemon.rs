@@ -22,7 +22,7 @@ use crate::{
     CoreError, HostKeyConflict, InProcessBackend, SessionBackend, default_known_hosts_path,
 };
 
-const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 1;
 const HISTORY_LIMIT: usize = 2 * 1024 * 1024;
 // Small interactive writes can otherwise retain millions of allocations.
 const HISTORY_CHUNK_LIMIT: usize = 64 * 1024;

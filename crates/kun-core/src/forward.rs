@@ -718,6 +718,18 @@ impl PortForwardManager {
             .collect()
     }
 
+    /// A restart confirmation also needs to detect a changed target, even
+    /// when a new forward has replaced another and the count is unchanged.
+    pub fn active_forward_ids(&self) -> Vec<(String, String)> {
+        let Ok(entries) = self.entries.lock() else { return Vec::new() };
+        let mut ids: Vec<_> = entries.iter()
+            .filter(|(_, entry)| matches!(entry.status, PortForwardStatus::Starting | PortForwardStatus::Running))
+            .map(|(key, _)| key.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     pub fn has_any_active(&self) -> bool {
         let Ok(entries) = self.entries.lock() else {
             return false;

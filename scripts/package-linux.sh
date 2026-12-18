@@ -10,4 +10,4 @@ case "${1:-all}" in
   *) echo "Usage: $0 [all|deb|appimage]" >&2; exit 2 ;;
 esac
 
-cargo packager --release --formats "$formats" --out-dir "$ROOT_DIR/dist/linux"
+node scripts/release.mjs package "$formats" "$ROOT_DIR/dist/linux"

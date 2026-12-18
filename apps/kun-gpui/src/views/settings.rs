@@ -90,8 +90,8 @@ pub fn render_settings_view(
         ),
         (
             SettingsTab::About,
-            crate::i18n::tr("关于"),
-            crate::i18n::tr("架构版本、运行模式与兼容信息"),
+            tr("关于与更新"),
+            tr("版本、软件更新与运行模式"),
             IconName::Info,
         ),
     ];
@@ -277,6 +277,7 @@ pub fn render_settings_view(
                                     .flex()
                                     .flex_col()
                                     .gap(px(12.0))
+                                    .child(crate::app::updates::render(theme, cx))
                                     .child(render_about_panel(theme, config_info, daemon_running))
                                     .child(font_licenses(theme, preferences.font_license, app))
                                     .into_any_element(),

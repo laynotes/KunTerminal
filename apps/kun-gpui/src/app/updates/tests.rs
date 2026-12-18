@@ -1,0 +1,175 @@
+use super::*;
+use crate::app::{MainTab, SettingsTab, ai_settings::AiProviders};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signer, SigningKey};
+use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
+
+// An isolated verification key for UI tests. No network or real release keys.
+fn offer() -> Update {
+    let key = SigningKey::from_bytes(&[57; 32]);
+    let mut platforms = serde_json::Map::new();
+    for (os, format, ext) in [
+        ("macos-aarch64", "app-zip", "zip"),
+        ("macos-x86_64", "app-zip", "zip"),
+        ("windows-x86_64", "nsis", "exe"),
+        ("linux-x86_64", "appimage", "AppImage"),
+    ] {
+        platforms.insert(os.into(),serde_json::json!({
+            "url":format!("https://github.com/laynotes/KunTerminal/releases/download/v2.1.0/Test.{ext}"),
+            "signature":STANDARD.encode(key.sign(b"test").to_bytes()),"format":format,"size":4,
+            "sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        }));
+    }
+    let data=serde_json::to_vec(&serde_json::json!({
+        "version":"2.1.0","pub_date":"2026-12-18T09:00:00Z","notes":"New tools","platforms":platforms,
+        "daemon_protocol":kun_core::daemon::PROTOCOL_VERSION
+    })).unwrap();
+    update::verify_manifest(
+        &data,
+        &STANDARD.encode(key.sign(&data).to_bytes()),
+        "1.0.3",
+        &STANDARD.encode(key.verifying_key().to_bytes()),
+    )
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn default_policy_skip_is_per_version_and_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = Center::new(dir.path());
+    assert!(state.prefs.due(0));
+    assert!(!state.prefs.auto_download);
+    assert!(!state.finish_check(Ok(Some(offer())), false));
+    assert!(state.offer.is_some());
+    state.skip();
+    let mut state = Center::new(dir.path());
+    assert_eq!(state.prefs.skipped.as_deref(), Some("2.1.0"));
+    let at = state.prefs.last_check;
+    assert!(!state.prefs.due(at + DAY - 1));
+    assert!(state.prefs.due(at + DAY));
+    assert!(!state.finish_check(Ok(Some(offer())), false));
+    assert!(state.offer.is_none());
+    state.configure(|prefs| prefs.auto_download = true);
+    assert!(state.finish_check(Ok(Some(offer())), true));
+    assert!(state.offer.is_some());
+    assert!(state.prefs.skipped.is_none());
+    state.configure(|prefs| prefs.auto_check = false);
+    assert!(!Center::new(dir.path()).prefs.due(at + 2 * DAY));
+    assert!(!dir.path().join("config.json").exists());
+}
+
+#[test]
+fn cancelled_download_is_not_an_installable_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = Center::new(dir.path());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    state.activity = Activity::Downloading {
+        bytes: 0,
+        cancel: cancelled.clone(),
+    };
+    state.cancel();
+    assert!(cancelled.load(Ordering::Acquire));
+    assert!(state.package.is_none());
+}
+
+fn setup(cx: &mut TestAppContext) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|app| {
+        app.set_global(DesktopRuntime::with_config(kun_core::ConfigStore::at(
+            dir.path().join("config.json"),
+        )));
+        app.set_global(AiProviders::default());
+        gpui_kit::init(app);
+        app.set_reduce_motion(true);
+    });
+    dir
+}
+
+#[gpui_kit::test]
+fn badge_opens_update_settings_and_skip_dismisses_the_offer(cx: &mut TestAppContext) {
+    let _dir = setup(cx);
+    let mut holder = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            let mut view = KunTerminalApp::new(None, None, window, cx);
+            view.current_tab = MainTab::Connections;
+            view
+        });
+        holder = Some(app.clone());
+        Root::new(app, window, cx)
+    });
+    let app = holder.unwrap();
+    cx.simulate_resize(size(px(1100.), px(780.)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        cx.global_mut::<Center>()
+            .finish_check(Ok(Some(offer())), false);
+        window.render_frame(cx);
+        assert!(has_badge(cx));
+        window.click("sidebar-nav-4", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).settings_tab, SettingsTab::About);
+        assert!(window.try_find("update-download").is_some());
+        window.click("update-skip", cx);
+        window.render_frame(cx);
+        assert!(!has_badge(cx));
+        assert!(window.try_find("update-check").is_some());
+        window.click("update-auto-check", cx);
+        assert!(!cx.global::<Center>().prefs.auto_check);
+    });
+}
+
+#[gpui_kit::test]
+fn install_rechecks_other_windows_and_never_quits_on_cancel(cx: &mut TestAppContext) {
+    let _dir = setup(cx);
+    let cx = cx.add_empty_window();
+    let (a, b) = cx.update(|window, cx| {
+        let mut new_window = || {
+            cx.new(|cx| {
+                let mut view = KunTerminalApp::new(None, None, window, cx);
+                view.current_tab = MainTab::Settings;
+                view
+            })
+        };
+        let windows = (new_window(), new_window());
+        let state = cx.global_mut::<Center>();
+        state.finish_check(Ok(Some(offer())), false);
+        let dir = tempfile::tempdir().unwrap();
+        state.package = Some(Arc::new(Package {
+            path: dir.path().join("not-an-installer"),
+            _directory: dir,
+        }));
+        windows.1.update(cx, |app, _| app.ide.busy = true);
+        Center::request_install(window, cx);
+        assert!(!cx.global::<Center>().busy());
+        assert!(
+            cx.global::<Center>()
+                .problem
+                .as_deref()
+                .unwrap()
+                .contains("Cloud IDE")
+        );
+        windows.1.update(cx, |app, _| app.ide.busy = false);
+        Center::request_install(window, cx);
+        windows
+    });
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(t("稍后安装", "Later"));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(cx.global::<Center>().package.is_some());
+        assert!(!cx.global::<Center>().busy());
+        Center::request_install(window, cx);
+        b.update(cx, |app, _| app.ide.busy = true);
+    });
+    cx.simulate_prompt_answer(t("继续安装", "Continue"));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let state = cx.global::<Center>();
+        assert!(!state.busy());
+        assert!(state.problem.as_deref().unwrap().contains("Cloud IDE"));
+        assert!(!cx.global::<DesktopRuntime>().quitting);
+        assert_eq!(a.read(cx).current_tab, MainTab::Settings);
+    });
+}

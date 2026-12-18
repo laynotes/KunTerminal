@@ -6,8 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
-    $version = [regex]::Match((Get-Content 'Cargo.toml' -Raw), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
-    if (!$version) { throw 'Could not read the workspace version.' }
+    $version = node scripts/release.mjs version
+    if ($LASTEXITCODE -ne 0 -or !$version) { throw 'Could not read the workspace version.' }
     $output = Join-Path (Get-Location) 'dist\windows'
     New-Item -ItemType Directory -Path $output -Force | Out-Null
 
@@ -15,10 +15,7 @@ try {
         if (-not (Get-Command cargo-packager -ErrorAction SilentlyContinue)) {
             throw 'cargo-packager is not installed. Run: cargo install cargo-packager --locked'
         }
-        if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
-            throw 'NSIS is not on PATH. Install NSIS and add its install directory to PATH.'
-        }
-        cargo packager --release --formats nsis --out-dir $output
+        node scripts/release.mjs package nsis $output
         if ($LASTEXITCODE -ne 0) { throw 'NSIS packaging failed.' }
     }
     if ($Format -ne 'Nsis') {

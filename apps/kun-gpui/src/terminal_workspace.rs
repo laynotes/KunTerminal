@@ -247,6 +247,23 @@ impl TerminalWorkspace {
         self.on_log = Some(Box::new(on_log));
     }
 
+    pub(crate) fn open_sessions(&self, cx: &App) -> Vec<(String, bool)> {
+        self.panes.values().filter_map(|pane| {
+            let view = pane.read(cx);
+            (view.status == TerminalSessionStatus::Active)
+                .then(|| (view.session_id.clone(), view.connection_id.is_some()))
+        }).collect()
+    }
+
+    pub(crate) fn update_blocked(&self, cx: &App) -> bool {
+        self.port_forward_modal_open() || self.command_panel.has_draft() || self.copilot.busy()
+            || self.panes.values().any(|p| {
+                let view = p.read(cx);
+                (view.connection_id.is_some() && view.status == TerminalSessionStatus::Connecting)
+                    || self.retry_token(&view.pane_id).is_some()
+            })
+    }
+
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
     }

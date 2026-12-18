@@ -4,6 +4,7 @@ pub(crate) mod diagnostics;
 pub(crate) mod ide;
 pub(crate) mod preferences;
 mod quick_open;
+pub(crate) mod updates;
 pub(crate) mod sftp;
 
 use std::sync::Arc;
@@ -158,6 +159,7 @@ impl KunTerminalApp {
     pub fn new(initial_connection: Option<String>, saved: Option<SavedWindow>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let config_store = cx.global::<DesktopRuntime>().config.clone();
         let mut config_info = config_store.load_readonly();
+        updates::register_window(cx);
         if let Some(language) = cx.try_global::<crate::i18n::Language>() {
             config_info.state.settings.language = language.0.into();
         } else {
@@ -595,7 +597,7 @@ impl KunTerminalApp {
                 false,
             ),
             (MainTab::Ide, IconName::Code, "Cloud IDE", false),
-            (MainTab::Settings, IconName::Settings, crate::i18n::tr("系统设置"), false),
+            (MainTab::Settings, IconName::Settings, crate::i18n::tr("系统设置"), updates::has_badge(cx)),
         ];
 
         div()
@@ -656,6 +658,9 @@ impl KunTerminalApp {
                                     })
                                     .on_click(cx.listener(
                                         move |this, _, window, cx| {
+                                            if tab == MainTab::Settings && show_badge {
+                                                this.settings_tab = SettingsTab::About;
+                                            }
                                             this.switch_tab(tab, window, cx);
                                         },
                                     )),
@@ -668,7 +673,7 @@ impl KunTerminalApp {
                                             .right(px(6.0))
                                             .size(px(7.0))
                                             .rounded_full()
-                                            .bg(theme.primary),
+                                            .bg(if tab == MainTab::Settings { theme.danger } else { theme.primary }),
                                     )
                                 })
                         },

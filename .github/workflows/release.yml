@@ -1,0 +1,264 @@
+name: KunTerminal release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build only, or create an unpublished draft from this branch
+        type: choice
+        options: [check, draft]
+        default: check
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ inputs.mode == 'check' && github.run_id || 'publish' }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - name: Check tag, workspace, update contract and signing tools
+        id: version
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = laynotes/KunTerminal
+          test -s packaging/update-public-key.txt || { echo "::error::Missing update public key"; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version=$(node scripts/release.mjs version "$GITHUB_REF_NAME")
+          else
+            if [[ "$MODE" == draft && "$GITHUB_REF_TYPE" != branch ]]; then
+              echo "::error::Run draft from an untagged branch commit"
+              exit 1
+            fi
+            version=$(node scripts/release.mjs version)
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          node --test scripts/release.test.mjs
+
+  build:
+    needs: plan
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: macos-aarch64
+          - runner: macos-15-intel
+            target: macos-x86_64
+          - runner: windows-2022
+            target: windows-x86_64
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - name: Install GPUI and packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxi-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libdbus-1-dev libvulkan-dev \
+            libasound2-dev libfuse2t64 patchelf desktop-file-utils
+      - name: Install cargo-packager
+        if: runner.os != 'macOS'
+        run: cargo install cargo-packager --locked --version 0.11.8
+      - name: Check Apple build tools
+        if: runner.os == 'macOS'
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Test workspace
+        if: matrix.target == 'macos-aarch64'
+        run: |
+          cargo test --locked --workspace -- --test-threads=4
+          cargo clean --profile dev
+      - name: Build macOS executable for a separate signing job
+        if: runner.os == 'macOS' && github.event_name == 'push'
+        run: cargo build --locked --release -p kun-gpui
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: runner.os == 'macOS' && github.event_name == 'push'
+        with:
+          name: executable-${{ matrix.target }}
+          path: target/release/KunTerminal
+          if-no-files-found: error
+          retention-days: 3
+      - name: Build macOS test packages (ad hoc signature)
+        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+        run: ./scripts/package-macos.sh
+      - name: Build Windows NSIS and ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - name: Build Linux DEB and AppImage
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: ./scripts/package-linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: runner.os != 'macOS' || github.event_name == 'workflow_dispatch'
+        with:
+          name: packages-${{ matrix.target }}
+          path: |
+            dist/*.pkg
+            dist/*.dmg
+            dist/*.app.zip
+            dist/windows/*-setup.exe
+            dist/windows/*.zip
+            dist/linux/*.deb
+            dist/linux/*.AppImage
+          if-no-files-found: error
+          retention-days: 7
+
+  notarize:
+    if: github.event_name == 'push'
+    needs: build
+    environment: macos-signing
+    timeout-minutes: 95
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            target: macos-aarch64
+          - runner: macos-15-intel
+            target: macos-x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: executable-${{ matrix.target }}
+          path: prebuilt
+      - name: Sign and notarize the macOS app, DMG and PKG
+        env:
+          KUN_APPLE_CERTIFICATES_P12: ${{ secrets.KUN_APPLE_CERTIFICATES_P12 }}
+          KUN_APPLE_P12_PASSWORD: ${{ secrets.KUN_APPLE_P12_PASSWORD }}
+          KUN_APPLE_ID: ${{ secrets.KUN_APPLE_ID }}
+          KUN_APPLE_TEAM_ID: ${{ secrets.KUN_APPLE_TEAM_ID }}
+          KUN_APPLE_APP_PASSWORD: ${{ secrets.KUN_APPLE_APP_PASSWORD }}
+        run: ./scripts/sign-macos-ci.sh prebuilt/KunTerminal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages-${{ matrix.target }}
+          path: |
+            dist/*.dmg
+            dist/*.pkg
+            dist/*.app.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    needs: [plan, build, notarize]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.notarize.result == 'success' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: packages-*
+          path: packages
+          merge-multiple: true
+      - name: Validate complete matrix with a throwaway key
+        run: |
+          set -euo pipefail
+          mkdir assets
+          find packages -type f -exec mv -t assets -- {} +
+          node scripts/release.mjs check-assets assets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push' || inputs.mode == 'draft'
+        with:
+          name: release-assets
+          path: assets
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: [plan, assemble]
+    if: >-
+      !cancelled() && needs.assemble.result == 'success' &&
+      (github.event_name == 'push' || inputs.mode == 'draft')
+    permissions:
+      contents: write
+    environment: release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-assets
+          path: assets
+      - name: Sign update packages and exact manifest bytes
+        env:
+          KUN_UPDATE_PRIVATE_KEY: ${{ secrets.KUN_UPDATE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          node scripts/release.mjs manifest assets
+          (cd assets && sha256sum --check --strict SHA256SUMS)
+      - name: Create a new draft, then publish only production tag builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::A release for $TAG already exists. It will not be changed."
+            exit 1
+          fi
+          node -p "require('./assets/latest.json').notes" > notes.txt
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$TAG" = "$GITHUB_REF_NAME"
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$TAG" --jq .sha)" = "$GITHUB_SHA"
+            gh release create "$TAG" --draft --verify-tag --title "KunTerminal $TAG" --notes-file notes.txt assets/*
+            gh release edit "$TAG" --draft=false --latest
+          else
+            matches=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')
+            if grep -Fxq "refs/tags/$TAG" <<< "$matches"; then
+              echo "::error::The draft version already has a tag. Choose a new version."
+              exit 1
+            fi
+            echo "Internal test only. The macOS builds use ad hoc signatures. Do not publish this draft." > draft.txt
+            cat notes.txt >> draft.txt
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "[TEST] KunTerminal $TAG" --notes-file draft.txt assets/*
+          fi

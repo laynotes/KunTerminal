@@ -8,6 +8,7 @@ pub mod secrets;
 pub mod session;
 pub mod sftp;
 pub mod ssh;
+pub mod update;
 
 pub use config::{ConfigLoadResult, ConfigStore, ConnectionChange, GroupMutationResult};
 pub use jump::{

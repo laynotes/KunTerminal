@@ -296,6 +296,10 @@ fn remove_custom_group(state: &mut CommandState, group_id: &str) -> usize {
 }
 
 impl CommandPanel {
+    pub(super) fn has_draft(&self) -> bool {
+        self.draft.is_some()
+    }
+
     pub(super) fn new(
         state: CommandState,
         window: &mut Window,

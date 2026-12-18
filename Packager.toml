@@ -1,6 +1,6 @@
 name = "kun-gpui"
 productName = "KunTerminal"
-version = "0.1.0"
+# scripts/release.mjs injects the workspace version into a temporary config.
 identifier = "com.kunterminal.app"
 publisher = "KunTerminal"
 authors = ["LayCoding <no-reply@laycoding.com>"]

@@ -10,6 +10,7 @@ mod terminal_fonts;
 mod terminal_view;
 mod terminal_workspace;
 mod theme;
+mod update_install;
 mod views;
 
 use app::KunTerminalApp;
@@ -135,7 +136,13 @@ fn open_window(
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| KunTerminalApp::new(connection, restore, window, cx))
+        let app = cx.new(|cx| KunTerminalApp::new(connection, restore, window, cx));
+        // A failed window initialization must not release the previous bundle.
+        window.on_next_frame(|_, _| {
+            static READY: std::sync::Once = std::sync::Once::new();
+            READY.call_once(update_install::ready);
+        });
+        app
     })
     .detach_and_log_err(cx);
 }

@@ -59,6 +59,10 @@ fn ai_error(message: impl Into<String>, cx: &mut Context<TerminalWorkspace>) -> 
 }
 
 impl Copilot {
+    pub(super) fn busy(&self) -> bool {
+        self.job.is_some() || self.task.as_ref().is_some_and(Task::pending)
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<TerminalWorkspace>) -> Self {
         cx.observe_global_in::<crate::i18n::Language>(window, |workspace, window, cx| {
             workspace.refresh_ai_placeholder(window, cx);
