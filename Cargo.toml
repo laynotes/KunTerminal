@@ -26,7 +26,8 @@ sha2 = "0.10"
 base64 = "0.22"
 rand = "0.8"
 dirs = "6"
-gpui-kit = "0.13.0"
+gpui = "=0.3.0"
+gpui-kit = "1.0.0"
 russh = "0.66.1"
 russh-sftp = { version = "4.0.0", features = ["raw-string"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "fs", "io-util"] }

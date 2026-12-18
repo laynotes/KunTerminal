@@ -1108,7 +1108,7 @@ fn render_about_panel(
                     el.child(div().text_color(theme.warning_text()).child(tr("配置已更改，重启应用后生效")))
                 }))
             .child(div().h(px(1.)).bg(theme.line_soft))
-            .child(row(tr("UI 框架"), "GPUI (gpui-kit 0.13.0 / gpui-pre 0.3.16)".into()))
+            .child(row(tr("UI 框架"), "GPUI (gpui-kit 1.0.0 / gpui 0.3.0)".into()))
             .child(row(tr("终端引擎"), "alacritty_terminal 0.26.0 + portable-pty 0.9.0".into()))
             .child(row(tr("连接数"), config_info.state.connections.len().to_string()))
             .child(row(tr("已识别旧配置命令数"), config_info.state.commands.commands.len().to_string()))

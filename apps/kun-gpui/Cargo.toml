@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 async-channel.workspace = true
 base64.workspace = true
+gpui.workspace = true
 gpui-kit.workspace = true
 jiff = "1"
 kun-core.workspace = true

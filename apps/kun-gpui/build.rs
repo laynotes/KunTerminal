@@ -46,9 +46,10 @@ fn main() {
         let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR is set by Cargo");
         let rc = Path::new(&out_dir).join("kunterminal-icons.rc");
         let icon_path = icon.display().to_string().replace('\\', "/");
-        // The resource name must be the numeric ID 1: `gpui-pre-windows`
+        // The resource name must be the numeric ID 1: `gpui_platform_windows`
         // loads the window class icon with `LoadImageW(module, PCWSTR(1), IMAGE_ICON, …)`
-        // (`gpui-pre-windows-0.3.16/src/platform.rs:1741`), which resolves a
+        // (`gpui_platform_windows-0.3.0/src/platform.rs:1741`, formerly
+        // `gpui-pre-windows-0.3.16`), which resolves a
         // RT_GROUP_ICON by numeric ID. A named resource such as `APP_ICON` is
         // never found, the load fails, and the window class ends up with a NULL
         // `hIcon`, so the title bar falls back to the default system icon.
