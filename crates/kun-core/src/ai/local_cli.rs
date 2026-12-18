@@ -619,6 +619,19 @@ fn configure_background_command(command: &mut Command) {
     let _ = command;
 }
 
+fn configure_local_cli_command(command: &mut Command, executable: &Path) {
+    configure_background_command(command);
+    #[cfg(windows)]
+    if tool_name(executable).eq_ignore_ascii_case("agy") {
+        // Antigravity CLI's auto-updater spawns a background process with its
+        // own visible console window on Windows. Disable that check only for
+        // app-launched sessions; running `agy` in a terminal still updates it.
+        command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
+    }
+    #[cfg(not(windows))]
+    let _ = executable;
+}
+
 async fn discover_agy_models(executable: &Path) -> Option<Vec<LocalCliModel>> {
     use std::time::Duration;
 
@@ -626,7 +639,7 @@ async fn discover_agy_models(executable: &Path) -> Option<Vec<LocalCliModel>> {
     let cwd = safe_cli_cwd();
     for attempt in 1..=2 {
         let mut command = Command::new(executable);
-        configure_background_command(&mut command);
+        configure_local_cli_command(&mut command, executable);
         command
             .arg("models")
             .env("PATH", &path)
@@ -1346,7 +1359,7 @@ async fn run_cli(cli: LocalCli, content: String) -> Result<String, CoreError> {
 
 async fn run_cli_once(cli: &LocalCli, content: &str) -> Result<String, CliRunError> {
     let mut command = Command::new(&cli.executable);
-    configure_background_command(&mut command);
+    configure_local_cli_command(&mut command, &cli.executable);
     command
         .args(&cli.arguments)
         .env("PATH", &cli.path)
