@@ -1,0 +1,189 @@
+# KunTerminal
+
+> A cross-platform desktop terminal, SSH / SFTP client, and AI coding assistant built with Rust and GPUI.
+
+![license MIT, rust 1.100.1, platform macOS Windows Linux](docs/assets/badges.svg)
+
+<p align="center"><a href="README.md">简体中文</a> · <a href="README.en.md">English</a></p>
+
+KunTerminal is a pure-Rust cross-platform desktop tool that combines a local terminal, SSH remote connections, SFTP / FTP file management, port forwarding, Cloud IDE, and an AI coding assistant in one native desktop app. The UI is built on GPUI with native GPU rendering and no Electron, WebView, or external sidecar processes, and supports macOS, Windows, and Linux.
+
+## Features
+
+### Terminal and Tabs
+
+- Local shell terminal: detects and launches the system shell, configures a UTF-8 environment, supports Chinese IME, CJK wide-character monospace layout, auto-copy on selection, right-click paste, scrollback, and scrollbar.
+- Tab management: new, switch, close, drag reorder, double-click rename, right-click pin or color, duplicate tab, bulk close left / right / all tabs, open current tab in a new window; reopen the last 10 closed tabs in order while preserving the original split layout and tab appearance.
+- Split layout: horizontal or vertical splits within a tab, drag dividers to resize, auto-collapse layout when a pane closes; SSH panes create a new independent session with the current connection config, local panes create a local terminal.
+- Terminal search and links: buffer keyword search, URL and OSC 8 hyperlink detection, `Cmd` / `Ctrl` click to open.
+- Background output alerts: when any pane in a background tab produces new output, a solid theme-colored dot is shown; disconnected sessions show a hollow dot, both cleared when returning to the tab.
+- Exit reason detection: distinguishes remote shell idle logout, network interruption, heartbeat timeout, normal exit, non-zero exit code, and signal termination; shows unknown when evidence is insufficient.
+- Shell integration: Bash / Zsh directory tracking (OSC 7) and command blocks (OSC 133 / 633), enabled in-session without modifying server startup files, supporting OSC 633 multi-line commands.
+
+### SSH and Connection Management
+
+- Authentication: password, private key, and private key passphrase.
+- Host fingerprint verification: prompts for confirmation on first connect or fingerprint change, then writes to `known_hosts`.
+- SSH keepalive: enabled for both terminal and SFTP sessions, configurable interval, default 45 seconds.
+- Jump hosts (ProxyJump): select saved SSH connections as jump hosts in the connection editor; supports multi-hop chains, adding / removing / reordering, connection tests, and cycle detection; SSH terminal, SFTP, and Cloud IDE share jump host config and confirm fingerprints hop by hop.
+- Port forwarding: local and remote forwarding; rules can be private per connection or shared per group, with saving, start/stop, auto-start, status view, and one-click open of forwarded web services in the browser; port occupancy detection and free port suggestions; binds loopback by default, cleaned up automatically when connections end or sessions close.
+- Auto-reconnect on disconnect: off by default, with a global switch and per-connection overrides; global retry count (1–20), initial interval, and max interval (1–300 seconds) are configurable, defaulting to 5 retries waiting 2, 4, 8, 16, 30 seconds; shows a countdown after network interruption or heartbeat timeout, with retry now or cancel; stops retrying on auth failure or host fingerprint changes; after reconnecting, keeps original panes and existing output without replaying unsubmitted input from before disconnect.
+- Quick connect: open with `⌘P` (`Ctrl+P` on Windows / Linux); search by name, host, IP, username, group, pinyin initials, or full pinyin with space-separated terms; filter recent and favorites; `Enter` connects or switches to an existing session, `Shift+Enter` opens a new tab, `⌘Enter` / `Ctrl+Enter` opens in SFTP.
+- Connection management: add, edit, delete, duplicate connections; filter by group and keyword; drag to organize groups and favorites; multi-select bulk actions (bulk connect, change jump host, set login command, set auto-reconnect); undo moves within 5 seconds; favorite and pin; production environment tags; manual sorting; column width adjustment; compact mode and hidden columns; copy connection address or SSH command (without password).
+- Connection tests and detection: supports connection tests and automatically detects remote OS and user home directory.
+- Status bar: follows the current split; copy hostname or IP, open SFTP with the login account, view forward rule count for the current connection; measures SSH round-trip latency every 30 seconds; shows current logged-in user (root in red) and current directory.
+
+### File Management (SFTP / FTP)
+
+- Dual-pane file management: path navigation, refresh, show hidden items, sort by size or time, and multi-select; left and right sides independently choose local or remote endpoints, supporting local-to-local and remote-to-remote copy (FTP combinations use a local temporary directory).
+- File transfers: drag or select to stream upload and download files and directories between local and remote; parallel transfers with configurable concurrency; queue shows progress, allows canceling transfers and retrying failed items.
+- Name conflict handling: overwrite, keep both, or cancel.
+- File operations: create directories locally and remotely, rename files or directories, bulk delete with confirmation dialog and delete preview.
+- Quick folders: click the star in the path bar to favorite the current directory; edit name and local / remote directory; scope can be current server, current group, or all remote servers; pin to toolbar, search in dropdown, automatically records the last 10 visited directories, and supports "enter this directory after connecting". Press `⌘L` (`Ctrl+L` on Windows / Linux) to quickly edit the active panel's path.
+- Terminal integration: right-click an SSH tab to open the server in SFTP; with Bash / Zsh directory tracking enabled, open the current directory in SFTP; the SFTP toolbar can "open current directory in terminal", preferring an idle split; connections bound to a login command can enter the directory automatically after login.
+- Platform support: FTP login test, connection, directory browsing, and file operations; Windows local file pane supports drive switching.
+
+### Quick Commands and Remote Switch User
+
+- Quick command drawer: search, group collapsing, new groups and commands, delete custom commands, duplicate commands, hide built-in commands, and auto-save changes; supports three types: plain commands, switch user, and multi-step interactions.
+- Switch user: runs a controlled Bash command in the current terminal; after the remote side disables echo and returns a dedicated control signal, the client sends the password only once; after the server authenticates as root, it uses `su` supporting `--session-command` to enter the target user's login environment and starts Bash / Zsh in login mode (loading aliases from the target account's login config), verifies the account via `id -un`, without matching `Password:`, `$`, or `#`; if already root, switches directly.
+- Switch user requirements: only for trusted Linux hosts; remote needs `/bin/bash`, `stty`, `/usr/bin/id`, `/bin/su` supporting `--session-command`, and compatible target shells, and the authentication policy must allow reading one root password from stdin; stops before sending the password if requirements are not met; waiting for the control signal over 10 seconds or pressing `Esc` interrupts remote reading and does not send the password.
+- Multi-step interaction: each step matches wait text at the end of the current line, sends one line plus Enter; if the first step is left empty, manual run sends immediately, and auto-run after login waits for common shell prompts; password steps match `Password:`, `密码：`, or `口令：` on a whole line; each step waits up to 10 seconds, stops on detected failure, disconnect, or manual input; `Esc` or clicking cancel stops auto-sending, `Ctrl+C` additionally sends interrupt to the remote.
+- Auto-run after login: bind a quick command to an SSH connection in the connection editor, off by default; runs once when a new SSH terminal is created, a new connection is established in a split, or manual / auto reconnect succeeds; not triggered when switching tabs, restoring existing sessions, testing connections, file transfers, or Cloud IDE. Multiple connections can bind the same command, and edits take effect together.
+
+### Cloud IDE
+
+- Layout: open the Cloud IDE page from the sidebar, with remote file tree, multi-tab editor, and embedded SSH terminal; file tree, editor, and terminal can collapse and drag dividers to resize; collapsing the terminal does not end the SSH session.
+- Remote files: connect to the target host, browse and manage the remote file tree; open, edit, and save remote text files with multi-tab and syntax highlighting (Rust, Go, JavaScript / TypeScript, Python, Shell, JSON, YAML, TOML, HTML, CSS, SQL, Markdown, C / C++, Java, etc.); checks remote content changes and unsaved state on save.
+- User switching: embedded terminal and remote file operations support switching users, requiring server `sudo` authorization and `sftp-server`.
+
+### Command History and Command Blocks
+
+- Global command history: enabled in the terminal toolbar, off by default; shared across all windows with up to 500 entries; search commands or hosts, filter by time, execution result, current host, and favorites; "Fill into terminal" only fills a single-line command into an idle input line without pressing Enter.
+- Privacy protection: history file `command-history.enc` is encrypted with a local key, and output previews are not written to the history file; filters common authentication commands and sensitive fields; supports extra exclusion keywords, prefixing a command with a space to skip recording, deleting single entries, or clearing history (cannot guarantee detection of all secrets).
+- Command blocks: enable Bash / Zsh blocks in history settings, effective only for the current shell and enabling directory tracking at the same time; blocks show running status, duration, exit code, and output preview during this app run, with failed commands highlighted automatically and "unknown" shown when no exit code is available; when integration is not enabled, commands can be extracted from recognizable terminal echo; re-enable integration after switching users or reconnecting.
+
+### AI Copilot
+
+- Model access: open AI Copilot from the right drawer, sharing the right space with port forwarding, command history, and quick commands while each remembers its width and scroll position.
+  - OpenAI-compatible API: supports multiple provider configs (custom Base URL, API Key, model list, and model fetching), reasoning effort selection, and multimodal / image references.
+  - Local CLI: built-in presets for Codex, Claude, Antigravity, Gemini, and Ollama; auto-discovers local install paths and available models; supports custom commands.
+- Agents and assets: select Agent, Skill, and Playbook; maintain custom skills, knowledge docs, and per-connection host memory.
+- Task execution and security: AI-suggested commands are confirmed one by one, executed in the terminal, and their results collected; tasks support pause, resume, and cancel (choosing pause while running takes effect after the current command finishes); context sent to the model is redacted; command execution results can be recorded and exported as Markdown task reports; supports stopping generation and removing individual attachments.
+
+### Persistent Sessions and Layout Restore
+
+- Session modes: in-process session mode by default with no background process; "Persistent background sessions" can be enabled in settings on demand, enabling a dedicated session service with local IPC for attach, detach, and terminal output replay, and the background service can be stopped in settings.
+- Mixed-frame IPC: JSON frames (`0x01`) for the control plane and binary frames (`0x02`) for terminal streams, with per-session `Attach` / `Detach` subscriptions, balancing control-plane readability with high-frequency terminal output performance.
+- Layout persistence: `layout.json` stores window size, tabs, split ratios, and focused pane; the layout is restored automatically when reopening the desktop app, re-attaching background local / SSH sessions; replay restores the rows / cols at output time and then adapts to the current pane size.
+
+### Appearance, Fonts, and Languages
+
+- Theme skins: 16 built-in skins (7 light + 9 dark), follow-system appearance, manual switching and live preview, with a complete 16-color terminal ANSI palette.
+- Terminal fonts: built-in JetBrains Mono, Fira Code, Source Code Pro, and Maple Mono CN for mixed Chinese / English; supports searching and previewing system monospace fonts, auto-selection, and custom font combinations; persists font size and font and applies to the current window and Cloud IDE embedded terminal; programming ligatures are disabled in terminal and font preview.
+- UI language: live switching between Simplified Chinese and English, refreshing the UI, input placeholders, connection feedback, and app logs while preserving user input, server aliases, file paths, raw terminal output, and AI replies.
+- Interface motion: common buttons provide hover, press, and release feedback, and can be disabled under "General → Interface motion"; when enabled, follows the system reduce-motion preference.
+
+### Diagnostics and Security
+
+- Diagnostics center: under "System Settings → Diagnostics", view local connection events, Rust panic source files and line numbers, and records of the last abnormal exit; filter events, copy or export reports, and clear logs after confirmation. Reports use event categories and exclude raw error text, host addresses, terminal I/O, and credentials. Each process type keeps two rotated logs of up to 128 KiB each.
+- Local credential encryption: connection credentials are saved with AES-256-GCM (`enc:v1:` format) and redacted in UI data; AI request context is redacted; command history and quick command passwords are encrypted.
+- Host trust: host fingerprints are verified via `known_hosts`, with user confirmation required on first connect and fingerprint changes.
+
+### App Updates and Releases
+
+- Update checks: view the current version, check GitHub stable releases, view release notes, or skip a specific version under "System Settings → About & Updates"; checks 15 seconds after startup by default, at least 24 hours apart after success, and retries after one hour on network errors; automatic download is off by default and downloads can be cancelled.
+- Signature verification: built-in Ed25519 public key verifies update manifests and package signatures, along with file length and SHA-256 (up to 256 MiB); rejects downgrades, prereleases, and updates from unexpected repos or platforms.
+- Installation flow: checks tasks in all windows before installing, blocking restart while file transfers, unsaved files, or related running tasks exist; save Cloud IDE files and finish transfers before confirming restart. Restart interrupts in-process terminals, file connections, and port forwards.
+- Supported platforms and artifacts:
+  - macOS Apple Silicon / Intel: `.app`, `.dmg`, `.pkg`, `.app.zip`, with optional Developer ID signing and notarization.
+  - Windows x64: NSIS installer and portable ZIP.
+  - Linux x64: `.deb` and AppImage.
+- In-app updates: macOS replaces in place via `.app.zip`; Windows installed editions launch the NSIS upgrade wizard (portable editions update manually from the release page); Linux AppImage supports in-place updates, and DEB updates via the package manager or manually.
+
+## Tech Stack
+
+| Area | Technology | Version & Notes |
+| --- | --- | --- |
+| Language & tooling | Rust, Edition 2024, Cargo Workspace | `rustc 1.100.1` (pinned in `rust-toolchain.toml`), 5 crates |
+| Desktop UI | GPUI, gpui-kit, gpui-component | `0.3.0` / `1.0.0` / `1.0.0`; custom-drawn terminal canvas and `EntityInputHandler` Chinese IME |
+| Terminal engine | `alacritty_terminal` | `0.26.0`; isolated behind the `TerminalEngine` trait, replaceable |
+| Local PTY | `portable-pty` | `0.9.0`; cross-platform PTY, ConPTY on Windows |
+| SSH / SFTP | `russh`, `russh-sftp` | `0.66.1` / `4.0.0`; pure Rust async implementation |
+| FTP | `suppaftp` | `13.0.0` |
+| Async & messaging | `tokio`, `async-channel` | `1.x` / `2.5` |
+| HTTP / TLS | `hyper`, `hyper-rustls`, `rustls` | `1` / `0.27` / `0.23` (ring) |
+| Crypto & verification | `aes-gcm`, `sha2`, `ed25519-dalek`, `base64` | AES-256-GCM local encryption, SHA-256, Ed25519 signature verification |
+| Serialization | `serde`, `serde_json` | Protocol, config, and layout models |
+| Terminal parsing & utilities | `vte`, `regex`, `shell-words`, `pinyin`, `jiff`, `semver`, `which` | `0.15` / `1` / `1` / `0.11` / `1` / `1` / `8` |
+| Platform abstraction | `rustix`, `windows-sys`, `system-configuration` | Unix / Windows / macOS capabilities |
+| Packaging & release | `cargo-packager`, GitHub Actions, Node.js 22 scripts | Multi-platform artifacts and Ed25519 update signing |
+
+## Architecture and Layout
+
+| Path | Responsibility |
+| --- | --- |
+| `apps/kun-gpui` | GPUI desktop app: window shell, custom terminal rendering, tabs and splits, connection manager, SFTP, Cloud IDE, settings, updates, and i18n |
+| `crates/kun-proto` | Mixed-frame codec, IPC messages, and shared data models for config / layout |
+| `crates/kun-layout` | Strongly typed binary-tree Split / Tabs / Pane layout model and operations |
+| `crates/kun-terminal` | `TerminalEngine` trait, `AlacrittyEngine`, `LocalPty`, terminal palette, shell environment detection, and exit reason classification |
+| `crates/kun-core` | Config and keys, SSH / jump chains, SFTP / FTP, port forwarding, session backend and persistent service, AI calls, update verification |
+
+Running modes:
+
+- By default, the UI and core services run in the same process, with zero IPC overhead for debugging and local use.
+- With "Persistent background sessions" enabled, `KunTerminal --core-daemon <dir>` starts a dedicated session service; the UI attaches to or detaches from sessions over local loopback TCP IPC, and local and SSH sessions keep running after the window is closed.
+
+## Building and Running
+
+Requirements:
+
+- Rust `1.100.1` (pinned by `rust-toolchain.toml`, auto-installed with rustup).
+- Node.js 22 (only for release and packaging scripts).
+- macOS: Xcode Command Line Tools (including the Metal toolchain).
+- Windows x64: MSVC build tools and NASM.
+- Linux (verified on Ubuntu 24.04): see dependencies below.
+
+```bash
+sudo apt-get install -y clang cmake pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev \
+  libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxi-dev libxcb1-dev \
+  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libdbus-1-dev libvulkan-dev \
+  libasound2-dev libfuse2t64 patchelf desktop-file-utils
+```
+
+Build, run, and test:
+
+```bash
+git clone https://github.com/laynotes/KunTerminal.git
+cd KunTerminal
+
+cargo run -p kun-gpui                       # debug run
+cargo build --release --locked -p kun-gpui  # release build
+cargo test --locked --workspace -- --test-threads=4
+```
+
+Packaging (install `cargo install cargo-packager --locked --version 0.11.8` first on non-macOS):
+
+```bash
+./scripts/package-macos.sh        # macOS: .app / .dmg / .pkg / .app.zip
+./scripts/package-linux.sh        # Linux: .deb / AppImage
+./scripts/package-windows.ps1     # Windows: NSIS / ZIP
+```
+
+For the release flow, update signing, and GitHub Actions, see the [packaging and release guide](docs/en/07-release.md).
+
+## Documentation
+
+- [Architecture](docs/en/01-architecture.md): process model, crate boundaries, terminal engine abstraction, and security boundaries.
+- [Sessions, Layout, and IPC](docs/en/02-session-layout-ipc.md): session lifecycle, binary-tree layout, mixed-frame protocol, and persistent service.
+- [Tech Stack and Key Decisions](docs/en/03-tech-stack.md): dependency versions, key technical choices, and approaches not used.
+- [Feature Checklist](docs/en/04-feature-checklist.md) and [UI and Interaction Checklist](docs/en/05-ui-checklist.md): implemented capabilities and interaction specs.
+- [Roadmap](docs/en/06-roadmap.md): planned features.
+- [Packaging, Release, and Auto Update](docs/en/07-release.md): multi-platform packaging, signing/notarization, and update mechanism.
+- [Built-in Fonts](apps/kun-gpui/assets/fonts/README.md): font versions, sources, and licenses.
+
+中文文档见 [docs/](docs/01-architecture.md)。
+
+## License
+
+KunTerminal is open-sourced under the MIT License (see `Cargo.toml`). Built-in fonts follow their respective SIL Open Font License 1.1; see [Built-in Fonts](apps/kun-gpui/assets/fonts/README.md) for details.

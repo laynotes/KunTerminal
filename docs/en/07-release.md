@@ -1,0 +1,104 @@
+# 07 - Packaging, Release, and Auto Update
+
+English · [简体中文](../07-release.md)
+
+Applies to the [GitHub Actions workflow](../../.github/workflows/release.yml). Pushing a new tag determines the release version from the tag; manual runs and local builds use the version in the root `Cargo.toml` `[workspace.package]`.
+
+## 1. Automatic Release by Pushing a Tag
+
+Make sure the commit to release contains the current workflow and first commit the [release notes](../../packaging/release-notes.md). Create and push a tag higher than the current stable version on that commit, for example releasing `1.0.6`:
+
+```bash
+git tag -a v1.0.6 -m "KunTerminal v1.0.6"
+git push origin refs/tags/v1.0.6
+```
+
+Only final releases in `vMAJOR.MINOR.PATCH` format are accepted. Track progress in [Actions](https://github.com/laynotes/KunTerminal/actions/workflows/release.yml).
+
+1. The workflow verifies the commit the tag points to, an existing release or draft with the same name, and published stable releases. Each job syncs the workspace version in `Cargo.toml` and `Cargo.lock` inside a temporary checkout, keeping locked dependencies without writing back to the repository.
+2. macOS Apple Silicon, macOS Intel, Windows x64, and Linux x64 package in parallel. When notarization is not enabled, macOS uses ad-hoc signing and notes this on the release page and update manifest.
+3. Once all four platforms are ready, the workflow signs the update packages and `latest.json` with the update key, uploads and verifies 17 assets, then publishes the draft as [Latest](https://github.com/laynotes/KunTerminal/releases/latest). If an environment approval is configured, it must be approved first.
+4. If the tag is moved during release, verification fails, or a release with the same name exists, the workflow stops. Check the failure reason; do not move a published tag.
+
+## 2. Update Behavior
+
+The client reads `latest.json` and `latest.json.sig` from the latest stable GitHub Release; no GitHub login is needed. A 404 on the first check is treated as no updates available.
+
+- Manual checks can re-offer skipped versions; automatic checks are on by default, first delayed by 15 seconds, then at least 24 hours apart after success, and retried after one hour on network errors; all windows share the same update task.
+- Settings and skipped versions are saved in `updates.json` in the config directory.
+- The client verifies the raw manifest bytes with the built-in Ed25519 public key, then compares final SemVer versions, rejecting downgrades, prereleases, and unexpected repos or platforms.
+- Update packages are capped at 256 MiB; length, SHA-256, and Ed25519 signature are verified; downloads are cancellable, staged files are cleaned up on app exit, and "Install later" still allows continuing within the same run.
+- All windows are checked before installation. Active file transfers, conflicts, unsaved files, and related running tasks block restart; after confirmation, another confirmation is required if session or forward state changed. Exiting disconnects in-process sessions, file connections, and port forwards.
+- macOS and AppImage stage on the same disk and replace only after the old process exits normally; if the new process exits before signaling readiness, a helper attempts to restore the previous version; if not ready within 60 seconds, a backup is kept at `.kun-update-*/previous` beside the install directory. Windows uses the NSIS installer wizard for upgrade and restart, with no automatic rollback guarantee.
+
+| Platform | Manual Install | In-App Update |
+| --- | --- | --- |
+| macOS Apple Silicon / Intel | DMG, PKG | Matching-architecture `.app.zip`, verifying app identifier, version, architecture, code signature, and original signing team; move the app to a writable location first |
+| Windows x64 | NSIS EXE, portable ZIP | Installed editions launch the NSIS wizard; portable editions update manually from the release page |
+| Linux x64 | DEB, AppImage | AppImage v2 supports in-place updates; DEB updated via package manager or manually |
+
+## 3. Release Credentials
+
+The repository only stores the public key [packaging/update-public-key.txt](../../packaging/update-public-key.txt). The private key is Base64-encoded PKCS#8 DER and should be backed up encrypted separately. Before rotating keys, design a transition version that already-installed clients can verify, otherwise clients will reject new signatures.
+
+To create a key from scratch for a new project:
+
+```bash
+node scripts/release.mjs keygen /absolute/path/to/nonexistent-dir
+```
+
+Then place the generated `public-key.txt` at `packaging/update-public-key.txt`. The command refuses to write into the repository or overwrite an existing directory.
+
+Configure a protected environment in GitHub repository Settings → Environments. By default only the `release` environment is required, allowing the `main` branch and `v*` tags; restrict who can create or modify `v*` tags via repository rules. If Apple signing and notarization are enabled, also configure a `macos-signing` environment restricted to trusted release tags.
+
+| Environment | Secret Name | Contents |
+| --- | --- | --- |
+| `release` | `KUN_UPDATE_PRIVATE_KEY` | Contents of the paired `private-key.txt`, provided only to the signing step |
+| `macos-signing` | `KUN_APPLE_CERTIFICATES_P12` | Same-team Developer ID Application and Developer ID Installer certificates and private key, exported as one encrypted P12 and Base64-encoded |
+| `macos-signing` | `KUN_APPLE_P12_PASSWORD` | P12 password |
+| `macos-signing` | `KUN_APPLE_ID`, `KUN_APPLE_TEAM_ID`, `KUN_APPLE_APP_PASSWORD` | Apple account, team ID, and app-specific password for notarization |
+
+The release workflow uses `GITHUB_TOKEN`, provided automatically by GitHub, to create Releases. Apple certificates are for signing and notarization; Ed25519 is for in-app updates — different purposes. The current workflow does not add Authenticode signing to the Windows installer.
+
+### Optional Apple Signing and Notarization
+
+With `macos-signing` credentials configured, add the repository variable `KUN_MACOS_NOTARIZE=true` under Settings → Secrets and variables → Actions → Variables. Pushing a new tag will then run a separate Apple signing and notarization job; missing credentials or notarization failures block the release. When the variable is unset or `false`, ad-hoc signing is used. Clients that installed a Developer ID-signed build require subsequent updates signed by the same team.
+
+## 4. Manual Release from the GitHub Page
+
+1. Bump the version in root `Cargo.toml` `[workspace.package]` (e.g. `1.0.5` → `1.0.6`), run `cargo check --workspace` to refresh `Cargo.lock`, update [release notes](../../packaging/release-notes.md), and merge into `main`. Manual releases create the tag automatically; do not push a same-named tag beforehand.
+2. Open [Actions → KunTerminal release](https://github.com/laynotes/KunTerminal/actions/workflows/release.yml), click **Run workflow**, select **main** as the branch, and choose **release** for `mode`.
+3. Wait for the four-platform builds, verification, and signing to finish. The workflow creates a draft from this run, uploads and verifies SHA-256 for all 17 assets, then publishes as [Latest](https://github.com/laynotes/KunTerminal/releases/latest). Approve the publish job if environment approval is configured.
+
+| Manual Mode | Result | Credentials |
+| --- | --- | --- |
+| `check` (default) | Builds and checks artifacts only, no Release | No signing key needed |
+| `draft` | Creates an unpublished draft with a test marker, Latest unchanged | `release` environment update signing key |
+| `release` | Only allowed from `main`; publishes as Latest | `release` environment update signing key |
+
+In manual modes, macOS uses ad-hoc signing and notes in the manifest and release page that it is not signed or notarized by Apple Developer ID.
+
+## 5. Local Dry Run
+
+The following example builds a test package for the current architecture on macOS, using an existing restricted key file outside the repository and an empty test directory. Do not enable shell command tracing or print the private key.
+
+```bash
+set -e
+version="$(node scripts/release.mjs version)"
+case "$(uname -m)" in
+  arm64) platform=macos-aarch64 ;;
+  x86_64) platform=macos-x86_64 ;;
+  *) exit 1 ;;
+esac
+mkdir -p dist
+export KUN_DIST_DIR="$(mktemp -d "$PWD/dist/test.XXXXXXXX")"
+./scripts/package-macos.sh
+KUN_UPDATE_PRIVATE_KEY="$(cat "$HOME/.config/kunterminal-release/private-key.txt")" \
+  node scripts/release.mjs manifest "$KUN_DIST_DIR" --platform "$platform"
+archive="KunTerminal-$version-$(uname -m).app.zip"
+cargo run --locked -p kun-core --example verify_release -- "$KUN_DIST_DIR" "$archive"
+KUN_TEST_UPDATE_ARCHIVE="$KUN_DIST_DIR/$archive" \
+  cargo test --locked -p kun-gpui -- prepare_real_release_archive --ignored
+```
+
+Single-platform manifests are for local verification only. Test packages use ad-hoc Apple signing and cannot overwrite an app signed with a real identity. After release you can run `cargo run --locked -p kun-core --example verify_release -- --github` to check public endpoints only, without downloading or installing.

@@ -1,0 +1,74 @@
+# 04 - Feature Checklist
+
+English · [简体中文](../04-feature-checklist.md)
+
+The items below reflect capabilities already implemented in the workspace.
+
+## Terminal and Tabs
+
+- [x] Local PTY shell terminal: IME, CJK wide-character alignment, auto-copy on selection, right-click paste, scrollback, and scrollbar. [Terminal view](../../apps/kun-gpui/src/terminal_view.rs)
+- [x] Tabs: new, switch, close, drag reorder, rename, pin, color tag, duplicate, bulk close, open in new window, reopen last 10 closed tabs. [Tab management](../../apps/kun-gpui/src/terminal_workspace/tabs.rs)
+- [x] Horizontal / vertical splits, drag dividers to resize, auto-collapse on pane close. [Workspace](../../apps/kun-gpui/src/terminal_workspace.rs)
+- [x] Terminal buffer search, URL and OSC 8 link click-to-open. [Terminal interaction](../../apps/kun-gpui/src/terminal_view/interaction.rs)
+- [x] Background tab new-output dot, disconnected hollow dot. [Output alerts](../../apps/kun-gpui/src/terminal_view/output.rs)
+- [x] Exit reason classification: idle logout, network interruption, heartbeat timeout, normal exit, non-zero exit code, signal termination, and unknown. [Exit classification](../../crates/kun-terminal/src/exit.rs)
+- [x] Bash / Zsh directory tracking (OSC 7) and command blocks (OSC 133 / 633), enabled per session without modifying remote startup files. [Shell integration](../../apps/kun-gpui/src/terminal_view/history.rs)
+
+## SSH and Connection Management
+
+- [x] Password, private key, and key passphrase authentication; confirm and persist first-time connections and fingerprint changes in `known_hosts`. [SSH implementation](../../crates/kun-core/src/ssh.rs) · [Host fingerprints](../../crates/kun-core/src/known_hosts.rs)
+- [x] SSH keepalive, default 45 seconds, configurable. [SSH implementation](../../crates/kun-core/src/ssh.rs)
+- [x] Multi-hop jump host chains (ProxyJump), cycle detection, hop-by-hop fingerprint confirmation, shared by terminal / SFTP / Cloud IDE. [Jump chains](../../crates/kun-core/src/jump.rs)
+- [x] Local / remote port forwarding: per-connection private or per-group shared, start/stop, auto-start, port conflict detection, open in browser, cleanup on connection close. [Port forwarding](../../crates/kun-core/src/forward.rs)
+- [x] SSH auto-reconnect on disconnect: global switch and per-connection override, retry count and backoff interval, countdown, retry now / cancel, preserve panes and output. [Reconnect policy](../../apps/kun-gpui/src/terminal_workspace/reconnect.rs)
+- [x] Quick connect: search by name, host, IP, user, group, pinyin initials, and full pinyin; filter recent / favorites; keyboard navigation. [Quick connect](../../apps/kun-gpui/src/app/quick_open.rs)
+- [x] Connection manager: groups, drag organization, multi-select bulk actions, favorite / pin / production tag, undo move, sorting, column settings, copy address / SSH command, connection test, and OS detection. [Connection manager](../../apps/kun-gpui/src/app/connections.rs)
+- [x] Status bar: copy host, jump to SFTP, forward count, round-trip latency, current user and directory. [Status bar](../../apps/kun-gpui/src/terminal_workspace/status.rs)
+
+## SFTP / FTP File Management
+
+- [x] Dual-pane browsing: independent local / remote endpoint switching, sorting, multi-select, hidden items, local↔local and remote↔remote copy. [SFTP view](../../apps/kun-gpui/src/views/sftp.rs)
+- [x] Streaming upload / download, drag transfers, configurable concurrency, progress queue, cancel and retry. [Transfer queue](../../apps/kun-gpui/src/app/sftp/transfer_queue.rs) · [Transfer implementation](../../crates/kun-core/src/sftp/transfer.rs)
+- [x] Name conflict handling: overwrite, keep both, cancel. [Conflict handling](../../apps/kun-gpui/src/views/sftp/conflict.rs)
+- [x] Create directory, rename, bulk delete with confirmation and preview. [File operations](../../crates/kun-core/src/sftp/operations.rs)
+- [x] Quick folders: favorite current directory, local / remote paths, server / group / all scopes, pin, search, recent 10, default directory after connect, `⌘L` / `Ctrl+L` path editing. [Quick folders](../../apps/kun-gpui/src/app/sftp/shortcuts.rs)
+- [x] Two-way directory sync between terminal and SFTP. [Directory sync](../../apps/kun-gpui/src/terminal_view/directory.rs)
+- [x] FTP connection, browsing, and file operations; Windows drive switching. [FTP implementation](../../crates/kun-core/src/sftp/ftp.rs)
+
+## Quick Commands and Switch User
+
+- [x] Quick command groups, search, collapse, create/edit/delete, duplicate, hide built-ins, and persistence. [Quick commands](../../apps/kun-gpui/src/terminal_workspace/commands.rs)
+- [x] Three types: plain command, switch user, multi-step interaction. [Step editor](../../apps/kun-gpui/src/terminal_workspace/commands/steps.rs)
+- [x] Switch user: controlled Bash command, single password send after echo is disabled, `su --session-command` login environment, login-mode Bash / Zsh. [Switch user](../../apps/kun-gpui/src/terminal_view/command_run/switch_user.rs)
+- [x] Multi-step interaction: wait-for-text matching, password line detection, timeout and cancel, stop on failure / disconnect. [Command execution](../../apps/kun-gpui/src/terminal_view/command_run.rs)
+- [x] Auto-run bound commands after SSH login. [Login commands](../../apps/kun-gpui/src/terminal_workspace/commands.rs)
+
+## Cloud IDE
+
+- [x] File tree, multi-tab editor, and embedded SSH terminal; collapsible with adjustable dividers. [IDE view](../../apps/kun-gpui/src/views/ide.rs)
+- [x] Remote file tree management, open / edit / save text files, check for remote changes on save. [IDE actions](../../apps/kun-gpui/src/app/ide.rs)
+- [x] Syntax highlighting: Rust, Go, JS / TS, Python, Shell, JSON, YAML, TOML, HTML, CSS, SQL, Markdown, C / C++, Java. [Language mapping](../../apps/kun-gpui/src/app/ide.rs)
+- [x] User switching for embedded terminal and remote file operations (requires server `sudo` and `sftp-server`). [IDE actions](../../apps/kun-gpui/src/app/ide.rs)
+
+## Command History and Blocks
+
+- [x] Global command history, up to 500 entries, filter by host / time / result / favorite, fill into input line without sending. [History view](../../apps/kun-gpui/src/terminal_view/history.rs)
+- [x] Encrypted storage in `command-history.enc`, sensitive command filtering, extra exclusion keywords, skip leading space. [History storage](../../apps/kun-gpui/src/terminal_view/history/store.rs)
+- [x] Command blocks: status, duration, exit code, output preview, and failure highlighting. [Command blocks](../../apps/kun-gpui/src/terminal_view/history.rs)
+
+## AI Copilot
+
+- [x] Multi-provider OpenAI-compatible API, model fetching, reasoning effort, and image references. [AI settings](../../apps/kun-gpui/src/app/ai_settings/providers.rs)
+- [x] Local CLI presets (Codex, Claude, Antigravity, Gemini, Ollama), auto-discovery, and custom commands. [Local CLI](../../crates/kun-core/src/ai/local_cli.rs)
+- [x] Agent, Skill, Playbook, custom skills, knowledge docs, and per-connection host memory. [AI sidebar](../../apps/kun-gpui/src/terminal_workspace/ai.rs)
+- [x] Command-by-command confirmation and execution, task pause / resume / cancel, context redaction, and Markdown report export. [Task execution](../../apps/kun-gpui/src/terminal_workspace/ai/tasks.rs) · [Redaction](../../crates/kun-core/src/ai.rs)
+
+## Sessions, Appearance, and Release
+
+- [x] In-process session mode and optional persistent background sessions, mixed-frame IPC, and output replay. [Session service](../../crates/kun-core/src/daemon.rs)
+- [x] `layout.json` stores window size, tabs, split ratios, and focused pane. [Layout persistence](../../apps/kun-gpui/src/persistence.rs)
+- [x] 16 skins (7 light + 9 dark), follow system, 16-color terminal palette. [Themes](../../apps/kun-gpui/src/theme.rs) · [Skins](../../apps/kun-gpui/src/theme/skins.rs)
+- [x] 4 built-in fonts, system / custom font combinations, font size and font persistence. [Fonts](../../apps/kun-gpui/src/terminal_fonts/mod.rs)
+- [x] Simplified Chinese / English live switching. [i18n](../../apps/kun-gpui/src/i18n.rs)
+- [x] Diagnostics center, log rotation, and redacted export. [Diagnostics](../../apps/kun-gpui/src/diagnostics.rs)
+- [x] Ed25519-signature-verified in-app updates and multi-platform packaging/release. [Update verification](../../crates/kun-core/src/update.rs) · [Release guide](07-release.md)

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="415" height="20" viewBox="0 0 415 20" role="img" aria-label="license MIT, rust 1.100.1, platform macOS Windows Linux">
+  <title>license MIT · rust 1.100.1 · platform macOS | Windows | Linux</title>
+  <g font-family="Verdana, Geneva, DejaVu Sans, sans-serif" font-size="11" fill="#ffffff" text-anchor="middle">
+    <g transform="translate(0,0)">
+      <rect width="92" height="20" rx="3" fill="#007ec6"/>
+      <path d="M3,0 H53 V20 H3 Q0,20 0,17 V3 Q0,0 3,0 Z" fill="#555555"/>
+      <text x="26.5" y="14">license</text>
+      <text x="72.5" y="14">MIT</text>
+    </g>
+    <g transform="translate(98,0)">
+      <rect width="93" height="20" rx="3" fill="#d9722c"/>
+      <path d="M3,0 H40 V20 H3 Q0,20 0,17 V3 Q0,0 3,0 Z" fill="#555555"/>
+      <text x="20.0" y="14">rust</text>
+      <text x="66.5" y="14">1.100.1</text>
+    </g>
+    <g transform="translate(197,0)">
+      <rect width="218" height="20" rx="3" fill="#9f9f9f"/>
+      <path d="M3,0 H65 V20 H3 Q0,20 0,17 V3 Q0,0 3,0 Z" fill="#555555"/>
+      <text x="32.5" y="14">platform</text>
+      <text x="141.5" y="14">macOS | Windows | Linux</text>
+    </g>
+  </g>
+</svg>
