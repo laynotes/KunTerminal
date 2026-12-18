@@ -33,7 +33,7 @@ impl TerminalView {
         true
     }
 
-    pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(search) = &self.search {
             cx.focus_view(&search.input, window);
             return;

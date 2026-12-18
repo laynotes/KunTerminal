@@ -126,6 +126,12 @@ struct Center {
 
 impl Global for Center {}
 
+pub(crate) fn check_now(cx: &mut App) {
+    if cx.has_global::<Center>() {
+        Center::start_check(true, cx);
+    }
+}
+
 impl Drop for Center {
     fn drop(&mut self) {
         if let Activity::Downloading { cancel, .. } = &self.activity {

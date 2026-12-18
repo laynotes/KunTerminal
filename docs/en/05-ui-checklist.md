@@ -9,6 +9,7 @@ This checklist defines layout specs and key interaction constraints for the desk
 | Area | Spec |
 | --- | --- |
 | macOS title bar | `38px` tall, `--canvas` background with `1px --line` bottom border, integrated with system traffic lights |
+| Windows / Linux title bar | `TitleBar` embeds the menu bar and minimize / maximize / close buttons; menu clicks stay clickable without dragging the window |
 | Left navigation bar | `56px` wide, `--sidebar` background; entries for connection manager, terminal, SFTP, Cloud IDE, and system settings |
 | Terminal tab bar | `36px` tall, active tab highlighted with a top `2px --primary` border |
 | Terminal canvas | `--canvas` background, full 16-color ANSI palette, cell-by-cell CJK wide-character alignment |
@@ -20,6 +21,7 @@ This checklist defines layout specs and key interaction constraints for the desk
 
 ## 2. Key Interactions
 
+- **Title-bar menus and shortcuts**: menu items and shortcuts share one set of Actions scoped to the current window; menu labels refresh after language switches; menu-bar buttons prevent window dragging on press.
 - **AI Copilot**: chat and tasks have separate entries; generation can be stopped; attachments can be removed individually; task cards clearly distinguish waiting-for-confirmation, running, paused, and finished states.
 - **Cloud IDE**: editor tabs show the current path, unsaved, and saving states; collapsing the sidebar or terminal does not end the SSH session; the terminal keeps running after being collapsed.
 - **Quick command drawer**: independent search, collapsible groups, list with command previews; the new form includes group, title, description, and multi-line content; run, copy, hide, and delete entries are clearly distinguishable.

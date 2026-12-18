@@ -8,7 +8,7 @@ use gpui_kit::component::ActiveTheme;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Drawer {
+pub(crate) enum Drawer {
     Forwards,
     History,
     Commands,
@@ -76,6 +76,21 @@ fn constrained(width: f32, available: f32) -> f32 {
 impl TerminalWorkspace {
     pub(super) fn forwards_visible(&self) -> bool {
         self.drawer == Some(Drawer::Forwards)
+    }
+
+    pub(crate) fn toggle_drawer(
+        &mut self,
+        target: Drawer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = (self.drawer != Some(target)).then_some(target);
+        self.set_drawer(next, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_drawer(&self) -> Option<Drawer> {
+        self.drawer
     }
 
     pub(super) fn set_drawer(

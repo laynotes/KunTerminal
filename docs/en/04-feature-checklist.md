@@ -9,6 +9,7 @@ The items below reflect capabilities already implemented in the workspace.
 - [x] Local PTY shell terminal: IME, CJK wide-character alignment, auto-copy on selection, right-click paste, scrollback, and scrollbar. [Terminal view](../../apps/kun-gpui/src/terminal_view.rs)
 - [x] Tabs: new, switch, close, drag reorder, rename, pin, color tag, duplicate, bulk close, open in new window, reopen last 10 closed tabs. [Tab management](../../apps/kun-gpui/src/terminal_workspace/tabs.rs)
 - [x] Horizontal / vertical splits, drag dividers to resize, auto-collapse on pane close. [Workspace](../../apps/kun-gpui/src/terminal_workspace.rs)
+- [x] Title-bar menus and shortcuts: File / Terminal / View / Help menus, native macOS menu bar, and an in-window title bar on Windows / Linux; menus and shortcuts share one set of Actions for new tab, quick connect, close / reopen tab, split, search, clear, drawers, font size, updates, diagnostics, and quit. [App actions](../../apps/kun-gpui/src/app/actions.rs)
 - [x] Terminal buffer search, URL and OSC 8 link click-to-open. [Terminal interaction](../../apps/kun-gpui/src/terminal_view/interaction.rs)
 - [x] Background tab new-output dot, disconnected hollow dot. [Output alerts](../../apps/kun-gpui/src/terminal_view/output.rs)
 - [x] Exit reason classification: idle logout, network interruption, heartbeat timeout, normal exit, non-zero exit code, signal termination, and unknown. [Exit classification](../../crates/kun-terminal/src/exit.rs)

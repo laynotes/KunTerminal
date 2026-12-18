@@ -254,19 +254,15 @@ impl QuickOpen {
             }
             let key = event.keystroke.key.as_str();
             let mods = event.keystroke.modifiers;
-            let toggle = key == "p" && shortcut(mods);
-            if !toggle
-                && (!matches!(key, "up" | "down" | "escape" | "enter")
-                    || !app
-                        .read_with(cx, |app, _| app.quick_open.visible())
-                        .unwrap_or(false))
+            if !matches!(key, "up" | "down" | "escape" | "enter")
+                || !app
+                    .read_with(cx, |app, _| app.quick_open.visible())
+                    .unwrap_or(false)
             {
                 return;
             }
             let _ = app.update(cx, |app, cx| {
-                if toggle {
-                    app.toggle_quick_open(window, cx);
-                } else if app.quick_open.search.read(cx).is_composing()
+                if app.quick_open.search.read(cx).is_composing()
                     || (key != "escape"
                         && !app
                             .quick_open
@@ -327,7 +323,7 @@ impl KunTerminalApp {
             || self.terminal_workspace.read(cx).port_forward_modal_open()
     }
 
-    fn toggle_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quick_open.visible() {
             self.dismiss_quick_open(window, cx);
             return;

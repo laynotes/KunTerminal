@@ -566,19 +566,13 @@ impl TerminalView {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let mods = ks.modifiers;
         let key = ks.key.as_str();
 
-        if key == "f" && (mods.platform || (!cfg!(target_os = "macos") && mods.control)) && !mods.alt {
-            self.open_search(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-
-        // Allow app-level tab/window shortcuts to bubble up to TerminalWorkspace.
-        if mods.platform && matches!(key, "t" | "w" | "q" | "[" | "]" | "=" | "+" | "-" | "0") {
+        // Allow app-level window shortcuts handled outside terminal encoding to bubble up.
+        if mods.platform && matches!(key, "q" | "[" | "]") {
             return;
         }
 
@@ -599,26 +593,6 @@ impl TerminalView {
                 }
                 "v" => {
                     self.paste_clipboard(cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                "k" if mods.platform => {
-                    self.clear_buffer(cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                "=" | "+" if mods.platform => {
-                    self.set_font_size(self.font_size + 1.0, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                "-" if mods.platform => {
-                    self.set_font_size(self.font_size - 1.0, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                "0" if mods.platform => {
-                    self.set_font_size(14.0, cx);
                     cx.stop_propagation();
                     return;
                 }

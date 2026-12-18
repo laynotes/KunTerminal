@@ -76,7 +76,11 @@ fn main() {
             std::future::ready(())
         })
         .detach();
-        cx.bind_keys([gpui_kit::KeyBinding::new("cmd-q", Quit, None)]);
+        cx.bind_keys([gpui_kit::KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" },
+            Quit,
+            None,
+        )]);
 
         cx.on_window_closed(|cx, window| {
             let keep = cx.windows().is_empty();
@@ -122,18 +126,24 @@ fn open_window(
             )
         },
     );
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("KunTerminal".into()),
-            // Only macOS draws its own title bar (`render_titlebar` in `app.rs`
-            // returns `None` elsewhere). Hiding the Windows title bar without a
-            // custom replacement leaves the window with no drag area and no
-            // minimize/maximize/close buttons, so keep the native one there.
-            appears_transparent: cfg!(target_os = "macos"),
-            traffic_light_position: Some(point(px(14.0), px(12.0))),
-        }),
-        ..Default::default()
+    let options = if cfg!(target_os = "macos") {
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("KunTerminal".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(14.0), px(12.0))),
+            }),
+            ..Default::default()
+        }
+    } else {
+        // The in-window TitleBar draws the menu bar and window controls.
+        let mut options = gpui_kit::component::TitleBar::window_options();
+        options.window_bounds = Some(WindowBounds::Windowed(bounds));
+        if let Some(titlebar) = options.titlebar.as_mut() {
+            titlebar.title = Some("KunTerminal".into());
+        }
+        options
     };
     gpui_kit::open_window(options, cx, |window, cx| {
         let app = cx.new(|cx| KunTerminalApp::new(connection, restore, window, cx));

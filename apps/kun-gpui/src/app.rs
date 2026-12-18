@@ -1,4 +1,5 @@
 pub(crate) mod ai_settings;
+mod actions;
 pub(crate) mod connections;
 pub(crate) mod diagnostics;
 pub(crate) mod ide;
@@ -155,6 +156,7 @@ pub struct KunTerminalApp {
     layout_bounds: SavedBounds,
     layout_ready: bool,
     pending_layout_save: Option<gpui_kit::Task<()>>,
+    menu_bar: Option<Entity<gpui_kit::component::menu::AppMenuBar>>,
 }
 
 impl KunTerminalApp {
@@ -169,8 +171,19 @@ impl KunTerminalApp {
         }
         cx.observe_global::<crate::i18n::Language>(|app, cx| {
             app.config_info.state.settings.language = cx.global::<crate::i18n::Language>().0.into();
+            actions::install_menus(cx);
+            if let Some(bar) = &app.menu_bar {
+                bar.update(cx, |bar, cx| bar.reload(cx));
+            }
             cx.notify();
         }).detach();
+        actions::bind_keys(cx);
+        actions::install_menus(cx);
+        let menu_bar = if cfg!(target_os = "macos") || !cx.has_global::<gpui_kit::base::GlobalState>() {
+            None
+        } else {
+            Some(gpui_kit::component::menu::AppMenuBar::new(cx))
+        };
         let (initial_choice, initial_skin) = Appearance::init(
             ThemeChoice::from_settings(&config_info.state.settings),
             window.appearance(),
@@ -340,6 +353,7 @@ impl KunTerminalApp {
             console_expanded: false,
             logs,
             layout_id, window_id, layout_bounds, layout_ready: false, pending_layout_save: None,
+            menu_bar,
         }
     }
 
@@ -536,25 +550,49 @@ impl KunTerminalApp {
     }
 
     fn render_titlebar(&self, window: &Window, theme: &KunTheme) -> Option<AnyElement> {
-        if !cfg!(target_os = "macos") || window.is_fullscreen() {
+        if window.is_fullscreen() {
             return None;
         }
+        if cfg!(target_os = "macos") {
+            return Some(
+                div()
+                    .h(px(38.0))
+                    .w_full()
+                    .flex_shrink_0()
+                    .bg(theme.canvas)
+                    .border_b_1()
+                    .border_color(theme.line)
+                    .window_control_area(WindowControlArea::Drag)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(theme.secondary_text())
+                    .child("KunTerminal")
+                    .into_any_element(),
+            );
+        }
+        let menu_bar = self.menu_bar.clone()?;
         Some(
-            div()
-                .h(px(38.0))
-                .w_full()
-                .flex_shrink_0()
-                .bg(theme.canvas)
-                .border_b_1()
-                .border_color(theme.line)
-                .window_control_area(WindowControlArea::Drag)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(theme.secondary_text())
-                .child("KunTerminal")
+            gpui_kit::component::TitleBar::new()
+                .child(
+                    div()
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(theme.secondary_text())
+                                .child("KunTerminal"),
+                        )
+                        .child(div().h_full().flex_1().min_w_0().child(menu_bar)),
+                )
                 .into_any_element(),
         )
     }
@@ -1155,6 +1193,23 @@ impl Render for KunTerminalApp {
             .bg(theme.canvas)
             .text_color(theme.text)
             .overflow_hidden()
+            .on_action(cx.listener(Self::on_new_local_tab))
+            .on_action(cx.listener(Self::on_quick_open))
+            .on_action(cx.listener(Self::on_close_tab_or_pane))
+            .on_action(cx.listener(Self::on_reopen_closed_tab))
+            .on_action(cx.listener(Self::on_split_horizontal))
+            .on_action(cx.listener(Self::on_split_vertical))
+            .on_action(cx.listener(Self::on_find_in_terminal))
+            .on_action(cx.listener(Self::on_clear_terminal))
+            .on_action(cx.listener(Self::on_toggle_forwards))
+            .on_action(cx.listener(Self::on_toggle_history))
+            .on_action(cx.listener(Self::on_toggle_commands))
+            .on_action(cx.listener(Self::on_toggle_ai))
+            .on_action(cx.listener(Self::on_increase_font_size))
+            .on_action(cx.listener(Self::on_decrease_font_size))
+            .on_action(cx.listener(Self::on_reset_font_size))
+            .on_action(cx.listener(Self::on_check_updates))
+            .on_action(cx.listener(Self::on_open_diagnostics))
             .children(self.render_titlebar(window, &theme))
             .child(
                 div()

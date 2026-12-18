@@ -1,7 +1,7 @@
 mod ai;
 mod commands;
 mod drawers;
-use drawers::Drawer;
+pub(crate) use drawers::Drawer;
 mod history;
 mod files;
 mod panel_scroll;
@@ -297,6 +297,46 @@ impl TerminalWorkspace {
 
     pub fn font_size(&self) -> f32 {
         self.font_size
+    }
+
+    pub(crate) fn close_active_tab_or_pane(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active_id) = self.active_tab_id.clone() else {
+            return;
+        };
+        let Some(tab) = self.tabs.iter().find(|t| t.id == active_id) else {
+            return;
+        };
+        let pane_ids = tab.layout.pane_ids();
+        if pane_ids.len() > 1 {
+            let target = tab.focused_pane_id.clone();
+            self.close_pane(&target, window, cx);
+        } else {
+            self.close_tab(&active_id, window, cx);
+        }
+    }
+
+    pub(crate) fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reopen_tab(window, cx);
+    }
+
+    pub(crate) fn open_terminal_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pane) = self.focused_pane_entity() {
+            pane.update(cx, |view, cx| view.open_search(window, cx));
+        }
+    }
+
+    pub(crate) fn clear_focused_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Some(pane) = self.focused_pane_entity() {
+            pane.update(cx, |view, cx| view.clear_buffer(cx));
+        }
     }
 
     pub fn open_new_local_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1001,41 +1041,6 @@ impl TerminalWorkspace {
                 });
                 cx.stop_propagation();
                 return;
-            }
-        }
-        if ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
-            match ks.key.as_str() {
-                "=" | "+" | "-" | "0" => {
-                    let size = match ks.key.as_str() {
-                        "-" => self.font_size - 1.0,
-                        "0" => 14.0,
-                        _ => self.font_size + 1.0,
-                    };
-                    let app = self.app.clone();
-                    cx.defer(move |cx| {
-                        let _ = app.update(cx, |app, cx| app.set_terminal_font_size(size, cx));
-                    });
-                    cx.stop_propagation();
-                }
-                "t" => {
-                    self.open_new_local_tab(window, cx);
-                    cx.stop_propagation();
-                }
-                "w" => {
-                    if let Some(active_id) = self.active_tab_id.clone() {
-                        if let Some(tab) = self.tabs.iter().find(|t| t.id == active_id) {
-                            let pane_ids = tab.layout.pane_ids();
-                            if pane_ids.len() > 1 {
-                                let target = tab.focused_pane_id.clone();
-                                self.close_pane(&target, window, cx);
-                            } else {
-                                self.close_tab(&active_id, window, cx);
-                            }
-                        }
-                    }
-                    cx.stop_propagation();
-                }
-                _ => {}
             }
         }
     }

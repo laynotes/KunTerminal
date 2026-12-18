@@ -9,6 +9,7 @@
 - [x] 本地 PTY Shell 终端：IME、CJK 宽字符对齐、选中自动复制、右键粘贴、回滚与滚动条。 [终端视图](../apps/kun-gpui/src/terminal_view.rs)
 - [x] 标签页：新建、切换、关闭、拖动排序、改名、固定、设色、复制、批量关闭、新窗口打开、重新打开最近关闭的 10 个标签。 [标签管理](../apps/kun-gpui/src/terminal_workspace/tabs.rs)
 - [x] 横向 / 纵向分屏、拖动分割线调整比例、关闭窗格自动折叠。 [工作区](../apps/kun-gpui/src/terminal_workspace.rs)
+- [x] 标题栏菜单与快捷键：文件 / 终端 / 视图 / 帮助菜单，macOS 使用系统原生菜单栏，Windows / Linux 在自绘标题栏内嵌菜单与窗口按钮；菜单与快捷键共用同一套 Action，覆盖新建、快速连接、关闭 / 重开标签、分屏、搜索、清空、抽屉、字号、检查更新、诊断中心与退出。 [应用动作](../apps/kun-gpui/src/app/actions.rs)
 - [x] 终端缓冲区搜索、URL 与 OSC 8 链接点击打开。 [终端交互](../apps/kun-gpui/src/terminal_view/interaction.rs)
 - [x] 后台标签新输出圆点、断开状态空心圆点。 [输出提醒](../apps/kun-gpui/src/terminal_view/output.rs)
 - [x] 退出原因分类：空闲注销、网络中断、心跳超时、正常退出、非零退出码、信号终止与未知。 [退出分类](../crates/kun-terminal/src/exit.rs)
