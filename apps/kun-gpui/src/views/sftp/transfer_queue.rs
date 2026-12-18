@@ -28,12 +28,11 @@ pub(super) fn render(
     let finished = state
         .finished
         .iter()
-        .enumerate()
         .rev()
-        .map(|(index, item)| {
+        .map(|item| {
             let file = &item.job.file;
             let (name, label, color, progress, control) = match &item.status {
-                TransferStatus::Done { name } => (
+                TransferStatus::Done { name, .. } => (
                     name.as_str(),
                     crate::i18n::tr("已完成"),
                     theme.accent_text(),
@@ -43,7 +42,7 @@ pub(super) fn render(
                 TransferStatus::Failed(_) => {
                     let retry = toolbar_action(
                         micro_button(
-                            SharedString::from(format!("retry-transfer-{index}")),
+                            SharedString::from(format!("retry-transfer-{}", item.job.id)),
                             crate::i18n::tr("重试"),
                         )
                         .ghost()
@@ -86,7 +85,7 @@ pub(super) fn render(
                 speed: "—".into(),
                 control,
             }
-            .render(SharedString::from(format!("finished-{index}")), theme)
+            .render(SharedString::from(format!("finished-{}", item.job.id)), theme)
         });
     let active = state.transfers.iter().map(|transfer| {
         let file = &transfer.job.file;

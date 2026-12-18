@@ -559,10 +559,10 @@ fn switch_timeout_escape_and_interrupt_disarm_old_nonces(cx: &mut TestAppContext
 }
 
 // Run the actual Bash handshake with a pseudo-terminal. Both su invocations
-// are stand-ins so this test never needs privileges or touches real accounts.
+// are stand-ins and the final Bash checks its mode without reading host profiles.
 #[cfg(unix)]
 #[test]
-fn bash_bridge_keeps_password_out_of_echo_and_restores_interactive_stdin() {
+fn bash_bridge_keeps_password_out_of_echo_and_starts_interactive_login_shell() {
     use portable_pty::{CommandBuilder, native_pty_system};
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
@@ -585,7 +585,8 @@ if [[ $1 = -l && $2 = -c && $4 = root && ! -t 0 ]]; then
   exec /bin/bash -c "$3"
 fi
 [[ $1 = -l && $2 = --session-command && $4 = capaa && -t 0 ]] || exit 1
-export SHELL=./mock-shell
+export HOME=$PWD HISTFILE=/dev/null SHELL=./bash
+[[ $MODE = other-shell ]] && SHELL=./mock-shell
 exec /bin/bash -c "$3"
 "#,
     )
@@ -596,6 +597,10 @@ exec /bin/bash -c "$3"
             "mock-id",
             "[[ $1 = -u && $2 = capaa && $MODE != missing ]] || { [[ $1 = -un ]] && echo capaa; }",
         ),
+        (
+            "bash",
+            r#"exec /bin/bash --noprofile --norc "$@" -c '[[ -t 0 && $- = *i* ]] && shopt -q login_shell && echo ENTERED'"#,
+        ),
         ("mock-shell", "[[ $1 = -i && -t 0 ]] && echo ENTERED"),
     ] {
         let path = dir.path().join(name);
@@ -604,6 +609,7 @@ exec /bin/bash -c "$3"
     }
     for (mode, reply, expected) in [
         ("accepted", " demo $a \\ 密码 \r", "ENTERED"),
+        ("other-shell", " demo $a \\ 密码 \r", "ENTERED"),
         ("denied", "wrong-password\r", "REJECTED"),
         ("interrupted", "\x03", ""),
         ("unsupported", "", ";U\x07"),

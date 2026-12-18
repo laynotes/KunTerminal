@@ -84,13 +84,16 @@ impl Handshake {
         // Run id in the target account's own login shell. --session-command
         // retains the controlling tty when switching to a non-root user.
         // Verify the requested name before allowing an interactive shell.
+        // Aliases don't survive exec. Start Bash/Zsh as login shells so the
+        // interactive session reads the same profiles as a manual su - user.
         let verify = format!(
             concat!(
                 r#"k="\033]777;KunSu;{0}"; u=$(/usr/bin/id -un) || exit 1; "#,
                 r#"[ "$u" = {1} ] || {{ printf "$k;I\007"; exit 1; }}; "#,
                 r#"[ -t 0 ] && [ -x "$SHELL" ] || exit 1; "#,
                 r#"case "$PWD" in *[[:cntrl:]]*|*%*) ;; *) printf "\033]7;file://localhost%s\007" "$PWD";; esac; "#,
-                r#"printf "$k;V;%s\007" "$u"; exec "$SHELL" -i"#,
+                r#"printf "$k;V;%s\007" "$u"; "#,
+                r#"case "$SHELL" in */bash|*/zsh) exec "$SHELL" -il;; *) exec "$SHELL" -i;; esac"#,
             ),
             nonce, user,
         );

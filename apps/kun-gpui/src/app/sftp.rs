@@ -313,7 +313,12 @@ pub(crate) struct PendingConflict { pub job: TransferJob, pub details: TransferC
 
 pub(crate) struct ActiveTransfer { pub job: TransferJob, pub started_at: Instant, pub progress: Arc<TransferProgress> }
 
-pub(crate) enum TransferStatus { Done { name: String }, Failed(String), Cancelled, Skipped }
+pub(crate) enum TransferStatus {
+    Done { name: String, _expiry: gpui_kit::Task<()> },
+    Failed(String),
+    Cancelled,
+    Skipped,
+}
 
 pub(crate) struct FinishedTransfer { pub job: TransferJob, pub bytes: u64, pub total: Option<u64>, pub status: TransferStatus }
 
@@ -722,6 +727,57 @@ mod tests {
     fn click(window: &mut Window, at: Point<Pixels>, cx: &mut App) {
         window.pointer_down(at, MouseButton::Left, cx);
         window.pointer_up(at, MouseButton::Left, cx);
+    }
+
+    #[gpui_kit::test]
+    fn successful_transfers_expire_independently_after_ten_seconds(cx: &mut TestAppContext) {
+        use std::{fs, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("destination");
+        fs::create_dir(&target).unwrap();
+        fs::write(dir.path().join("first"), "one").unwrap();
+        fs::write(dir.path().join("second"), "two").unwrap();
+        let (app, cx) = file_manager(cx, dir.path());
+        let file = |name: &str| TransferFile {
+            source: TransferSource::new(Side::Left, BrowsePath::Local(dir.path().join(name))),
+            name: name.into(),
+            kind: EntryKind::File,
+            bytes: None,
+        };
+        cx.update(|window, cx| app.update(cx, |app, cx| {
+            app.sftp.right.files.directory = Some(Arc::new(Directory {
+                path: BrowsePath::Local(target.clone()),
+                entries: vec![],
+            }));
+            app.enqueue_sftp_files(Side::Right, [file("first"), file("missing")], window, cx);
+        }));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.update(|window, cx| app.update(cx, |app, cx| {
+            app.enqueue_sftp_files(Side::Right, [file("second")], window, cx);
+        }));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(5_999));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(app.read(cx).sftp.finished.len(), 3));
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let rows = &app.read(cx).sftp.finished;
+            assert_eq!(rows.len(), 2);
+            assert!(matches!(rows[0].status, TransferStatus::Failed(_)));
+            assert_eq!(rows[1].job.file.name, "second");
+        });
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let rows = &app.read(cx).sftp.finished;
+            assert_eq!(rows.len(), 1);
+            assert!(matches!(rows[0].status, TransferStatus::Failed(_)));
+        });
+        assert_eq!(fs::read_to_string(target.join("first")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(target.join("second")).unwrap(), "two");
     }
 
     #[gpui_kit::test]

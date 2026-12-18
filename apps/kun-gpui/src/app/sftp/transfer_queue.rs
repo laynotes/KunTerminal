@@ -4,6 +4,28 @@ use kun_core::sftp::{TransferReceipt, copy_between};
 
 use super::*;
 
+const COMPLETED_TRANSFER_DURATION: Duration = Duration::from_secs(10);
+
+impl TransferStatus {
+    fn done(id: Uuid, name: String, cx: &mut Context<KunTerminalApp>) -> Self {
+        // Manual clearing drops the row and cancels its timer.
+        let timer = cx.background_executor().timer(COMPLETED_TRANSFER_DURATION);
+        let expiry = cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |app, cx| {
+                let finished = &mut app.sftp.finished;
+                if let Some(index) = finished.iter().position(|item| item.job.id == id) {
+                    finished.remove(index);
+                    if app.current_tab == MainTab::Sftp {
+                        cx.notify();
+                    }
+                }
+            });
+        });
+        Self::Done { name, _expiry: expiry }
+    }
+}
+
 impl KunTerminalApp {
     pub(super) fn enqueue_sftp_files(&mut self, side: Side, files: impl IntoIterator<Item = TransferFile>, window: &Window, cx: &mut Context<Self>) {
         let target = TransferSource::new(side, self.sftp.pane(side).path());
@@ -117,7 +139,7 @@ impl KunTerminalApp {
                 if pane.path() == job.target.path && pane.remote.as_ref().map(|remote| remote.id.as_str()) == expected_id {
                     self.handle_sftp_action(SftpAction::Refresh(job.target.side), window, cx);
                 }
-                TransferStatus::Done { name: receipt.name }
+                TransferStatus::done(id, receipt.name, cx)
             }
             Err(CoreError::TransferConflict(details)) if !transfer.progress.is_cancelled() => {
                 self.sftp.conflicts.push_back(PendingConflict { job, details });
