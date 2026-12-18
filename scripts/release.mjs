@@ -89,7 +89,12 @@ function checksum(bytes) {
 function releaseNotes(version) {
   const notesFile = join(root, 'packaging/release-notes.md');
   const notes = process.env.KUN_RELEASE_NOTES || (existsSync(notesFile) && readFileSync(notesFile, 'utf8'));
-  return notes ? notes.trim() : 'KunTerminal ' + version;
+  const text = notes ? notes.trim() : 'KunTerminal ' + version;
+  // Include the notice in both the signed update feed and the GitHub release.
+  if (process.env.KUN_ADHOC_RELEASE === 'true' && !text.includes('未经 Apple Developer ID 签名和公证')) {
+    return text + '\n\n> macOS 使用临时签名，未经 Apple Developer ID 签名和公证。首次打开时系统可能会拦截。';
+  }
+  return text;
 }
 
 function manifest(directory, option, platform, dryRun = false) {

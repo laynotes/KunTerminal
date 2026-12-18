@@ -24,7 +24,7 @@
 
 仅在**首次为全新项目建钥**时运行 `node scripts/release.mjs keygen /绝对路径/未存在的目录`，再将其中 `public-key.txt` 放到公钥位置。命令拒绝写入仓库或覆盖已有目录。
 
-在 GitHub 仓库的 Settings → Environments 创建以下两个[受保护的环境](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)，限制到受信任的发布标签或分支，设置审批人。
+在 GitHub 仓库的 Settings → Environments 管理[受保护的环境](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)。手动发布仅需 `release` 环境，允许 `main` 分支和 `v*` 标签。只有通过标签触发 Apple 签名与公证时才需要 `macos-signing` 环境，后者应限制为受信任的发布标签。
 
 | 环境 | Secret 名称 | 内容 |
 | --- | --- | --- |
@@ -35,21 +35,29 @@
 
 发布工作流用 GitHub 自动提供的 `GITHUB_TOKEN` 创建 Release。仅发布任务有内容写权限。Apple 证书用于签名与公证，Ed25519 用于应用内更新，两者用途不同。当前工作流未给 Windows 安装器添加 Authenticode 签名。
 
-## 发版步骤
+## 在 GitHub 页面一键发布
 
-1. 调整根目录版本号并执行 `cargo check --workspace` 刷新 `Cargo.lock`，更新 [packaging/release-notes.md](../packaging/release-notes.md)。运行 `node scripts/release.mjs version` 确认版本。
-2. 运行 `cargo test --locked --workspace` 和 `node --test scripts/release.test.mjs`，将代码、锁文件、工作流、发布说明和公钥一同提交。安装 Node.js 22 或更新版本。Windows、Linux 打包使用 `cargo-packager 0.11.8`。
-3. 工作流进入默认分支 `main` 后，从 Actions → KunTerminal release → Run workflow 选择 `check`。这是[手动工作流的 GitHub 前提](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)。演练会构建四套产物并用一次性密钥检查完整性，不需要发布凭据，不创建 Release。先从运行页面下载各平台产物做实机验证。
-4. 可选的 `draft` 模式从选定分支的具体提交创建未公开的测试草稿，需要 `release` 环境私钥且同版本标签和 Release 均不存在。macOS 只做临时签名，**不要把这份草稿直接改成公开版**。正式发布前处理同名草稿或使用新版本号。
-5. 确认发布提交、公钥和两组凭据无误后，才执行下方命令。推送版本标签会触发正式签名、公证和公开发布。
+1. 在根目录 `Cargo.toml` 的 `[workspace.package]` 中填入更高的版本号，例如从 `1.0.5` 改为 `1.0.6`。运行 `cargo check --workspace` 刷新 `Cargo.lock`，更新 [Markdown 发布说明](../packaging/release-notes.md)，将这些改动合入 `main`。手动发布会自动创建标签，请勿提前打同名标签。
+2. 打开 [Actions → KunTerminal release](https://github.com/laynotes/KunTerminal/actions/workflows/release.yml)，点 **Run workflow**，分支选 **main**，`mode` 选 **release**，再点 **Run workflow**。
+3. 等待四个平台的构建、校验和签名完成。工作流会使用本次运行的提交创建草稿，上传并核对全部 17 个附件的 SHA-256，随后公开为 [Latest](https://github.com/laynotes/KunTerminal/releases/latest)。如已设置环境审批，需在 GitHub 批准发布任务。
+
+| 手动模式 | 结果 | 凭据 |
+| --- | --- | --- |
+| `check`（默认） | 只构建并检查产物，不创建 Release | 无需发布密钥 |
+| `draft` | 创建带有测试标记的未公开草稿，不改变 Latest | `release` 环境的更新签名密钥 |
+| `release` | 仅允许从 `main` 发布为 Latest | `release` 环境的更新签名密钥 |
+
+手动模式下 macOS 使用临时签名。`release` 会在签名清单和发布页中注明未经 Apple Developer ID 签名和公证。若版本已发布、同名标签或草稿已存在，或发布过程中 `main` 已变化，工作流会停止。若上传失败留下草稿，请先核对草稿再决定如何处理。工作流不会覆盖已有发布。
+
+## 通过标签发布公证版
+
+若已配置 Apple 凭据，可改用推送新标签的方式。先核对版本号和发布说明，确保当前提交为要发布的内容，再执行以下命令。此方式使用独立的 macOS 签名和公证任务，凭据缺失或公证失败会阻止发布。
 
 ```bash
 version="$(node scripts/release.mjs version)"
 git tag -a "v$version" -m "KunTerminal $version"
 git push origin "refs/tags/v$version"
 ```
-
-正式工作流先构建再签名，在独立的 macOS 任务中进行 Apple 签名和公证。四平台检查通过后，工作流生成签名清单、更新包签名和 `SHA256SUMS`，先创建草稿，附件上传完成才标为最新正式版。任一环节失败均应检查运行日志和遗留草稿，避免复用已发布的版本。
 
 ## 本地演练
 

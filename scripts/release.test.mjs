@@ -10,6 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { preflight, publish, releaseTarget } from './github-release.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'kun-release-'));
@@ -25,7 +26,7 @@ function fixture(t) {
   writeFileSync(join(workspace, 'Cargo.lock'), 'version=4\n[[package]]\nname="kun-gpui"\nversion="1.2.3"\n');
   writeFileSync(join(workspace, 'src/main.rs'), 'fn main() {}');
   writeFileSync(join(workspace, 'crates/kun-core/src/daemon.rs'), 'pub const PROTOCOL_VERSION: u16 = 5;\n');
-  const { KUN_UPDATE_PRIVATE_KEY, KUN_UPDATE_PUBLIC_KEY, KUN_RELEASE_NOTES, ...env } = process.env;
+  const { KUN_UPDATE_PRIVATE_KEY, KUN_UPDATE_PUBLIC_KEY, KUN_RELEASE_NOTES, KUN_ADHOC_RELEASE, ...env } = process.env;
   function run(args, error = null) {
     const result = spawnSync(process.execPath, ['scripts/release.mjs', ...args],
       {cwd: workspace, encoding: 'utf8', env});
@@ -122,4 +123,131 @@ test('check the updater download size limit before reading a large package', t =
   truncateSync(join(output, assets[0]), 256 * 1024 * 1024 + 1);
   run(['manifest', output], /exceeds 256 MiB/);
   assert(!existsSync(join(output, 'latest.json')));
+});
+
+const manual = {
+  GITHUB_REPOSITORY: 'laynotes/KunTerminal', GITHUB_SHA: 'a'.repeat(40),
+  GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', MODE: 'release', TAG: 'v1.2.3',
+};
+const tagPush = {...manual, GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/v1.2.3', MODE: ''};
+
+// In-memory GitHub API. Any unrecognized request fails the test. The signing
+// fixtures use only the fresh throwaway keys created above.
+function github() {
+  const state = {
+    head: manual.GITHUB_SHA, existing: [], tags: [], calls: [],
+    draft: null, publication: null, corrupt: false, missing: false,
+  };
+  function run(args, input) {
+    state.calls.push(args);
+    if (args[0] === 'release') {
+      assert.deepEqual(args.slice(0, 5), ['release', 'upload', manual.TAG, '--repo', manual.GITHUB_REPOSITORY]);
+      state.draft.assets = args.slice(5).map(path => ({
+        name: path.split('/').pop(), state: 'uploaded',
+        digest: 'sha256:' + createHash('sha256').update(readFileSync(path)).digest('hex'),
+      }));
+      if (state.corrupt) state.draft.assets[0].digest = 'sha256:bad';
+      if (state.missing) state.draft.assets.pop();
+      return '';
+    }
+    assert.equal(args[0], 'api');
+    const method = args[1] === '--method' ? args[2] : 'GET';
+    const url = args[method === 'GET' ? 1 : 3].replace('repos/laynotes/KunTerminal/', '');
+    if (method === 'POST' && url === 'releases') {
+      assert(!state.draft);
+      state.draft = {id: 42, ...JSON.parse(input), html_url: 'https://example.invalid/draft'};
+      return JSON.stringify(state.draft);
+    }
+    if (method === 'PATCH' && url === 'releases/42') {
+      state.publication = JSON.parse(input);
+      return JSON.stringify({...state.draft, ...state.publication, html_url: 'https://example.invalid/published'});
+    }
+    assert.equal(method, 'GET');
+    switch (url) {
+      case 'branches/main': return JSON.stringify({commit: {sha: state.head}});
+      case 'commits/refs%2Ftags%2Fv1.2.3': return JSON.stringify({sha: state.head});
+      case 'git/matching-refs/tags/v1.2.3': return JSON.stringify(state.tags);
+      case 'releases?per_page=100':
+        return state.existing.concat(state.draft || []).map(item => JSON.stringify(item)).join('\n');
+      case 'releases/42': return JSON.stringify(state.draft);
+      default: assert.fail('Unexpected API request ' + url);
+    }
+  }
+  return {run, state};
+}
+
+test('only a manual release from main or a matching pushed version tag can go live', () => {
+  assert.equal(releaseTarget(manual).mode, 'release');
+  assert.equal(releaseTarget(tagPush).mode, 'tag');
+  for (const change of [
+    {MODE:'check'}, {MODE:'other'}, {GITHUB_REF:'refs/heads/feature'}, {GITHUB_REF:'refs/tags/main'},
+    {GITHUB_REPOSITORY:'fork/KunTerminal'}, {GITHUB_EVENT_NAME:'pull_request'},
+    {...tagPush, GITHUB_REF:'refs/tags/v1.2.30'}, {TAG:'v1.2.3-rc.1'},
+  ]) assert.throws(() => releaseTarget({...manual, ...change}));
+});
+
+test('preflight rejects duplicate drafts, exact tags, downgrades and stale commits before signing', () => {
+  const {run, state} = github();
+  const target = releaseTarget(manual);
+  state.tags = [{ref:'refs/tags/v1.2.30'}];
+  state.existing = [{id:1, tag_name:'v1.1.10', draft:false}];
+  preflight(target, run);
+  state.tags.push({ref:'refs/tags/v1.2.3'});
+  assert.throws(() => preflight(target,run), /already exists/);
+  state.tags = [];
+  state.existing = [{id:2, tag_name:target.tag, draft:true}];
+  assert.throws(() => preflight(target,run), /already exists/);
+  state.existing = [{id:3, tag_name:'v1.2.10', draft:false}];
+  assert.throws(() => preflight(target,run), /newer/);
+  state.head = 'b'.repeat(40);
+  assert.throws(() => preflight(target,run), /main changed/);
+  assert.throws(() => preflight(releaseTarget(tagPush),run), /pushed tag/);
+  assert(!state.draft);
+});
+
+test('manual release pins the SHA, discloses ad hoc signing, verifies 17 assets and becomes Latest', t => {
+  const files = fixture(t);
+  files.env.KUN_ADHOC_RELEASE = 'true';
+  files.run(['manifest', files.output]);
+  const {run, state} = github();
+  const url = publish(releaseTarget(manual), files.output, run);
+  assert.match(url, /published$/);
+  assert.equal(state.draft.target_commitish, manual.GITHUB_SHA);
+  assert.equal(state.draft.tag_name, manual.TAG);
+  assert.equal(state.draft.assets.length,17);
+  assert.equal(state.draft.draft, true);
+  assert.match(state.draft.body,/未经 Apple Developer ID 签名和公证/);
+  assert.deepEqual(state.publication,{draft:false, prerelease:false, make_latest:'true'});
+});
+
+test('missing or corrupted upload, or a changed main while uploading, leaves a private draft', t => {
+  const files=fixture(t);
+  files.env.KUN_ADHOC_RELEASE='true';
+  files.run(['manifest',files.output]);
+  for (const failure of ['corrupt', 'missing', 'moved']) {
+    const {run,state}=github();
+    state[failure]=true;
+    assert.throws(() => publish(releaseTarget(manual),files.output,(args,input)=>{
+      const result=run(args,input);
+      if (state.moved && args[0]==='release') state.head='b'.repeat(40);
+      return result;
+    }),/draft unpublished|main changed/);
+    assert(state.draft.draft);
+    assert.equal(state.publication,null);
+  }
+});
+
+test('draft stays unpublished, tag release still publishes, and manual release requires its notice', t => {
+  const files = fixture(t);
+  files.run(['manifest', files.output]);
+  const draft = github();
+  publish(releaseTarget({...manual, MODE:'draft'}), files.output, draft.run);
+  assert(draft.state.draft.draft);
+  assert.equal(draft.state.publication,null);
+  const tag = github();
+  publish(releaseTarget(tagPush), files.output, tag.run);
+  assert.equal(tag.state.publication.make_latest, 'true');
+  const prod = github();
+  assert.throws(() => publish(releaseTarget(manual), files.output, prod.run), /notice/);
+  assert.equal(prod.state.draft,null);
 });

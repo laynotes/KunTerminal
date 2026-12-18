@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Build only, or create an unpublished draft from this branch
+        description: "check · 仅构建 / draft · 创建草稿 / release · 从 main 发布为 Latest（macOS 临时签名，未公证）"
         type: choice
-        options: [check, draft]
+        options: [check, draft, release]
         default: check
         required: true
 
@@ -46,6 +46,10 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             version=$(node scripts/release.mjs version "$GITHUB_REF_NAME")
           else
+            if [[ "$MODE" == release && "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "::error::Select the main branch to publish a release."
+              exit 1
+            fi
             if [[ "$MODE" == draft && "$GITHUB_REF_TYPE" != branch ]]; then
               echo "::error::Run draft from an untagged branch commit"
               exit 1
@@ -54,6 +58,13 @@ jobs:
           fi
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           node --test scripts/release.test.mjs
+      - name: Check version and release target before building
+        if: github.event_name == 'push' || inputs.mode == 'release' || inputs.mode == 'draft'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: node scripts/github-release.mjs preflight
 
   build:
     needs: plan
@@ -121,7 +132,7 @@ jobs:
           path: target/release/KunTerminal
           if-no-files-found: error
           retention-days: 3
-      - name: Build macOS test packages (ad hoc signature)
+      - name: Build macOS packages (ad hoc signature, not notarized)
         if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
         run: ./scripts/package-macos.sh
       - name: Build Windows NSIS and ZIP
@@ -226,8 +237,10 @@ jobs:
   publish:
     needs: [plan, assemble]
     if: >-
-      !cancelled() && needs.assemble.result == 'success' &&
-      (github.event_name == 'push' || inputs.mode == 'draft')
+      !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' &&
+        (inputs.mode == 'draft' || (inputs.mode == 'release' && github.ref == 'refs/heads/main'))))
     permissions:
       contents: write
     environment: release
@@ -243,37 +256,23 @@ jobs:
         with:
           name: release-assets
           path: assets
+      - name: Recheck the exact commit and version before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: node scripts/github-release.mjs preflight
       - name: Sign update packages and exact manifest bytes
         env:
+          KUN_ADHOC_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'release' }}
           KUN_UPDATE_PRIVATE_KEY: ${{ secrets.KUN_UPDATE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           node scripts/release.mjs manifest assets
           (cd assets && sha256sum --check --strict SHA256SUMS)
-      - name: Create a new draft, then publish only production tag builds
+      - name: Upload and verify all assets before publishing
         env:
           GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
           TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            echo "::error::A release for $TAG already exists. It will not be changed."
-            exit 1
-          fi
-          node -p "require('./assets/latest.json').notes" > notes.txt
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            test "$TAG" = "$GITHUB_REF_NAME"
-            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$TAG" --jq .sha)" = "$GITHUB_SHA"
-            gh release create "$TAG" --draft --verify-tag --title "KunTerminal $TAG" --notes-file notes.txt assets/*
-            gh release edit "$TAG" --draft=false --latest
-          else
-            matches=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')
-            if grep -Fxq "refs/tags/$TAG" <<< "$matches"; then
-              echo "::error::The draft version already has a tag. Choose a new version."
-              exit 1
-            fi
-            echo "Internal test only. The macOS builds use ad hoc signatures. Do not publish this draft." > draft.txt
-            cat notes.txt >> draft.txt
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "[TEST] KunTerminal $TAG" --notes-file draft.txt assets/*
-          fi
+        run: node scripts/github-release.mjs publish
