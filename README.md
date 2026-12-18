@@ -1,4 +1,4 @@
-# KunTerminal
+<h1 align="center">KunTerminal</h1>
 
 > 基于 Rust 与 GPUI 打造的跨平台桌面终端、SSH / SFTP 客户端与 AI 编程助手。
 

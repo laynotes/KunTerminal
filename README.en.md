@@ -1,4 +1,4 @@
-# KunTerminal
+<h1 align="center">KunTerminal</h1>
 
 > A cross-platform desktop terminal, SSH / SFTP client, and AI coding assistant built with Rust and GPUI.
 
