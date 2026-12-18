@@ -147,6 +147,10 @@ impl TerminalView {
                                 view.observe_command_output(&chunk.data, cx);
                             }
                         }
+                        // Reconstruct OSC paths, never archived commands or input.
+                        for chunk in &chunks {
+                            view.replay_history_metadata(&chunk.data, restored);
+                        }
                         view.output.replay(&mut view.engine, chunks);
                         if restored {
                             let _ = view.engine.take_pty_responses();
@@ -184,6 +188,7 @@ impl TerminalView {
                                 cx.emit(BackgroundOutput);
                             }
                             view.respond_to_pty();
+                            view.observe_history(&bytes, cx);
                             view.observe_command_output(&bytes, cx);
                             cx.notify();
                         })

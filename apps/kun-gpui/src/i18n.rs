@@ -2,6 +2,7 @@ mod ai;
 mod errors;
 mod files;
 mod message;
+mod recovery;
 mod terminal;
 
 use gpui_kit::base::input::{InputBaseState, InputModeKind};
@@ -519,6 +520,7 @@ pub fn tr(label: &str) -> &str {
         _ => ai::translate(label)
             .or_else(|| files::translate(label))
             .or_else(|| terminal::translate(label))
+            .or_else(|| recovery::translate(label))
             .or_else(|| errors::translate(label))
             .unwrap_or(label),
     }

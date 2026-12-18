@@ -1,5 +1,6 @@
 pub(crate) mod ai_settings;
 pub(crate) mod connections;
+pub(crate) mod diagnostics;
 pub(crate) mod ide;
 pub(crate) mod preferences;
 pub(crate) mod sftp;
@@ -260,6 +261,11 @@ impl KunTerminalApp {
             app.present_ssh_confirmation(window, cx);
             cx.notify();
         }).detach();
+        cx.subscribe_in(&terminal_workspace, window, |app, ws, due: &crate::terminal_workspace::RetryDue, window, cx| {
+            if let Some(conn) = ws.update(cx, |ws, cx| ws.begin_retry(due, cx)) {
+                app.connect_ssh_pane(due.pane.clone(), conn, window, cx);
+            }
+        }).detach();
         cx.observe_window_bounds(window, |app, window, cx| {
             app.layout_bounds = saved_bounds(window);
             app.record_layout(cx);
@@ -271,6 +277,7 @@ impl KunTerminalApp {
             message: if backend.is_daemon() { "KunTerminal 会话服务已连接" } else { "KunTerminal 核心已启动（同进程模式）" }.into(),
         }];
         if let Some(error) = startup_error {
+            crate::diagnostics::record(crate::diagnostics::Kind::ServiceError);
             logs.push(ConsoleLog { time: formatted_hms(), level: "warning".into(), message: error.into() });
         }
         if config_info.loaded_from_disk {
@@ -283,6 +290,7 @@ impl KunTerminalApp {
                 ),
             });
         } else if let Some(warn) = &config_info.warning {
+            crate::diagnostics::record(crate::diagnostics::Kind::ConfigError);
             logs.push(ConsoleLog {
                 time: formatted_hms(),
                 level: "warning".to_string(),
@@ -505,6 +513,9 @@ impl KunTerminalApp {
         }
         if tab == MainTab::Settings {
             self.refresh_daemon_status(cx);
+            if self.settings_tab == SettingsTab::Diagnostics {
+                self.refresh_diagnostics(cx);
+            }
         }
         cx.notify();
     }
@@ -1089,6 +1100,8 @@ impl Render for KunTerminalApp {
                                 this.settings_tab = tab;
                                 if tab == SettingsTab::Terminal {
                                     this.load_terminal_fonts(window, cx);
+                                } else if tab == SettingsTab::Diagnostics {
+                                    this.refresh_diagnostics(cx);
                                 } else if matches!(tab, SettingsTab::Basic | SettingsTab::About) {
                                     this.refresh_daemon_status(cx);
                                 }

@@ -15,6 +15,24 @@ pub(super) struct TerminalSearch {
 }
 
 impl TerminalView {
+    pub(crate) fn reveal_history(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.engine.is_alt_screen() || self.engine.search_text(command).is_empty() {
+            return false;
+        }
+        self.open_search(window, cx);
+        if let Some(search) = &self.search {
+            search.input.clone().update(cx, |input, cx| {
+                input.set_value(command.to_owned(), window, cx)
+            });
+        }
+        true
+    }
+
     pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(search) = &self.search {
             cx.focus_view(&search.input, window);

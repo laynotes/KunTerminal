@@ -24,6 +24,7 @@ pub enum SettingsTab {
     Basic,
     Terminal,
     Ai,
+    Diagnostics,
     About,
 }
 
@@ -48,7 +49,8 @@ pub fn render_settings_view(
         SettingsTab::Basic => 0,
         SettingsTab::Terminal => 1,
         SettingsTab::Ai => 2,
-        SettingsTab::About => 3,
+        SettingsTab::Diagnostics => 3,
+        SettingsTab::About => 4,
     };
     let (indicator_duration, indicator_easing) = {
         let motion = cx.theme().motion_tokens();
@@ -79,6 +81,12 @@ pub fn render_settings_view(
             crate::i18n::tr("AI 设置"),
             crate::i18n::tr("API 提供商与本地 CLI 配置"),
             IconName::Bot,
+        ),
+        (
+            SettingsTab::Diagnostics,
+            tr("诊断中心"),
+            tr("崩溃记录、连接事件与诊断报告"),
+            IconName::Activity,
         ),
         (
             SettingsTab::About,
@@ -264,6 +272,7 @@ pub fn render_settings_view(
                                     theme,
                                     cx,
                                 ),
+                                SettingsTab::Diagnostics => preferences.diagnostics.render(theme, app),
                                 SettingsTab::About => div()
                                     .flex()
                                     .flex_col()
@@ -291,6 +300,11 @@ fn render_preferences(
     let transfers = inputs.transfers.read(cx).value().trim().parse::<i32>();
     let edited = if general {
         keepalive != Ok(saved.keepalive) || transfers != Ok(saved.max_transfers)
+            || inputs.attempts.read(cx).value().trim().parse() != Ok(saved.ssh_reconnect.attempts)
+            || inputs.initial_delay.read(cx).value().trim().parse()
+                != Ok(saved.ssh_reconnect.initial_seconds)
+            || inputs.max_delay.read(cx).value().trim().parse()
+                != Ok(saved.ssh_reconnect.max_seconds)
     } else {
         inputs.font.as_ref().is_some_and(|font| font.value(cx) != saved.terminal_font_family)
     };
@@ -342,6 +356,30 @@ fn render_preferences(
                     .text_color(theme.secondary_text())
                     .child(tr("心跳维持网络连接，无法延长 Shell 的输入时限。新间隔对新建的 SSH 和 SFTP 连接生效。")),
             )
+            .child(setting_row(
+                theme,
+                tr("SSH 自动重连"),
+                Switch::new("ssh-auto-reconnect")
+                    .small()
+                    .checked(saved.ssh_reconnect.enabled)
+                    .on_change({
+                        let app = app.clone();
+                        move |on, _, cx| {
+                            let _ = app.update(cx, |app, cx| app.set_auto_reconnect(*on, cx));
+                        }
+                    }),
+            ))
+            .child(div().text_xs().text_color(theme.secondary_text())
+                .child(tr("仅在网络中断或心跳超时后重试，间隔逐次加倍。可在单个 SSH 连接中覆盖开关。")))
+            .child(div().flex().flex_wrap().gap(px(12.)).children([
+                ("最多重试次数", &inputs.attempts),
+                ("初始间隔（秒）", &inputs.initial_delay),
+                ("最大间隔（秒）", &inputs.max_delay),
+            ].map(|(label, field)| {
+                div().flex_1().min_w(px(112.)).flex().flex_col().gap(px(4.))
+                    .text_xs().text_color(theme.secondary_text()).child(tr(label))
+                    .child(Input::new(field).small().aria_label(tr(label)))
+            })))
             .child(setting_row(
                 theme,
                 tr("最大并行传输数"),

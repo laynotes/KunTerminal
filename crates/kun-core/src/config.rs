@@ -48,6 +48,14 @@ pub struct ConfigStore {
     path: PathBuf,
 }
 
+/// A single saved SSH profile and its current route. Contains credentials.
+pub struct SavedSshRoute {
+    pub target: Connection,
+    pub hops: Vec<Connection>,
+    pub keepalive: i32,
+    pub port_forwards: Vec<PortForwardRule>,
+}
+
 impl ConfigStore {
     pub fn default_store() -> Self {
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -194,17 +202,62 @@ impl ConfigStore {
         &self,
         conn: Connection,
     ) -> Result<(Connection, Vec<Connection>), CoreError> {
-        let resolved_target = self.resolve_connection_with_secrets(conn);
-        let disk: LegacyConfigState = match fs::read_to_string(&self.path) {
+        let disk = self.ssh_snapshot()?;
+        let saved = disk
+            .connections
+            .iter()
+            .find(|it| !conn.id.is_empty() && it.id == conn.id);
+        let stored = saved.cloned().map(|mut c| {
+            c.password = decrypt_secret(self.config_dir(), &c.password).unwrap_or_default();
+            c.passphrase = decrypt_secret(self.config_dir(), &c.passphrase).unwrap_or_default();
+            c
+        });
+        self.resolve_route(resolve_connection_secrets(conn, stored.as_ref()), &disk)
+    }
+
+    /// Check the endpoint and opt-in in the same snapshot as its credentials.
+    /// A second window may edit a profile between disconnect and retry.
+    pub fn saved_ssh_route(
+        &self,
+        expected: &Connection,
+        auto_retry: bool,
+    ) -> Result<SavedSshRoute, CoreError> {
+        let disk = self.ssh_snapshot()?;
+        let mut target = disk.connections.iter().find(|c| {
+            !expected.id.is_empty() && c.id == expected.id && is_ssh_capable(c)
+                && c.host == expected.host && c.port == expected.port && c.username == expected.username
+                && (!auto_retry || (c.auto_reconnect.unwrap_or(disk.settings.ssh_reconnect.enabled)
+                    && c.login_command_id == expected.login_command_id))
+        }).cloned().ok_or_else(|| CoreError::Validation("SSH 连接或自动重连设置已更改".into()))?;
+        let secret = |value: &str| decrypt_secret(self.config_dir(), value)
+            .map_err(|_| CoreError::Validation("无法读取 SSH 凭据".into()));
+        target.password = secret(&target.password)?;
+        target.passphrase = secret(&target.passphrase)?;
+        let (target, hops) = self.resolve_route(target, &disk)?;
+        Ok(SavedSshRoute {
+            target,
+            hops,
+            keepalive: normalize_settings(disk.settings).keepalive,
+            port_forwards: disk.port_forwards,
+        })
+    }
+
+    fn ssh_snapshot(&self) -> Result<LegacyConfigState, CoreError> {
+        match fs::read_to_string(&self.path) {
             Ok(raw) => serde_json::from_str(&raw)
-                .map_err(|err| CoreError::Internal(format!("解析配置文件失败: {err}")))?,
+                .map_err(|err| CoreError::Internal(format!("解析配置文件失败: {err}"))),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                LegacyConfigState::default()
+                Ok(LegacyConfigState::default())
             }
-            Err(err) => {
-                return Err(CoreError::Internal(format!("读取配置文件失败: {err}")));
-            }
-        };
+            Err(err) => Err(CoreError::Internal(format!("读取配置文件失败: {err}"))),
+        }
+    }
+
+    fn resolve_route(
+        &self,
+        resolved_target: Connection,
+        disk: &LegacyConfigState,
+    ) -> Result<(Connection, Vec<Connection>), CoreError> {
         let chain = resolve_jump_chain(&resolved_target, &disk.connections, &disk.group_jump_hosts)
             .map_err(|err| CoreError::Validation(err.to_user_message()))?;
         let dir = self.config_dir();
@@ -628,6 +681,7 @@ impl ConfigStore {
             conn.jump_mode = JumpHostMode::Direct;
             conn.jump_host_id.clear();
             conn.login_command_id.clear();
+            conn.auto_reconnect = None;
         } else if conn.jump_mode != JumpHostMode::Custom {
             conn.jump_host_id.clear();
         }
@@ -754,6 +808,7 @@ impl ConfigStore {
                 "jumpMode",
                 "jumpHostId",
                 "loginCommandId",
+                "autoReconnect",
             ] {
                 existing.remove(field);
             }
@@ -1017,6 +1072,30 @@ impl ConfigStore {
         })
     }
 
+    /// Quick actions must not replace credentials, login commands or other
+    /// profile changes from another window with a stale editor snapshot.
+    pub fn update_connection_marks(
+        &self,
+        id: &str,
+        edit: impl FnOnce(&mut kun_proto::ConnectionMarks),
+    ) -> Result<kun_proto::ConnectionMarks, CoreError> {
+        let _lock = lock_config()?;
+        let mut state = self.read_raw_state_or_default()?;
+        let conn = raw_connections(&mut state)?
+            .iter_mut()
+            .find(|entry| !id.is_empty() && connection_id(entry) == Some(id))
+            .ok_or_else(|| CoreError::Validation("找不到指定的连接".into()))?;
+        let mut marks = serde_json::from_value(conn.clone())
+            .map_err(|err| CoreError::Internal(format!("读取连接配置失败: {err}")))?;
+        edit(&mut marks);
+        let fields = conn
+            .as_object_mut()
+            .ok_or_else(|| CoreError::Internal("连接配置必须为对象".into()))?;
+        fields.extend(encode_object(marks)?);
+        self.write_raw_state(&state)?;
+        Ok(marks)
+    }
+
     pub fn touch_connection(&self, id: &str, last_connected: &str) -> Result<(), CoreError> {
         if id.trim().is_empty() || !self.path.exists() {
             return Ok(());
@@ -1157,6 +1236,7 @@ fn write_connection_groups(state: &mut Map<String, Value>, groups: &[String]) {
 }
 
 pub fn normalize_settings(mut settings: Settings) -> Settings {
+    settings.ssh_reconnect = settings.ssh_reconnect.normalized();
     if !matches!(settings.theme.as_str(), "light" | "dark" | "system") {
         settings.theme = "dark".to_string();
     }
@@ -1192,6 +1272,43 @@ fn default_state() -> LegacyConfigState {
 mod tests {
     use super::*;
     use kun_proto::CommandStep;
+
+    #[test]
+    fn retry_credentials_and_policy_are_resolved_from_the_same_saved_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let profile = store.save_connection(Connection {
+            host: "old.invalid".into(), name: "App".into(), username: "test".into(),
+            password: "test-only".into(), auto_reconnect: Some(true),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(store.saved_ssh_route(&profile, true).unwrap().target.password, "test-only");
+        store.update_port_forwards(|rules| rules.push(PortForwardRule {
+            id: "tunnel".into(), connection_id: profile.id.clone(), auto_start: true,
+            ..Default::default()
+        })).unwrap();
+        assert!(store.saved_ssh_route(&profile, true).unwrap().port_forwards[0].auto_start);
+        store.update_port_forwards(|rules| rules.clear()).unwrap();
+        assert!(
+            store
+                .saved_ssh_route(&profile, true)
+                .unwrap()
+                .port_forwards
+                .is_empty()
+        );
+        let mut edited = profile.clone();
+        edited.auto_reconnect = Some(false);
+        store.save_connection(edited.clone()).unwrap();
+        assert!(store.saved_ssh_route(&profile, true).is_err());
+        assert!(store.saved_ssh_route(&profile, false).is_ok());
+        edited.host = "new.invalid".into();
+        edited.password = "changed".into();
+        edited.auto_reconnect = Some(true);
+        store.save_connection(edited).unwrap();
+        for retry in [true, false] {
+            assert!(store.saved_ssh_route(&profile, retry).is_err());
+        }
+    }
 
     fn switch_command(password: &str) -> CustomCommand {
         CustomCommand {
@@ -2004,6 +2121,51 @@ mod tests {
                 .password,
             "secret-pw"
         );
+    }
+
+    #[test]
+    fn profile_marks_roundtrip_without_rewriting_saved_fields_or_creating_missing_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let mut raw = serde_json::json!({"connections":[{
+            "id":"server", "name":"Web", "host":"host.test", "username":"operator",
+            "password":"enc:v1:saved", "autoReconnect":true, "vendor":{"key":"value"}
+        }]});
+        std::fs::write(store.path(), raw.to_string()).unwrap();
+        assert_eq!(
+            store.load_readonly().state.connections[0].marks,
+            Default::default()
+        );
+        store
+            .update_connection_marks("server", |m| m.favorite = true)
+            .unwrap();
+        let marks = store
+            .update_connection_marks("server", |m| {
+                m.pinned = true;
+                m.production = true;
+            })
+            .unwrap();
+        assert!(marks.favorite && marks.pinned && marks.production);
+        let mut saved = store.load_readonly().state.connections.remove(0);
+        assert_eq!(saved.marks, marks);
+        assert!(saved.password.is_empty());
+        for key in ["favorite", "pinned", "production"] {
+            raw["connections"][0][key] = true.into();
+        }
+        assert_eq!(
+            Value::Object(store.read_raw_state_or_default().unwrap()),
+            raw
+        );
+        assert!(store.update_connection_marks("missing", |_| {}).is_err());
+        saved.marks = Default::default();
+        store.save_connection(saved).unwrap();
+        let state = store.load_readonly().state;
+        assert_eq!(state.connections.len(), 1);
+        assert_eq!(state.connections[0].marks, Default::default());
+        let fields = &store.read_raw_state_or_default().unwrap()["connections"][0];
+        assert_eq!(fields["vendor"]["key"], "value");
+        assert_eq!(fields["password"], "enc:v1:saved");
+        assert_eq!(fields["autoReconnect"], true);
     }
 
     #[test]

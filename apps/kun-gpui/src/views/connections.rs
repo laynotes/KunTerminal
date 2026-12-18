@@ -1,8 +1,10 @@
+pub(crate) mod marks;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{FocusTrapElement, Popover};
+use gpui_kit::base::{FocusTrapElement, Popover, TestSupportExt};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
@@ -413,6 +415,10 @@ pub(crate) struct ConnectionEditor {
 }
 
 impl ConnectionEditor {
+    pub(crate) fn set_reconnect(&mut self, value: Option<bool>) {
+        self.original.auto_reconnect = value;
+    }
+
     pub fn new(
         original: Connection,
         commands: CommandState,
@@ -533,6 +539,7 @@ impl ConnectionEditor {
         }
         if is_ftp(&conn) {
             conn.login_command_id.clear();
+            conn.auto_reconnect = None;
             conn.jump_mode = JumpHostMode::Direct;
             conn.jump_host_id.clear();
         } else {
@@ -592,11 +599,15 @@ pub(crate) fn render_connections_view(
         .iter()
         .filter(|conn| connected_ids.contains(&conn.id))
         .count();
-    let filtered: Vec<_> = connections
+    let favorite_count = connections
         .iter()
+        .filter(|conn| conn.marks.favorite)
+        .count();
+    let filtered: Vec<_> = marks::ordered(connections)
         .filter(|conn| {
             let matches_filter = match &state.filter {
                 ConnectionFilter::All => true,
+                ConnectionFilter::Favorites => conn.marks.favorite,
                 ConnectionFilter::Connected => connected_ids.contains(&conn.id),
                 ConnectionFilter::Group(group) => group == group_name(conn),
             };
@@ -638,6 +649,24 @@ pub(crate) fn render_connections_view(
                         cx,
                     );
                 })))
+                .child(
+                    sidebar_nav_item(
+                        "connection-nav-favorites",
+                        Icon::new(IconName::Star).size(px(14.0)),
+                        marks::favorites_label(),
+                        favorite_count,
+                        matches!(state.filter, ConnectionFilter::Favorites),
+                        theme,
+                    )
+                    .test_support()
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.handle_connection_action(
+                            ConnectionAction::Filter(ConnectionFilter::Favorites),
+                            window,
+                            cx,
+                        );
+                    })),
+                )
                 .child(
                     sidebar_nav_item(
                         "connection-nav-connected",
@@ -708,6 +737,7 @@ pub(crate) fn render_connections_view(
 
     let header_title = match &state.filter {
         ConnectionFilter::All => tr("全部连接").to_owned(),
+        ConnectionFilter::Favorites => marks::favorites_label().to_owned(),
         ConnectionFilter::Connected => tr("已连接").to_owned(),
         ConnectionFilter::Group(group) => group_label(group).to_owned(),
     };
@@ -833,7 +863,7 @@ pub(crate) fn render_connections_view(
                 .child(
                     div()
                         .size_full()
-                        .min_w(px(546.0 + status_width() + actions_width()))
+                        .min_w(px(630.0 + status_width() + actions_width()))
                         .flex()
                         .flex_col()
                         .child(
@@ -865,6 +895,10 @@ pub(crate) fn render_connections_view(
                                 && query.is_empty();
                             let empty_text = if empty_all {
                                 tr("暂无保存的连接")
+                            } else if matches!(state.filter, ConnectionFilter::Favorites)
+                                && query.is_empty()
+                            {
+                                marks::no_favorites()
                             } else if empty_connected {
                                 tr("当前没有活动连接")
                             } else if empty_group {
@@ -2132,6 +2166,7 @@ fn render_connection_row(
     };
 
     let app_menu = cx.weak_entity();
+    let profile_marks = conn.marks;
     let id = conn.id.clone();
     let open_id = conn.id.clone();
     let id_menu = conn.id.clone();
@@ -2155,6 +2190,7 @@ fn render_connection_row(
         .group("connection-row")
         .py(px(10.0))
         .hover(|el| el.bg(theme.surface_hover))
+        .child(marks::row_buttons(conn, busy, theme, cx))
         .child(
             div()
                 .id(SharedString::from(format!("connection-open-{}", conn.id)))
@@ -2184,10 +2220,23 @@ fn render_connection_row(
                         .gap(px(3.0))
                         .child(
                             div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate()
-                                .child(conn.name.clone()),
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .when(conn.marks.production, |el| {
+                                    el.child(marks::production_badge(
+                                        format!("prod-row-{}", conn.id),
+                                        theme,
+                                    ))
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .truncate()
+                                        .child(conn.name.clone()),
+                                ),
                         )
                         .child(
                             div()
@@ -2389,6 +2438,26 @@ fn render_connection_row(
                             }
                         }),
                 );
+            menu = menu.separator();
+            for mark in marks::Mark::ALL {
+                let active = mark.enabled(profile_marks);
+                let app = app_menu.clone();
+                let id = id_menu.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(mark.action(active))
+                        .icon(Icon::new(mark.icon(active)))
+                        .disabled(busy)
+                        .on_click(move |_, window, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                app.handle_connection_action(
+                                    ConnectionAction::SetMark(id.clone(), mark, !active),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                );
+            }
             if !target_groups.is_empty() || !current_group.is_empty() {
                 let sub_app = app_menu.clone();
                 let sub_id = id_menu.clone();
@@ -3474,6 +3543,12 @@ fn editor_fields(
                         ),
                 ),
         )
+        .child(marks::editor_buttons(
+            editor.original.marks,
+            busy,
+            theme,
+            cx,
+        ))
         .child(
             div()
                 .flex()
@@ -3575,6 +3650,39 @@ fn editor_fields(
         )
         .when(!draft_is_ftp, |el| {
             el.child(login_command_field(&editor.login_command, busy, theme, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .text_xs()
+                        .text_color(theme.muted_strong)
+                        .child(tr("SSH 自动重连"))
+                        .child(
+                            div().flex().gap(px(5.)).children(
+                                [
+                                    (None, "retry-inherit", "跟随全局"),
+                                    (Some(true), "retry-on", "开启"),
+                                    (Some(false), "retry-off", "关闭"),
+                                ]
+                                .map(|(value, id, label)| {
+                                    dispatch_button(
+                                        toggle_button(
+                                            id,
+                                            tr(label),
+                                            editor.original.auto_reconnect == value,
+                                            theme,
+                                        ),
+                                        ConnectionAction::SetReconnect(value),
+                                        cx,
+                                    )
+                                    .disabled(busy)
+                                }),
+                            ),
+                        ),
+                )
         })
         .children(render_feedback(
             "connection-editor-feedback-enter",

@@ -1,4 +1,5 @@
 mod operations;
+mod terminal;
 mod transfer_queue;
 
 use std::collections::VecDeque;
@@ -63,6 +64,7 @@ pub(crate) enum SortColumn { Size, Modified }
 
 #[derive(Clone)]
 pub(crate) enum SftpAction {
+    OpenTerminal(Side, String, RemotePath),
     Connect(Side, String), Disconnect(Side), DismissEndpointFeedback(Side), LocalHome(Side),
     Address(Side), EditAddress(Side), CancelAddress(Side), Parent(Side), Refresh(Side), Open(Side, BrowsePath),
     ToggleHidden, Sort(Side, SortColumn), Select(TransferSource, bool), SelectForMenu(TransferSource),
@@ -416,6 +418,9 @@ impl KunTerminalApp {
 
     pub(crate) fn handle_sftp_action(&mut self, action: SftpAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            SftpAction::OpenTerminal(side, id, path) if self.sftp.can_manage_files(side) => {
+                self.open_sftp_terminal(side, &id, path, window, cx);
+            }
             SftpAction::Connect(side, id) if self.sftp.can_choose_server(side) => {
                 self.handle_connection_action(ConnectionAction::Run(id, SshOperation::Sftp(side)), window, cx);
             }

@@ -11,6 +11,7 @@ use gpui_kit::{
 use crate::app::connections::is_ftp;
 use crate::app::{KunTerminalApp, SIDEBAR_WIDTH};
 use crate::theme::KunTheme;
+use crate::views::connections::marks;
 use crate::views::controls::{enter_popover, icon_button};
 
 use super::TerminalWorkspace;
@@ -111,8 +112,7 @@ impl TerminalPicker {
                 let choices = app
                     .read_with(cx, |app, cx| {
                         let (profiles, connected, connecting) = app.terminal_picker_profiles(cx);
-                        profiles
-                            .iter()
+                        marks::ordered(profiles)
                             .filter(|conn| {
                                 !is_ftp(conn)
                                     && (query.is_empty()
@@ -143,6 +143,7 @@ impl TerminalPicker {
                                     format!("{}@{host}:{port}", conn.username),
                                     connected.contains(&conn.id),
                                     connecting.contains(&conn.id),
+                                    conn.marks,
                                 )
                             })
                             .collect::<Vec<_>>()
@@ -207,6 +208,7 @@ impl TerminalPicker {
                                     crate::i18n::tr("本地终端").into(),
                                     "localhost".into(),
                                     crate::i18n::tr("本地"),
+                                    Default::default(),
                                     &theme,
                                     Icon::new(IconName::Terminal)
                                         .size(px(16.0))
@@ -234,7 +236,7 @@ impl TerminalPicker {
                                 )
                             })
                             .children(choices.into_iter().map(
-                                |(id, title, subtitle, connected, connecting)| {
+                                |(id, title, subtitle, connected, connecting, flags)| {
                                     let picker = popover.clone();
                                     let app = app.clone();
                                     let (badge, status) = if connecting {
@@ -269,6 +271,7 @@ impl TerminalPicker {
                                         title,
                                         subtitle,
                                         badge,
+                                        flags,
                                         &theme,
                                         status,
                                     )
@@ -297,11 +300,16 @@ fn row(
     title: String,
     subtitle: String,
     badge: &'static str,
+    flags: kun_proto::ConnectionMarks,
     theme: &KunTheme,
     icon: AnyElement,
 ) -> Button {
     Button::new(id)
-        .accessibility_label(title.clone())
+        .accessibility_label(if flags.production {
+            format!("{} · {title}", marks::production_label())
+        } else {
+            title.clone()
+        })
         .cursor_pointer()
         .w_full()
         .flex_shrink_0()
@@ -324,10 +332,34 @@ fn row(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .truncate()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::BOLD)
-                        .child(title),
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .when(flags.production, |el| {
+                            el.child(marks::production_badge("prod-picker".into(), theme))
+                        })
+                        .when(flags.pinned, |el| {
+                            el.child(
+                                Icon::new(IconName::Pin)
+                                    .size(px(12.))
+                                    .text_color(theme.accent_text()),
+                            )
+                        })
+                        .when(flags.favorite, |el| {
+                            el.child(
+                                Icon::new(IconName::StarFill)
+                                    .size(px(12.))
+                                    .text_color(theme.warning_text()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::BOLD)
+                                .child(title),
+                        ),
                 )
                 .child(
                     div()

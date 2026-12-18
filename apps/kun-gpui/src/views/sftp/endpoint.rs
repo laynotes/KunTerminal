@@ -14,6 +14,7 @@ use crate::app::KunTerminalApp;
 use kun_core::sftp::local_drives;
 use crate::app::sftp::{BrowsePath, SftpAction, SftpUi, Side, display_local_path, endpoint_address, endpoint_name};
 use crate::theme::KunTheme;
+use crate::views::connections::marks;
 
 use super::{MONO_FONT, dispatch, toolbar_action};
 use crate::views::controls::{enter_feedback, enter_popover, small_icon_button};
@@ -28,17 +29,25 @@ pub(super) fn picker(
     app: &WeakEntity<KunTerminalApp>,
     cx: &Context<KunTerminalApp>,
 ) -> AnyElement {
-    let endpoints: Vec<_> = profiles
-        .iter()
+    let endpoints: Vec<_> = marks::ordered(profiles)
         .map(|profile| {
             let title = endpoint_name(profile).to_owned();
             let subtitle = endpoint_address(&profile.username, &profile.host, profile.port);
             let searchable = format!("{title} {subtitle} {}", profile.group).to_lowercase();
-            (profile.id.clone(), title, subtitle, searchable)
+            (
+                profile.id.clone(),
+                title,
+                subtitle,
+                searchable,
+                profile.marks,
+            )
         })
         .collect();
     let pane = state.pane(side);
     let active = pane.remote.as_ref().map(|conn| conn.id.clone());
+    let production = profiles.iter().any(|profile| {
+        active.as_ref() == Some(&profile.id) && profile.marks.production
+    });
     let address = pane.remote.as_ref().map(|conn| conn.address.clone());
     let is_local = pane.is_local;
     let title = if pane.connecting {
@@ -58,7 +67,7 @@ pub(super) fn picker(
         .track_focus(&search_focus)
         .trigger(trigger(
             "remote-endpoint",
-            (title, address),
+            (title, address, production),
             is_local || active.is_some(),
             pane.connecting,
             ssh_busy || !state.can_choose_server(side),
@@ -121,7 +130,7 @@ pub(super) fn picker(
             }
             let matches: Vec<_> = endpoints
                 .iter()
-                .filter(|(_, _, _, text)| text.contains(&query))
+                .filter(|(_, _, _, text, _)| text.contains(&query))
                 .collect();
             if matches.is_empty() && !query.is_empty() {
                 options = options.child(
@@ -134,7 +143,7 @@ pub(super) fn picker(
                         .child(crate::i18n::tr("未找到匹配的端点")),
                 );
             }
-            options = options.children(matches.into_iter().map(|(id, title, subtitle, _)| {
+            options = options.children(matches.into_iter().map(|(id, title, subtitle, _, flags)| {
                 let selected = active.as_ref() == Some(id);
                 let action = SftpAction::Connect(side, id.clone());
                 let app = app.clone();
@@ -146,6 +155,9 @@ pub(super) fn picker(
                     selected,
                     theme,
                 )
+                .when(flags.pinned, |el| el.child(Icon::new(IconName::Pin).size(px(12.)).text_color(theme.accent_text())))
+                .when(flags.favorite, |el| el.child(Icon::new(IconName::StarFill).size(px(12.)).text_color(theme.warning_text())))
+                .when(flags.production, |el| el.child(marks::production_badge(format!("sftp-prod-{id}"), theme)))
                 .on_click(move |_, window, cx| {
                     let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
                     dispatch(&app, action.clone(), window, cx);
@@ -202,14 +214,14 @@ fn surface(id: &'static str, width: Pixels, theme: &KunTheme) -> Popover {
 
 fn trigger(
     id: &'static str,
-    label: (String, Option<String>),
+    label: (String, Option<String>, bool),
     online: bool,
     connecting: bool,
     disabled: bool,
     width: Pixels,
     theme: &KunTheme,
 ) -> Button {
-    let (title, address) = label;
+    let (title, address, production) = label;
     Button::new(id)
         .accessibility_label(title.clone())
         .w(width)
@@ -265,6 +277,7 @@ fn trigger(
                         .child(address)
                 })),
         )
+        .when(production, |el| el.child(marks::production_badge("sftp-prod-active".into(), theme)))
         .child(
             Icon::new(IconName::ChevronDown)
                 .size(px(16.0))

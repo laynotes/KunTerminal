@@ -1,6 +1,8 @@
 mod interaction;
 mod command_capture;
 mod command_run;
+mod directory;
+pub(crate) mod history;
 mod output;
 mod scrollbar;
 
@@ -26,6 +28,7 @@ use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb, hsla_from_termin
 use interaction::TerminalSearch;
 use command_capture::CommandCapture;
 pub(crate) use command_capture::CapturedCommand;
+pub(crate) use directory::directory_command;
 pub(crate) use command_run::{su_target, valid_su_user, validate_step};
 pub(crate) use output::{BackgroundOutput, DetectedPortEvent};
 
@@ -101,6 +104,8 @@ pub struct TerminalView {
     hovered_link: bool,
     capture: Option<CommandCapture>,
     command_run: Option<command_run::CommandRun>,
+    pub(crate) pending_directory: Option<String>,
+    command_history: history::Recorder,
     pub(crate) shell_os: String,
 }
 
@@ -213,6 +218,8 @@ impl TerminalView {
             hovered_link: false,
             capture: None,
             command_run: None,
+            pending_directory: None,
+            command_history: history::Recorder::default(),
             shell_os: String::new(),
         }
     }
@@ -241,6 +248,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         let first_connection = self.session_id.is_empty();
+        self.command_history = history::Recorder::default();
         self.command_run = None;
         if !first_connection
             && self.session_id != session_id
@@ -326,6 +334,7 @@ impl TerminalView {
             cx.notify();
             return;
         }
+        self.track_history_input(bytes, cx);
         self.engine.reset_scroll();
         self.drag_anchor = None;
         self.selection = None;
@@ -400,6 +409,8 @@ impl TerminalView {
     }
 
     fn mark_closed(&mut self, reason: &str, cx: &mut Context<Self>) {
+        self.pending_directory = None;
+        self.close_history_block(cx);
         self.command_run = None;
         if let Some(capture) = self.capture.take() {
             capture.fail(crate::i18n::tr("终端连接已关闭。"));
@@ -1389,6 +1400,7 @@ impl Render for TerminalView {
                 .child(TerminalElement { view: cx.entity() }))
             .child(self.render_scrollbar(&theme, window, cx))
             .children(self.render_command_status(&theme, cx))
+            .children(self.render_directory_action(&theme, cx))
             .children(self.render_search(&theme, cx))
             .when(self.hovered_link, |el| el.child(div().absolute().bottom(px(8.0)).right(px(17.0))
                 .px(px(7.0)).py(px(4.0)).rounded(px(4.0)).bg(theme.surface).border_1().border_color(theme.line)

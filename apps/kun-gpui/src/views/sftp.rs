@@ -136,6 +136,7 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
         let can_manage = state.can_manage_files(side);
         let can_delete = can_manage && picked != 0;
         let parent = TransferSource::new(side, state.pane(side).path());
+        let terminal = terminal_action(state, side, &parent.path);
         // The drive switcher takes the place of the drive-root crumb, so it follows
         // the pane's own endpoint rather than its position: either side may browse
         // the local filesystem.
@@ -257,6 +258,10 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
                         .text_color(theme.secondary_text())
                         .when(picked != 0, |el| el.children(transfer_hint)),
                 )
+                .when_some(terminal, |el, action| {
+                    el.child(toolbar_action(icon_button("sftp-open-terminal", IconName::Terminal,
+                        tr("在终端打开当前目录")), action, app).disabled(!can_manage))
+                })
                 .child(toolbar_action(icon_button("new-folder", IconName::FolderPlus, tr("新建目录")),
                     SftpAction::FileOperation(FileOperation::Create(parent)), app).disabled(!can_manage))
                 .child(toolbar_action(icon_button("delete-selected", IconName::Trash, tr("删除所选条目"))
@@ -313,6 +318,12 @@ fn transfer_disabled_reason(state: &SftpUi, source: Side, picked: usize) -> Opti
     }))
 }
 
+fn terminal_action(state: &SftpUi, side: Side, path: &BrowsePath) -> Option<SftpAction> {
+    let BrowsePath::Remote(path) = path else { return None };
+    let id = state.pane(side).terminal_profile()?;
+    Some(SftpAction::OpenTerminal(side, id.to_owned(), path.clone()))
+}
+
 fn file_table<P: Clone + PartialEq + 'static>(
     files: &FilePane<P>,
     side: Side,
@@ -332,6 +343,7 @@ fn file_table<P: Clone + PartialEq + 'static>(
             let theme = theme.clone();
             let app = app.clone();
             let can_transfer = state.can_transfer();
+            let terminal_profile = state.pane(side).terminal_profile().map(str::to_owned);
             let total = indices.len();
             let selected_files: Arc<[TransferFile]> = files.selected_files(&to_source).into();
             uniform_list("sftp-file-rows", total, move |range, _, _| {
@@ -346,6 +358,7 @@ fn file_table<P: Clone + PartialEq + 'static>(
                             position + 1 < total,
                             can_browse,
                             can_transfer,
+                            terminal_profile.as_deref(),
                             to_source(&entry.path),
                             &selected_files,
                             &theme,
@@ -407,6 +420,7 @@ fn file_table<P: Clone + PartialEq + 'static>(
     } else { CheckboxState::Indeterminate };
     let select_app = app.clone();
     let new_parent = TransferSource::new(side, state.pane(side).path());
+    let terminal = terminal_action(state, side, &new_parent.path);
     let can_manage = state.can_manage_files(side);
 
     div()
@@ -483,6 +497,14 @@ fn file_table<P: Clone + PartialEq + 'static>(
             let app = app.clone();
             move |menu, _, _| {
                 menu.item(menu_item(tr("新建目录"), SftpAction::FileOperation(FileOperation::Create(new_parent.clone())), can_manage, &app))
+                .when_some(terminal.clone(), |menu, action| {
+                    menu.item(menu_item(
+                        tr("在终端打开当前目录"),
+                        action,
+                        can_manage,
+                        &app,
+                    ))
+                })
                 .separator()
                 .item(menu_item(
                     crate::i18n::tr("刷新列表"),
@@ -538,6 +560,7 @@ fn file_row<P>(
     separator: bool,
     can_browse: bool,
     can_transfer: bool,
+    terminal_profile: Option<&str>,
     source: TransferSource,
     selected_files: &Arc<[TransferFile]>,
     theme: &KunTheme,
@@ -549,6 +572,12 @@ fn file_row<P>(
     let is_transferable = kind != EntryKind::Other;
     let selection = source.clone();
     let open = SftpAction::Open(source.side, source.path.clone());
+    let terminal = match (&source.path, terminal_profile) {
+        (BrowsePath::Remote(path), Some(id)) if is_directory => {
+            Some(SftpAction::OpenTerminal(source.side, id.to_owned(), path.clone()))
+        }
+        _ => None,
+    };
     let open_row = open.clone();
     let open_app = app.clone();
     let side = source.side();
@@ -699,6 +728,9 @@ fn file_row<P>(
                     matches!(kind, EntryKind::Directory | EntryKind::Symlink),
                     |menu| menu.item(menu_item(crate::i18n::tr("打开目录"), open.clone(), can_open, &app)),
                 )
+                .when_some(terminal.clone(), |menu, action| {
+                    menu.item(menu_item(tr("在终端打开此目录"), action, can_open, &app))
+                })
                 .when(is_transferable, |menu| {
                     let title = if side == Side::Left {
                         crate::i18n::tr("传到右侧")

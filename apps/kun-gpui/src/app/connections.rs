@@ -6,13 +6,28 @@ use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, Window};
 use kun_core::sftp::{Directory, FtpConnection, RemotePath, SftpConnection};
 use kun_core::{BastionDependents, CoreError, HostKeyConflict, JumpConnectStage};
 use kun_core::session::AttachedTerminal;
-use kun_proto::{Connection, ConnectionTestResult, CustomCommand, JumpHostMode, PortForwardRule};
+use kun_proto::{Connection, ConnectionMarks, ConnectionTestResult, CustomCommand, JumpHostMode, PortForwardRule};
 
 use super::sftp::{RemoteClient, Side, endpoint_name};
 use super::{Feedback, KunTerminalApp, MainTab};
 use crate::i18n::{Message, tr};
 use crate::terminal_view::TerminalSessionStatus;
 use crate::views::connections::{ConnectionEditor, GroupEditor};
+use crate::views::connections::marks::Mark;
+
+// Notify other windows without sharing a profile or any of its credentials.
+struct MarksChanged {
+    id: String,
+    marks: ConnectionMarks,
+}
+
+impl gpui_kit::Global for MarksChanged {}
+
+struct DisconnectedProfile(String);
+impl gpui_kit::Global for DisconnectedProfile {}
+
+struct RetryOverrideChanged(String, Option<bool>);
+impl gpui_kit::Global for RetryOverrideChanged {}
 
 #[derive(Default)]
 pub(crate) struct ConnectedProfiles {
@@ -45,6 +60,7 @@ impl ConnectedProfiles {
 pub(crate) enum ConnectionFilter {
     #[default]
     All,
+    Favorites,
     Connected,
     Group(String),
 }
@@ -52,6 +68,8 @@ pub(crate) enum ConnectionFilter {
 #[derive(Clone)]
 pub(crate) enum ConnectionAction {
     Filter(ConnectionFilter),
+    SetMark(String, Mark, bool),
+    SetDraftMark(Mark, bool),
     OpenLocal,
     New,
     NewInGroup(String),
@@ -64,6 +82,7 @@ pub(crate) enum ConnectionAction {
     Run(String, SshOperation),
     SetKeyAuth(bool),
     SetLoginCommand(String),
+    SetReconnect(Option<bool>),
     SetJumpMode(JumpHostMode),
     SetJumpHostId(String),
     SetGroupJumpHost(String, Option<String>),
@@ -100,6 +119,7 @@ enum SshOrigin {
     List,
     Editor,
     Terminal(String),
+    SftpDirectory(RemotePath),
 }
 
 enum SshOutcome {
@@ -145,6 +165,45 @@ pub(crate) struct ConnectionUi {
 
 impl ConnectionUi {
     pub(super) fn new(window: &mut Window, cx: &mut Context<KunTerminalApp>) -> Self {
+        cx.observe_global::<DisconnectedProfile>(|app, cx| {
+            let id = cx.global::<DisconnectedProfile>().0.clone();
+            app.terminal_workspace
+                .update(cx, |ws, cx| ws.stop_profile_retries(&id, cx));
+        })
+        .detach();
+        cx.observe_global::<RetryOverrideChanged>(|app, cx| {
+            let RetryOverrideChanged(id, value) = cx.global::<RetryOverrideChanged>();
+            if let Some(profile) = app
+                .config_info
+                .state
+                .connections
+                .iter_mut()
+                .find(|c| c.id == *id)
+            {
+                profile.auto_reconnect = *value;
+            }
+            app.terminal_workspace
+                .update(cx, |ws, cx| ws.recheck_retries(cx));
+        })
+        .detach();
+        cx.observe_global::<MarksChanged>(|app, cx| {
+            let change = cx.global::<MarksChanged>();
+            if let Some(conn) = app
+                .config_info
+                .state
+                .connections
+                .iter_mut()
+                .find(|c| c.id == change.id)
+            {
+                if let Some(editor) = &mut app.connection_ui.editor {
+                    editor.sync_marks(&change.id, conn.marks, change.marks);
+                }
+                conn.marks = change.marks;
+                app.terminal_workspace.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }
+        })
+        .detach();
         let search = cx.new(|cx| InputState::new(window, cx));
         crate::i18n::placeholder(&search, "搜索别名、主机或用户名", window, cx);
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
@@ -215,6 +274,25 @@ impl KunTerminalApp {
 
         match action {
             ConnectionAction::Filter(filter) => self.connection_ui.filter = filter,
+            ConnectionAction::SetMark(id, mark, enabled) => {
+                match self
+                    .config_store
+                    .update_connection_marks(&id, |marks| mark.set(marks, enabled))
+                {
+                    Ok(marks) => cx.set_global(MarksChanged { id, marks }),
+                    Err(err) => self.report_connection_result(
+                        false,
+                        Message::Failure("保存失败。", err.to_string()),
+                        false,
+                        cx,
+                    ),
+                }
+            }
+            ConnectionAction::SetDraftMark(mark, enabled) => {
+                if let Some(editor) = &mut self.connection_ui.editor {
+                    editor.set_mark(mark, enabled);
+                }
+            }
             ConnectionAction::OpenLocal => {
                 self.current_tab = MainTab::Terminal;
                 self.terminal_workspace
@@ -255,6 +333,9 @@ impl KunTerminalApp {
             ConnectionAction::Duplicate(id) => {
                 if let Some(mut connection) = self.saved_connection(&id).cloned() {
                     connection.id.clear();
+                    // Keep the production warning when copying a server.
+                    connection.marks.favorite = false;
+                    connection.marks.pinned = false;
                     connection.login_command_id.clear();
                     connection.name.push_str(tr(" 副本"));
                     connection.last_connected.clear();
@@ -286,6 +367,7 @@ impl KunTerminalApp {
             ConnectionAction::Disconnect(id) => {
                 if let Some(connection) = self.saved_connection(&id) {
                     let name = connection.name.clone();
+                    cx.set_global(DisconnectedProfile(id.clone()));
                     self.backend.close_by_connection_id(&id);
                     cx.global::<crate::persistence::DesktopRuntime>()
                         .port_forwards
@@ -362,6 +444,11 @@ impl KunTerminalApp {
                 if let Some(editor) = &mut self.connection_ui.editor {
                     editor.use_key = use_key;
                     editor.feedback = None;
+                }
+            }
+            ConnectionAction::SetReconnect(value) => {
+                if let Some(editor) = &mut self.connection_ui.editor {
+                    editor.set_reconnect(value);
                 }
             }
             ConnectionAction::SetLoginCommand(id) => {
@@ -572,6 +659,11 @@ impl KunTerminalApp {
             .find(|conn| conn.id == id)
     }
 
+    pub(crate) fn is_production(&self, id: &str) -> bool {
+        self.saved_connection(id)
+            .is_some_and(|conn| conn.marks.production)
+    }
+
     pub(crate) fn saved_ssh_connection(&self, id: &str) -> Option<Connection> {
         self.saved_connection(id)
             .filter(|conn| !conn.id.is_empty() && !is_ftp(conn))
@@ -754,7 +846,7 @@ impl KunTerminalApp {
             .as_ref()
             .and_then(|conn| self.resolved_jump_connecting_notice(conn));
         let started = self.terminal_workspace.update(cx, |ws, cx| {
-            ws.start_reconnect(&pane_id, connection_id, jump_notice.as_deref(), cx)
+            ws.start_manual_reconnect(&pane_id, connection_id, jump_notice.as_deref(), cx)
         });
         if !started {
             return;
@@ -777,6 +869,28 @@ impl KunTerminalApp {
         } else {
             self.push_log("warning", "原连接配置已移除，无法复制终端。", cx);
         }
+    }
+
+    // Carry the path on this request so a host-key challenge or an error
+    // cannot redirect a later, unrelated SFTP connection.
+    pub(super) fn connect_terminal_sftp(
+        &mut self,
+        conn: Connection,
+        side: Side,
+        path: Option<RemotePath>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_ssh(
+            SshRequest {
+                conn,
+                operation: SshOperation::Sftp(side),
+                origin: path.map_or(SshOrigin::List, SshOrigin::SftpDirectory),
+            },
+            None,
+            window,
+            cx,
+        );
     }
 
     pub(super) fn begin_ide_request(&mut self, id: &str, terminal: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -996,6 +1110,11 @@ impl KunTerminalApp {
             }
         };
         let message = Message::Named("已保存", saved.name.clone());
+        cx.set_global(RetryOverrideChanged(saved.id.clone(), saved.auto_reconnect));
+        cx.set_global(MarksChanged {
+            id: saved.id.clone(),
+            marks: saved.marks,
+        });
         let connections = &mut self.config_info.state.connections;
         if let Some(slot) = connections.iter_mut().find(|conn| conn.id == saved.id) {
             *slot = saved;
@@ -1127,6 +1246,7 @@ impl KunTerminalApp {
                         self.config_info.state.group_jump_hosts = result.group_jump_hosts;
                         self.config_info.loaded_from_disk = true;
                         self.config_info.warning = None;
+                        cx.set_global(DisconnectedProfile(id.clone()));
                         self.backend.close_by_connection_id(&id);
                         cx.global::<crate::persistence::DesktopRuntime>()
                             .port_forwards
@@ -1232,6 +1352,10 @@ impl KunTerminalApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let retry = match &request.origin {
+            SshOrigin::Terminal(id) => self.terminal_workspace.read(cx).retry_token(id),
+            _ => None,
+        };
         let progress = match (accept_host.is_some(), request.operation) {
             (true, _) => "正在验证主机指纹…",
             (false, SshOperation::Test) => "正在测试连接…",
@@ -1244,7 +1368,9 @@ impl KunTerminalApp {
             if !workspace.is_connecting(pane_id, cx) {
                 return;
             }
-            let Some(size) = workspace.pane_size(pane_id, cx) else { return };
+            // Restored daemon tabs may still be hidden at the first retry.
+            let Some(size) = workspace.pane_size(pane_id, cx)
+                .or_else(|| retry.map(|_| (100, 30))) else { return };
             size
         } else {
             self.connection_ui.progress = Some(progress);
@@ -1325,10 +1451,19 @@ impl KunTerminalApp {
 
         let work = cx.background_spawn(async move {
             let outcome = (|| {
-                let (conn, hops) = if is_ftp(&request.conn) {
-                    (store.resolve_connection_with_secrets(request.conn.clone()), Vec::new())
+                let (conn, hops, keepalive) = if request.operation == SshOperation::Connect {
+                    let route = store.saved_ssh_route(&request.conn, retry.is_some())?;
+                    (route.target, route.hops, route.keepalive)
+                } else if is_ftp(&request.conn) {
+                    (
+                        store.resolve_connection_with_secrets(request.conn.clone()),
+                        Vec::new(),
+                        keepalive,
+                    )
                 } else {
-                    store.resolve_ssh_route_with_secrets(request.conn.clone())?
+                    let (target, hops) =
+                        store.resolve_ssh_route_with_secrets(request.conn.clone())?;
+                    (target, hops, keepalive)
                 };
                 if let Some((hop_index, fingerprint)) = accept_host {
                     worker_backend.accept_known_host_with_hops(
@@ -1390,7 +1525,7 @@ impl KunTerminalApp {
             };
             if this
                 .update_in(cx, |this, window, cx| {
-                    this.finish_ssh(request, outcome, window, cx)
+                    this.finish_ssh(request, outcome, retry, window, cx)
                 })
                 .is_err()
                 && let Some(session_id) = session_id
@@ -1405,15 +1540,30 @@ impl KunTerminalApp {
         &mut self,
         request: SshRequest,
         outcome: Result<SshOutcome, CoreError>,
+        retry: Option<uuid::Uuid>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let SshOrigin::Terminal(pane_id) = &request.origin {
-            if !self.terminal_workspace.read(cx).is_connecting(pane_id, cx) {
+            let ws = self.terminal_workspace.read(cx);
+            if !ws.is_connecting(pane_id, cx) || ws.retry_token(pane_id) != retry {
                 if let Ok(SshOutcome::Connected((info, _, _), _)) = outcome {
                     let _ = self.backend.close_session(&info.id);
                     ConnectedProfiles::refresh(cx);
                 }
+                return;
+            }
+            if retry.is_some()
+                && let Err(error) = &outcome
+            {
+                record_failure(error, request.operation, true);
+                self.terminal_workspace
+                    .update(cx, |ws, cx| ws.retry_failed(pane_id, error, cx));
+                self.push_log(
+                    "warning",
+                    Message::Failure("自动重连失败。", error.to_string()),
+                    cx,
+                );
                 return;
             }
         } else {
@@ -1423,20 +1573,39 @@ impl KunTerminalApp {
         if let SshOperation::Sftp(side) = request.operation {
             self.sftp.pane_mut(side).connecting = false;
         }
+        if let Err(error) = &outcome {
+            record_failure(error, request.operation, false);
+        }
         match outcome {
             Ok(SshOutcome::Tested(result)) => {
                 let message = Message::Test(result.message, result.latency);
                 self.report_ssh_result(&request, result.ok, message, cx);
             }
-            Ok(SshOutcome::Connected((info, transport, rx), login)) => {
+            Ok(SshOutcome::Connected((mut info, transport, rx), login)) => {
+                if info.ssh_port == 0 {
+                    info.ssh_port = u16::try_from(request.conn.port).unwrap_or_default();
+                }
                 if request.operation == SshOperation::IdeTerminal {
                     self.set_ide_terminal(info, transport, rx, window, cx);
                 } else if let SshOrigin::Terminal(pane_id) = &request.origin {
+                    let route = self
+                        .config_store
+                        .saved_ssh_route(&request.conn, retry.is_some());
+                    if retry.is_some() && route.is_err() {
+                        let _ = self.backend.close_session(&info.id);
+                        self.terminal_workspace
+                            .update(cx, |ws, cx| ws.cancel_retry(pane_id, cx));
+                        ConnectedProfiles::refresh(cx);
+                        return;
+                    }
                     let session_id = info.id.clone();
                     let connected = self.terminal_workspace.update(cx, |ws, cx| {
                         ws.attach_pane(pane_id, (info, transport, rx), login, cx)
                     });
                     if connected {
+                        if retry.is_some() {
+                            crate::diagnostics::record(crate::diagnostics::Kind::Recovered);
+                        }
                         let conn_id = request.conn.id.clone();
                         self.record_connection_time(&conn_id, cx);
                         self.push_log(
@@ -1444,11 +1613,17 @@ impl KunTerminalApp {
                             Message::Named("SSH 已连接到", request.conn.name),
                             cx,
                         );
-                        if let Ok((resolved_conn, hops, keepalive)) =
-                            self.resolved_ssh_route(&conn_id)
-                        {
+                        if let Ok(route) = route {
+                            self.update_port_forwards_cache(route.port_forwards.clone());
                             self.terminal_workspace.update(cx, |ws, cx| {
-                                ws.auto_start_port_forwards(resolved_conn, hops, keepalive, window, cx);
+                                ws.set_port_forwards(route.port_forwards);
+                                ws.auto_start_port_forwards(
+                                    route.target,
+                                    route.hops,
+                                    route.keepalive,
+                                    window,
+                                    cx,
+                                );
                             });
                         }
                     } else {
@@ -1466,6 +1641,9 @@ impl KunTerminalApp {
             Ok(SshOutcome::Sftp(side, client, home, directory)) => {
                 self.record_connection_time(&request.conn.id, cx);
                 self.set_sftp_connection(side, request.conn, client, home, directory, window, cx);
+                if let SshOrigin::SftpDirectory(path) = request.origin {
+                    self.browse_terminal_directory(side, path, window, cx);
+                }
             }
             Err(CoreError::HostKeyConflict(conflict)) => {
                 let origin = request.origin.clone();
@@ -1562,6 +1740,18 @@ impl KunTerminalApp {
     }
 }
 
+fn record_failure(error: &CoreError, op: SshOperation, retry: bool) {
+    use crate::diagnostics::{Kind, record};
+    record(match error {
+        CoreError::Auth(_) => Kind::Authentication,
+        CoreError::Internal(detail) if detail.starts_with("authentication failed:") => Kind::Authentication,
+        CoreError::HostKeyConflict(_) => Kind::Fingerprint,
+        _ if retry => Kind::RetryFailed,
+        _ if matches!(op, SshOperation::Sftp(_) | SshOperation::IdeFiles) => Kind::FileConnectionError,
+        _ => Kind::ConnectionError,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1569,6 +1759,177 @@ mod tests {
     use crate::persistence::DesktopRuntime;
     use gpui_kit::{TestAppContext, base::Root, test::TestWindowExt};
     use kun_core::ConfigStore;
+
+    #[gpui_kit::test]
+    fn disconnecting_in_another_window_cancels_a_pending_retry(cx: &mut TestAppContext) {
+        use kun_terminal::{PtyError, PtyEvent, TerminalTransport, exit};
+
+        struct MockTransport;
+        impl TerminalTransport for MockTransport {
+            fn write(&self, _: &[u8]) -> Result<(), PtyError> {
+                Ok(())
+            }
+            fn resize(&self, _: u16, _: u16) -> Result<(), PtyError> {
+                Ok(())
+            }
+            fn close(&self) {}
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let profile = store
+            .save_connection(Connection {
+                id: "remote".into(),
+                name: "Test".into(),
+                username: "user".into(),
+                host: "test.invalid".into(),
+                auto_reconnect: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        cx.update(|cx| {
+            cx.set_global(DesktopRuntime::with_config(store));
+            cx.set_global(AiProviders::default());
+            gpui_kit::init(cx);
+        });
+        let first = cx.add_empty_window().update(|window, cx| {
+            cx.new(|cx| KunTerminalApp::new(None, None, window, cx))
+        });
+        let (sender, rx) = async_channel::unbounded();
+        let mut fixture = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| KunTerminalApp::new(None, None, window, cx));
+            let workspace = app.read(cx).terminal_workspace.clone();
+            let id = workspace.update(cx, |ws, cx| {
+                ws.open_connecting_ssh(profile, None, window, cx);
+                let id = ws.active_pane_id().unwrap().to_owned();
+                let info = kun_proto::SessionInfo {
+                    id: "old".into(),
+                    mode: "ssh".into(),
+                    connection_id: "remote".into(),
+                    host: "test.invalid".into(),
+                    username: "user".into(),
+                    ssh_port: 22,
+                    ..Default::default()
+                };
+                assert!(ws.attach_pane(&id, (info, Arc::new(MockTransport), rx), Ok(None), cx));
+                id
+            });
+            fixture = Some((workspace, id));
+            Root::new(app, window, cx)
+        });
+        let (workspace, id) = fixture.unwrap();
+        let button = gpui_kit::SharedString::from(format!("retry-cancel-{id}"));
+        cx.update(|window, app| window.render_frame(app));
+        sender
+            .try_send(PtyEvent::Exit(exit::KEEPALIVE_TIMEOUT.into()))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.render_frame(app);
+            assert_eq!(window.find_all(button.clone()).len(), 1);
+            first.update(app, |first, cx| {
+                first.handle_connection_action(
+                    ConnectionAction::Disconnect("remote".into()),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.render_frame(app);
+            assert!(window.find_all(button).is_empty());
+            assert!(!workspace.read(app).is_connecting(&id, app));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn marks_reorder_and_filter_rows_and_editor_saves_production(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        for id in ["alpha", "beta"] {
+            store
+                .save_connection(Connection {
+                    id: id.into(),
+                    name: id.into(),
+                    host: format!("{id}.invalid"),
+                    username: "user".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        cx.update(|cx| {
+            cx.set_global(DesktopRuntime::with_config(store.clone()));
+            cx.set_global(AiProviders::default());
+            gpui_kit::init(cx);
+        });
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = KunTerminalApp::new(None, None, window, cx);
+                view.current_tab = MainTab::Connections;
+                view
+            });
+            cx.set_reduce_motion(true);
+            app = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(860.)));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("connection-pinned-beta", cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.find("connection-pinned-beta").bounds().top()
+                    < window.find("connection-pinned-alpha").bounds().top()
+            );
+            window.click("connection-favorite-beta", cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("connection-nav-favorites", cx);
+            window.render_frame(cx);
+            assert!(window.find_all("connection-favorite-alpha").is_empty());
+            assert_eq!(window.find_all("connection-favorite-beta").len(), 1);
+            window.click("edit", cx);
+            window.render_frame(cx);
+            window.click("editor-production", cx);
+            window.click("connection-save", cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find_all("prod-row-beta").len(), 1);
+            app.update(cx, |app, cx| {
+                app.handle_connection_action(
+                    ConnectionAction::SetMark("beta".into(), Mark::Production, false),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find_all("prod-row-beta").is_empty());
+            window.click("connection-favorite-beta", cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find_all("connection-favorite-beta").is_empty());
+        });
+        let saved = store.load_readonly().state.connections;
+        assert_eq!(saved[0].id, "alpha");
+        assert_eq!(saved[0].marks, ConnectionMarks::default());
+        assert_eq!(
+            saved[1].marks,
+            ConnectionMarks {
+                pinned: true,
+                ..Default::default()
+            }
+        );
+    }
 
     #[gpui_kit::test]
     fn login_command_picker_reads_new_commands_and_clears_on_host_change(cx: &mut TestAppContext) {

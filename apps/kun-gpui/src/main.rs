@@ -2,6 +2,7 @@
 
 mod app;
 mod brand;
+mod diagnostics;
 mod i18n;
 mod persistence;
 mod terminal_fonts;
@@ -29,12 +30,17 @@ fn main() {
                     .config_dir()
                     .join("run")
             });
+        diagnostics::install(dir.parent().unwrap_or(&dir), true);
         if let Err(err) = kun_core::daemon::serve(&dir) {
+            diagnostics::record(diagnostics::Kind::ServiceError);
+            diagnostics::finish();
             eprintln!("{err}");
             std::process::exit(1);
         }
+        diagnostics::finish();
         return;
     }
+    diagnostics::install(kun_core::ConfigStore::default_store().config_dir(), false);
     let desktop = persistence::DesktopRuntime::new();
     let application = gpui_kit::application().with_assets(AllAssets);
     application.on_reopen(|cx| {
@@ -64,6 +70,7 @@ fn main() {
                     let _ = backend.close_session(&session.id);
                 }
             }
+            diagnostics::finish();
             std::future::ready(())
         })
         .detach();

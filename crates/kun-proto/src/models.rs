@@ -76,6 +76,15 @@ impl JumpHostMode {
     }
 }
 
+/// Display preferences belong to the saved profile, independent of its group.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ConnectionMarks {
+    pub favorite: bool,
+    pub pinned: bool,
+    pub production: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
@@ -105,6 +114,8 @@ pub struct Connection {
     pub os_type: String,
     #[serde(default)]
     pub group: String,
+    #[serde(flatten)]
+    pub marks: ConnectionMarks,
     #[serde(default)]
     pub last_connected: String,
     #[serde(default)]
@@ -117,6 +128,9 @@ pub struct Connection {
     pub jump_host_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub login_command_id: String,
+    /// None follows the global SSH preference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_reconnect: Option<bool>,
 }
 
 fn default_ssh_port() -> i32 {
@@ -272,6 +286,8 @@ pub struct AIProviderSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(default)]
+    pub ssh_reconnect: ReconnectSettings,
     #[serde(default = "default_keepalive")]
     pub keepalive: i32,
     #[serde(default = "default_max_transfers")]
@@ -301,6 +317,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            ssh_reconnect: ReconnectSettings::default(),
             keepalive: default_keepalive(),
             max_transfers: default_max_transfers(),
             terminal_font_size: default_font_size(),
@@ -314,6 +331,43 @@ impl Default for Settings {
             background_session_service: false,
             ai: AIProviderSettings::default(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReconnectSettings {
+    pub enabled: bool,
+    pub attempts: u32,
+    pub initial_seconds: u32,
+    pub max_seconds: u32,
+}
+
+impl Default for ReconnectSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            attempts: 5,
+            initial_seconds: 2,
+            max_seconds: 30,
+        }
+    }
+}
+
+impl ReconnectSettings {
+    pub fn normalized(mut self) -> Self {
+        self.attempts = self.attempts.clamp(1, 20);
+        self.initial_seconds = self.initial_seconds.clamp(1, 300);
+        self.max_seconds = self.max_seconds.clamp(self.initial_seconds, 300);
+        self
+    }
+
+    pub fn delay(self, attempt: u32) -> Option<u32> {
+        let policy = self.normalized();
+        if !(1..=policy.attempts).contains(&attempt) {
+            return None;
+        }
+        Some((policy.initial_seconds << (attempt - 1)).min(policy.max_seconds))
     }
 }
 
@@ -351,6 +405,8 @@ fn default_language() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
     pub id: String,
+    #[serde(default)]
+    pub ssh_port: u16,
     #[serde(default)]
     pub connection_id: String,
     pub name: String,

@@ -50,6 +50,20 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "请输入有效的文件名。" => "Enter a valid file name.",
 
         // File manager
+        "在终端打开当前目录" => "Open current folder in terminal",
+        "在终端打开此目录" => "Open this folder in terminal",
+        "打开服务器文件（SFTP）" => "Open server files (SFTP)",
+        "在 SFTP 中打开当前目录" => "Open current folder in SFTP",
+        "启用 Bash / Zsh 目录联动…" => "Enable Bash / Zsh folder tracking…",
+        "进入目录" => "Change directory",
+        "当前终端不支持自动切换目录" => "This terminal cannot change directories automatically",
+        "SSH 连接配置已移除或目标已更改，请重新连接。" => {
+            "This SSH profile was removed or its target changed. Reconnect to continue."
+        }
+        "请先完成正在进行的连接或文件操作。" => "Finish the current connection or file operation first.",
+        "仅支持无控制字符的 UTF-8 绝对目录和 Unix Shell。" => {
+            "Requires a Unix shell and an absolute UTF-8 path without control characters."
+        }
         "删除所选条目" => "Delete selected items",
         "选择当前列表中的所有条目" => "Select all items in this list",
         "选择" => "Select",

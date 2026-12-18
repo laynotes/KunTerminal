@@ -1,8 +1,12 @@
 mod ai;
 mod commands;
+mod history;
+mod files;
 mod panel_scroll;
 mod picker;
 mod port_forward;
+mod reconnect;
+pub(crate) use reconnect::RetryDue;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,6 +37,7 @@ use crate::terminal_view::{
     BackgroundOutput, DetectedPortEvent, TerminalSessionStatus, TerminalView, terminal_title,
 };
 use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb};
+use crate::views::connections::marks;
 use crate::views::controls::{
     Button, action_button, icon_button, small_icon_button, toolbar_icon, warning_notification,
 };
@@ -111,6 +116,9 @@ impl Render for SplitDragPreview {
 enum TabAction {
     Duplicate,
     NewWindow,
+    OpenSftp,
+    OpenSftpDirectory,
+    EnableDirectory,
     CloseLeft,
     CloseRight,
     CloseAll,
@@ -174,6 +182,7 @@ pub struct TerminalWorkspace {
     tab_scroll: ScrollHandle,
     active_tab_id: Option<String>,
     panes: HashMap<String, Entity<TerminalView>>,
+    recovery: reconnect::Recovery,
     theme_skin: ThemeSkin,
     font_size: f32,
     font_family: String,
@@ -183,6 +192,7 @@ pub struct TerminalWorkspace {
     ai_width: f32,
     port_forwards: PortForwardPanel,
     command_panel: CommandPanel,
+    history: history::HistoryPanel,
     copilot: Copilot,
     picker: TerminalPicker,
     app: WeakEntity<KunTerminalApp>,
@@ -205,6 +215,7 @@ impl TerminalWorkspace {
             tab_scroll: ScrollHandle::new(),
             active_tab_id: None,
             panes: HashMap::new(),
+            recovery: reconnect::Recovery::default(),
             theme_skin: theme_skin.into(),
             font_size,
             font_family: String::new(),
@@ -214,6 +225,7 @@ impl TerminalWorkspace {
             ai_width: default_ai_width(),
             port_forwards: PortForwardPanel::new(window, cx),
             command_panel: CommandPanel::new(custom_commands, window, cx),
+            history: history::HistoryPanel::new(window, cx),
             copilot: Copilot::new(window, cx),
             picker: TerminalPicker::new(app.clone(), window, cx),
             app,
@@ -455,7 +467,7 @@ impl TerminalWorkspace {
         };
         let view = pane.read(cx);
         if view.status != TerminalSessionStatus::Closed
-            || view.grid_size().is_none()
+            || (view.grid_size().is_none() && self.retry_token(pane_id).is_none())
             || view.connection_id.as_deref() != Some(connection_id)
         {
             return false;
@@ -483,6 +495,7 @@ impl TerminalWorkspace {
     pub(crate) fn ssh_failed(&self, pane_id: &str, notice: &str, cx: &mut Context<Self>) {
         if let Some(pane) = self.panes.get(pane_id) {
             pane.update(cx, |view, cx| {
+                view.pending_directory = None;
                 view.status = TerminalSessionStatus::Closed;
                 view.notice(&format!("{notice} · {}", crate::i18n::tr("按 Enter 重连")), cx);
             });
@@ -508,12 +521,13 @@ impl TerminalWorkspace {
         let Some(LayoutNode::Pane { session_id, .. }) = self.tabs.iter_mut()
             .find_map(|tab| tab.layout.pane_mut(pane_id)) else { return false };
         *session_id = Some(info.id.clone());
+        self.recovery.attached(pane_id, &info);
         pane.update(cx, |view, cx| {
             view.attach_session(info.id, info.os_type, transport, rx, cx);
             if connection.is_some() {
                 match login {
                     Ok(Some(command)) => view.start_login_command(command, cx),
-                    Ok(None) => {}
+                    Ok(None) => view.start_pending_directory(cx),
                     Err(err) => view.notice(&crate::i18n::error(&err), cx),
                 }
             }
@@ -596,6 +610,7 @@ impl TerminalWorkspace {
         let theme_skin = self.theme_skin;
         let font_size = self.font_size;
         let workspace_entity = cx.entity().downgrade();
+        let closed_pane = pane_id.clone();
 
         let pane = cx.new(|cx| {
             let mut view = TerminalView::new(
@@ -623,12 +638,22 @@ impl TerminalWorkspace {
                         ConnectedProfiles::refresh(cx);
                         cx.notify();
                     });
+                    // The terminal is still mutably borrowed in mark_closed.
+                    let pane = closed_pane.clone();
+                    let session = session_id.to_owned();
+                    let weak = ws.downgrade();
+                    cx.defer(move |cx| {
+                        let _ = weak.update(cx, |ws, cx| ws.on_session_exit(&pane, &session, cx));
+                    });
                 }
             });
             view
         });
         // Only the first unseen batch needs to invalidate the tab header.
         cx.subscribe(&pane, |_, _, _: &BackgroundOutput, cx| cx.notify()).detach();
+        cx.subscribe(&pane, |ws, _, _: &crate::terminal_view::history::HistoryActivity, cx| {
+            if ws.history.open { cx.notify(); }
+        }).detach();
         cx.subscribe(&pane, |ws, _, event: &DetectedPortEvent, cx| {
             ws.record_detected_port(event, cx);
         })
@@ -686,6 +711,7 @@ impl TerminalWorkspace {
                     }
                 };
                 *session_id = Some(info.id.clone());
+                self.recovery.attached(&id, &info);
                 let view = self.mount_pane(id.clone(), info, transport, Some(rx), cx);
                 self.panes.insert(id, view);
             }
@@ -775,6 +801,7 @@ impl TerminalWorkspace {
     }
 
     fn remove_pane(&mut self, pane_id: &str, cx: &mut App) {
+        self.recovery.remove(pane_id);
         if let Some(pane) = self.panes.remove(pane_id) {
             let session_id = &pane.read(cx).session_id;
             if !session_id.is_empty() {
@@ -834,6 +861,20 @@ impl TerminalWorkspace {
     fn handle_tab_action(&mut self, id: &str, action: TabAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else { return };
         match action {
+            TabAction::EnableDirectory => {
+                self.select_tab(Some(id.to_owned()), cx);
+                self.focus_active_terminal(window, cx);
+                self.setup_history_integration(window, cx);
+                cx.notify();
+            }
+            TabAction::OpenSftp | TabAction::OpenSftpDirectory => {
+                self.open_tab_files(
+                    index,
+                    matches!(action, TabAction::OpenSftpDirectory),
+                    window,
+                    cx,
+                );
+            }
             TabAction::Duplicate | TabAction::NewWindow => {
                 let tab = &self.tabs[index];
                 let profile = self.panes.get(&tab.focused_pane_id).and_then(|pane| pane.read(cx).connection_id.clone());
@@ -874,6 +915,15 @@ impl TerminalWorkspace {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
+        if ks.key == "escape"
+            && ks.modifiers == Default::default()
+            && let Some(pane) = self.focused_pane_entity()
+            && pane.read(cx).focus_handle.is_focused(window)
+            && self.cancel_retry(&pane.read(cx).pane_id.clone(), cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if ks.key == "enter" && ks.modifiers == Default::default()
             && let Some(pane) = self.focused_pane_entity()
         {
@@ -929,6 +979,14 @@ impl TerminalWorkspace {
         }
     }
 
+    fn production_profile(&self, id: Option<&str>, cx: &App) -> bool {
+        id.is_some_and(|id| {
+            self.app
+                .read_with(cx, |app, _| app.is_production(id))
+                .unwrap_or(false)
+        })
+    }
+
     fn render_header(
         &self,
         theme: &KunTheme,
@@ -974,6 +1032,11 @@ impl TerminalWorkspace {
                         let local = pane_ids.iter().all(|id| {
                             self.panes.get(id).is_some_and(|pane| pane.read(cx).connection_id.is_none())
                         });
+                        let production = pane_ids.iter().any(|id| {
+                            self.panes.get(id).is_some_and(|pane| {
+                                self.production_profile(pane.read(cx).connection_id.as_deref(), cx)
+                            })
+                        });
                         let title = terminal_title(&tab.title, local);
                         let label = if indicator == TabIndicator::Connecting {
                             format!("{title}{split_suffix} · {}", crate::i18n::tr("连接中..."))
@@ -981,6 +1044,9 @@ impl TerminalWorkspace {
                             format!("{title}{split_suffix}")
                         };
                         let mut accessible = indicator.accessible_label(&label);
+                        if production {
+                            accessible = format!("{} · {accessible}", marks::production_label());
+                        }
                         let exit_summary = if indicator == TabIndicator::Disconnected {
                             let reasons = pane_ids.iter().enumerate().filter_map(|(index, id)| {
                                 let view = self.panes.get(id)?.read(cx);
@@ -1036,7 +1102,7 @@ impl TerminalWorkspace {
                                     .text_color(theme.text)
                                     .child(
                                         div().absolute().top_0().left_0().w_full()
-                                            .h(px(2.0)).bg(theme.primary),
+                                            .h(px(2.0)).bg(if production { theme.danger } else { theme.primary }),
                                     )
                             })
                             .when(!is_active, |el| {
@@ -1050,7 +1116,10 @@ impl TerminalWorkspace {
                                 this.focus_active_terminal(window, cx);
                                 cx.notify();
                             }))
-                            .context_menu(move |menu, _, _| {
+                            .context_menu(move |menu, _, cx| {
+                                let files = workspace.read_with(cx, |ws, cx| {
+                                    ws.tab_file_actions(&tab_id_menu, cx)
+                                }).ok().flatten();
                                 let item = |label: &'static str, action, enabled: bool| {
                                     let id = tab_id_menu.clone();
                                     let workspace = workspace.clone();
@@ -1060,6 +1129,15 @@ impl TerminalWorkspace {
                                 };
                                 menu.item(item(crate::i18n::tr("复制终端标签"), TabAction::Duplicate, true))
                                     .item(item(crate::i18n::tr("在新窗口打开"), TabAction::NewWindow, true))
+                                    .when_some(files, |menu, (has_cwd, can_integrate)| {
+                                        menu.separator()
+                                            .item(item(crate::i18n::tr("打开服务器文件（SFTP）"), TabAction::OpenSftp, true))
+                                            .item(if has_cwd {
+                                                item(crate::i18n::tr("在 SFTP 中打开当前目录"), TabAction::OpenSftpDirectory, true)
+                                            } else {
+                                                item(crate::i18n::tr("启用 Bash / Zsh 目录联动…"), TabAction::EnableDirectory, can_integrate)
+                                            })
+                                    })
                                     .separator()
                                     .item(item(crate::i18n::tr("关闭左侧标签"), TabAction::CloseLeft, index > 0))
                                     .item(item(crate::i18n::tr("关闭右侧标签"), TabAction::CloseRight, has_right))
@@ -1083,6 +1161,12 @@ impl TerminalWorkspace {
                                     },
                                 )),
                             )
+                            .when(production, |el| {
+                                el.child(marks::production_badge(
+                                    format!("prod-tab-{}", tab.id),
+                                    theme,
+                                ))
+                            })
                             .child(
                                 div()
                                     .min_w_0()
@@ -1152,6 +1236,7 @@ impl TerminalWorkspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.is_port_forward_open = !this.is_port_forward_open;
                             if this.is_port_forward_open {
+                                this.history.open = false;
                                 this.is_commands_open = false;
                                 this.is_ai_open = false;
                             }
@@ -1160,6 +1245,19 @@ impl TerminalWorkspace {
                             cx.notify();
                         }))
                         .aria_expanded(self.is_port_forward_open),
+                    )
+                    .child(
+                        header_icon_btn(
+                            "toggle-history-btn",
+                            IconName::ClockArrowLeft,
+                            history::title(),
+                            self.history.open,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_history(window, cx)),
+                        )
+                        .aria_expanded(self.history.open),
                     )
                     .child(
                         header_icon_btn(
@@ -1172,6 +1270,7 @@ impl TerminalWorkspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.is_commands_open = !this.is_commands_open;
                             if this.is_commands_open {
+                                this.history.open = false;
                                 this.is_port_forward_open = false;
                                 this.is_ai_open = false;
                                 this.sync_port_forward_ticker(cx);
@@ -1194,6 +1293,7 @@ impl TerminalWorkspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.is_ai_open = !this.is_ai_open;
                             if this.is_ai_open {
+                                this.history.open = false;
                                 this.is_port_forward_open = false;
                                 this.is_commands_open = false;
                                 this.sync_port_forward_ticker(cx);
@@ -1252,6 +1352,7 @@ impl TerminalWorkspace {
                         },
                     ))
                     .when(multi_pane, |el| {
+                        let production = self.production_profile(connection_id.as_deref(), cx);
                         el.child(
                             div()
                                 .relative()
@@ -1279,6 +1380,12 @@ impl TerminalWorkspace {
                                             .rounded_full()
                                             .bg(theme.primary),
                                     )
+                                })
+                                .when(production, |el| {
+                                    el.child(marks::production_badge(
+                                        format!("prod-pane-{id}"),
+                                        theme,
+                                    ))
                                 })
                                 .child(
                                     div()
@@ -1314,6 +1421,7 @@ impl TerminalWorkspace {
                         )
                     })
                     .child(div().flex_1().min_w_0().min_h_0().child(pane_entity))
+                    .children(self.retry_bar(id, theme, cx))
                     .into_any_element()
             }
             LayoutNode::Split {
@@ -1567,6 +1675,7 @@ impl Render for TerminalWorkspace {
                         !self.is_port_forward_open
                             && !self.is_commands_open
                             && !self.is_ai_open
+                            && !self.history.open
                             && port_forward_presence.should_render(),
                         |el| {
                             let p = port_forward_presence.progress;
@@ -1581,6 +1690,7 @@ impl Render for TerminalWorkspace {
                             )
                         },
                     )
+                    .when(self.history.open, |el| el.child(self.render_history_panel(&theme, cx)))
                     .when(self.is_commands_open, |el| {
                         el.child(self.render_commands_panel(&theme, true, cx))
                     })
@@ -1588,6 +1698,7 @@ impl Render for TerminalWorkspace {
                         !self.is_commands_open
                             && !self.is_port_forward_open
                             && !self.is_ai_open
+                            && !self.history.open
                             && commands_presence.should_render(),
                         |el| {
                             let p = commands_presence.progress;
@@ -1634,6 +1745,7 @@ impl Render for TerminalWorkspace {
                         !self.is_ai_open
                             && !self.is_port_forward_open
                             && !self.is_commands_open
+                            && !self.history.open
                             && ai_presence.should_render(),
                         |el| {
                             let p = ai_presence.progress;
@@ -1658,6 +1770,98 @@ impl Render for TerminalWorkspace {
 #[cfg(test)]
 mod tab_tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn production_warning_follows_profile_changes_in_an_open_split_tab(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::app::{ai_settings::AiProviders, connections::ConnectionAction};
+        use crate::persistence::DesktopRuntime;
+        use gpui_kit::{base::Root, test::TestWindowExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = kun_core::ConfigStore::at(dir.path().join("config.json"));
+        store
+            .save_connection(Connection {
+                id: "server".into(),
+                name: "Server".into(),
+                host: "example.invalid".into(),
+                username: "operator".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        cx.update(|app| {
+            app.set_global(DesktopRuntime::with_config(store));
+            app.set_global(AiProviders::default());
+            gpui_kit::init(app);
+        });
+        let mut fixture = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| KunTerminalApp::new(None, None, window, cx));
+            let ws = cx.new(|cx| {
+                let mut ws = TerminalWorkspace::new(
+                    Arc::new(kun_core::InProcessBackend::new()),
+                    crate::theme::ThemeMode::Light,
+                    14.,
+                    Default::default(),
+                    app.downgrade(),
+                    window,
+                    cx,
+                );
+                // Detached transports exercise real tab rendering without starting a shell.
+                for (pane, profile) in [("local", None), ("ssh", Some("server"))] {
+                    let view = cx.new(|cx| {
+                        TerminalView::new(
+                            pane.into(),
+                            pane.into(),
+                            pane,
+                            profile.map(str::to_owned),
+                            Arc::new(DetachedTerminal),
+                            crate::theme::ThemeMode::Light,
+                            14.,
+                            cx,
+                        )
+                    });
+                    ws.panes.insert(pane.into(), view);
+                }
+                let mut layout = pane_layout("local", "local", None, "Local");
+                let ssh = pane_layout("ssh", "ssh", Some("server"), "Server");
+                assert!(layout.split_pane("local", SplitDirection::Horizontal, ssh));
+                ws.tabs.push(TerminalTab {
+                    id: "mixed".into(),
+                    title: "Local".into(),
+                    layout,
+                    focused_pane_id: "local".into(),
+                });
+                ws.active_tab_id = Some("mixed".into());
+                ws
+            });
+            fixture = Some(app);
+            Root::new(ws, window, cx)
+        });
+        let app = fixture.unwrap();
+        for enabled in [true, false] {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let action = ConnectionAction::SetMark(
+                        "server".into(),
+                        marks::Mark::Production,
+                        enabled,
+                    );
+                    app.handle_connection_action(action, window, cx);
+                });
+            });
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find_all("prod-tab-mixed").len(),
+                    usize::from(enabled)
+                );
+                assert_eq!(window.find_all("prod-pane-ssh").len(), usize::from(enabled));
+                assert!(window.find_all("prod-pane-local").is_empty());
+            });
+        }
+    }
 
     #[test]
     fn split_tabs_show_one_indicator_and_preserve_connection_alerts() {

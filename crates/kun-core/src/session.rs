@@ -198,6 +198,7 @@ impl SessionBackend for InProcessBackend {
         );
         let info = SessionInfo {
             id: id.clone(),
+            ssh_port: 0,
             connection_id: String::new(),
             name: "Local Terminal".to_string(),
             host: "localhost".to_string(),

@@ -1231,6 +1231,7 @@ pub fn connect_ssh_session_with_hops(
 
     let info = SessionInfo {
         id,
+        ssh_port: if conn.port <= 0 { 22 } else { conn.port as u16 },
         connection_id: conn.id.clone(),
         name: display_name,
         host,
