@@ -21,7 +21,9 @@ function fixture(t) {
   for (const folder of ['scripts', 'src', 'packaging', 'crates/kun-core/src', 'assets']) {
     mkdirSync(join(workspace, folder), {recursive: true});
   }
-  copyFileSync(new URL('./release.mjs', import.meta.url), join(workspace, 'scripts/release.mjs'));
+  for (const script of ['release.mjs', 'release-version.mjs']) {
+    copyFileSync(new URL(script, import.meta.url), join(workspace, 'scripts', script));
+  }
   writeFileSync(join(workspace, 'Cargo.toml'), '[package]\nname="kun-gpui"\nversion="1.2.3"\nedition="2024"\n');
   writeFileSync(join(workspace, 'Cargo.lock'), 'version=4\n[[package]]\nname="kun-gpui"\nversion="1.2.3"\n');
   writeFileSync(join(workspace, 'src/main.rs'), 'fn main() {}');
@@ -237,7 +239,54 @@ test('missing or corrupted upload, or a changed main while uploading, leaves a p
   }
 });
 
-test('draft stays unpublished, tag release still publishes, and manual release requires its notice', t => {
+test('a new tag updates only workspace versions and publishes the matching ad hoc release', t => {
+  const files = fixture(t);
+  const {workspace, env, output} = files;
+  const manifest = join(workspace, 'Cargo.toml');
+  const lock = join(workspace, 'Cargo.lock');
+  const original = `[workspace]
+members = ["crates/kun-core"]
+[workspace.package]
+edition = "2024"
+version = "1.2.2"
+[package]
+name = "kun-gpui"
+version.workspace = true
+edition.workspace = true
+`;
+  writeFileSync(manifest, original);
+  writeFileSync(join(workspace, 'crates/kun-core/Cargo.toml'),
+    '[package]\nname="kun-core"\nversion.workspace=true\nedition.workspace=true\n');
+  writeFileSync(join(workspace, 'crates/kun-core/src/lib.rs'), '');
+  const registry = '[[package]]\nname = "other"\nversion = "1.2.2"\nsource = "registry+https://example.invalid/index"\n';
+  const locked = version => 'version = 4\n' + registry + ['kun-core', 'kun-gpui'].map(name =>
+    `[[package]]\nname = "${name}"\nversion = "${version}"\n`).join('');
+  writeFileSync(lock, locked('1.2.2'));
+  Object.assign(env, tagPush, {GITHUB_ACTIONS:'true', KUN_ADHOC_RELEASE:'true'});
+  for (const tag of ['v01.2.3', 'v1.2.3-beta', 'v1.2', 'v1.2.3+build']) {
+    env.GITHUB_REF_NAME = tag;
+    env.GITHUB_REF = 'refs/tags/' + tag;
+    files.run(['prepare-tag'], /stable tag/);
+  }
+  env.GITHUB_REF_NAME = tagPush.TAG;
+  files.run(['prepare-tag'], /stable tag/);
+  assert.equal(readFileSync(manifest, 'utf8'), original);
+  assert.equal(readFileSync(lock, 'utf8'), locked('1.2.2'));
+  env.GITHUB_REF = tagPush.GITHUB_REF;
+  assert.equal(files.run(['prepare-tag']).trim(), '1.2.3');
+  assert.equal(readFileSync(manifest, 'utf8'), original.replace('1.2.2', '1.2.3'));
+  assert.equal(readFileSync(lock, 'utf8'), locked('1.2.3'));
+  files.run(['manifest', output]);
+  const feed = JSON.parse(readFileSync(join(output, 'latest.json')));
+  assert.equal(feed.version, '1.2.3');
+  for (const item of Object.values(feed.platforms)) assert(item.url.includes('/download/v1.2.3/'));
+  const {run, state} = github();
+  publish(releaseTarget(env), output, run);
+  assert.match(state.draft.body, /未经 Apple Developer ID 签名和公证/);
+  assert.equal(state.publication.make_latest, 'true');
+});
+
+test('draft stays unpublished and only notarized tags can omit the ad hoc notice', t => {
   const files = fixture(t);
   files.run(['manifest', files.output]);
   const draft = github();
@@ -245,7 +294,8 @@ test('draft stays unpublished, tag release still publishes, and manual release r
   assert(draft.state.draft.draft);
   assert.equal(draft.state.publication,null);
   const tag = github();
-  publish(releaseTarget(tagPush), files.output, tag.run);
+  assert.throws(() => publish(releaseTarget(tagPush), files.output, tag.run), /notice/);
+  publish(releaseTarget({...tagPush, KUN_ADHOC_RELEASE:'false'}), files.output, tag.run);
   assert.equal(tag.state.publication.make_latest, 'true');
   const prod = github();
   assert.throws(() => publish(releaseTarget(manual), files.output, prod.run), /notice/);

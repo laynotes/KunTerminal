@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { prepareTagVersion, workspaceVersion } from './release-version.mjs';
 
 const root = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
 const publicFile = join(root, 'packaging/update-public-key.txt');
@@ -29,17 +30,6 @@ function generate(directory) {
   writeFileSync(join(dest, 'private-key.txt'), pkcs8 + '\n', {flag: 'wx', mode: 0o600});
   writeFileSync(join(dest, 'public-key.txt'), rawPublicKey(publicKey) + '\n', {flag: 'wx', mode: 0o644});
   console.log('Created Ed25519 key pair in ' + dest);
-}
-
-function workspaceVersion() {
-  // Do not pass signing credentials through to Cargo or any build script.
-  const { KUN_UPDATE_PRIVATE_KEY, ...env } = process.env;
-  const info = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--offline', '--no-deps', '--format-version', '1'],
-    {cwd: root, encoding: 'utf8', env}));
-  const version = info.packages.find(pkg => pkg.name === 'kun-gpui')?.version;
-  check(version && info.packages.every(pkg => pkg.version === version), 'Workspace package versions do not agree');
-  check(/^\d+\.\d+\.\d+$/.test(version), 'Invalid release version in Cargo.toml');
-  return version;
 }
 
 function packageApp(formats, output) {
@@ -166,6 +156,7 @@ function manifest(directory, option, platform, dryRun = false) {
 function main([command, ...args]) {
   switch (command) {
     case 'keygen': return generate(args[0]);
+    case 'prepare-tag': return console.log(prepareTagVersion());
     case 'version': {
       const version = workspaceVersion();
       if (args.length) check(args[0] === 'v' + version, 'Release tag must be v' + version);
@@ -175,7 +166,7 @@ function main([command, ...args]) {
     case 'check-assets': return manifest(args[0], undefined, undefined, true);
     case 'check-key': signingKey(); return;
     case 'manifest': return manifest(args[0], args[1], args[2]);
-    default: throw new Error('Expected keygen, version, package, check-key, check-assets, or manifest');
+    default: throw new Error('Expected keygen, version, prepare-tag, package, check-key, check-assets, or manifest');
   }
 }
 

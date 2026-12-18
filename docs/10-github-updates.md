@@ -1,6 +1,23 @@
 # 打包、发布与在线更新
 
-适用于 `laynotes/KunTerminal` 的 [GitHub Actions 工作流](../.github/workflows/release.yml)。项目使用根目录 `Cargo.toml` 的 `workspace.package.version`，所有工作区 crate 继承同一个版本。分支名不决定发布版本。Windows 和 Linux 脚本从 `Packager.toml` 模板生成带版本号的临时配置。
+适用于 `laynotes/KunTerminal` 的 [GitHub Actions 工作流](../.github/workflows/release.yml)。推送新标签时由标签决定发布版本。手动运行和本地构建仍使用根目录 `Cargo.toml` 的 `workspace.package.version`。
+
+## 推送标签自动发布
+
+确认要发布的提交包含新版工作流。如需调整客户端和 GitHub 上的更新说明，先提交 [Markdown 发布说明](../packaging/release-notes.md)。在该提交上创建并推送一个比当前稳定版更高的新标签，例如发布 `1.0.6` 时执行
+
+```bash
+git tag -a v1.0.6 -m "KunTerminal v1.0.6"
+git push origin refs/tags/v1.0.6
+```
+
+只接受 `v主版本.次版本.修订号` 格式的正式版，例如 `v1.0.6`。无需修改版本文件或点击 **Run workflow**。可在 [Actions](https://github.com/laynotes/KunTerminal/actions/workflows/release.yml) 查看进度。
+
+1. 工作流核对标签指向的提交、同名发布或草稿以及已发布的稳定版。每个任务只在临时检出目录里同步 `Cargo.toml` 和 `Cargo.lock` 的工作区版本，保留锁定的依赖，不回写仓库。
+2. macOS Apple Silicon、macOS Intel、Windows x64 和 Linux x64 并行打包。默认使用 macOS 临时签名，跳过公证任务，自动在发布页和更新清单中注明未公证。
+3. 四个平台全部就绪后，工作流使用原有更新密钥签署更新包和 `latest.json`，上传并核验 17 个附件，然后将草稿公开为 [Latest](https://github.com/laynotes/KunTerminal/releases/latest)。配置了环境审批时需先批准。旧客户端可立即手动检查，也可等待下一次自动检查。
+
+发布过程中如果标签被移动、校验失败或发现已有同名发布，工作流会停止。请核对失败原因和可能留下的草稿，不要移动已发布的标签。旧标签仍使用其所指提交上的工作流。
 
 ## 更新行为
 
@@ -24,7 +41,7 @@
 
 仅在**首次为全新项目建钥**时运行 `node scripts/release.mjs keygen /绝对路径/未存在的目录`，再将其中 `public-key.txt` 放到公钥位置。命令拒绝写入仓库或覆盖已有目录。
 
-在 GitHub 仓库的 Settings → Environments 管理[受保护的环境](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)。手动发布仅需 `release` 环境，允许 `main` 分支和 `v*` 标签。只有通过标签触发 Apple 签名与公证时才需要 `macos-signing` 环境，后者应限制为受信任的发布标签。
+在 GitHub 仓库的 Settings → Environments 管理[受保护的环境](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)。默认仅需 `release` 环境，允许 `main` 分支和 `v*` 标签。建议用仓库规则限制 `v*` 标签的创建和修改权限，只给受信任的提交打标签。启用 Apple 签名与公证时才需要 `macos-signing` 环境，后者应限制为受信任的发布标签。
 
 | 环境 | Secret 名称 | 内容 |
 | --- | --- | --- |
@@ -35,7 +52,13 @@
 
 发布工作流用 GitHub 自动提供的 `GITHUB_TOKEN` 创建 Release。仅发布任务有内容写权限。Apple 证书用于签名与公证，Ed25519 用于应用内更新，两者用途不同。当前工作流未给 Windows 安装器添加 Authenticode 签名。
 
-## 在 GitHub 页面一键发布
+### 可选的 Apple 签名与公证
+
+配齐 `macos-signing` 环境中的 Apple 凭据后，在 Settings → Secrets and variables → Actions → Variables 添加仓库变量 `KUN_MACOS_NOTARIZE`，值为 `true`。之后推送新标签会调用独立的 Apple 签名和公证任务，凭据缺失或公证失败都会阻止发布。变量未设置或为 `false` 时使用临时签名，其他值会在打包前报错。请让工作流自动添加临时签名提示，无需写进 Markdown。
+
+已安装 Developer ID 签名版的客户端要求后续更新使用同一团队签名。启用后请持续通过标签发布公证版。
+
+## 在 GitHub 页面手动发布
 
 1. 在根目录 `Cargo.toml` 的 `[workspace.package]` 中填入更高的版本号，例如从 `1.0.5` 改为 `1.0.6`。运行 `cargo check --workspace` 刷新 `Cargo.lock`，更新 [Markdown 发布说明](../packaging/release-notes.md)，将这些改动合入 `main`。手动发布会自动创建标签，请勿提前打同名标签。
 2. 打开 [Actions → KunTerminal release](https://github.com/laynotes/KunTerminal/actions/workflows/release.yml)，点 **Run workflow**，分支选 **main**，`mode` 选 **release**，再点 **Run workflow**。
@@ -48,16 +71,6 @@
 | `release` | 仅允许从 `main` 发布为 Latest | `release` 环境的更新签名密钥 |
 
 手动模式下 macOS 使用临时签名。`release` 会在签名清单和发布页中注明未经 Apple Developer ID 签名和公证。若版本已发布、同名标签或草稿已存在，或发布过程中 `main` 已变化，工作流会停止。若上传失败留下草稿，请先核对草稿再决定如何处理。工作流不会覆盖已有发布。
-
-## 通过标签发布公证版
-
-若已配置 Apple 凭据，可改用推送新标签的方式。先核对版本号和发布说明，确保当前提交为要发布的内容，再执行以下命令。此方式使用独立的 macOS 签名和公证任务，凭据缺失或公证失败会阻止发布。
-
-```bash
-version="$(node scripts/release.mjs version)"
-git tag -a "v$version" -m "KunTerminal $version"
-git push origin "refs/tags/v$version"
-```
 
 ## 本地演练
 

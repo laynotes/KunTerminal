@@ -4,10 +4,10 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { stableTag } from './release-version.mjs';
 
 const repo = 'laynotes/KunTerminal';
 const api = 'repos/' + repo;
-const version = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const fail = message => { throw new Error(message); };
 
 function gh(args, input) {
@@ -15,9 +15,9 @@ function gh(args, input) {
 }
 
 function newerThan(a, b) {
-  const previous = version.exec(b);
+  const previous = stableTag.exec(b);
   if (!previous) return true; // Only compare stable KunTerminal version tags.
-  const next = version.exec(a);
+  const next = stableTag.exec(a);
   for (let i = 1; i <= 3; i++) {
     if (next[i] !== previous[i]) return BigInt(next[i]) > BigInt(previous[i]);
   }
@@ -26,10 +26,12 @@ function newerThan(a, b) {
 
 export function releaseTarget(env) {
   const { GITHUB_REPOSITORY, GITHUB_REF: ref, GITHUB_SHA: sha, GITHUB_EVENT_NAME: event, TAG: tag, MODE } = env;
-  if (GITHUB_REPOSITORY !== repo || !version.test(tag) || !/^[0-9a-f]{40}$/.test(sha)) {
+  if (GITHUB_REPOSITORY !== repo || !stableTag.test(tag) || !/^[0-9a-f]{40}$/.test(sha)) {
     fail('Invalid repository, release version or commit');
   }
-  if (event === 'push' && ref === 'refs/tags/' + tag) return {tag, sha, mode: 'tag'};
+  if (event === 'push' && ref === 'refs/tags/' + tag) {
+    return {tag, sha, mode: 'tag', adhoc: env.KUN_ADHOC_RELEASE !== 'false'};
+  }
   if (event === 'workflow_dispatch') {
     if (MODE === 'release' && ref === 'refs/heads/main') return {tag, sha, mode: MODE};
     if (MODE === 'draft' && ref.startsWith('refs/heads/')) return {tag, sha, mode: MODE};
@@ -71,7 +73,7 @@ export function publish(target, directory, run = gh) {
   const {tag, sha, mode} = target;
   const manifest = JSON.parse(readFileSync(resolve(directory, 'latest.json'), 'utf8'));
   if ('v' + manifest.version !== tag) fail('The manifest version differs from the release tag.');
-  if (mode === 'release' && !manifest.notes.includes('未经 Apple Developer ID 签名和公证')) {
+  if ((mode === 'release' || target.adhoc) && !manifest.notes.includes('未经 Apple Developer ID 签名和公证')) {
     fail('Missing ad hoc macOS signing notice in the signed manifest.');
   }
   const files = readdirSync(directory).sort();

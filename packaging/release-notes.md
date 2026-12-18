@@ -12,5 +12,4 @@
 ### 安装说明
 
 - 提供 macOS（Apple 芯片、Intel）、Windows x64 和 Linux x64 安装包。
-- macOS 使用临时签名，**未经 Apple Developer ID 签名和公证**。首次打开时系统可能会拦截。
 - 升级前请先保存文件并完成传输。重启可能中断终端会话和端口转发。

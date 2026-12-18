@@ -25,9 +25,11 @@ env:
 
 jobs:
   plan:
+    if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      notarize: ${{ steps.version.outputs.notarize }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -39,12 +41,19 @@ jobs:
         id: version
         env:
           MODE: ${{ inputs.mode }}
+          MACOS_NOTARIZE: ${{ vars.KUN_MACOS_NOTARIZE }}
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = laynotes/KunTerminal
           test -s packaging/update-public-key.txt || { echo "::error::Missing update public key"; exit 1; }
+          notarize=false
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            version=$(node scripts/release.mjs version "$GITHUB_REF_NAME")
+            version=$(node scripts/release.mjs prepare-tag)
+            case "$MACOS_NOTARIZE" in
+              true) notarize=true ;;
+              false|'') ;;
+              *) echo "::error::Set KUN_MACOS_NOTARIZE to true or false"; exit 1 ;;
+            esac
           else
             if [[ "$MODE" == release && "$GITHUB_REF" != refs/heads/main ]]; then
               echo "::error::Select the main branch to publish a release."
@@ -57,6 +66,8 @@ jobs:
             version=$(node scripts/release.mjs version)
           fi
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "notarize=$notarize" >> "$GITHUB_OUTPUT"
+          echo "KunTerminal v$version (macOS notarization: $notarize)"
           node --test scripts/release.test.mjs
       - name: Check version and release target before building
         if: github.event_name == 'push' || inputs.mode == 'release' || inputs.mode == 'draft'
@@ -89,6 +100,9 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
+      - name: Apply the pushed version to the workspace
+        if: github.event_name == 'push'
+        run: node scripts/release.mjs prepare-tag
       - name: Install GPUI and packaging dependencies
         if: runner.os == 'Linux'
         run: |
@@ -123,17 +137,17 @@ jobs:
           cargo test --locked --workspace -- --test-threads=4
           cargo clean --profile dev
       - name: Build macOS executable for a separate signing job
-        if: runner.os == 'macOS' && github.event_name == 'push'
+        if: runner.os == 'macOS' && needs.plan.outputs.notarize == 'true'
         run: cargo build --locked --release -p kun-gpui
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: runner.os == 'macOS' && github.event_name == 'push'
+        if: runner.os == 'macOS' && needs.plan.outputs.notarize == 'true'
         with:
           name: executable-${{ matrix.target }}
           path: target/release/KunTerminal
           if-no-files-found: error
           retention-days: 3
       - name: Build macOS packages (ad hoc signature, not notarized)
-        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+        if: runner.os == 'macOS' && needs.plan.outputs.notarize == 'false'
         run: ./scripts/package-macos.sh
       - name: Build Windows NSIS and ZIP
         if: runner.os == 'Windows'
@@ -145,7 +159,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: ./scripts/package-linux.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: runner.os != 'macOS' || github.event_name == 'workflow_dispatch'
+        if: runner.os != 'macOS' || needs.plan.outputs.notarize == 'false'
         with:
           name: packages-${{ matrix.target }}
           path: |
@@ -160,8 +174,8 @@ jobs:
           retention-days: 7
 
   notarize:
-    if: github.event_name == 'push'
-    needs: build
+    if: github.event_name == 'push' && needs.plan.outputs.notarize == 'true'
+    needs: [plan, build]
     environment: macos-signing
     timeout-minutes: 95
     strategy:
@@ -179,6 +193,8 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
+      - name: Apply the pushed version to the workspace
+        run: node scripts/release.mjs prepare-tag
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: executable-${{ matrix.target }}
@@ -204,8 +220,9 @@ jobs:
   assemble:
     needs: [plan, build, notarize]
     if: >-
-      !cancelled() && needs.build.result == 'success' &&
-      (needs.notarize.result == 'success' || github.event_name == 'workflow_dispatch')
+      !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' &&
+      ((needs.plan.outputs.notarize == 'true' && needs.notarize.result == 'success') ||
+       (needs.plan.outputs.notarize == 'false' && needs.notarize.result == 'skipped'))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -214,6 +231,9 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
+      - name: Apply the pushed version to the workspace
+        if: github.event_name == 'push'
+        run: node scripts/release.mjs prepare-tag
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: packages-*
@@ -244,6 +264,8 @@ jobs:
     permissions:
       contents: write
     environment: release
+    env:
+      KUN_ADHOC_RELEASE: ${{ needs.plan.outputs.notarize == 'false' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -252,6 +274,9 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
+      - name: Apply the pushed version to the workspace
+        if: github.event_name == 'push'
+        run: node scripts/release.mjs prepare-tag
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: release-assets
@@ -264,7 +289,6 @@ jobs:
         run: node scripts/github-release.mjs preflight
       - name: Sign update packages and exact manifest bytes
         env:
-          KUN_ADHOC_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'release' }}
           KUN_UPDATE_PRIVATE_KEY: ${{ secrets.KUN_UPDATE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
