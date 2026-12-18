@@ -33,7 +33,9 @@ use crate::persistence::{DesktopRuntime, SavedBounds, SavedWindow};
 use crate::views::ide::render_ide_view;
 use crate::views::settings::{SettingsTab, render_settings_view};
 use self::preferences::PreferenceInputs;
-use crate::views::sftp::{render_file_operation, render_sftp_view, render_transfer_conflict};
+use crate::views::sftp::{
+    render_file_operation, render_shortcut_editor, render_sftp_view, render_transfer_conflict,
+};
 
 pub(crate) const SIDEBAR_WIDTH: f32 = 56.0;
 
@@ -142,7 +144,7 @@ pub struct KunTerminalApp {
     ai_settings: ai_settings::AiSettingsUi,
     pub(crate) connection_ui: ConnectionUi,
     quick_open: quick_open::QuickOpen,
-    sftp: SftpUi,
+    pub(crate) sftp: SftpUi,
     ide: ide::IdeState,
     backend: Arc<dyn SessionBackend>,
     terminal_workspace: Entity<TerminalWorkspace>,
@@ -1210,6 +1212,7 @@ impl Render for KunTerminalApp {
             )
             .when(self.current_tab == MainTab::Sftp, |el| {
                 el.children(render_file_operation(&self.sftp, &theme, cx))
+                    .children(render_shortcut_editor(&self.sftp, &theme, cx))
             })
             .children(self.render_quick_open(&theme, window, cx))
     }

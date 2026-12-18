@@ -79,6 +79,48 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "已创建目录" => "Folder created",
         "已重命名" => "Item renamed",
         "已传输" => "Transferred",
+        "快捷目录" => "Quick folders",
+        "快捷目录名称" => "Quick folder name",
+        "本地目录路径" => "Local folder path",
+        "远程目录路径" => "Remote folder path",
+        "搜索快捷目录" => "Search quick folders",
+        "收藏当前目录" => "Bookmark current folder",
+        "编辑此快捷目录" => "Edit this quick folder",
+        "编辑快捷目录" => "Edit quick folder",
+        "添加快捷目录" => "Add quick folder",
+        "我的收藏" => "Saved folders",
+        "最近访问" => "Recent",
+        "暂无快捷目录" => "No quick folders yet",
+        "未找到匹配的快捷目录" => "No matching folders",
+        "点击星标收藏当前目录，常用路径会显示在这里。" => {
+            "Bookmark the current folder with the star to keep common paths here."
+        }
+        "名称" => "Name",
+        "本地目录" => "Local folder",
+        "远程目录" => "Remote folder",
+        "留空则不切换本地窗口" => "Leave empty to leave the local pane unchanged",
+        "留空则仅保存本地目录" => "Leave empty to save only the local folder",
+        "填入左侧当前目录" => "Use left pane folder",
+        "填入右侧当前目录" => "Use right pane folder",
+        "适用范围" => "Applies to",
+        "当前服务器" => "This server",
+        "当前分组" => "This group",
+        "所有远程服务器" => "All remote servers",
+        "本地目录在所有本地窗口可用。" => {
+            "Local folders are available in every local pane."
+        }
+        "置顶到工具栏" => "Pin to toolbar",
+        "连接后默认进入此目录" => "Open this folder after connecting",
+        "删除快捷目录" => "Delete quick folder",
+        "添加" => "Add",
+        "当前没有可用的远程服务器。" => "No remote server is available.",
+        "当前没有可用的分组。" => "No group is available.",
+        "请输入本地或远程目录。" => "Enter a local or remote folder.",
+        "已存在相同路径的快捷目录。" => "A quick folder with these paths already exists.",
+        "路径不能包含控制字符。" => "Paths cannot contain control characters.",
+        "请输入绝对路径或 ~ 开头的路径。" => {
+            "Enter an absolute path or a path starting with ~."
+        }
 
         // File operation names and errors emitted by kun-core.
         "FTP 主机无可用地址。" => "No address is available for the FTP host.",

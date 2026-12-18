@@ -2,6 +2,7 @@ mod conflict;
 mod drag;
 mod endpoint;
 mod operations;
+mod shortcuts;
 mod transfer_queue;
 
 use std::path::{Path, PathBuf};
@@ -15,8 +16,8 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, FontWeight, Hsla, KeyDownEvent, PathBuilder, Pixels,
-    SharedString, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
+    AnyElement, App, Context, ElementId, FontWeight, Hsla, KeyDownEvent, MouseButton, PathBuilder,
+    Pixels, SharedString, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
 };
 use kun_core::sftp::{DirectoryEntry, EntryKind, RemotePath, local_drives};
 use kun_proto::Connection;
@@ -32,6 +33,7 @@ use super::controls::{Button as ToolbarButton, compact_button, enter_popover, ic
 
 pub(crate) use conflict::render_transfer_conflict;
 pub(crate) use operations::render_file_operation;
+pub(crate) use shortcuts::render_shortcut_editor;
 
 const MONO_FONT: &str = if cfg!(target_os = "macos") {
     "Menlo"
@@ -63,6 +65,15 @@ pub(crate) fn render_sftp_view(
     } else {
         (pane_width - px(25.0)).max(px(160.0))
     };
+    let max_pinned = if pane_width >= px(840.0) {
+        3
+    } else if pane_width >= px(670.0) {
+        2
+    } else if pane_width >= px(550.0) {
+        1
+    } else {
+        0
+    };
     let make_pane = |side| {
         let pane = state.pane(side);
         let breadcrumbs = match pane.path() {
@@ -74,6 +85,7 @@ pub(crate) fn render_sftp_view(
             files: &pane.files,
             breadcrumbs,
             endpoint: endpoint::picker(side, endpoint_width, profiles, state, ssh_busy, theme, &app, cx),
+            max_pinned,
             to_source: move |path: &BrowsePath| TransferSource::new(side, path.clone()),
         }
     };
@@ -106,6 +118,7 @@ struct Pane<'a, P, F> {
     files: &'a FilePane<P>,
     breadcrumbs: Vec<(String, SftpAction)>,
     endpoint: AnyElement,
+    max_pinned: usize,
     to_source: F,
 }
 
@@ -125,6 +138,7 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
             files,
             breadcrumbs,
             endpoint,
+            max_pinned,
             to_source,
         } = self;
         let local = side == Side::Left;
@@ -236,7 +250,8 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(div().min_w_0().flex_1().child(path_editor)),
+                            .child(div().min_w_0().flex_1().child(path_editor))
+                            .child(shortcuts::favorite_button(side, state, theme, app)),
                     ),
             )
             .child(div().min_h(px(28.0)).mb(px(8.0)).flex_shrink_0().flex().items_center()
@@ -249,6 +264,8 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
                         let app = app.clone();
                         move |_, _, window, cx| dispatch(&app, SftpAction::ToggleHidden, window, cx)
                     }).child(crate::i18n::tr("显示隐藏文件")))
+                .children(shortcuts::pinned_buttons(side, max_pinned, state, theme, app))
+                .child(shortcuts::toolbar_menu(side, state, theme, app, cx))
                 .child(
                     div()
                         .flex_1()
@@ -281,6 +298,10 @@ impl<P: Clone + PartialEq + 'static, F: Fn(&P) -> TransferSource + Copy + 'stati
                 ))
             .children(endpoint::failure(side, state, theme, app, cx))
             .child(file_table(files, side, state, theme, app, to_source));
+        let activate_app = app.clone();
+        let pane = pane.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            dispatch(&activate_app, SftpAction::ActivatePane(side), window, cx);
+        });
         drag::target(pane, side, state.can_send_to(side), theme, app).into_any_element()
     }
 }

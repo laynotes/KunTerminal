@@ -1,4 +1,5 @@
 mod operations;
+mod shortcuts;
 mod terminal;
 mod transfer_queue;
 
@@ -11,17 +12,22 @@ use std::time::Instant;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollStrategy, UniformListScrollHandle,
-    Window,
+    Modifiers, Window,
 };
 use kun_core::CoreError;
 use kun_core::sftp::{ConflictPolicy, Directory, DirectoryEntry, EntryKind, FileEndpoint, FtpConnection, RemotePath, SftpConnection, TransferConflict, TransferOptions, TransferProgress, list_local, local_home};
 use kun_proto::Connection;
 use uuid::Uuid;
 
+use crate::persistence::{
+    DesktopRuntime, SavedSftpRecent, SavedSftpShortcut, SftpScope,
+};
+
 use super::connections::{ConnectionAction, SshOperation};
 use super::{Feedback, KunTerminalApp, MainTab};
 
 pub(crate) use operations::{FileOperation, FileOperationDialog};
+pub(crate) use shortcuts::{ShortcutEditor, shortcut_scope_description};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Side { Left, Right }
@@ -35,7 +41,7 @@ impl Side {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BrowsePath { Local(PathBuf), Remote(RemotePath) }
 
 impl BrowsePath {
@@ -73,6 +79,9 @@ pub(crate) enum SftpAction {
     TransferFiles(Side, Arc<[TransferFile]>), FileOperation(FileOperation), DeleteSelected(Side),
     ConfirmFileOperation, CancelFileOperation, ResolveConflict(Option<ConflictPolicy>),
     RetryTransfer(Uuid), CancelTransfer(Uuid), CancelQueued(Uuid), ClearTransfers,
+    ActivatePane(Side), FavoriteCurrent(Side), NewShortcut(Side), EditShortcut(Side, String),
+    OpenShortcut(String), UseShortcutPanePath(Side), SetShortcutScope(SftpScope),
+    ToggleShortcutPinned, ToggleShortcutDefault, SaveShortcut, CancelShortcut, DeleteShortcut(String),
 }
 
 pub(crate) struct FilePane<P> {
@@ -243,6 +252,7 @@ pub(crate) struct RemoteConnection {
     pub id: String,
     pub name: String,
     pub address: String,
+    pub group: String,
     client: Arc<RemoteClient>,
     home: RemotePath,
 }
@@ -326,7 +336,9 @@ pub(crate) struct SftpUi {
     left: BrowserPane,
     right: BrowserPane,
     pub endpoint_search: Entity<InputState>,
+    shortcut_search: [Entity<InputState>; 2],
     pub editing_address: Option<Side>,
+    pub active_side: Side,
     pub show_hidden: bool,
     pub transfers: Vec<ActiveTransfer>,
     pub queued: VecDeque<TransferJob>,
@@ -335,6 +347,11 @@ pub(crate) struct SftpUi {
     pub conflict_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     pub file_operation: Option<FileOperationDialog>,
+    pub shortcuts: Vec<SavedSftpShortcut>,
+    pub recent: Vec<SavedSftpRecent>,
+    pub shortcut_editor: Option<ShortcutEditor>,
+    pending_save: Option<gpui_kit::Task<()>>,
+    _shortcut_keys: gpui_kit::Subscription,
 }
 
 impl SftpUi {
@@ -346,6 +363,16 @@ impl SftpUi {
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) { cx.notify(); }
         }).detach();
+        let shortcut_search = [
+            cx.new(|cx| InputState::new(window, cx)),
+            cx.new(|cx| InputState::new(window, cx)),
+        ];
+        for input in &shortcut_search {
+            crate::i18n::placeholder(input, "搜索快捷目录", window, cx);
+            cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) { cx.notify(); }
+            }).detach();
+        }
         for (input, side) in [(&left, Side::Left), (&right, Side::Right)] {
             cx.subscribe_in(input, window, move |app, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => app.handle_sftp_action(SftpAction::Address(side), window, cx),
@@ -353,11 +380,63 @@ impl SftpUi {
                 _ => {},
             }).detach();
         }
+        let (shortcuts, recent) = {
+            let runtime = cx.global::<DesktopRuntime>();
+            (runtime.sftp_shortcuts().to_vec(), runtime.sftp_recent().to_vec())
+        };
+        let owner = window.window_handle().window_id();
+        let app = cx.weak_entity();
+        let shortcut_keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle().window_id() != owner {
+                return;
+            }
+            let key = event.keystroke.key.as_str();
+            let mods = event.keystroke.modifiers;
+            let shortcut = key.eq_ignore_ascii_case("l")
+                && mods
+                    == if cfg!(target_os = "macos") {
+                        Modifiers::command()
+                    } else {
+                        Modifiers::control()
+                    };
+            if !shortcut {
+                return;
+            }
+            let handled = app
+                .update(cx, |app, cx| {
+                    if app.current_tab != MainTab::Sftp
+                        || app.sftp.shortcut_editor.is_some()
+                        || app.sftp.file_operation.is_some()
+                        || app.sftp.conflict().is_some()
+                    {
+                        return false;
+                    }
+                    let side = if app.sftp.can_browse(app.sftp.active_side) {
+                        app.sftp.active_side
+                    } else {
+                        app.sftp.active_side.other()
+                    };
+                    if !app.sftp.can_browse(side) {
+                        return false;
+                    }
+                    app.handle_sftp_action(SftpAction::EditAddress(side), window, cx);
+                    true
+                })
+                .unwrap_or(false);
+            if handled {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        });
         Self {
             left: BrowserPane::new(left, true), right: BrowserPane::new(right, false), endpoint_search: search,
+            shortcut_search,
             editing_address: None, show_hidden: false, transfers: Vec::new(), queued: VecDeque::new(),
             finished: VecDeque::new(), conflicts: VecDeque::new(), conflict_focus: cx.focus_handle(),
             return_focus: None, file_operation: None,
+            active_side: Side::Right,
+            shortcuts, recent, shortcut_editor: None, pending_save: None,
+            _shortcut_keys: shortcut_keys,
         }
     }
 
@@ -367,6 +446,13 @@ impl SftpUi {
 
     pub(super) fn pane_mut(&mut self, side: Side) -> &mut BrowserPane {
         match side { Side::Left => &mut self.left, Side::Right => &mut self.right }
+    }
+
+    pub(crate) fn shortcut_search(&self, side: Side) -> Entity<InputState> {
+        match side {
+            Side::Left => self.shortcut_search[0].clone(),
+            Side::Right => self.shortcut_search[1].clone(),
+        }
     }
 
     fn end_address_edit(&mut self, window: &mut Window, cx: &mut App) {
@@ -427,6 +513,25 @@ impl KunTerminalApp {
             SftpAction::OpenTerminal(side, id, path) if self.sftp.can_manage_files(side) => {
                 self.open_sftp_terminal(side, &id, path, window, cx);
             }
+            SftpAction::ActivatePane(side) => {
+                if self.sftp.active_side == side {
+                    return;
+                }
+                self.sftp.active_side = side;
+            }
+            SftpAction::FavoriteCurrent(side) => self.favorite_sftp_directory(side, window, cx),
+            SftpAction::NewShortcut(side) => self.new_sftp_shortcut(side, window, cx),
+            SftpAction::EditShortcut(side, id) => self.edit_sftp_shortcut(side, &id, window, cx),
+            SftpAction::OpenShortcut(id) => self.open_sftp_shortcut(&id, window, cx),
+            SftpAction::UseShortcutPanePath(side) => {
+                self.use_pane_path_for_shortcut(side, window, cx)
+            }
+            SftpAction::SetShortcutScope(scope) => self.set_shortcut_scope(scope, cx),
+            SftpAction::ToggleShortcutPinned => self.toggle_shortcut_pinned(cx),
+            SftpAction::ToggleShortcutDefault => self.toggle_shortcut_default(cx),
+            SftpAction::SaveShortcut => self.save_sftp_shortcut(window, cx),
+            SftpAction::CancelShortcut => self.cancel_sftp_shortcut(window, cx),
+            SftpAction::DeleteShortcut(id) => self.delete_sftp_shortcut(&id, window, cx),
             SftpAction::Connect(side, id) if self.sftp.can_choose_server(side) => {
                 self.handle_connection_action(ConnectionAction::Run(id, SshOperation::Sftp(side)), window, cx);
             }
@@ -440,6 +545,7 @@ impl KunTerminalApp {
                 self.read_file_directory(side, BrowsePath::Local(local_home()), window, cx);
             }
             SftpAction::EditAddress(side) if self.sftp.can_browse(side) => {
+                self.sftp.active_side = side;
                 let pane = self.sftp.pane(side);
                 let address = pane.files.address.clone();
                 let path = pane.path().label();
@@ -540,11 +646,22 @@ impl KunTerminalApp {
         let home = directory.as_ref().map(|dir| dir.path.clone()).unwrap_or(home);
         let name = endpoint_name(&profile).to_owned();
         let address = endpoint_address(&profile.username, &profile.host, profile.port);
-        let remote = RemoteConnection { id: profile.id, address, name: name.clone(), client: Arc::new(client), home };
+        let group = profile.group.trim().to_owned();
+        let default_path = self
+            .default_shortcut_for_connection(&profile)
+            .map(|raw| shortcuts::resolve_remote_shortcut_path(&raw, &home));
+        let remote = RemoteConnection { id: profile.id, address, name: name.clone(), group, client: Arc::new(client), home };
         let show = self.sftp.show_hidden;
-        let pane = self.sftp.pane_mut(side);
-        pane.reset(false, Some(Arc::new(remote)));
-        pane.files.finish(directory.map(|d| map_dir(d, BrowsePath::Remote)), show, BrowsePath::label, window, cx);
+        {
+            let pane = self.sftp.pane_mut(side);
+            pane.reset(false, Some(Arc::new(remote)));
+            if default_path.is_none() {
+                pane.files.finish(directory.map(|d| map_dir(d, BrowsePath::Remote)), show, BrowsePath::label, window, cx);
+            }
+        }
+        if let Some(path) = default_path {
+            self.read_file_directory(side, BrowsePath::Remote(path), window, cx);
+        }
         self.report_sftp_result(true, crate::i18n::Message::Named("已连接到", name), cx);
     }
 
@@ -586,8 +703,21 @@ impl KunTerminalApp {
                     app.report_endpoint_result(side, false, error.to_string().into(), cx);
                 } else {
                     pane.files.finish(result, show, BrowsePath::label, window, cx);
-                    if std::mem::take(&mut pane.refresh_pending) {
+                    let recent = if pane.files.error.is_none() {
                         let path = pane.path();
+                        Some((
+                            pane.is_local,
+                            pane.remote.as_ref().map(|remote| remote.id.clone()).unwrap_or_default(),
+                            path.label(),
+                        ))
+                    } else {
+                        None
+                    };
+                    let refresh = std::mem::take(&mut pane.refresh_pending).then(|| pane.path());
+                    if let Some((local, scope_id, path)) = recent {
+                        app.remember_sftp_recent(local, scope_id, path, cx);
+                    }
+                    if let Some(path) = refresh {
                         app.read_file_directory(side, path, window, cx);
                     }
                 }
@@ -853,6 +983,169 @@ mod tests {
             let address = &state.left.files.address;
             assert!(!address.read(cx).focus_handle(cx).is_focused(window));
             assert!(state.left.path() == BrowsePath::Local(dir.path().canonicalize().unwrap()));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn saving_a_shortcut_persists_it_and_pins_it(cx: &mut TestAppContext) {
+        use crate::persistence::SftpScope;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("workspace");
+        fs::create_dir(&target).unwrap();
+        let (app, cx) = file_manager(cx, dir.path());
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.handle_sftp_action(SftpAction::NewShortcut(Side::Left), window, cx);
+                let editor = app.sftp.shortcut_editor.as_ref().unwrap();
+                editor.name.update(cx, |input, cx| {
+                    input.set_value("Deploy target", window, cx);
+                });
+                editor.local_path.update(cx, |input, cx| {
+                    input.set_value(target.to_string_lossy(), window, cx);
+                });
+                app.handle_sftp_action(SftpAction::ToggleShortcutPinned, window, cx);
+                app.handle_sftp_action(SftpAction::SaveShortcut, window, cx);
+            });
+        });
+        cx.update(|_, cx| {
+            let state = &app.read(cx).sftp;
+            assert!(state.shortcut_editor.is_none());
+            assert_eq!(state.shortcuts.len(), 1);
+            let saved = &state.shortcuts[0];
+            assert_eq!(saved.name, "Deploy target");
+            assert_eq!(saved.local_path, display_local_path(&target));
+            assert!(saved.remote_path.is_empty());
+            assert_eq!(saved.scope, SftpScope::Global);
+            assert!(saved.pinned);
+            assert_eq!(
+                cx.global::<DesktopRuntime>().sftp_shortcuts(),
+                state.shortcuts.as_slice()
+            );
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(350));
+        cx.run_until_parked();
+        let layout: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path().join("layout.json")).unwrap()).unwrap();
+        assert_eq!(layout["sftp_shortcuts"][0]["name"], "Deploy target");
+        assert_eq!(layout["sftp_shortcuts"][0]["pinned"], true);
+    }
+
+    #[gpui_kit::test]
+    fn opening_a_shortcut_navigates_and_records_recent_folders(cx: &mut TestAppContext) {
+        use crate::persistence::SftpScope;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("deploy");
+        fs::create_dir(&target).unwrap();
+        let (app, cx) = file_manager(cx, dir.path());
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.sftp.shortcuts.push(SavedSftpShortcut {
+                    id: "deploy".into(),
+                    name: "Deploy".into(),
+                    local_path: target.to_string_lossy().into_owned(),
+                    scope: SftpScope::Global,
+                    pinned: true,
+                    ..Default::default()
+                });
+                app.handle_sftp_action(
+                    SftpAction::OpenShortcut("deploy".into()),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let expected = target.canonicalize().unwrap();
+        cx.update(|_, cx| {
+            let state = &app.read(cx).sftp;
+            assert_eq!(state.left.path(), BrowsePath::Local(expected.clone()));
+            assert_eq!(state.recent[0].path, display_local_path(&expected));
+            assert!(state.recent[0].local);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn cmd_l_opens_the_active_pane_path_editor(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, cx) = file_manager(cx, dir.path());
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-l"
+                } else {
+                    "ctrl-l"
+                },
+                cx,
+            );
+        });
+        cx.update(|_, cx| {
+            assert_eq!(app.read(cx).sftp.editing_address, Some(Side::Right));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn shortcut_menu_lists_and_opens_saved_folders(cx: &mut TestAppContext) {
+        use crate::persistence::SftpScope;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("deploy");
+        fs::create_dir(&target).unwrap();
+        let (app, cx) = file_manager(cx, dir.path());
+        cx.update(|window, cx| {
+            app.update(cx, |app, _| {
+                app.sftp.shortcuts.push(SavedSftpShortcut {
+                    id: "deploy".into(),
+                    name: "Deploy".into(),
+                    local_path: target.to_string_lossy().into_owned(),
+                    scope: SftpScope::Global,
+                    pinned: true,
+                    ..Default::default()
+                });
+            });
+            window.render_frame(cx);
+            assert!(!window.find_all("pinned-shortcut-deploy").is_empty());
+            let trigger = window
+                .find("sftp-shortcut-trigger-left")
+                .bounds()
+                .center();
+            click(window, trigger, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find_all("shortcut-item-deploy").len(), 1);
+            let item = window.find("shortcut-item-deploy").bounds().center();
+            click(window, item, cx);
+        });
+        cx.run_until_parked();
+        let expected = target.canonicalize().unwrap();
+        cx.update(|_, cx| {
+            assert_eq!(app.read(cx).sftp.left.path(), BrowsePath::Local(expected));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn clicking_the_star_opens_the_shortcut_editor(cx: &mut TestAppContext) {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("workspace");
+        fs::create_dir(&target).unwrap();
+        let (app, cx) = file_manager(cx, dir.path());
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let star = window.find("sftp-favorite-left").bounds().center();
+            click(window, star, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(app.read(cx).sftp.shortcut_editor.is_some());
+            assert_eq!(window.find_all("shortcut-editor-close").len(), 1);
+            assert_eq!(window.find_all("shortcut-save").len(), 1);
         });
     }
 

@@ -321,7 +321,9 @@ impl KunTerminalApp {
             || self.connection_ui.progress.is_some()
             || (self.current_tab == MainTab::Ide && self.ide.prompt.is_some())
             || (self.current_tab == MainTab::Sftp
-                && (self.sftp.file_operation.is_some() || self.sftp.conflict().is_some()))
+                && (self.sftp.file_operation.is_some()
+                    || self.sftp.shortcut_editor.is_some()
+                    || self.sftp.conflict().is_some()))
             || self.terminal_workspace.read(cx).port_forward_modal_open()
     }
 

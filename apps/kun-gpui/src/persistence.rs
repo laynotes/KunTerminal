@@ -80,6 +80,38 @@ impl Default for PanelWidths {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SftpScope {
+    #[default]
+    Server,
+    Group,
+    Global,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct SavedSftpShortcut {
+    pub id: String,
+    pub name: String,
+    pub local_path: String,
+    pub remote_path: String,
+    pub scope: SftpScope,
+    /// Connection id for `Server`, group name for `Group`, unused for `Global`.
+    pub scope_id: String,
+    pub pinned: bool,
+    pub default_on_connect: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct SavedSftpRecent {
+    pub path: String,
+    pub local: bool,
+    /// Connection id for remote folders, empty for local folders.
+    pub scope_id: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SavedLayout {
     version: u32,
@@ -88,6 +120,10 @@ struct SavedLayout {
     columns: Columns,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     group_colors: HashMap<String, TabColor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sftp_shortcuts: Vec<SavedSftpShortcut>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sftp_recent: Vec<SavedSftpRecent>,
 }
 
 // An unfamiliar column from a newer release should not discard saved sessions.
@@ -139,6 +175,8 @@ impl DesktopRuntime {
                 windows: Vec::new(),
                 columns: Columns::default(),
                 group_colors: HashMap::new(),
+                sftp_shortcuts: Vec::new(),
+                sftp_recent: Vec::new(),
             });
         Self {
             config,
@@ -198,6 +236,32 @@ impl DesktopRuntime {
             return false;
         }
         self.layout.columns = columns;
+        self.dirty = true;
+        true
+    }
+
+    pub(crate) fn sftp_shortcuts(&self) -> &[SavedSftpShortcut] {
+        &self.layout.sftp_shortcuts
+    }
+
+    pub(crate) fn record_sftp_shortcuts(&mut self, shortcuts: Vec<SavedSftpShortcut>) -> bool {
+        if self.layout.sftp_shortcuts == shortcuts {
+            return false;
+        }
+        self.layout.sftp_shortcuts = shortcuts;
+        self.dirty = true;
+        true
+    }
+
+    pub(crate) fn sftp_recent(&self) -> &[SavedSftpRecent] {
+        &self.layout.sftp_recent
+    }
+
+    pub(crate) fn record_sftp_recent(&mut self, recent: Vec<SavedSftpRecent>) -> bool {
+        if self.layout.sftp_recent == recent {
+            return false;
+        }
+        self.layout.sftp_recent = recent;
         self.dirty = true;
         true
     }
@@ -408,5 +472,39 @@ mod tests {
         assert!(restored[0].tabs.is_empty());
         assert!(restored[0].active.is_none());
         assert_eq!(restored[0].panels.ai_width, 440.0);
+    }
+
+    #[test]
+    fn sftp_shortcuts_and_recent_folders_persist_without_breaking_old_layouts() {
+        let legacy = r#"{"version":1,"windows":[],"columns":{},"groupColors":{"Prod":"teal"}}"#;
+        let parsed: SavedLayout = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.sftp_shortcuts.is_empty());
+        assert!(parsed.sftp_recent.is_empty());
+
+        let directory = tempfile::tempdir().unwrap();
+        let config = ConfigStore::at(directory.path().join("config.json"));
+        let shortcuts = vec![SavedSftpShortcut {
+            id: "deploy".into(),
+            name: "Deploy".into(),
+            local_path: "/work/target".into(),
+            remote_path: "/opt/capaa".into(),
+            scope: SftpScope::Group,
+            scope_id: "生产环境".into(),
+            pinned: true,
+            default_on_connect: true,
+        }];
+        let recent = vec![SavedSftpRecent {
+            path: "/opt/capaa/logs".into(),
+            local: false,
+            scope_id: "server-1".into(),
+        }];
+        let mut runtime = DesktopRuntime::with_config(config.clone());
+        assert!(runtime.record_sftp_shortcuts(shortcuts.clone()));
+        assert!(runtime.record_sftp_recent(recent.clone()));
+        runtime.flush().unwrap();
+
+        let restored = DesktopRuntime::with_config(config);
+        assert_eq!(restored.sftp_shortcuts(), shortcuts.as_slice());
+        assert_eq!(restored.sftp_recent(), recent.as_slice());
     }
 }
