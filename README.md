@@ -2,7 +2,7 @@
 
 > 基于 Rust 与 GPUI 打造的跨平台桌面终端、SSH / SFTP 客户端与 AI 编程助手。
 
-![license MIT, rust 1.100.1, platform macOS Windows Linux](docs/assets/badges.svg)
+<p align="center"><img src="docs/assets/badges.svg" alt="license MIT, rust 1.100.1, platform macOS Windows Linux"></p>
 
 <p align="center"><a href="README.md">简体中文</a> · <a href="README.en.md">English</a></p>
 
