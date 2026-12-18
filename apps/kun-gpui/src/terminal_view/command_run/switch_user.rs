@@ -40,74 +40,159 @@ pub(crate) fn su_target(command: &CustomCommand) -> Option<&str> {
 
 pub(super) const UNSUPPORTED: &str = "切换用户需要 Linux、Bash 和 su，未发送密码";
 pub(super) const TIMEOUT: &str = "切换用户超时，未发送密码";
+pub(super) const UNVERIFIED: &str = "未能确认切换结果，请用 whoami 核对当前用户";
+const MISSING: &str = "找不到目标用户，请检查用户名";
+const NO_SESSION_COMMAND: &str = "服务器的 su 不支持 --session-command，未发送密码";
+const DENIED: &str = "root 认证失败或服务器不允许此认证方式";
+const TARGET_FAILED: &str = "目标 Shell 未就绪，请检查目标用户的登录权限和 Shell 配置";
+const MISMATCH: &str = "实际用户与目标用户不符，已停止切换";
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(super) enum Signal {
     Waiting,
     Ready,
-    Skip,
-    Unavailable,
+    Verified,
+    Failed(&'static str),
     Interrupted,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Phase {
+    Start,
+    Authenticate,
+    Switch,
+    AwaitShell,
+    Live,
 }
 
 pub(super) struct Handshake {
     nonce: String,
+    pub(super) target: String,
+    phase: Phase,
     signal: Signal,
+    echo: String,
+}
+
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 impl Handshake {
     pub(super) fn new(user: &str) -> (String, Self) {
         debug_assert!(valid_su_user(user));
         let nonce = Uuid::new_v4().simple().to_string();
-        // Run in a separate Bash with no BASH_ENV, imported functions or
-        // inherited xtrace. Check stty before emitting the private ready frame.
-        // A builtin writes to an anonymous pipe: neither argv, environment,
-        // history nor a temporary file contains the password. Restore the
-        // controlling tty for the *interactive* inner su only after auth.
-        // The client owns the timeout and interrupts the reader on cancel.
-        // A second timeout on the host could send a delayed reply to the shell.
-        let line = format!(
+        // Run id in the target account's own login shell. --session-command
+        // retains the controlling tty when switching to a non-root user.
+        // Verify the requested name before allowing an interactive shell.
+        let verify = format!(
             concat!(
-                r#" /bin/bash -pc 'set +ax; unset p; PATH=/usr/bin:/bin; "#,
-                r#"k="\033]777;KunSu;{0}"; s=/bin/su; "#,
-                r#"[[ -t 0 && -x $s ]] || {{ printf "$k;N\007"; exit 1; }}; "#,
-                r#"if (( EUID == 0 )); then printf "$k;D\007"; exec $s - {1}; fi; "#,
-                r#"t=$(stty -g) && trap "stty $t" EXIT && stty -echo || {{ printf "$k;N\007"; exit 1; }}; "#,
-                r#"printf "$k;R\007" && IFS= read -r p && stty "$t" && trap - EXIT && "#,
-                r#"exec $s -l -c "echo; exec /bin/su - {1} </dev/tty" root < <(builtin printf "%s\n" "$p")'"#,
+                r#"k="\033]777;KunSu;{0}"; u=$(/usr/bin/id -un) || exit 1; "#,
+                r#"[ "$u" = {1} ] || {{ printf "$k;I\007"; exit 1; }}; "#,
+                r#"[ -t 0 ] && [ -x "$SHELL" ] || exit 1; "#,
+                r#"case "$PWD" in *[[:cntrl:]]*|*%*) ;; *) printf "\033]7;file://localhost%s\007" "$PWD";; esac; "#,
+                r#"printf "$k;V;%s\007" "$u"; exec "$SHELL" -i"#,
             ),
             nonce, user,
         );
+        let enter = format!(
+            r#"printf "\033]777;KunSu;{nonce};A\007"; exec /bin/su -l --session-command {} {user} </dev/tty"#,
+            quote(&verify)
+        );
+        // Use positional parameters for the non-secret script. The password
+        // only goes to an isolated no-echo reader and a builtin pipe writer;
+        // exec drops it before the interactive session starts.
+        let bootstrap = format!(
+            concat!(
+                r#"set +ax; unset p; PATH=/usr/bin:/bin; k="\033]777;KunSu;{0}"; "#,
+                r#"[[ -t 0 && -x /bin/su && -x /usr/bin/id ]] || {{ printf "$k;N\007"; exit 1; }}; "#,
+                r#"[[ $(LC_ALL=C /bin/su --help </dev/null 2>&1) == *--session-command* ]] || {{ printf "$k;U\007"; exit 1; }}; "#,
+                r#"/usr/bin/id -u {1} >/dev/null 2>&1 || {{ printf "$k;M\007"; exit 1; }}; "#,
+                r#"if (( EUID == 0 )); then exec /bin/bash -pc "$1"; fi; "#,
+                r#"t=$(stty -g) && trap "stty $t" EXIT && stty -echo || {{ printf "$k;N\007"; exit 1; }}; "#,
+                r#"printf "$k;R\007" && IFS= read -r p && stty "$t" && trap - EXIT && "#,
+                r#"exec /bin/su -l -c "$1" root < <(builtin printf "%s\n" "$p")"#,
+            ),
+            nonce, user,
+        );
+        // Keep the original exit status without changing the user's own
+        // positional arguments when reporting a failed login or shell exit.
+        let line = format!(
+            r#" /bin/bash -pc {} kun {} ; (set -- "$?"; printf '\033]777;KunSu;{nonce};X\007'; exit "$1")"#,
+            quote(&bootstrap),
+            quote(&enter)
+        );
         (
-            line,
+            line.clone(),
             Self {
                 nonce,
+                target: user.to_owned(),
+                phase: Phase::Start,
                 signal: Signal::Waiting,
+                echo: line,
             },
         )
     }
 
+    pub(super) fn echo(&self) -> &str {
+        &self.echo
+    }
+
+    pub(super) fn awaiting_reader(&self) -> bool {
+        self.phase == Phase::Start
+    }
+
     pub(super) fn observe(&mut self, parser: &mut vte::Parser, bytes: &[u8]) -> Signal {
+        self.signal = Signal::Waiting;
         let consumed = parser.advance_until_terminated(self, bytes);
         if self.signal == Signal::Ready && consumed != bytes.len() {
-            // If the reader has already returned to a shell, never reply.
+            // The reader may already have returned to the shell.
+            self.phase = Phase::Start;
             return Signal::Interrupted;
+        }
+        if self.phase == Phase::Live && self.signal == Signal::Waiting {
+            return Signal::Verified;
         }
         self.signal
     }
 }
 
 impl Perform for Handshake {
+    fn print(&mut self, c: char) {
+        if self.phase == Phase::AwaitShell && !c.is_whitespace() {
+            // Require live output after the target's id check. A login
+            // command which exits immediately also sends X and fails.
+            self.phase = Phase::Live;
+        }
+    }
+
     fn osc_dispatch(&mut self, params: &[&[u8]], bell: bool) {
-        if bell
-            && let [b"777", b"KunSu", id, state] = params
-            && *id == self.nonce.as_bytes()
-        {
-            self.signal = match *state {
-                b"R" => Signal::Ready,
-                b"D" => Signal::Skip,
-                _ => Signal::Unavailable,
-            };
+        let [b"777", b"KunSu", id, state, args @ ..] = params else {
+            return;
+        };
+        if !bell || *id != self.nonce.as_bytes() {
+            return;
+        }
+        match (self.phase, *state, args) {
+            (Phase::Start, b"R", []) => {
+                self.phase = Phase::Authenticate;
+                self.signal = Signal::Ready;
+            }
+            (Phase::Start, b"N", []) => self.signal = Signal::Failed(UNSUPPORTED),
+            (Phase::Start, b"U", []) => self.signal = Signal::Failed(NO_SESSION_COMMAND),
+            (Phase::Start, b"M", []) => self.signal = Signal::Failed(MISSING),
+            (Phase::Start | Phase::Authenticate, b"A", []) => self.phase = Phase::Switch,
+            (Phase::Switch, b"V", [user]) if *user == self.target.as_bytes() => {
+                self.phase = Phase::AwaitShell
+            }
+            (Phase::Switch, b"V" | b"I", _) => self.signal = Signal::Failed(MISMATCH),
+            (_, b"X", []) => {
+                self.signal = Signal::Failed(match self.phase {
+                    Phase::Start => UNSUPPORTED,
+                    Phase::Authenticate => DENIED,
+                    _ => TARGET_FAILED,
+                })
+            }
+            _ => {}
         }
     }
 

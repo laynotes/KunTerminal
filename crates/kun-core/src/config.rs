@@ -1,3 +1,6 @@
+mod connection_change;
+pub use connection_change::ConnectionChange;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;

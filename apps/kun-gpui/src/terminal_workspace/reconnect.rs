@@ -43,7 +43,7 @@ impl Recovery {
 
     pub(super) fn attached(&mut self, pane: &str, session: &SessionInfo) {
         self.remove(pane);
-        if session.mode == "ssh" && !session.id.is_empty() {
+        if !session.id.is_empty() {
             self.targets.insert(pane.to_owned(), session.clone());
         }
     }
@@ -54,7 +54,7 @@ impl Recovery {
     }
 
     fn profile(&self, pane: &str, cx: &App) -> Option<(Connection, ReconnectSettings)> {
-        let session = self.targets.get(pane)?;
+        let session = self.targets.get(pane).filter(|s| s.mode == "ssh")?;
         let runtime = cx.try_global::<DesktopRuntime>()?;
         if runtime.quitting {
             return None;
@@ -128,7 +128,7 @@ impl TerminalWorkspace {
                 .recovery
                 .targets
                 .get(id)
-                .is_some_and(|s| s.id == session)
+                .is_some_and(|s| s.mode == "ssh" && s.id == session)
         {
             return;
         }

@@ -23,7 +23,18 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
             "After root authentication, the server switches directly to the target user."
         }
         "仅在可信的 Linux 主机上使用。" => "Use only on trusted Linux hosts.",
-        "正在切换用户…" => "Switching user…",
+        "正在切换到" => "Switching to",
+        "正在验证用户" => "Verifying user",
+        "请等待终端空闲后再切换用户" => "Wait for the terminal to be idle before switching users.",
+        "切换用户命令已修改，请重新选择" => "The switch command changed. Select it again.",
+        "已切换到" => "Switched to",
+        "找不到目标用户，请检查用户名" => "Target account not found. Check the username.",
+        "root 认证失败或服务器不允许此认证方式" => "Root authentication failed or the server blocked this method",
+        "服务器的 su 不支持 --session-command，未发送密码" => "The server's su lacks --session-command. No password was sent.",
+        "目标 Shell 未就绪，请检查目标用户的登录权限和 Shell 配置" => "The target shell did not start. Check the account's login access and shell settings.",
+        "实际用户与目标用户不符，已停止切换" => "Account mismatch. Switch stopped.",
+        "未能确认切换结果，请用 whoami 核对当前用户" => "Switch not verified. Check the current user with whoami.",
+        "已中断切换，请核对当前用户" => "Switch interrupted. Check the current user.",
         "切换用户需要 Linux、Bash 和 su，未发送密码" => {
             "Switching users requires Linux, Bash and su. No password was sent."
         }
@@ -140,6 +151,7 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "其他服务器" => "Other servers",
         "当前" => "Active",
         "请先在连接管理中添加 SSH 服务器" => "Add an SSH server in Connections first",
+        "搜索服务器、IP、用户名或分组，支持拼音首字母" => "Search server, IP, username or group, including pinyin initials",
         "检测到的服务" => "Detected services",
         "来自终端输出" => "from terminal output",
         "映射" => "Map",

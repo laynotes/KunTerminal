@@ -54,7 +54,7 @@ fn command_panel(
                 window,
                 cx,
             );
-            view.is_commands_open = true;
+            view.drawer = Some(crate::terminal_workspace::Drawer::Commands);
             view
         });
         ws = Some(view.clone());
@@ -348,4 +348,35 @@ fn switch_user_created_in_a_populated_group_saves_there(cx: &mut TestAppContext)
         store.read_command_with_secrets(&saved.id).unwrap().steps[1].send,
         "only-for-test"
     );
+}
+
+#[gpui_kit::test]
+fn drawer_resize_switch_escape_and_scroll_are_independent(cx: &mut TestAppContext) {
+    use crate::terminal_workspace::Drawer;
+    let (ws, _dir, cx) = command_panel(cx, 1, 20);
+    cx.update(|window, cx| {
+        crate::terminal_view::history::History::init(cx);
+        cx.set_global(crate::app::ai_settings::AiProviders::default());
+        scroll_to_bottom(window, cx);
+        let grip = window.find("commands-resize").bounds().center();
+        window.drag(grip, point(grip.x - px(65.), grip.y), cx);
+        draw(window, cx);
+        let resized = ws.read(cx).widths.commands_width;
+        assert!(resized > 400., "resized to {resized}");
+        let offset = ws.read(cx).command_panel.scroll.handle.offset();
+        assert!(offset.y < px(0.));
+        for kind in [Drawer::History, Drawer::Ai, Drawer::Forwards, Drawer::Commands] {
+            window.click(kind.button(), cx);
+            draw(window, cx);
+            assert_eq!(ws.read(cx).drawer, Some(kind));
+            if kind == Drawer::Commands {
+                assert_eq!(ws.read(cx).command_panel.scroll.handle.offset(), offset);
+            }
+            window.press("escape", cx);
+            draw(window, cx);
+            assert_eq!(ws.read(cx).drawer, None, "{kind:?}");
+        }
+        assert_eq!(ws.read(cx).widths.commands_width, resized);
+        assert_eq!(ws.read(cx).widths.ai_width, 380.);
+    });
 }

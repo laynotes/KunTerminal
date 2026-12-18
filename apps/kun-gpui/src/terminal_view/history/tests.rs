@@ -25,6 +25,25 @@ fn prompt_detection_is_live_and_independent_of_recording() {
 }
 
 #[test]
+fn identity_requires_integration_and_is_invalidated_on_input_or_switch() {
+    let mut rec = Recorder::default();
+    rec.feed(b"[root@host ~]# \x1b]777;KunUser;root\x07");
+    assert!(rec.stream.user.is_none());
+    for chunk in b"\x1b]133;A\x07\x1b]777;KunUser;root\x07test\x1b]133;B\x07".chunks(2) {
+        rec.feed(chunk);
+    }
+    assert_eq!(rec.stream.user.as_deref(), Some("root"));
+    rec.stream.input(true, false, false);
+    assert!(rec.stream.user.is_none());
+    rec.feed(b"\x1b]133;A\x07\x1b]777;KunUser;not valid\x07");
+    assert!(rec.stream.user.is_none());
+    rec.feed(b"\x1b]133;A\x07\x1b]777;KunUser;test\x07");
+    assert_eq!(rec.stream.user.as_deref(), Some("test"));
+    rec.feed(b"\x1b]777;KunSu;instance;A\x07");
+    assert!(rec.stream.user.is_none());
+}
+
+#[test]
 fn switched_shell_does_not_inherit_directory_or_idle_markers() {
     let mut rec = Recorder::default();
     rec.feed(b"\x1b]7;file://host/old\x07\x1b]133;A\x07old$ \x1b]133;B\x07");
@@ -182,11 +201,18 @@ fn real_shell_setup_tracks_status_and_directory_without_profile_edits() {
             .unwrap();
         await_prompt(&mut rec, true);
         assert!(rec.stream.integrated && rec.stream.finished.is_none());
+        let actual = std::process::Command::new("/usr/bin/id")
+            .arg("-un")
+            .output()
+            .unwrap();
+        let actual = String::from_utf8(actual.stdout).unwrap();
+        assert_eq!(rec.stream.user.as_deref(), Some(actual.trim()), "{shell}");
         for (command, exit) in [("echo sample", 0), ("false", 1), ("cd 'work % area'", 0)] {
             rec.stream.input(false, false, true);
             rec.stream.input(true, false, true);
             writer.write_all(format!("{command}\r").as_bytes()).unwrap();
             await_prompt(&mut rec, true);
+            assert_eq!(rec.stream.user.as_deref(), Some(actual.trim()), "{shell}");
             let block = rec
                 .stream
                 .finished

@@ -1,5 +1,10 @@
+pub(crate) mod columns;
+pub(crate) mod drag;
+pub(crate) mod group_color;
 pub(crate) mod marks;
+mod organize;
 
+use crate::feedback::Timed;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -8,10 +13,10 @@ use gpui_kit::base::{FocusTrapElement, Popover, TestSupportExt};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::scroll::{ScrollableElement, Scrollbar};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla,
     MouseButton, Role, SharedString, Window, div, prelude::*, px,
@@ -34,6 +39,30 @@ use crate::app::connections::{
 use crate::app::{Feedback, KunTerminalApp};
 use crate::i18n::tr;
 use crate::theme::KunTheme;
+
+// Match the terminal thumb without narrowing the native track or changing
+// its hit testing, system visibility preference, or scroll gestures.
+#[derive(IntoElement)]
+struct ListScrollbar(Scrollbar, Hsla);
+
+impl gpui_kit::RenderOnce for ListScrollbar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if window.is_inspector_picking(cx) {
+            return div();
+        }
+        let Self(bar, ink) = self;
+        let clear = gpui_kit::transparent_black();
+        div().absolute().inset_0().child(
+            bar.viewport_from_layout().styles(|styles| {
+                styles
+                    .track(|s| s.bg(clear).border_color(clear))
+                    .thumb(|s| s.width(px(3.)).radius(px(3.)).bg(ink.opacity(0.32)))
+                    .thumb_hover(|s| s.width(px(5.)).bg(ink.opacity(0.52)))
+                    .thumb_active(|s| s.width(px(5.)).bg(ink.opacity(0.68)))
+            }),
+        )
+    }
+}
 
 fn actions_width() -> f32 {
     if crate::i18n::english() { 224.0 } else { 208.0 }
@@ -208,12 +237,6 @@ fn build_group_sidebar_items(
     let mut connected_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut forward_counts: BTreeMap<String, usize> = BTreeMap::new();
 
-    for group in explicit_groups {
-        let trimmed = group.trim();
-        if !trimmed.is_empty() {
-            named_groups.insert(trimmed.to_owned());
-        }
-    }
     for group in group_jump_hosts.keys() {
         let trimmed = group.trim();
         if !trimmed.is_empty() {
@@ -255,7 +278,18 @@ fn build_group_sidebar_items(
             jump_host_name: None,
         });
     }
-    for key in named_groups {
+    // Preserve the user's saved order. Older profiles can also name groups
+    // that have no explicit entry, which stay sorted after the saved ones.
+    let mut ordered = Vec::new();
+    let mut seen = BTreeSet::new();
+    for group in explicit_groups {
+        let key = group.trim();
+        if !key.is_empty() && seen.insert(key) {
+            named_groups.remove(key);
+            ordered.push(key.to_owned());
+        }
+    }
+    for key in ordered.into_iter().chain(named_groups) {
         let jump_host_name = group_jump_hosts
             .get(&key)
             .and_then(|jump_id| connections.iter().find(|c| c.id.trim() == jump_id.trim()))
@@ -272,9 +306,10 @@ fn build_group_sidebar_items(
 }
 
 pub(crate) struct GroupEditor {
+    pub color: Option<crate::persistence::TabColor>,
     pub renaming: Option<String>,
     pub name: Entity<InputState>,
-    pub error: Option<String>,
+    pub error: Option<crate::feedback::FormError>,
 }
 
 impl GroupEditor {
@@ -302,6 +337,7 @@ impl GroupEditor {
         Self {
             renaming,
             name,
+            color: None,
             error: None,
         }
     }
@@ -411,7 +447,7 @@ pub(crate) struct ConnectionEditor {
     pub login_command: LoginCommandPicker,
     pub jump_mode: JumpHostMode,
     pub jump_host_id: String,
-    pub feedback: Option<Feedback>,
+    pub feedback: Option<Timed<Feedback>>,
 }
 
 impl ConnectionEditor {
@@ -568,6 +604,29 @@ fn private_key(conn: &Connection) -> &str {
     }
 }
 
+pub(crate) fn visible_connections<'a>(
+    connections: &'a [Connection],
+    group_jump_hosts: &BTreeMap<String, String>,
+    connected_ids: &[String],
+    state: &ConnectionUi,
+    query: &str,
+) -> Vec<&'a Connection> {
+    let mut filtered: Vec<_> = marks::ordered(connections)
+        .filter(|conn| {
+            let matches_filter = match &state.filter {
+                ConnectionFilter::All => true,
+                ConnectionFilter::Favorites => conn.marks.favorite,
+                ConnectionFilter::Connected => connected_ids.contains(&conn.id),
+                ConnectionFilter::Group(group) => group == group_name(conn),
+            };
+            matches_filter
+                && matches_connection_query(conn, query, connections, group_jump_hosts)
+        })
+        .collect();
+    state.columns.sort(&mut filtered, connected_ids, connections, group_jump_hosts);
+    filtered
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_connections_view(
     connections: &[Connection],
@@ -603,19 +662,11 @@ pub(crate) fn render_connections_view(
         .iter()
         .filter(|conn| conn.marks.favorite)
         .count();
-    let filtered: Vec<_> = marks::ordered(connections)
-        .filter(|conn| {
-            let matches_filter = match &state.filter {
-                ConnectionFilter::All => true,
-                ConnectionFilter::Favorites => conn.marks.favorite,
-                ConnectionFilter::Connected => connected_ids.contains(&conn.id),
-                ConnectionFilter::Group(group) => group == group_name(conn),
-            };
-            matches_filter
-                && matches_connection_query(conn, &query, connections, group_jump_hosts)
-        })
-        .collect();
+    let filtered = visible_connections(connections, group_jump_hosts, connected_ids, state, &query);
+    let selected: Vec<_> = filtered.iter().copied()
+        .filter(|conn| state.selected.contains(&conn.id)).collect();
 
+    let drag = drag::Sources::new(&selected, &sidebar_groups, state, &query, cx);
     let show_group_badge = !matches!(state.filter, ConnectionFilter::Group(_));
 
     let sidebar = div()
@@ -642,6 +693,7 @@ pub(crate) fn render_connections_view(
                     matches!(state.filter, ConnectionFilter::All),
                     theme,
                 )
+                .test_support()
                 .on_click(cx.listener(|app, _, window, cx| {
                     app.handle_connection_action(
                         ConnectionAction::Filter(ConnectionFilter::All),
@@ -658,6 +710,7 @@ pub(crate) fn render_connections_view(
                         matches!(state.filter, ConnectionFilter::Favorites),
                         theme,
                     )
+                    .map(|el| drag::favorites(el, busy, theme, cx))
                     .test_support()
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.handle_connection_action(
@@ -676,6 +729,7 @@ pub(crate) fn render_connections_view(
                         matches!(state.filter, ConnectionFilter::Connected),
                         theme,
                     )
+                    .test_support()
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.handle_connection_action(
                             ConnectionAction::Filter(ConnectionFilter::Connected),
@@ -718,9 +772,6 @@ pub(crate) fn render_connections_view(
         .child(
             div()
                 .id("connection-groups-list")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scrollbar()
                 .px(px(8.0))
                 .pb(px(12.0))
                 .flex()
@@ -731,8 +782,9 @@ pub(crate) fn render_connections_view(
                         &state.filter,
                         ConnectionFilter::Group(active) if active == &item.key
                     );
-                    render_group_sidebar_item(index, item, selected, busy, theme, cx)
-                })),
+                    render_group_sidebar_item(index, item, &drag, selected, busy, theme, cx)
+                }))
+                .map(|el| drag::viewport("groups-viewport", el, &state.drag.groups, theme)),
         );
 
     let header_title = match &state.filter {
@@ -833,6 +885,7 @@ pub(crate) fn render_connections_view(
                                     .prefix(Icon::new(IconName::Search).size(px(14.0))),
                             ),
                         )
+                        .child(state.columns.menu(cx))
                         .child(
                             dispatch_button(
                                 compact_button("connection-add", tr("新建连接"))
@@ -847,46 +900,38 @@ pub(crate) fn render_connections_view(
                 ),
         )
         .children(shared_strip)
+        .when(selected.len() > 1, |el| {
+            el.child(organize::toolbar(&selected, &available_groups, busy, theme, cx))
+        })
+        .when_some(state.undo_move.as_deref(), |el, moves| {
+            el.child(organize::undo_bar(moves, busy, theme, cx))
+        })
         .children(render_feedback(
             "connection-feedback-enter",
             state.progress,
-            state.feedback.as_ref(),
+            state.feedback.as_deref(),
             theme,
             cx,
         ))
         .child(
             div()
                 .id("connections-table")
-                .flex_1()
-                .min_h_0()
+                .track_focus(&state.table_focus)
+                .on_key_down(cx.listener(KunTerminalApp::connection_list_key))
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.clear_connection_selection(window, cx);
+                }))
+                .size_full()
                 .overflow_x_scroll()
+                .track_scroll(&state.table_scroll)
+                .lock_scroll_axis()
                 .child(
                     div()
                         .size_full()
-                        .min_w(px(630.0 + status_width() + actions_width()))
+                        .min_w(px(state.columns.min_width()))
                         .flex()
                         .flex_col()
-                        .child(
-                            table_line(theme)
-                                .flex_shrink_0()
-                                .py(px(10.0))
-                                .bg(theme.canvas)
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.muted_strong)
-                                .child(div().flex_1().child(crate::i18n::tr("别名 / 主机")))
-                                .child(div().w(px(92.0)).child(crate::i18n::tr("协议端口")))
-                                .child(div().w(px(148.0)).child(crate::i18n::tr("跳板机")))
-                                .child(div().w(px(76.0)).child(crate::i18n::tr("认证方式")))
-                                .child(div().w(px(120.0)).child(crate::i18n::tr("最近连接")))
-                                .child(div().w(px(status_width())).child(tr("状态")))
-                                .child(
-                                    div()
-                                        .w(px(actions_width()))
-                                        .text_right()
-                                        .child(crate::i18n::tr("操作")),
-                                ),
-                        )
+                        .child(state.columns.header(theme, cx))
                         .child(if filtered.is_empty() {
                             let empty_all = connections.is_empty();
                             let empty_connected = matches!(state.filter, ConnectionFilter::Connected)
@@ -968,12 +1013,11 @@ pub(crate) fn render_connections_view(
                         } else {
                             div()
                                 .id("connections-list")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scrollbar()
-                                .children(filtered.into_iter().map(|conn| {
+                                .children(filtered.into_iter().enumerate().map(|(index, conn)| {
                                     render_connection_row(
                                         conn,
+                                        index,
+                                        &drag,
                                         connections,
                                         group_jump_hosts,
                                         show_group_badge,
@@ -981,13 +1025,28 @@ pub(crate) fn render_connections_view(
                                         connected_ids.contains(&conn.id),
                                         connecting_ids.contains(&conn.id),
                                         busy,
+                                        state,
                                         theme,
                                         cx,
                                     )
                                 }))
+                                .map(|el| drag::viewport("connections-viewport", el, &state.drag.rows, theme))
                                 .into_any_element()
                         }),
-                ),
+                )
+                // Keep the viewport constrained even if an alias is wider than the window.
+                .map(|table| {
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(table)
+                        .child(ListScrollbar(
+                            Scrollbar::horizontal(&state.table_scroll),
+                            theme.secondary_text(),
+                        ))
+                }),
         );
 
     div()
@@ -1122,6 +1181,7 @@ fn group_menu_item(
 fn render_group_sidebar_item(
     index: usize,
     item: GroupSidebarItem,
+    drag: &drag::Sources,
     selected: bool,
     busy: bool,
     theme: &KunTheme,
@@ -1138,11 +1198,9 @@ fn render_group_sidebar_item(
     })
     .size(px(14.0))
     .flex_shrink_0()
-    .text_color(if selected {
-        theme.accent_text()
-    } else {
-        theme.secondary_text()
-    });
+    .text_color(group_color::current(&item.key, cx).color().unwrap_or_else(|| {
+        if selected { theme.accent_text() } else { theme.secondary_text() }
+    }));
 
     let jump_indicator = item.jump_host_name.clone().map(|jump_name| {
         let tip = if crate::i18n::english() {
@@ -1173,6 +1231,8 @@ fn render_group_sidebar_item(
 
     let body = div()
         .id(SharedString::from(format!("connection-group-{index}")))
+        .map(|el| drag.group(el, index, &item.key, busy, theme, cx))
+        .test_support()
         .w_full()
         .px(px(9.0))
         .py(px(7.0))
@@ -1324,6 +1384,15 @@ fn render_group_sidebar_item(
                     let popover = cx.weak_entity();
                     let pop_edit = popover.clone();
                     let pop_del = popover.clone();
+                    let color_key = menu_key.clone();
+                    let colors = group_color::palette(
+                        group_color::current(&menu_key, cx),
+                        &menu_theme,
+                        move |color, window, cx| {
+                            let _ = popover.update(cx, |pop, cx| pop.dismiss(window, cx));
+                            group_color::save(None, &color_key, Some(color), window, cx);
+                        },
+                    );
                     let app_edit = menu_app.clone();
                     let app_del = menu_app.clone();
                     let rename_key = menu_key.clone();
@@ -1335,7 +1404,7 @@ fn render_group_sidebar_item(
                         )))
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .w(px(if crate::i18n::english() { 116.0 } else { 104.0 }))
+                        .w(px(184.0))
                         .p(px(4.0))
                         .rounded(px(8.0))
                         .bg(menu_theme.surface)
@@ -1344,6 +1413,8 @@ fn render_group_sidebar_item(
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
+                        .child(div().p(px(6.)).child(colors))
+                        .child(div().h(px(1.)).bg(menu_theme.line_soft))
                         .child(
                             group_menu_item(
                                 SharedString::from(format!(
@@ -1409,6 +1480,7 @@ fn render_group_sidebar_item(
 
     div()
         .group("connection-group-row")
+        .flex_shrink_0()
         .relative()
         .rounded(px(7.0))
         .border_1()
@@ -2068,38 +2140,34 @@ fn render_group_shared_forwards_strip(
 #[allow(clippy::too_many_arguments)]
 fn render_connection_row(
     conn: &Connection,
+    index: usize,
+    drag: &drag::Sources,
     all_connections: &[Connection],
     group_jump_hosts: &BTreeMap<String, String>,
     show_group_badge: bool,
-    available_groups: &[String],
+    _available_groups: &[String],
     connected: bool,
     connecting: bool,
     busy: bool,
+    state: &ConnectionUi,
     theme: &KunTheme,
     cx: &Context<KunTerminalApp>,
 ) -> AnyElement {
+    use columns::Field;
+
+    let cols = &state.columns;
     let busy = busy || connecting;
     let ftp = is_ftp(conn);
     let protocol = if ftp { "FTP" } else { "SSH" };
-    let port = if conn.port > 0 {
-        conn.port
-    } else if ftp {
-        21
-    } else {
-        22
-    };
+    let port = columns::port(conn);
     let status_color = if connected {
         theme.success
     } else {
         theme.muted
     };
-    let auth = if conn.auth_type.trim().eq_ignore_ascii_case("key") {
-        crate::i18n::tr("私钥")
-    } else {
-        crate::i18n::tr("密码")
-    };
+    let auth = columns::auth(conn);
     let deps = bastion_dependents(&conn.id, all_connections, group_jump_hosts);
-    let jump_cell: AnyElement = if ftp {
+    let jump_cell: AnyElement = if ftp || !cols.visible(Field::Jump) {
         div()
             .text_color(theme.muted)
             .child("—")
@@ -2166,12 +2234,10 @@ fn render_connection_row(
     };
 
     let app_menu = cx.weak_entity();
-    let profile_marks = conn.marks;
     let id = conn.id.clone();
     let open_id = conn.id.clone();
-    let id_menu = conn.id.clone();
-    let current_group = group_name(conn).to_owned();
-    let target_groups = available_groups.to_vec();
+    let menu_id = conn.id.clone();
+    let selected = state.selected.contains(&conn.id);
     let connect = if connected {
         dispatch_button(
             compact_button("disconnect", tr("断开")).danger(),
@@ -2187,37 +2253,43 @@ fn render_connection_row(
     };
     table_line(theme)
         .id(SharedString::from(format!("connection-{}", conn.id)))
+        .map(|el| drag.row_target(el, conn, index, busy, theme, cx))
         .group("connection-row")
-        .py(px(10.0))
-        .hover(|el| el.bg(theme.surface_hover))
+        // Row buttons can focus a new terminal or dialog. Only bare table
+        // space should run the outer clear-selection / focus handler.
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .h(px(if cols.compact { 44.0 } else { 66.0 }))
+        .flex_shrink_0()
+        .when(selected, |el| el.bg(theme.primary_soft))
+        .when(!selected, |el| el.hover(|el| el.bg(theme.surface_hover)))
         .child(marks::row_buttons(conn, busy, theme, cx))
         .child(
             div()
                 .id(SharedString::from(format!("connection-open-{}", conn.id)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(!busy, |el| drag.row_source(el, conn, selected, theme))
                 .flex_1()
                 .min_w_0()
+                .h_full()
                 .flex()
                 .items_center()
-                .when(!busy, |el| {
-                    el.cursor_pointer().on_click(cx.listener(
-                        move |app, event: &ClickEvent, window, cx| {
-                            if event.click_count() == 2 {
-                                app.handle_connection_action(
-                                    ConnectionAction::OpenOrConnect(open_id.clone()),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        },
-                    ))
-                })
+                .test_support()
+                .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
+                    app.click_connection(&open_id, event, busy, window, cx);
+                    cx.stop_propagation();
+                }))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
+                    cols.identity()
+                        .id(SharedString::from(format!("connection-identity-{}", conn.id)))
                         .flex()
                         .flex_col()
-                        .gap(px(3.0))
+                        .gap(px(if cols.compact { 0.0 } else { 3.0 }))
+                        .when(cols.compact, |el| el.line_height(px(16.0)))
+                        .tooltip({
+                            let label = format!("{} · {}@{}:{port}", conn.name, conn.username, conn.host);
+                            move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+                        })
+                        .test_support()
                         .child(
                             div()
                                 .flex()
@@ -2232,7 +2304,7 @@ fn render_connection_row(
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .text_sm()
+                                        .map(|el| if cols.compact { el.text_xs() } else { el.text_sm() })
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .truncate()
                                         .child(conn.name.clone()),
@@ -2295,47 +2367,29 @@ fn render_connection_row(
                                 ),
                         ),
                 )
-                .child(
-                    div()
-                        .w(px(92.0))
-                        .flex_shrink_0()
-                        .child(format!("{protocol} · {port}")),
-                )
-                .child(
-                    div()
-                        .w(px(148.0))
-                        .pr(px(8.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .child(jump_cell),
-                )
-                .child(
-                    div()
-                        .w(px(76.0))
-                        .flex_shrink_0()
-                        .text_color(theme.muted_strong)
-                        .child(auth),
-                )
-                .child(
-                    div()
-                        .w(px(120.0))
-                        .flex_shrink_0()
+                .children(cols.cell(Field::Port, |cell| {
+                    cell.id(SharedString::from(format!("connection-port-{}", conn.id)))
+                        .test_support()
                         .truncate()
-                        .text_color(theme.secondary_text())
-                        .child(
-                            if conn.last_connected.is_empty() || conn.last_connected == "-" {
-                                "—".to_owned()
-                            } else {
-                                conn.last_connected.clone()
-                            },
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(status_width()))
-                        .flex_shrink_0()
-                        .flex()
+                        .child(format!("{protocol} · {port}"))
+                }))
+                .children(cols.cell(Field::Jump, |cell| {
+                    cell.flex().items_center().child(jump_cell)
+                }))
+                .children(cols.cell(Field::Auth, |cell| {
+                    cell.truncate().text_color(theme.muted_strong).child(auth)
+                }))
+                .children(cols.cell(Field::Recent, |cell| {
+                    cell.truncate().text_color(theme.secondary_text()).child(
+                        if conn.last_connected.is_empty() || conn.last_connected == "-" {
+                            "—".to_owned()
+                        } else {
+                            conn.last_connected.clone()
+                        },
+                    )
+                }))
+                .children(cols.cell(Field::Status, |cell| {
+                    cell.flex()
                         .items_center()
                         .gap(px(6.0))
                         .when(connecting, |el| {
@@ -2353,8 +2407,8 @@ fn render_connection_row(
                                 } else {
                                     crate::i18n::tr("未连接")
                                 })
-                        }),
-                ),
+                        })
+                })),
         )
         .child(
             div()
@@ -2401,126 +2455,7 @@ fn render_connection_row(
                 ),
         )
         .context_menu(move |menu, window, cx| {
-            let mut menu = menu
-                .item(
-                    PopupMenuItem::new(tr("编辑连接"))
-                        .icon(Icon::new(IconName::Pencil))
-                        .disabled(busy)
-                        .on_click({
-                            let app = app_menu.clone();
-                            let id = id_menu.clone();
-                            move |_, window, cx| {
-                                let _ = app.update(cx, |app, cx| {
-                                    app.handle_connection_action(
-                                        ConnectionAction::Edit(id.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(tr("复制连接配置"))
-                        .icon(Icon::new(IconName::Copy))
-                        .disabled(busy)
-                        .on_click({
-                            let app = app_menu.clone();
-                            let id = id_menu.clone();
-                            move |_, window, cx| {
-                                let _ = app.update(cx, |app, cx| {
-                                    app.handle_connection_action(
-                                        ConnectionAction::Duplicate(id.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }),
-                );
-            menu = menu.separator();
-            for mark in marks::Mark::ALL {
-                let active = mark.enabled(profile_marks);
-                let app = app_menu.clone();
-                let id = id_menu.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(mark.action(active))
-                        .icon(Icon::new(mark.icon(active)))
-                        .disabled(busy)
-                        .on_click(move |_, window, cx| {
-                            let _ = app.update(cx, |app, cx| {
-                                app.handle_connection_action(
-                                    ConnectionAction::SetMark(id.clone(), mark, !active),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }),
-                );
-            }
-            if !target_groups.is_empty() || !current_group.is_empty() {
-                let sub_app = app_menu.clone();
-                let sub_id = id_menu.clone();
-                let sub_current = current_group.clone();
-                let sub_groups = target_groups.clone();
-                menu = menu.separator().submenu_with_icon(
-                    Some(Icon::new(IconName::Layers)),
-                    tr("移动到分组"),
-                    window,
-                    cx,
-                    move |sub, _, _| {
-                        let mut sub = sub.item(
-                            PopupMenuItem::new(tr("默认"))
-                                .checked(sub_current.is_empty())
-                                .disabled(busy || sub_current.is_empty())
-                                .on_click({
-                                    let app = sub_app.clone();
-                                    let id = sub_id.clone();
-                                    move |_, window, cx| {
-                                        let _ = app.update(cx, |app, cx| {
-                                            app.handle_connection_action(
-                                                ConnectionAction::MoveToGroup(
-                                                    id.clone(),
-                                                    String::new(),
-                                                ),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
-                        );
-                        if !sub_groups.is_empty() {
-                            sub = sub.separator();
-                            for group in &sub_groups {
-                                let is_current = sub_current == *group;
-                                let target = group.clone();
-                                let app = sub_app.clone();
-                                let id = sub_id.clone();
-                                sub = sub.item(
-                                    PopupMenuItem::new(group.clone())
-                                        .checked(is_current)
-                                        .disabled(busy || is_current)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = app.update(cx, |app, cx| {
-                                                app.handle_connection_action(
-                                                    ConnectionAction::MoveToGroup(
-                                                        id.clone(),
-                                                        target.clone(),
-                                                    ),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                );
-                            }
-                        }
-                        sub
-                    },
-                );
-            }
-            menu
+            organize::context_menu(menu, &app_menu, &menu_id, connected, busy, window, cx)
         })
         .into_any_element()
 }
@@ -2720,7 +2655,7 @@ pub(crate) fn render_connection_modal(
         None => {
             if let Some(group_editor) = &state.group_editor {
                 let title = if group_editor.renaming.is_some() {
-                    tr("重命名分组")
+                    if crate::i18n::english() { "Edit group" } else { "编辑分组" }
                 } else {
                     tr("新建分组")
                 };
@@ -2841,17 +2776,29 @@ pub(crate) fn render_connection_modal(
 fn group_editor_body(
     editor: &GroupEditor,
     theme: &KunTheme,
-    cx: &App,
+    cx: &Context<KunTerminalApp>,
 ) -> impl IntoElement {
-    let error_fb = editor.error.as_ref().map(|err| Feedback {
+    let app = cx.weak_entity();
+    let color = editor.color.unwrap_or_else(|| {
+        group_color::current(editor.renaming.as_deref().unwrap_or_default(), cx)
+    });
+    let error_fb = editor.error.as_deref().map(|err| Feedback {
         success: false,
-        message: err.clone().into(),
+        message: err.into(),
     });
     div()
         .flex()
         .flex_col()
         .gap(px(10.0))
         .child(field(tr("分组名称"), Input::new(&editor.name), theme))
+        .child(group_color::palette(color, theme, move |choice, _, cx| {
+            let _ = app.update(cx, |app, cx| {
+                if let Some(editor) = app.connection_ui.group_editor.as_mut() {
+                    editor.color = Some(choice);
+                    cx.notify();
+                }
+            });
+        }))
         .when(editor.renaming.is_some(), |el| {
             el.child(
                 div()
@@ -3687,7 +3634,7 @@ fn editor_fields(
         .children(render_feedback(
             "connection-editor-feedback-enter",
             progress,
-            editor.feedback.as_ref(),
+            editor.feedback.as_deref(),
             theme,
             cx,
         ))
@@ -4229,18 +4176,18 @@ mod locale_tests {
                     jump_host_name: None,
                 },
                 GroupSidebarItem {
-                    key: "Prod".into(),
-                    connection_count: 1,
-                    connected_count: 1,
-                    shared_forward_count: 1,
-                    jump_host_name: Some("Pub Bastion".into()),
-                },
-                GroupSidebarItem {
                     key: "Staging".into(),
                     connection_count: 0,
                     connected_count: 0,
                     shared_forward_count: 0,
                     jump_host_name: None,
+                },
+                GroupSidebarItem {
+                    key: "Prod".into(),
+                    connection_count: 1,
+                    connected_count: 1,
+                    shared_forward_count: 1,
+                    jump_host_name: Some("Pub Bastion".into()),
                 },
             ]
         );

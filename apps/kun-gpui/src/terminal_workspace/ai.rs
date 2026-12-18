@@ -3,6 +3,7 @@ mod model_picker;
 mod tasks;
 mod waiting;
 
+use crate::feedback::Timed;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -50,7 +51,11 @@ pub(super) struct Copilot {
     attachments: Vec<Attachment>,
     job: Option<tokio::task::AbortHandle>,
     task: Option<Task>,
-    error: Option<String>,
+    error: Option<Timed<String>>,
+}
+
+fn ai_error(message: impl Into<String>, cx: &mut Context<TerminalWorkspace>) -> Timed<String> {
+    Timed::new(message.into(), cx, |ws| ws.copilot.error = None)
 }
 
 impl Copilot {
@@ -61,7 +66,7 @@ impl Copilot {
         })
         .detach();
         cx.observe_global::<AiProviders>(|workspace, cx| {
-            if workspace.is_ai_open {
+            if workspace.drawer == Some(super::Drawer::Ai) {
                 cx.notify();
             }
         })
@@ -123,13 +128,13 @@ impl TerminalWorkspace {
             return;
         }
         if !self.copilot.attachments.is_empty() && !providers.supports_images() {
-            self.copilot.error = Some("请移除图片或选择支持图片的模型".into());
+            self.copilot.error = Some(ai_error("请移除图片或选择支持图片的模型", cx));
             cx.notify();
             return;
         }
         let task_mode = self.copilot.task_mode;
         if task_mode && self.copilot.task.as_ref().is_some_and(Task::pending) {
-            self.copilot.error = Some("请先完成或取消当前任务。".into());
+            self.copilot.error = Some(ai_error("请先完成或取消当前任务。", cx));
             cx.notify();
             return;
         }
@@ -146,7 +151,7 @@ impl TerminalWorkspace {
             },
         );
         if task_mode && session.is_none() {
-            self.copilot.error = Some("选择终端会话后才能创建任务。".into());
+            self.copilot.error = Some(ai_error("选择终端会话后才能创建任务。", cx));
             cx.notify();
             return;
         }
@@ -252,9 +257,9 @@ impl TerminalWorkspace {
                                     workspace.save_ai_task(cx);
                                 }
                             }
-                            Ok(Err(err)) => workspace.copilot.error = Some(err.to_string()),
+                            Ok(Err(err)) => workspace.copilot.error = Some(ai_error(err.to_string(), cx)),
                             Err(err) if !err.is_cancelled() => {
-                                workspace.copilot.error = Some(err.to_string())
+                                workspace.copilot.error = Some(ai_error(err.to_string(), cx))
                             }
                             Err(_) => {}
                         }
@@ -264,7 +269,7 @@ impl TerminalWorkspace {
                 })
                 .detach();
             }
-            Err(err) => self.copilot.error = Some(err.to_string()),
+            Err(err) => self.copilot.error = Some(ai_error(err.to_string(), cx)),
         }
         cx.notify();
     }
@@ -297,7 +302,7 @@ impl TerminalWorkspace {
                         images.truncate(4usize.saturating_sub(workspace.copilot.attachments.len()));
                         workspace.copilot.attachments.extend(images);
                     }
-                    Err(err) => workspace.copilot.error = Some(err),
+                    Err(err) => workspace.copilot.error = Some(ai_error(err, cx)),
                 }
                 cx.notify();
             });
@@ -535,9 +540,7 @@ impl TerminalWorkspace {
                     .child(
                         icon_button("ai-close", IconName::X, tr("收起 AI 助手")).on_click(
                             cx.listener(|workspace, _, window, cx| {
-                                workspace.is_ai_open = false;
-                                workspace.focus_active_terminal(window, cx);
-                                cx.notify();
+                                workspace.set_drawer(None, window, cx);
                             }),
                         ),
                     ),
@@ -632,7 +635,7 @@ impl TerminalWorkspace {
                                 .child(hint),
                         )
                     })
-                    .when_some(state.error.clone(), |el, message| {
+                    .when_some(state.error.as_deref(), |el, message| {
                         el.child(enter_feedback(
                             div()
                                 .flex()
@@ -648,7 +651,7 @@ impl TerminalWorkspace {
                                         .size(px(14.0))
                                         .flex_shrink_0(),
                                 )
-                                .child(div().min_w_0().flex_1().child(crate::i18n::error(&message)))
+                                .child(div().min_w_0().flex_1().child(crate::i18n::error(message)))
                                 .child(
                                     small_icon_button("ai-dismiss-error", IconName::X, tr("关闭提示"))
                                         .on_click(cx.listener(|workspace, _, _, cx| {

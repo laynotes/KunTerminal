@@ -503,7 +503,7 @@ mod tests {
                     cx,
                 );
                 ws.insert_tab("pane".into(), pane, "Demo".into(), window, cx);
-                ws.is_commands_open = true;
+                ws.drawer = Some(crate::terminal_workspace::Drawer::Commands);
                 ws.open_command_draft(Some(CustomCommand::default()), None, window, cx);
                 ws
             });
@@ -578,7 +578,8 @@ mod tests {
             window.click(id, cx);
         });
         let command = String::from_utf8(writes.try_recv().unwrap()).unwrap();
-        assert!(command.contains("su - capaa"));
+        assert!(command.contains("/bin/su -l --session-command"));
+        assert!(command.contains(" capaa </dev/tty"));
         assert!(!command.contains("test-only"));
         for prompt in ["Password: ", "\r\nroot@test # "] {
             assert!(writes.is_empty());
@@ -641,7 +642,7 @@ mod tests {
                 command.id = "switch".into();
                 command.steps[1].id = "saved".into();
                 command.steps.resize(24, command.steps[2].clone());
-                view.is_commands_open = true;
+                view.drawer = Some(crate::terminal_workspace::Drawer::Commands);
                 view.open_command_draft(Some(command), None, window, cx);
                 view
             });

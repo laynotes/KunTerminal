@@ -4,6 +4,7 @@ use std::sync::Arc;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{AppContext, Context, Entity, FocusHandle, Window};
 use kun_core::CoreError;
+use crate::feedback::{FormError, Timed};
 use kun_core::sftp::{
     DeletePlan, RemotePath, create_local_dir, delete_local, preview_local_delete, rename_local,
 };
@@ -59,7 +60,7 @@ pub(crate) struct FileOperationDialog {
     preview: Option<DeletePreview>,
     pub preview_loading: bool,
     pub busy: bool,
-    pub error: Option<String>,
+    pub error: Option<FormError>,
 }
 
 impl FileOperationDialog {
@@ -196,7 +197,7 @@ impl KunTerminalApp {
                     dialog.preview_loading = false;
                     match result {
                         Ok(preview) => dialog.preview = Some(preview),
-                        Err(err) => dialog.error = Some(err.to_string()),
+                        Err(err) => dialog.error = Some(FormError::Validation(err.to_string())),
                     }
                     cx.notify();
                 }
@@ -284,7 +285,17 @@ impl KunTerminalApp {
                         app.report_sftp_result(true, message, cx);
                     }
                     Err(err) => {
-                        dialog.error = Some(err.to_string());
+                        // Delete cannot proceed without a valid preview. Keep the
+                        // reason visible for as long as that action is disabled.
+                        dialog.error = Some(if dialog.input.is_none() {
+                            FormError::Validation(err.to_string())
+                        } else {
+                            FormError::Operation(Timed::new(err.to_string(), cx, |app| {
+                                if let Some(dialog) = &mut app.sftp.file_operation {
+                                    dialog.error = None;
+                                }
+                            }))
+                        });
                     }
                 }
                 app.handle_sftp_action(SftpAction::Refresh(side), window, cx);

@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::views::connections::columns::Columns;
 use gpui_kit::{Global, WindowId};
 use kun_core::{ConfigStore, InProcessBackend, SessionBackend, daemon::DaemonBackend};
 use kun_layout::LayoutNode;
@@ -21,8 +22,31 @@ pub(crate) struct SavedBounds {
 pub(crate) struct SavedTab {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub options: TabOptions,
     pub layout: LayoutNode,
     pub focused_pane_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct TabOptions {
+    pub alias: String,
+    pub pinned: bool,
+    pub color: TabColor,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TabColor {
+    Blue,
+    Teal,
+    Amber,
+    Pink,
+    Purple,
+    #[default]
+    #[serde(other)]
+    Default,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -31,18 +55,45 @@ pub(crate) struct SavedWindow {
     pub bounds: Option<SavedBounds>,
     pub tabs: Vec<SavedTab>,
     pub active: Option<String>,
-    #[serde(default = "default_ai_width")]
-    pub ai_width: f32,
+    #[serde(flatten)]
+    pub panels: PanelWidths,
 }
 
-pub(crate) fn default_ai_width() -> f32 {
-    380.0
+// Flattened so existing layout.json files retain their ai_width preference.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct PanelWidths {
+    pub ai_width: f32,
+    pub commands_width: f32,
+    pub history_width: f32,
+    pub forwards_width: f32,
+}
+
+impl Default for PanelWidths {
+    fn default() -> Self {
+        Self {
+            ai_width: 380.,
+            commands_width: 360.,
+            history_width: 370.,
+            forwards_width: 360.,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SavedLayout {
     version: u32,
     windows: Vec<SavedWindow>,
+    #[serde(default, deserialize_with = "read_columns")]
+    columns: Columns,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    group_colors: HashMap<String, TabColor>,
+}
+
+// An unfamiliar column from a newer release should not discard saved sessions.
+fn read_columns<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Columns, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 pub(crate) struct DesktopRuntime {
@@ -86,6 +137,8 @@ impl DesktopRuntime {
             .unwrap_or_else(|| SavedLayout {
                 version: 1,
                 windows: Vec::new(),
+                columns: Columns::default(),
+                group_colors: HashMap::new(),
             });
         Self {
             config,
@@ -100,6 +153,55 @@ impl DesktopRuntime {
         }
     }
 
+    pub(crate) fn group_color(&self, key: &str) -> TabColor {
+        self.layout
+            .group_colors
+            .get(key)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Keep user-chosen colors independent of production flags and SSH settings.
+    /// A merge keeps the destination's color unless the editor set one explicitly.
+    pub(crate) fn record_group_color(
+        &mut self,
+        previous: Option<&str>,
+        key: &str,
+        choice: Option<TabColor>,
+    ) -> bool {
+        let colors = &mut self.layout.group_colors;
+        let moved = previous
+            .filter(|&old| old != key)
+            .and_then(|old| colors.remove(old));
+        let next = choice
+            .or_else(|| colors.get(key).copied())
+            .or(moved)
+            .unwrap_or_default();
+        let changed = moved.is_some() || colors.get(key).copied().unwrap_or_default() != next;
+        if changed {
+            if next == TabColor::Default {
+                colors.remove(key);
+            } else {
+                colors.insert(key.to_owned(), next);
+            }
+            self.dirty = true;
+        }
+        changed
+    }
+
+    pub(crate) fn columns(&self) -> Columns {
+        self.layout.columns.clone()
+    }
+
+    pub(crate) fn record_columns(&mut self, columns: Columns) -> bool {
+        if self.layout.columns == columns {
+            return false;
+        }
+        self.layout.columns = columns;
+        self.dirty = true;
+        true
+    }
+
     pub fn windows(&self) -> Vec<SavedWindow> {
         if self.backend.is_daemon() {
             self.layout.windows.clone()
@@ -112,7 +214,7 @@ impl DesktopRuntime {
                     bounds: saved.bounds,
                     tabs: Vec::new(),
                     active: None,
-                    ai_width: saved.ai_width,
+                    panels: saved.panels,
                 })
                 .into_iter()
                 .collect()
@@ -173,10 +275,44 @@ mod tests {
     use kun_layout::SplitDirection;
 
     #[test]
+    fn old_tabs_load_with_plain_titles_and_unknown_colors_are_ignored() {
+        let old = r#"{"id":"t","title":"Shell","focused_pane_id":"p","layout":{"type":"pane","id":"p","kind":"terminal"}}"#;
+        let tab: SavedTab = serde_json::from_str(old).unwrap();
+        assert_eq!(tab.options, TabOptions::default());
+        let options: TabOptions =
+            serde_json::from_str(r#"{"color":"missing","pinned":true}"#).unwrap();
+        assert_eq!(options.color, TabColor::Default);
+        assert!(options.pinned);
+    }
+
+    #[test]
+    fn unknown_columns_do_not_invalidate_the_window_layout() {
+        let layout: SavedLayout = serde_json::from_str(
+            r#"{"version":1,"windows":[{"id":"w","bounds":null,"tabs":[],"active":null}],"columns":{"hidden":["future"]}}"#
+        ).unwrap();
+        assert_eq!(layout.windows[0].id, "w");
+        assert_eq!(layout.columns, Columns::default());
+        let dir = tempfile::tempdir().unwrap();
+        let config = ConfigStore::at(dir.path().join("config.json"));
+        let mut runtime = DesktopRuntime::with_config(config.clone());
+        let compact: Columns =
+            serde_json::from_str(r#"{"compact":true,"hidden":["port"]}"#).unwrap();
+        assert!(runtime.record_columns(compact.clone()));
+        runtime.flush().unwrap();
+        assert_eq!(DesktopRuntime::with_config(config).columns(), compact);
+    }
+
+    #[test]
     fn existing_layout_uses_the_original_copilot_width() {
         let existing = r#"{"id":"window","bounds":null,"tabs":[],"active":null}"#;
         let saved: SavedWindow = serde_json::from_str(existing).unwrap();
-        assert_eq!(saved.ai_width, 380.0);
+        assert_eq!(saved.panels, PanelWidths::default());
+        let legacy: SavedWindow = serde_json::from_str(
+            r#"{"id":"w","bounds":null,"tabs":[],"active":null,"ai_width":432}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.panels.ai_width, 432.);
+        assert_eq!(legacy.panels.history_width, 370.);
     }
 
     #[test]
@@ -203,11 +339,21 @@ mod tests {
             tabs: vec![SavedTab {
                 id: "tab".into(),
                 title: "Shell".into(),
+                options: TabOptions {
+                    alias: "Build".into(),
+                    pinned: true,
+                    color: TabColor::Teal,
+                },
                 layout: node,
                 focused_pane_id: "ssh-pane".into(),
             }],
             active: Some("tab".into()),
-            ai_width: 465.0,
+            panels: PanelWidths {
+                ai_width: 465.,
+                commands_width: 410.,
+                history_width: 350.,
+                forwards_width: 505.,
+            },
         };
         assert!(runtime.record(window_id, state.clone()));
         assert!(!path.exists());
@@ -229,11 +375,16 @@ mod tests {
             tabs: vec![SavedTab {
                 id: "t1".into(),
                 title: "Shell".into(),
+                options: TabOptions::default(),
                 layout: LayoutNode::terminal_pane("p1", "s1", "Shell"),
                 focused_pane_id: "p1".into(),
             }],
             active: Some("t1".into()),
-            ai_width: 440.0,
+            panels: PanelWidths {
+                ai_width: 440.,
+                commands_width: 401.,
+                ..Default::default()
+            },
         };
         let mut second = window.clone();
         second.id = "w2".into();
@@ -256,6 +407,6 @@ mod tests {
         );
         assert!(restored[0].tabs.is_empty());
         assert!(restored[0].active.is_none());
-        assert_eq!(restored[0].ai_width, 440.0);
+        assert_eq!(restored[0].panels.ai_width, 440.0);
     }
 }

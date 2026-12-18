@@ -1,3 +1,4 @@
+use super::ai_error;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::{
@@ -170,7 +171,7 @@ impl TerminalWorkspace {
                 }
             })
         {
-            self.copilot.error = Some(err.to_string());
+            self.copilot.error = Some(ai_error(err.to_string(), cx));
             cx.notify();
         }
     }
@@ -215,7 +216,7 @@ impl TerminalWorkspace {
         let Some(terminal) =
             terminal.filter(|pane| task.session.as_deref() == Some(&pane.read(cx).session_id))
         else {
-            self.copilot.error = Some("原终端会话已关闭或更换。".into());
+            self.copilot.error = Some(ai_error("原终端会话已关闭或更换。", cx));
             self.copilot.scroll.request(TASK_ACTIONS.into());
             cx.notify();
             return;
@@ -237,7 +238,7 @@ impl TerminalWorkspace {
                 })
                 .detach();
             }
-            Err(err) => self.copilot.error = Some(err),
+            Err(err) => self.copilot.error = Some(ai_error(err, cx)),
         }
         self.copilot.scroll.request(TASK_ACTIONS.into());
         cx.notify();
@@ -270,7 +271,7 @@ impl TerminalWorkspace {
         if let Err(err) = ConfigStore::default_store()
             .update_ai_records(AiCollection::Audit, |records| records.push(record))
         {
-            self.copilot.error = Some(err.to_string());
+            self.copilot.error = Some(ai_error(err.to_string(), cx));
         }
         task.advance();
         // A result can add several rows while the user is reading older
@@ -344,7 +345,7 @@ impl TerminalWorkspace {
                 .await;
             let _ = this.update(cx, |workspace, cx| {
                 if let Err(err) = result {
-                    workspace.copilot.error = Some(err.to_string());
+                    workspace.copilot.error = Some(ai_error(err.to_string(), cx));
                 } else {
                     workspace.copilot.transcript.push(kun_core::ai::Message {
                         role: "assistant".into(),
@@ -670,7 +671,7 @@ mod tests {
                     window,
                     cx,
                 );
-                ws.is_ai_open = true;
+                ws.drawer = Some(crate::terminal_workspace::Drawer::Ai);
                 for _ in 0..25 {
                     ws.copilot.transcript.push(kun_core::ai::Message {
                         role: "user".into(),

@@ -1,3 +1,9 @@
+#[cfg(test)]
+mod drag_tests;
+mod organize;
+pub(crate) use organize::BatchAction;
+
+use crate::feedback::{FormError, Timed};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -12,7 +18,7 @@ use super::sftp::{RemoteClient, Side, endpoint_name};
 use super::{Feedback, KunTerminalApp, MainTab};
 use crate::i18n::{Message, tr};
 use crate::terminal_view::TerminalSessionStatus;
-use crate::views::connections::{ConnectionEditor, GroupEditor};
+use crate::views::connections::{ConnectionEditor, GroupEditor, group_color};
 use crate::views::connections::marks::Mark;
 
 // Notify other windows without sharing a profile or any of its credentials.
@@ -78,7 +84,9 @@ pub(crate) enum ConnectionAction {
     Delete(String),
     Disconnect(String),
     OpenOrConnect(String),
-    MoveToGroup(String, String),
+    Files(String),
+    CopyHost(String),
+    CopySsh(String),
     Run(String, SshOperation),
     SetKeyAuth(bool),
     SetLoginCommand(String),
@@ -153,18 +161,28 @@ pub(crate) enum ConnectionConfirmation {
 pub(crate) struct ConnectionUi {
     pub search: Entity<InputState>,
     pub filter: ConnectionFilter,
+    pub table_focus: FocusHandle,
+    pub table_scroll: gpui_kit::ScrollHandle,
+    pub selected: std::collections::HashSet<String>,
+    pub columns: crate::views::connections::columns::Columns,
+    pub drag: crate::views::connections::drag::DragState,
+    pub(crate) undo_move: Option<Timed<Vec<(String, String, String)>>>,
+    selection_anchor: Option<String>,
+    column_save: Option<gpui_kit::Task<()>>,
+    batch_slots: Arc<tokio::sync::Semaphore>,
     pub editor: Option<ConnectionEditor>,
     pub group_editor: Option<GroupEditor>,
     pub confirmation: Option<ConnectionConfirmation>,
     pub modal_focus: FocusHandle,
     pub progress: Option<&'static str>,
-    pub feedback: Option<Feedback>,
+    pub feedback: Option<Timed<Feedback>>,
     pending_host_keys: HashMap<String, ConnectionConfirmation>,
     return_focus: Option<FocusHandle>,
 }
 
 impl ConnectionUi {
     pub(super) fn new(window: &mut Window, cx: &mut Context<KunTerminalApp>) -> Self {
+        organize::observe_changes(cx);
         cx.observe_global::<DisconnectedProfile>(|app, cx| {
             let id = cx.global::<DisconnectedProfile>().0.clone();
             app.terminal_workspace
@@ -206,8 +224,9 @@ impl ConnectionUi {
         .detach();
         let search = cx.new(|cx| InputState::new(window, cx));
         crate::i18n::placeholder(&search, "搜索别名、主机或用户名", window, cx);
-        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&search, |app, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                app.connection_ui.clear_selection();
                 cx.notify();
             }
         })
@@ -215,6 +234,15 @@ impl ConnectionUi {
         Self {
             search,
             filter: ConnectionFilter::All,
+            table_focus: cx.focus_handle(),
+            table_scroll: gpui_kit::ScrollHandle::new(),
+            selected: Default::default(),
+            selection_anchor: None,
+            undo_move: None,
+            drag: Default::default(),
+            columns: cx.global::<crate::persistence::DesktopRuntime>().columns(),
+            column_save: None,
+            batch_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             editor: None,
             group_editor: None,
             confirmation: None,
@@ -273,7 +301,13 @@ impl KunTerminalApp {
         }
 
         match action {
-            ConnectionAction::Filter(filter) => self.connection_ui.filter = filter,
+            ConnectionAction::Filter(filter) => {
+                self.connection_ui.clear_selection();
+                self.connection_ui.filter = filter;
+                if !self.connection_ui.search.read(cx).is_composing() {
+                    window.focus(&self.connection_ui.table_focus, cx);
+                }
+            }
             ConnectionAction::SetMark(id, mark, enabled) => {
                 match self
                     .config_store
@@ -411,9 +445,13 @@ impl KunTerminalApp {
                     }
                 }
             }
-            ConnectionAction::MoveToGroup(id, target_group) => {
-                self.move_connection_to_group(id, target_group, cx);
+            ConnectionAction::Files(id) => {
+                if let Some(conn) = self.saved_ssh_connection(&id) {
+                    self.open_terminal_files(conn, None, window, cx);
+                }
             }
+            ConnectionAction::CopyHost(id) => self.copy_endpoint(&id, false, window, cx),
+            ConnectionAction::CopySsh(id) => self.copy_endpoint(&id, true, window, cx),
             ConnectionAction::Run(id, operation) => {
                 if let Some(conn) = self.saved_connection(&id).cloned() {
                     let operation = if operation == SshOperation::Connect && is_ftp(&conn) {
@@ -651,7 +689,7 @@ impl KunTerminalApp {
         cx.notify();
     }
 
-    fn saved_connection(&self, id: &str) -> Option<&Connection> {
+    pub(crate) fn saved_connection(&self, id: &str) -> Option<&Connection> {
         self.config_info
             .state
             .connections
@@ -977,23 +1015,28 @@ impl KunTerminalApp {
     }
 
     fn save_group_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((renaming, raw_name)) = self
+        let Some((renaming, raw_name, color)) = self
             .connection_ui
             .group_editor
             .as_ref()
-            .map(|editor| (editor.renaming.clone(), editor.name.read(cx).value().trim().to_owned()))
+            .map(|editor| (
+                editor.renaming.clone(),
+                editor.name.read(cx).value().trim().to_owned(),
+                editor.color,
+            ))
         else {
             return;
         };
         if raw_name.is_empty() {
             if let Some(editor) = &mut self.connection_ui.group_editor {
-                editor.error = Some("分组名称不能为空。".into());
+                editor.error = Some(FormError::Validation("分组名称不能为空。".into()));
             }
             return;
         }
         match renaming {
             None => match self.config_store.add_connection_group(&raw_name) {
                 Ok(groups) => {
+                    group_color::save(None, &raw_name, color, window, cx);
                     self.config_info.state.connection_groups = groups;
                     self.config_info.loaded_from_disk = true;
                     self.config_info.warning = None;
@@ -1009,18 +1052,24 @@ impl KunTerminalApp {
                 }
                 Err(err) => {
                     if let Some(editor) = &mut self.connection_ui.group_editor {
-                        editor.error = Some(err.to_string());
+                        editor.error = Some(FormError::Operation(Timed::new(err.to_string(), cx, |app| {
+                            app.clear_group_editor_error();
+                        })));
                     }
                 }
             },
             Some(old_name) => {
                 if old_name == raw_name {
+                    group_color::save(None, &raw_name, color, window, cx);
                     self.connection_ui.group_editor = None;
                     self.restore_connection_focus(window, cx);
                     return;
                 }
                 match self.config_store.rename_connection_group(&old_name, &raw_name) {
                     Ok(result) => {
+                        group_color::save(Some(&old_name), &raw_name, color, window, cx);
+                        self.connection_ui.clear_selection();
+                        self.connection_ui.undo_move = None;
                         self.config_info.state.connection_groups = result.groups;
                         self.config_info.state.connections = result.connections;
                         self.config_info.state.port_forwards = result.port_forwards.clone();
@@ -1046,7 +1095,9 @@ impl KunTerminalApp {
                     }
                     Err(err) => {
                         if let Some(editor) = &mut self.connection_ui.group_editor {
-                            editor.error = Some(err.to_string());
+                            editor.error = Some(FormError::Operation(Timed::new(err.to_string(), cx, |app| {
+                            app.clear_group_editor_error();
+                        })));
                         }
                     }
                 }
@@ -1068,7 +1119,7 @@ impl KunTerminalApp {
     }
 
     pub(super) fn present_ssh_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.connection_ui.pending_host_keys.is_empty() {
+        if self.quick_open.visible() || self.connection_ui.pending_host_keys.is_empty() {
             return;
         }
         // A background handshake must never interrupt another tab or replace
@@ -1124,71 +1175,10 @@ impl KunTerminalApp {
         self.config_info.loaded_from_disk = true;
         self.config_info.warning = None;
         self.connection_ui.editor = None;
+        self.connection_ui.undo_move = None;
         self.reset_missing_connection_group();
         self.restore_connection_focus(window, cx);
         self.report_connection_result(true, message, false, cx);
-    }
-
-    fn move_connection_to_group(
-        &mut self,
-        id: String,
-        target_group: String,
-        cx: &mut Context<Self>,
-    ) {
-        let target_group = target_group.trim().to_owned();
-        if self
-            .saved_connection(&id)
-            .is_none_or(|conn| group_name(conn) == target_group)
-        {
-            return;
-        }
-        let moved = match self.config_store.move_connection_to_group(&id, &target_group) {
-            Ok(moved) => moved,
-            Err(err) => {
-                self.report_connection_result(
-                    false,
-                    Message::Failure("移动失败。", err.to_string()),
-                    false,
-                    cx,
-                );
-                return;
-            }
-        };
-        if let Some(slot) = self
-            .config_info
-            .state
-            .connections
-            .iter_mut()
-            .find(|conn| conn.id == moved.id)
-        {
-            *slot = moved.clone();
-        }
-        self.config_info.loaded_from_disk = true;
-        self.config_info.warning = None;
-
-        let manager = &cx.global::<crate::persistence::DesktopRuntime>().port_forwards;
-        for rule in &self.config_info.state.port_forwards {
-            if rule.is_shared() && !rule.applies_to(&moved) {
-                manager.clear_state_for_connection(&rule.id, &moved.id);
-            }
-        }
-        self.terminal_workspace.update(cx, |ws, cx| {
-            ws.sync_port_forward_ticker(cx);
-            cx.notify();
-        });
-
-        self.reset_missing_connection_group();
-        let display_group = if target_group.is_empty() {
-            tr("默认")
-        } else {
-            target_group.as_str()
-        };
-        self.report_connection_result(
-            true,
-            Message::Named("已移动到分组", format!("{} → {}", moved.name, display_group)),
-            false,
-            cx,
-        );
     }
 
     fn reset_missing_connection_group(&mut self) {
@@ -1240,6 +1230,8 @@ impl KunTerminalApp {
                 let id = connection.id;
                 match self.config_store.delete_connection(&id) {
                     Ok(result) => {
+                        self.connection_ui.clear_selection();
+                        self.connection_ui.undo_move = None;
                         self.config_info.state.connection_groups = result.groups;
                         self.config_info.state.connections = result.connections;
                         self.config_info.state.port_forwards = result.port_forwards;
@@ -1279,6 +1271,9 @@ impl KunTerminalApp {
                     .collect();
                 match self.config_store.delete_connection_group(&name) {
                     Ok(result) => {
+                        group_color::save(None, &name, Some(Default::default()), window, cx);
+                        self.connection_ui.clear_selection();
+                        self.connection_ui.undo_move = None;
                         self.config_info.state.connection_groups = result.groups;
                         self.config_info.state.connections = result.connections;
                         self.config_info.state.port_forwards = result.port_forwards.clone();
@@ -1368,10 +1363,9 @@ impl KunTerminalApp {
             if !workspace.is_connecting(pane_id, cx) {
                 return;
             }
-            // Restored daemon tabs may still be hidden at the first retry.
-            let Some(size) = workspace.pane_size(pane_id, cx)
-                .or_else(|| retry.map(|_| (100, 30))) else { return };
-            size
+            // Background tabs created by a batch have no viewport yet.
+            // Their first layout will resize the remote PTY to the real grid.
+            workspace.pane_size(pane_id, cx).unwrap_or((100, 30))
         } else {
             self.connection_ui.progress = Some(progress);
             // The embedded IDE terminal is created after its SSH connection.
@@ -1449,10 +1443,26 @@ impl KunTerminalApp {
         let worker_backend = Arc::clone(&backend);
         let keepalive = self.config_info.state.settings.keepalive;
 
-        let work = cx.background_spawn(async move {
+        // Only unmeasured background tabs need queuing. Normal connections
+        // and reconnects retain their original scheduling.
+        let batch = match &request.origin {
+            SshOrigin::Terminal(id) if retry.is_none()
+                && self.terminal_workspace.read(cx).pane_size(id, cx).is_none() =>
+                Some((id.clone(), self.connection_ui.batch_slots.clone())),
+            _ => None,
+        };
+        let queued = batch.is_some();
+        let work = async move {
             let outcome = (|| {
                 let (conn, hops, keepalive) = if request.operation == SshOperation::Connect {
                     let route = store.saved_ssh_route(&request.conn, retry.is_some())?;
+                    if queued && (route.target.login_command_id != request.conn.login_command_id
+                        || route.target.group != request.conn.group
+                        || route.target.jump_mode != request.conn.jump_mode
+                        || route.target.jump_host_id != request.conn.jump_host_id)
+                    {
+                        return Err(CoreError::Validation("SSH 连接或自动重连设置已更改".into()));
+                    }
                     (route.target, route.hops, route.keepalive)
                 } else if is_ftp(&request.conn) {
                     (
@@ -1515,10 +1525,20 @@ impl KunTerminalApp {
                 }
             })();
             (request, outcome)
-        });
+        };
 
         cx.spawn_in(window, async move |this, cx| {
-            let (request, outcome) = work.await;
+            let permit = if let Some((id, slots)) = batch {
+                let Ok(permit) = slots.acquire_owned().await else { return };
+                if !this.read_with(cx, |app, cx| app.terminal_workspace.read(cx).is_connecting(&id, cx)).unwrap_or(false) {
+                    return;
+                }
+                Some(permit)
+            } else {
+                None
+            };
+            let (request, outcome) = cx.background_executor().spawn(work).await;
+            drop(permit);
             let session_id = match &outcome {
                 Ok(SshOutcome::Connected((info, _, _), _)) => Some(info.id.clone()),
                 _ => None,
@@ -1704,7 +1724,7 @@ impl KunTerminalApp {
     ) {
         if matches!(request.operation, SshOperation::IdeFiles | SshOperation::IdeTerminal) {
             self.push_log(if success { "success" } else { "danger" }, message.clone(), cx);
-            self.ide.feedback(success, message);
+            self.ide.feedback(success, message, cx);
         } else if let SshOperation::Sftp(side) = request.operation {
             self.report_endpoint_result(side, success, message, cx);
         } else if let SshOrigin::Terminal(pane_id) = &request.origin {
@@ -1731,11 +1751,17 @@ impl KunTerminalApp {
         cx: &mut Context<Self>,
     ) {
         self.push_log(if success { "success" } else { "danger" }, message.clone(), cx);
-        let feedback = Some(Feedback { success, message });
+        let feedback = Feedback { success, message };
         if in_editor && let Some(editor) = &mut self.connection_ui.editor {
-            editor.feedback = feedback;
+            editor.feedback = Some(Timed::new(feedback, cx, |app| {
+                if let Some(editor) = &mut app.connection_ui.editor {
+                    editor.feedback = None;
+                }
+            }));
         } else {
-            self.connection_ui.feedback = feedback;
+            self.connection_ui.feedback = Some(Timed::new(feedback, cx, |app| {
+                app.connection_ui.feedback = None;
+            }));
         }
     }
 }

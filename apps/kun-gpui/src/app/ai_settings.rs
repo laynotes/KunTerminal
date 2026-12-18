@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use super::KunTerminalApp;
 use crate::brand::Brand;
+use crate::feedback::Timed;
 use crate::i18n::tr;
 use crate::theme::KunTheme;
 use crate::views::controls::{
@@ -109,12 +110,11 @@ pub(crate) struct AiSettingsUi {
     provider_active: bool,
     provider_models: Vec<String>,
     fetching_models: bool,
-    fetch_error: Option<String>,
     asset: Asset,
     entry_id: Option<String>,
     name: Entity<InputState>,
     text: Entity<EditorState>,
-    message: Option<AiFeedback>,
+    message: Option<Timed<AiFeedback>>,
     pub(super) show_provider: bool,
     editing_asset: bool,
 }
@@ -177,6 +177,10 @@ fn models_with_default(entries: &[String], default_model: &str) -> Vec<String> {
 }
 
 impl AiSettingsUi {
+    fn show_result(&mut self, message: AiFeedback, cx: &mut Context<KunTerminalApp>) {
+        self.message = Some(Timed::new(message, cx, |app| app.ai_settings.message = None));
+    }
+
     pub(super) fn new(
         settings: &AIProviderSettings,
         window: &mut Window,
@@ -252,7 +256,6 @@ impl AiSettingsUi {
             provider_active: active,
             provider_models: provider.models.clone(),
             fetching_models: false,
-            fetch_error: None,
             asset: Asset::Skill,
             entry_id: None,
             name,
@@ -296,7 +299,6 @@ impl AiSettingsUi {
         self.provider_models = models_with_default(&provider.models, &model);
         self.provider_active = active;
         self.fetching_models = false;
-        self.fetch_error = None;
     }
 
     pub(super) fn sync_provider_editor(
@@ -355,7 +357,7 @@ impl KunTerminalApp {
         let job = match kun_core::ai::start_cli_detection(command.clone()) {
             Ok(job) => job,
             Err(err) => {
-                form.message = Some(AiFeedback::Error(err.to_string()));
+                form.show_result(AiFeedback::Error(err.to_string()), cx);
                 cx.notify();
                 return;
             }
@@ -375,10 +377,13 @@ impl KunTerminalApp {
                     && !form.mode_openai
                     && form.command.read(cx).value().trim() == command
                 {
-                    form.message = Some(match result {
-                        Ok(path) => AiFeedback::FoundCli(path),
-                        Err(message) => AiFeedback::Error(message),
-                    });
+                    form.show_result(
+                        match result {
+                            Ok(path) => AiFeedback::FoundCli(path),
+                            Err(message) => AiFeedback::Error(message),
+                        },
+                        cx,
+                    );
                 }
                 cx.notify();
                 window.refresh();
@@ -422,7 +427,6 @@ impl KunTerminalApp {
             form.base_url
                 .update(cx, |input, cx| input.set_value(base, window, cx));
         }
-        form.fetch_error = None;
         form.message = None;
         cx.notify();
     }
@@ -444,7 +448,6 @@ impl KunTerminalApp {
         form.provider_models.clear();
         form.provider_active = true;
         form.fetching_models = false;
-        form.fetch_error = None;
         form.message = None;
         cx.notify();
     }
@@ -549,8 +552,7 @@ impl KunTerminalApp {
             Err(err) => {
                 let message = err.to_string();
                 let form = &mut self.ai_settings;
-                form.fetch_error = Some(message.clone());
-                form.message = Some(AiFeedback::Error(message));
+                form.show_result(AiFeedback::Error(message), cx);
                 cx.notify();
                 return;
             }
@@ -558,7 +560,6 @@ impl KunTerminalApp {
         let current_model = self.ai_settings.model.read(cx).value().trim().to_owned();
         let form = &mut self.ai_settings;
         form.fetching_models = true;
-        form.fetch_error = None;
         form.message = None;
         cx.notify();
         cx.spawn_in(window, async move |app, cx| {
@@ -586,12 +587,10 @@ impl KunTerminalApp {
                                 });
                             }
                         }
-                        form.fetch_error = None;
-                        form.message = Some(AiFeedback::Fetched(models.len()));
+                        form.show_result(AiFeedback::Fetched(models.len()), cx);
                     }
                     Err(message) => {
-                        form.fetch_error = Some(message.clone());
-                        form.message = Some(AiFeedback::Error(message));
+                        form.show_result(AiFeedback::Error(message), cx);
                     }
                 }
                 cx.notify();
@@ -733,7 +732,7 @@ impl KunTerminalApp {
         let name = state.name.read(cx).value().trim().to_owned();
         let text = kun_core::ai::redact(&state.text.read(cx).value());
         if !delete && (name.is_empty() || text.trim().is_empty()) {
-            self.ai_settings.message = Some(AiFeedback::Error("请填写名称和内容。".into()));
+            self.ai_settings.show_result(AiFeedback::Error("请填写名称和内容。".into()), cx);
             cx.notify();
             return;
         }
@@ -780,13 +779,10 @@ impl KunTerminalApp {
                 cx.global_mut::<AiProviders>().skills = providers::skill_names(&self.config_info);
                 self.select_asset(asset, (!delete).then_some(saved), window, cx);
                 self.ai_settings.editing_asset = !delete;
-                self.ai_settings.message = Some(AiFeedback::Success(if delete {
-                    "已删除条目"
-                } else {
-                    "已保存条目"
-                }));
+                let result = if delete { "已删除条目" } else { "已保存条目" };
+                self.ai_settings.show_result(AiFeedback::Success(result), cx);
             }
-            Err(err) => self.ai_settings.message = Some(AiFeedback::Error(err.to_string())),
+            Err(err) => self.ai_settings.show_result(AiFeedback::Error(err.to_string()), cx),
         }
         cx.notify();
     }
@@ -885,7 +881,7 @@ pub(crate) fn render_ai_settings(
         } else {
             render_assets(form, info, &app, theme, cx)
         })
-        .children(form.message.as_ref().map(|message| {
+        .children(form.message.as_deref().map(|message| {
             let text = message.text();
             let success = !matches!(message, AiFeedback::Error(_));
             enter_feedback(
@@ -966,9 +962,6 @@ fn render_provider(
                     move |app, _, cx| {
                         app.ai_settings.mode_openai = openai;
                         app.ai_settings.message = None;
-                        if openai {
-                            app.ai_settings.fetch_error = None;
-                        }
                         cx.notify();
                     },
                 )
@@ -1499,14 +1492,6 @@ fn render_api_provider(
                 })),
         );
     }
-    if let Some(error) = &form.fetch_error {
-        editor = editor.child(
-            div()
-                .text_xs()
-                .text_color(theme.error_text())
-                .child(crate::i18n::error(error)),
-        );
-    }
     editor = editor.child(
         div()
             .flex()
@@ -1640,7 +1625,7 @@ fn local_presets(
                         tr("检测中")
                     } else if path.is_some() {
                         tr("已检测")
-                    } else if catalog.scan_error.is_some() {
+                    } else if catalog.scan_failed {
                         tr("检测失败")
                     } else {
                         tr("未安装")

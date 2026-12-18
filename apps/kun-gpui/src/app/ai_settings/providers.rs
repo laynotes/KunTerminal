@@ -1,5 +1,5 @@
 use gpui_kit::component::WindowExt;
-use gpui_kit::{App, AppContext, AsyncApp, Context, Global, Window};
+use gpui_kit::{App, AppContext, AsyncApp, BorrowAppContext, Context, Global, Window};
 use kun_core::ConfigLoadResult;
 use kun_core::ai::{
     LOCAL_CLI_PRESETS, LocalCliOption, local_cli_supports_images, normalize_reasoning_effort,
@@ -9,6 +9,7 @@ use kun_proto::{AIProviderSettings, AiApiProvider};
 
 use super::{AiFeedback, KunTerminalApp};
 use crate::brand::Brand;
+use crate::feedback::FEEDBACK_DURATION;
 use crate::i18n::tr;
 
 pub(crate) const DEFAULT_PROVIDER_ID: &str = "default-openai";
@@ -20,10 +21,13 @@ pub(crate) struct AiProviders {
     pub current: AIProviderSettings,
     pub local: Vec<LocalCliOption>,
     pub scanning: bool,
-    pub scan_error: Option<String>,
+    pub(super) scan_failed: bool,
+    pub(super) scan_error: Option<String>,
+    pub(super) scan_timeout: Option<gpui_kit::Task<()>>,
     pub saving: bool,
     pub fetching_models: bool,
     pub fetch_error: Option<String>,
+    pub(super) fetch_timeout: Option<gpui_kit::Task<()>>,
     pub skills: Vec<(String, String)>,
 }
 
@@ -133,6 +137,36 @@ pub(crate) fn local_model_display_name<'a>(
 }
 
 impl AiProviders {
+    // Discovery and API refresh are shared by all windows. Their detailed
+    // messages expire independently, without changing discovery status.
+    fn timeout(cx: &mut App, clear: fn(&mut Self)) -> gpui_kit::Task<()> {
+        let timer = cx.background_executor().timer(FEEDBACK_DURATION);
+        cx.spawn(async move |cx| {
+            timer.await;
+            cx.update_global::<Self, _>(|providers, _| clear(providers));
+        })
+    }
+
+    fn scan_failure(&mut self, error: String, cx: &mut App) {
+        self.scanning = false;
+        self.scan_failed = true;
+        self.scan_error = Some(error);
+        self.scan_timeout = Some(Self::timeout(cx, |catalog| {
+            catalog.scan_error = None;
+            catalog.scan_timeout = None;
+        }));
+    }
+
+    fn fetch_failure(&mut self, error: String, cx: &mut App) {
+        self.fetch_error = Some(error);
+        self.fetch_timeout = Some(Self::timeout(cx, Self::clear_fetch_error));
+    }
+
+    fn clear_fetch_error(&mut self) {
+        self.fetch_timeout = None;
+        self.fetch_error = None;
+    }
+
     pub(crate) fn init(config: &ConfigLoadResult, cx: &mut App) {
         if cx.has_global::<Self>() {
             return;
@@ -152,23 +186,25 @@ impl AiProviders {
         let job = match start_fast_cli_discovery() {
             Ok(job) => job,
             Err(err) => {
-                let providers = cx.global_mut::<Self>();
-                providers.scan_error = Some(err.to_string());
-                providers.fetch_error = None;
+                cx.update_global::<Self, _>(|providers, cx| {
+                    providers.scan_failure(err.to_string(), cx);
+                    providers.clear_fetch_error();
+                });
                 return;
             }
         };
         let providers = cx.global_mut::<Self>();
         providers.scanning = true;
+        providers.scan_failed = false;
         providers.scan_error = None;
-        providers.fetch_error = None;
+        providers.scan_timeout = None;
+        providers.clear_fetch_error();
         cx.spawn(async move |cx| {
             let fast_options = match job.await {
                 Ok(options) => options,
                 Err(err) => {
-                    cx.update_global::<Self, _>(|providers, _| {
-                        providers.scanning = false;
-                        providers.scan_error = Some(err.to_string());
+                    cx.update_global::<Self, _>(|providers, cx| {
+                        providers.scan_failure(err.to_string(), cx);
                     });
                     return;
                 }
@@ -202,19 +238,20 @@ impl AiProviders {
             let enrich_job = match start_cli_model_enrichment(fast_options) {
                 Ok(job) => job,
                 Err(err) => {
-                    cx.update_global::<Self, _>(|providers, _| {
-                        providers.scanning = false;
-                        providers.scan_error = Some(err.to_string());
+                    cx.update_global::<Self, _>(|providers, cx| {
+                        providers.scan_failure(err.to_string(), cx);
                     });
                     return;
                 }
             };
             let enriched = enrich_job.await;
-            cx.update_global::<Self, _>(|providers, _| {
-                providers.scanning = false;
+            cx.update_global::<Self, _>(|providers, cx| {
                 match enriched {
-                    Ok(options) => providers.local = options,
-                    Err(err) => providers.scan_error = Some(err.to_string()),
+                    Ok(options) => {
+                        providers.local = options;
+                        providers.scanning = false;
+                    }
+                    Err(err) => providers.scan_failure(err.to_string(), cx),
                 }
             });
         })
@@ -384,7 +421,7 @@ impl AiProviders {
         if self.scanning {
             return tr("检测中").into();
         }
-        if self.scan_error.is_some() {
+        if self.scan_failed {
             return tr("检测失败").into();
         }
         tr("未检测到本地 CLI").into()
@@ -570,12 +607,12 @@ impl KunTerminalApp {
                             form.key.update(cx, |key, cx| key.set_value("", window, cx));
                         }
                         if form.show_provider {
-                            form.message = Some(AiFeedback::Success("模型服务已保存"));
+                            form.show_result(AiFeedback::Success("模型服务已保存"), cx);
                         }
                         app.config_info.loaded_from_disk = true;
                     }
                     Err(err) => {
-                        form.message = Some(AiFeedback::Error(err.to_string()));
+                        form.show_result(AiFeedback::Error(err.to_string()), cx);
                         window.push_notification(
                             crate::views::controls::error_notification(crate::i18n::error(&err), cx),
                             cx,
@@ -614,7 +651,7 @@ impl KunTerminalApp {
             let _ = app.update(cx, |app, cx| {
                 match result {
                     Ok(_) => app.config_info.loaded_from_disk = true,
-                    Err(err) => app.ai_settings.message = Some(AiFeedback::Error(err.to_string())),
+                    Err(err) => app.ai_settings.show_result(AiFeedback::Error(err.to_string()), cx),
                 }
                 cx.notify();
             });
@@ -653,14 +690,15 @@ impl KunTerminalApp {
         let job = match start_fetch_models(base_url, api_key) {
             Ok(job) => job,
             Err(err) => {
-                let catalog = cx.global_mut::<AiProviders>();
-                catalog.fetch_error = Some(err.to_string());
+                cx.update_global::<AiProviders, _>(|catalog, cx| {
+                    catalog.fetch_failure(err.to_string(), cx);
+                });
                 cx.notify();
                 return;
             }
         };
         cx.global_mut::<AiProviders>().fetching_models = true;
-        cx.global_mut::<AiProviders>().fetch_error = None;
+        cx.global_mut::<AiProviders>().clear_fetch_error();
         cx.notify();
         let target_id = provider_id.clone();
         let store = self.config_store.clone();
@@ -670,11 +708,11 @@ impl KunTerminalApp {
                 .map_err(|err| err.to_string())
                 .and_then(|result| result.map_err(|err| err.to_string()));
             let mut next = None;
-            AsyncApp::update_global::<AiProviders, _>(cx, |providers, _| {
+            AsyncApp::update_global::<AiProviders, _>(cx, |providers, cx| {
                 providers.fetching_models = false;
                 match &result {
                     Ok(models) => {
-                        providers.fetch_error = None;
+                        providers.clear_fetch_error();
                         let mut current = providers.current.clone();
                         if let Some(entry) = current
                             .providers
@@ -688,7 +726,7 @@ impl KunTerminalApp {
                         providers.current = current.clone();
                         next = Some(current);
                     }
-                    Err(message) => providers.fetch_error = Some(message.clone()),
+                    Err(message) => providers.fetch_failure(message.clone(), cx),
                 }
             });
             if let Some(next) = next {
@@ -707,7 +745,6 @@ impl KunTerminalApp {
                 match result {
                     Ok(models) => {
                         form.fetching_models = false;
-                        form.fetch_error = None;
                         if form.provider_id == target_id {
                             form.provider_models = models.clone();
                             if let Some(model) = form.provider_models.first() {
@@ -719,14 +756,13 @@ impl KunTerminalApp {
                             }
                         }
                         if form.show_provider {
-                            form.message = Some(AiFeedback::Fetched(models.len()));
+                            form.show_result(AiFeedback::Fetched(models.len()), cx);
                         }
                         app.config_info.loaded_from_disk = true;
                     }
                     Err(message) => {
                         form.fetching_models = false;
-                        form.fetch_error = Some(message.clone());
-                        form.message = Some(AiFeedback::Error(message));
+                        form.show_result(AiFeedback::Error(message), cx);
                     }
                 }
                 cx.notify();
@@ -779,6 +815,78 @@ impl KunTerminalApp {
 mod tests {
     use super::*;
     use kun_core::ai::LocalCliModel;
+    use std::time::Duration;
+
+    #[gpui_kit::test]
+    fn settings_feedback_restarts_without_resetting_the_form(cx: &mut gpui_kit::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = kun_core::ConfigStore::at(dir.path().join("config.json"));
+        cx.update(|cx| {
+            cx.set_global(crate::persistence::DesktopRuntime::with_config(store));
+            cx.set_global(AiProviders::default());
+            gpui_kit::init(cx);
+        });
+        let cx = cx.add_empty_window();
+        let app = cx.update(|window, cx| {
+            cx.new(|cx| {
+                let mut app = KunTerminalApp::new(None, None, window, cx);
+                app.current_tab = crate::app::MainTab::Settings;
+                app
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.ai_settings.provider_models = vec!["keep".into()];
+                app.ai_settings.show_result(AiFeedback::Fetched(1), cx);
+            });
+        });
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                assert!(matches!(app.ai_settings.message.as_deref(), Some(AiFeedback::Fetched(1))));
+                app.ai_settings.show_result(AiFeedback::Error("offline".into()), cx);
+            });
+        });
+        cx.executor().advance_clock(Duration::from_millis(4_999));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(matches!(app.read(cx).ai_settings.message.as_deref(), Some(AiFeedback::Error(_))));
+        });
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let form = &app.read(cx).ai_settings;
+            assert!(form.message.is_none());
+            assert_eq!(form.provider_models, ["keep"]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn catalog_errors_expire_independently_and_keep_scan_status(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(AiProviders::default());
+            cx.update_global::<AiProviders, _>(|catalog, cx| {
+                catalog.scan_failure("missing".into(), cx);
+                catalog.fetch_failure("offline".into(), cx);
+            });
+        });
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.update_global::<AiProviders, _>(|catalog, cx| {
+            catalog.fetch_failure("offline".into(), cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let catalog = cx.global::<AiProviders>();
+            assert!(catalog.scan_failed);
+            assert!(catalog.scan_error.is_none());
+            assert_eq!(catalog.fetch_error.as_deref(), Some("offline"));
+        });
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(cx.global::<AiProviders>().fetch_error.is_none()));
+    }
 
     fn local_option(command: &'static str, label: &'static str) -> LocalCliOption {
         let supports_effort = command == "codex" || command == "claude";

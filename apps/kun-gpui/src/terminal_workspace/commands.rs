@@ -19,6 +19,7 @@ use self::steps::su_template;
 use self::steps::{StepDraft, SwitchDraft};
 use super::{KunTheme, PanelScroll, TerminalWorkspace};
 use crate::i18n::tr;
+use crate::feedback::{FormError, Timed};
 use crate::persistence::DesktopRuntime;
 use crate::terminal_view::{TerminalSessionStatus, su_target};
 use crate::views::controls::{
@@ -79,7 +80,7 @@ pub(super) struct CommandPanel {
     search: Entity<InputState>,
     draft: Option<Draft>,
     pending_delete: Option<PendingDelete>,
-    error: Option<String>,
+    error: Option<FormError>,
 }
 
 struct Draft {
@@ -354,13 +355,34 @@ impl TerminalWorkspace {
                 true
             }
             Err(err) => {
-                self.command_panel.error = Some(err.to_string());
+                self.command_panel.error = Some(FormError::Operation(Timed::new(
+                    err.to_string(), cx, |ws| ws.command_panel.error = None,
+                )));
                 if self.command_panel.draft.is_none() {
                     self.command_panel.scroll.request("error".into());
                 }
                 cx.notify();
                 false
             }
+        }
+    }
+
+    pub(super) fn new_switch_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_drawer(Some(super::Drawer::Commands), window, cx);
+        // Never discard an unfinished edit when opening the shortcut from the status bar.
+        if self.command_panel.draft.is_some() {
+            window.push_notification(
+                crate::views::controls::warning_notification(tr("请先完成或取消当前编辑。"), cx),
+                cx,
+            );
+            return;
+        }
+        self.open_command_draft(Some(CustomCommand::default()), None, window, cx);
+        if let Some(draft) = self.command_panel.draft.as_mut()
+            && let Some(command) = draft.command.as_mut()
+        {
+            command.mode = CommandMode::SwitchUser;
+            draft.refresh_title_hint(window, cx);
         }
     }
 
@@ -472,7 +494,7 @@ impl TerminalWorkspace {
         };
         let title = draft.title(cx);
         if title.is_empty() {
-            self.command_panel.error = Some("请填写名称和命令内容。".into());
+            self.command_panel.error = Some(FormError::Validation("请填写名称和命令内容。".into()));
             cx.notify();
             return;
         }
@@ -484,7 +506,7 @@ impl TerminalWorkspace {
         {
             Ok(command) => command,
             Err(message) => {
-                self.command_panel.error = Some(message.into());
+                self.command_panel.error = Some(FormError::Validation(message.into()));
                 cx.notify();
                 return;
             }
@@ -617,6 +639,7 @@ impl TerminalWorkspace {
 
     pub(super) fn render_commands_panel(
         &self,
+        width: f32,
         theme: &KunTheme,
         animate_enter: bool,
         cx: &mut Context<Self>,
@@ -693,7 +716,7 @@ impl TerminalWorkspace {
 
         let header = div()
             .id("command-workspace")
-            .w(px(360.0))
+            .w(px(width))
             .h_full()
             .min_h_0()
             .flex_shrink_0()
@@ -703,16 +726,19 @@ impl TerminalWorkspace {
             .border_l_1()
             .border_color(theme.line)
             .capture_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && (workspace.command_panel.draft.is_some()
-                        || workspace.command_panel.pending_delete.is_some())
-                {
-                    workspace.command_panel.draft = None;
-                    workspace.command_panel.dismiss_delete();
-                    workspace.command_panel.error = None;
-                    workspace.focus_command_search(window, cx);
+                if event.keystroke.key == "escape" {
+                    if workspace.command_panel.draft.is_some()
+                        || workspace.command_panel.pending_delete.is_some()
+                    {
+                        workspace.command_panel.draft = None;
+                        workspace.command_panel.dismiss_delete();
+                        workspace.command_panel.error = None;
+                        workspace.focus_command_search(window, cx);
+                        cx.notify();
+                    } else {
+                        workspace.set_drawer(None, window, cx);
+                    }
                     cx.stop_propagation();
-                    cx.notify();
                 }
             }))
             .child(
@@ -757,6 +783,11 @@ impl TerminalWorkspace {
                                     this.focus_active_terminal(window, cx);
                                 }
                             })),
+                    )
+                    .child(
+                        icon_button("commands-close", IconName::X, tr("关闭")).on_click(
+                            cx.listener(|ws, _, window, cx| ws.set_drawer(None, window, cx)),
+                        ),
                     ),
             );
         if let Some(draft) = &panel.draft {
@@ -800,7 +831,7 @@ impl TerminalWorkspace {
                     .gap(px(6.0))
                     .px(px(12.0))
                     .pb(px(12.0))
-                    .when_some(panel.error.clone(), |el, err| {
+                    .when_some(panel.error.as_deref(), |el, err| {
                         el.child(panel.scroll.reveal_start(
                             "error",
                             div()
@@ -1293,7 +1324,7 @@ impl TerminalWorkspace {
             .gap(px(8.0))
             .p(px(12.0))
             .child(editor)
-            .when_some(self.command_panel.error.as_ref(), |el, err| {
+            .when_some(self.command_panel.error.as_deref(), |el, err| {
                 el.child(
                     div()
                         .text_xs()

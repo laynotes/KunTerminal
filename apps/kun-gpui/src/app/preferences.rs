@@ -8,6 +8,7 @@ use kun_proto::Settings;
 
 use super::connections::ConnectedProfiles;
 use super::{Appearance, KunTerminalApp};
+use crate::feedback::{FormError, Timed};
 
 struct RetryPolicyChanged(kun_proto::ReconnectSettings);
 impl gpui_kit::Global for RetryPolicyChanged {}
@@ -23,10 +24,10 @@ pub(crate) struct PreferenceInputs {
     font_scan: Option<Task<()>>,
     pub daemon_status: DaemonStatus,
     pub daemon_stopping: bool,
-    pub daemon_error: Option<String>,
+    pub daemon_error: Option<Timed<String>>,
     daemon_probe: Option<Task<()>>,
-    pub error: Option<String>,
-    pub saved_group: Option<bool>,
+    pub error: Option<FormError>,
+    pub saved_group: Option<Timed<bool>>,
     pub font_license: Option<usize>,
 }
 
@@ -150,7 +151,7 @@ impl KunTerminalApp {
                 .trim()
                 .parse::<i32>();
             let (Ok(keepalive), Ok(transfers)) = (keepalive, transfers) else {
-                self.preferences.error = Some("请输入整数。".to_owned());
+                self.preferences.error = Some(FormError::Validation("请输入整数。".to_owned()));
                 cx.notify();
                 return;
             };
@@ -162,12 +163,12 @@ impl KunTerminalApp {
                 number(&self.preferences.initial_delay),
                 number(&self.preferences.max_delay),
             ) else {
-                self.preferences.error = Some("重试次数须为 1–20，间隔须为 1–300 秒。".into());
+                self.preferences.error = Some(FormError::Validation("重试次数须为 1–20，间隔须为 1–300 秒。".into()));
                 cx.notify();
                 return;
             };
             if max_seconds < initial_seconds {
-                self.preferences.error = Some("最大间隔不能小于初始间隔。".into());
+                self.preferences.error = Some(FormError::Validation("最大间隔不能小于初始间隔。".into()));
                 cx.notify();
                 return;
             }
@@ -181,7 +182,9 @@ impl KunTerminalApp {
             &["terminalFontFamily"]
         };
         if self.save_preferences(settings, fields, cx) {
-            self.preferences.saved_group = Some(general);
+            self.preferences.saved_group = Some(Timed::new(general, cx, |app| {
+                app.preferences.saved_group = None;
+            }));
             if general {
                 let saved = &self.config_info.state.settings;
                 for (field, value) in [
@@ -309,7 +312,9 @@ impl KunTerminalApp {
                     }
                     Err(err) => {
                         let detail = err.to_string();
-                        app.preferences.daemon_error = Some(detail.clone());
+                        app.preferences.daemon_error = Some(Timed::new(detail.clone(), cx, |app| {
+                            app.preferences.daemon_error = None;
+                        }));
                         let message =
                             crate::i18n::Message::Failure("停止后台服务失败。", detail);
                         window.push_notification(
@@ -361,7 +366,9 @@ impl KunTerminalApp {
             }
             Err(err) => {
                 self.push_log("danger", err.to_string(), cx);
-                self.preferences.error = Some(err.to_string());
+                self.preferences.error = Some(FormError::Operation(Timed::new(err.to_string(), cx, |app| {
+                    app.preferences.error = None;
+                })));
                 false
             }
         }

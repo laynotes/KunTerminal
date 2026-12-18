@@ -1,3 +1,4 @@
+use crate::feedback::Timed;
 use std::sync::Arc;
 
 use crate::i18n::tr;
@@ -88,7 +89,7 @@ pub(crate) struct IdeState {
     pub terminal: Option<Entity<TerminalView>>,
     pub busy: bool,
     pub loading: Vec<RemotePath>,
-    pub message: Option<Feedback>,
+    pub message: Option<Timed<Feedback>>,
     pub prompt: Option<IdePrompt>,
     pub host_search: Option<Entity<InputState>>,
     pub layout: IdeLayout,
@@ -130,11 +131,14 @@ impl IdeState {
         }
     }
 
-    pub(super) fn feedback(&mut self, success: bool, message: impl Into<crate::i18n::Message>) {
-        self.message = Some(Feedback {
-            success,
-            message: message.into(),
-        });
+    pub(super) fn feedback(
+        &mut self,
+        success: bool,
+        message: impl Into<crate::i18n::Message>,
+        cx: &mut Context<KunTerminalApp>,
+    ) {
+        let result = Feedback { success, message: message.into() };
+        self.message = Some(Timed::new(result, cx, |app| app.ide.message = None));
     }
 
     fn reveal_active_tab(&self) {
@@ -405,7 +409,7 @@ impl KunTerminalApp {
                             open: true,
                         });
                     }
-                    Err(err) => app.ide.feedback(false, err.to_string()),
+                    Err(err) => app.ide.feedback(false, err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -455,7 +459,7 @@ impl KunTerminalApp {
                         });
                         app.ide.reveal_active_tab();
                     }
-                    Err(err) => app.ide.feedback(false, err.to_string()),
+                    Err(err) => app.ide.feedback(false, err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -596,13 +600,13 @@ impl KunTerminalApp {
                                 doc.saved = text.clone();
                                 doc.editor
                                     .update(cx, |editor, cx| editor.set_value(text, window, cx));
-                                app.ide.feedback(true, "已重新读取远端文件。");
+                                app.ide.feedback(true, "已重新读取远端文件。", cx);
                             } else {
-                                app.ide.feedback(false, "文件在读取期间又被修改。");
+                                app.ide.feedback(false, "文件在读取期间又被修改。", cx);
                             }
                         }
                     }
-                    Err(err) => app.ide.feedback(false, err.to_string()),
+                    Err(err) => app.ide.feedback(false, err.to_string(), cx),
                 }
                 cx.notify();
             });
@@ -647,9 +651,9 @@ impl KunTerminalApp {
                     match result {
                         Ok(value) => {
                             doc.saved = value;
-                            app.ide.feedback(true, "文件已保存。");
+                            app.ide.feedback(true, "文件已保存。", cx);
                         }
-                        Err(err) => app.ide.feedback(false, err.to_string()),
+                        Err(err) => app.ide.feedback(false, err.to_string(), cx),
                     }
                 }
                 cx.notify();
@@ -661,7 +665,7 @@ impl KunTerminalApp {
     fn ide_prompt(&mut self, kind: IdePromptKind, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(kind, IdePromptKind::User) && self.ide.documents.iter().any(|doc| doc.dirty(cx))
         {
-            self.ide.feedback(false, "请先保存或关闭修改过的文件。");
+            self.ide.feedback(false, "请先保存或关闭修改过的文件。", cx);
             return;
         }
         let return_focus = window.focused(cx);
@@ -841,7 +845,7 @@ impl KunTerminalApp {
                         app.ide.documents.clear();
                         app.ide.active = None;
                     }
-                    Err(err) => app.ide.feedback(false, err.to_string()),
+                    Err(err) => app.ide.feedback(false, err.to_string(), cx),
                 }
                 cx.notify();
             });

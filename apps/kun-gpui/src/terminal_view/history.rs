@@ -16,7 +16,9 @@ pub(crate) use store::{Block, History};
 // inferred from the terminal echo, never expanded into shell escape sequences.
 pub(crate) const INTEGRATION: &str = concat!(
     r#" if [ -z "${__kun_blocks-}" ]; then "#,
-    r#"__kun_precmd() { local rc=$? __kun_path="$PWD"; case "$__kun_path" in *[[:cntrl:]]*) __kun_path=;; esac; printf '\033]133;D;%s\007\033]7;file://localhost%s\007\033]133;A\007' "$rc" "${__kun_path//\%/%25}"; if [ -n "${BASH_VERSION-}" ]; then return "$rc"; fi; }; "#,
+    r#"__kun_precmd() { local rc=$? __kun_path="$PWD" __kun_user; case "$__kun_path" in *[[:cntrl:]]*) __kun_path=;; esac; "#,
+    r#"__kun_user=$(/usr/bin/id -un 2>/dev/null) || __kun_user=; case "$__kun_user" in *[[:cntrl:]]*) __kun_user=;; esac; "#,
+    r#"printf '\033]133;D;%s\007\033]7;file://localhost%s\007\033]133;A\007\033]777;KunUser;%s\007' "$rc" "${__kun_path//\%/%25}" "$__kun_user"; if [ -n "${BASH_VERSION-}" ]; then return "$rc"; fi; }; "#,
     r#"if [ -n "${ZSH_VERSION-}" ]; then __kun_preexec() { printf '\033]133;C\007'; }; precmd_functions=(__kun_precmd "${precmd_functions[@]}"); preexec_functions+=(__kun_preexec); PROMPT="${PROMPT}%{$(printf '\033]133;B\007')%}"; __kun_blocks=1; "#,
     r#"elif [ -n "${BASH_VERSION-}" ]; then PROMPT_COMMAND="__kun_precmd;${PROMPT_COMMAND-}"; PS1="${PS1}"'\[\e]133;B\a\]'; PS0='\e]133;C\a'"${PS0-}"; __kun_blocks=1; fi; fi"#
 );
@@ -37,6 +39,8 @@ pub(super) struct Recorder {
 #[derive(Default)]
 struct Stream {
     cwd: Option<RemotePath>,
+    user: Option<String>,
+    switched_session: Option<String>,
     line: String,
     overflow: bool,
     carriage: bool,
@@ -157,6 +161,12 @@ impl Stream {
     }
 
     fn input(&mut self, submit: bool, cancel: bool, enabled: bool) {
+        // A command can enter another shell or SSH session. Don't claim
+        // the previous account until the shell actually reports it again.
+        if submit || cancel {
+            self.user = None;
+            self.cwd = None;
+        }
         if cancel {
             self.submitted = None;
             self.prompt = None;
@@ -230,12 +240,34 @@ impl Perform for Stream {
     fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
         // A login shell started under another account will not inherit the
         // previous prompt hooks or working directory. Do not reuse either.
-        if matches!(params, [b"777", b"KunSu", _, b"R" | b"D"]) {
+        if let [b"777", b"KunSu", nonce, phase] = params
+            && (matches!(*phase, b"R" | b"D" | b"A")
+                || (*phase == b"X"
+                    && self.switched_session.as_deref().map(str::as_bytes) == Some(*nonce)))
+        {
             self.forget();
             self.integrated = false;
             self.prompt = None;
             self.cwd = None;
+            self.user = None;
+            // Associate the directory with this switch even if the login
+            // shell exits before it can finish the verification handshake.
+            self.switched_session = if *phase == b"X" {
+                None
+            } else {
+                std::str::from_utf8(nonce).ok().map(str::to_owned)
+            };
             self.reset_line();
+            return;
+        }
+        if let [b"777", b"KunUser", account] = params
+            && self.integrated
+            && !self.alt
+        {
+            self.user = std::str::from_utf8(account)
+                .ok()
+                .filter(|name| super::valid_su_user(name))
+                .map(str::to_owned);
             return;
         }
         if params.first() == Some(&b"7".as_slice()) {
@@ -251,6 +283,7 @@ impl Perform for Stream {
         match *marker {
             b"A" => {
                 self.integrated = true;
+                self.user = None;
                 self.finish(None);
                 self.prompt = None;
                 self.reset_line();
@@ -326,6 +359,14 @@ impl Recorder {
 }
 
 impl TerminalView {
+    pub(crate) fn reported_user(&self) -> Option<&str> {
+        self.command_history.stream.user.as_deref()
+    }
+
+    pub(super) fn set_switch_identity(&mut self, account: String) {
+        self.command_history.stream.user = Some(account);
+    }
+
     pub(crate) fn running_history_command(&self, history: &History) -> Option<&str> {
         let run = self.command_history.stream.running.as_ref()?;
         if !history.enabled
@@ -438,6 +479,7 @@ impl TerminalView {
         // A restored session may have received other input while detached.
         // Its last archived prompt is not authorization to send anything.
         if restored {
+            self.command_history.stream.user = None;
             self.command_history.stream.prompt = None;
             self.command_history.stream.dirty = true;
         }

@@ -55,7 +55,6 @@ impl ResultFilter {
 }
 
 pub(super) struct HistoryPanel {
-    pub(super) open: bool,
     search: Entity<InputState>,
     exclude: Entity<InputState>,
     settings: bool,
@@ -72,7 +71,7 @@ impl HistoryPanel {
     pub(super) fn new(window: &mut Window, cx: &mut Context<TerminalWorkspace>) -> Self {
         History::init(cx);
         cx.observe_global::<History>(|ws, cx| {
-            if ws.history.open {
+            if ws.drawer == Some(super::Drawer::History) {
                 cx.notify();
             }
         })
@@ -91,7 +90,6 @@ impl HistoryPanel {
         })
         .detach();
         let panel = Self {
-            open: false,
             search,
             exclude,
             settings: false,
@@ -137,18 +135,8 @@ impl HistoryPanel {
 }
 
 impl TerminalWorkspace {
-    pub(super) fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.history.open = !self.history.open;
-        if self.history.open {
-            self.is_commands_open = false;
-            self.is_ai_open = false;
-            self.is_port_forward_open = false;
-            self.sync_port_forward_ticker(cx);
-            cx.focus_view(&self.history.search, window);
-        } else {
-            self.focus_active_terminal(window, cx);
-        }
-        cx.notify();
+    pub(super) fn focus_history_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.focus_view(&self.history.search, window);
     }
 
     pub(super) fn setup_history_integration(
@@ -277,6 +265,8 @@ impl TerminalWorkspace {
 
     pub(super) fn render_history_panel(
         &self,
+        width: f32,
+        animate_enter: bool,
         theme: &KunTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -404,7 +394,7 @@ impl TerminalWorkspace {
             )
             .child(
                 icon_button("history-close", IconName::X, t("关闭", "Close"))
-                    .on_click(cx.listener(|ws, _, window, cx| ws.toggle_history(window, cx))),
+                    .on_click(cx.listener(|ws, _, window, cx| ws.set_drawer(None, window, cx))),
             );
 
         let star_icon = if state.starred {
@@ -519,21 +509,15 @@ impl TerminalWorkspace {
                 )
             });
         let panel = div()
-            .id("history-panel").w(px(370.)).h_full().min_h_0().flex_shrink_0().flex().flex_col()
+            .id("history-panel").w(px(width)).h_full().min_h_0().flex_shrink_0().flex().flex_col()
             .border_l_1().border_color(theme.line).bg(theme.surface).text_color(theme.text).text_xs()
-            .capture_key_down(cx.listener(|ws,event:&gpui_kit::KeyDownEvent,window,cx|{
-                if event.keystroke.key=="escape" {
-                    ws.toggle_history(window,cx);
-                    cx.stop_propagation();
-                }
-            }))
             .child(header)
             .when(log.failed, |el|el.child(div().px(px(12.)).py(px(6.)).text_color(theme.error_text())
                 .child(t("命令历史读写失败，请检查配置目录及加密密钥。","History file unavailable. Check the config directory and encryption key."))))
             .when(state.settings, |el|el.child(self.render_history_settings(theme,pane.is_some(),cx)))
             .child(filters)
             .child(state.scroll.viewport("history-list",rows));
-        enter_panel(panel, "history-enter", cx)
+        if animate_enter { enter_panel(panel, "history-enter", cx) } else { panel.into_any_element() }
     }
 
     fn render_history_settings(

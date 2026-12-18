@@ -67,6 +67,7 @@ enum Request {
     SshWithHops(Connection, Vec<Connection>, i32, u16, u16),
     TestWithHops(Connection, Vec<Connection>),
     AcceptHostWithHops(Connection, Vec<Connection>, Option<usize>, String),
+    RoundTrip(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,6 +84,7 @@ enum Reply {
     Exit(String),
     HostKey(HostKeyConflict),
     Error(String),
+    RoundTrip(Option<u32>),
 }
 
 #[derive(Clone)]
@@ -252,6 +254,17 @@ impl DaemonBackend {
 }
 
 impl SessionBackend for DaemonBackend {
+    fn round_trip_ms(&self, id: &str) -> Option<u32> {
+        // Older daemons don't understand the optional request.
+        let mut stream = self.socket().ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        self.request(&mut stream, Request::RoundTrip(id.into())).ok()?;
+        match read_reply(&mut stream).ok()? {
+            Reply::RoundTrip(result) => result,
+            _ => None,
+        }
+    }
+
     fn create_local_session(&self, cols: u16, rows: u16) -> Result<AttachedTerminal, CoreError> {
         self.create(Request::Local(cols, rows))
     }
@@ -750,6 +763,7 @@ impl Server {
                 Ok(Reply::Count(removed))
             }
             Request::List => Ok(Reply::Sessions(self.backend.list_sessions())),
+            Request::RoundTrip(id) => Ok(Reply::RoundTrip(self.backend.round_trip_ms(&id))),
             Request::Attach(..) | Request::Shutdown => Err(unexpected()),
         }
     }

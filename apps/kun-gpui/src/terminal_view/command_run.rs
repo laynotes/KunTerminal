@@ -142,7 +142,8 @@ struct Prompt {
 enum Match {
     Waiting,
     Ready,
-    Finished(Option<&'static str>),
+    Verified,
+    Failed(&'static str),
     Stop(&'static str),
 }
 
@@ -196,6 +197,13 @@ pub(super) struct CommandRun {
     settle: Option<Task<()>>,
 }
 
+pub(super) struct SwitchFeedback {
+    label: &'static str,
+    account: String,
+    success: bool,
+    _timer: Task<()>,
+}
+
 impl CommandRun {
     fn observe(&mut self, bytes: &[u8]) -> Match {
         self.prompt.bytes += bytes.len();
@@ -208,8 +216,8 @@ impl CommandRun {
         match switch.observe(&mut self.prompt.parser, bytes) {
             Signal::Waiting => Match::Waiting,
             Signal::Ready => Match::Ready,
-            Signal::Skip => Match::Finished(None),
-            Signal::Unavailable => Match::Finished(Some(switch_user::UNSUPPORTED)),
+            Signal::Verified => Match::Verified,
+            Signal::Failed(message) => Match::Failed(message),
             Signal::Interrupted => Match::Stop("切换用户已中断，未发送密码"),
         }
     }
@@ -258,6 +266,38 @@ impl CommandRun {
 }
 
 impl TerminalView {
+    /// Recheck the live pane and the saved template before a status-bar
+    /// action. The profile may have been edited while the menu was open.
+    pub(crate) fn run_switch_command(
+        &mut self,
+        id: &str,
+        target: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.history_at_prompt() {
+            self.notice(tr("请等待终端空闲后再切换用户"), cx);
+            return false;
+        }
+        match cx
+            .global::<DesktopRuntime>()
+            .config
+            .read_command_with_secrets(id)
+        {
+            Ok(command) if su_target(&command) == Some(target) => {
+                self.start_command(command, false, cx);
+                self.command_run.is_some()
+            }
+            Ok(_) => {
+                self.notice(tr("切换用户命令已修改，请重新选择"), cx);
+                false
+            }
+            Err(err) => {
+                self.notice(&crate::i18n::error(&err), cx);
+                false
+            }
+        }
+    }
+
     pub(crate) fn run_interactive_command(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.command_run.is_some() || self.capture.is_some() {
             self.notice(tr("终端未连接或仍在等待上一条命令。"), cx);
@@ -297,8 +337,12 @@ impl TerminalView {
                 return;
             }
         };
-        if run.switch.is_some() && matches!(self.shell_os.as_str(), "windows" | "macos") {
-            self.notice(tr(switch_user::UNSUPPORTED), cx);
+        self.switch_feedback = None;
+        if let Some(switch) = &run.switch
+            && (matches!(self.shell_os.as_str(), "windows" | "macos")
+                || (self.connection_id.is_none() && !cfg!(target_os = "linux")))
+        {
+            self.show_switch_feedback(switch_user::UNSUPPORTED, switch.target.clone(), false, cx);
             return;
         }
         // For a switch we can send the non-secret bootstrap as soon as SSH
@@ -318,12 +362,19 @@ impl TerminalView {
         run.timeout = Some(cx.spawn(async move |this, cx| {
             timer.await;
             let _ = this.update(cx, |view, cx| {
-                let message = if view.cancel_command_run() {
-                    switch_user::TIMEOUT
+                if let Some(switch) = view.command_run.take().and_then(|run| run.switch) {
+                    // Once the credential has been consumed, do not send a
+                    // blind Ctrl+C to a potentially active target session.
+                    let label = if switch.awaiting_reader() {
+                        let _ = view.transport.write(b"\x03");
+                        switch_user::TIMEOUT
+                    } else {
+                        switch_user::UNVERIFIED
+                    };
+                    view.show_switch_feedback(label, switch.target, false, cx);
                 } else {
-                    TIMED_OUT
-                };
-                view.notice(tr(message), cx);
+                    view.notice(tr(TIMED_OUT), cx);
+                }
             });
         }));
         self.command_run = Some(run);
@@ -336,12 +387,46 @@ impl TerminalView {
         if self
             .command_run
             .take()
-            .is_some_and(|run| run.switch.is_some())
+            .is_some_and(|run| run.switch.is_some_and(|switch| switch.awaiting_reader()))
         {
             let _ = self.transport.write(b"\x03");
             return true;
         }
         false
+    }
+
+    pub(super) fn cancel_command_with_feedback(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(switch) = self.command_run.take().and_then(|run| run.switch) else {
+            return false;
+        };
+        let _ = self.transport.write(b"\x03");
+        self.show_switch_feedback("已中断切换，请核对当前用户", switch.target, false, cx);
+        true
+    }
+
+    fn show_switch_feedback(
+        &mut self,
+        label: &'static str,
+        account: String,
+        success: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let timer = cx
+            .background_executor()
+            .timer(Duration::from_secs(if success { 3 } else { 8 }));
+        self.switch_feedback = Some(SwitchFeedback {
+            label,
+            account,
+            success,
+            _timer: cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |view, cx| {
+                    view.switch_feedback = None;
+                    cx.notify();
+                });
+            }),
+        });
+        cx.notify();
     }
 
     pub(super) fn awaiting_login_prompt(&self) -> bool {
@@ -350,11 +435,33 @@ impl TerminalView {
         })
     }
 
+    // Only abbreviate a byte-for-byte echo of the current generated script,
+    // including its unique nonce. Never hide prompts, errors or other output.
+    pub(super) fn compact_switch_echo(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let switch = self.command_run.as_ref()?.switch.as_ref()?;
+        if !switch.awaiting_reader() {
+            return None;
+        }
+        let echo = switch.echo().as_bytes();
+        let start = bytes.windows(echo.len()).position(|part| part == echo)?;
+        let mut display = bytes[..start].to_vec();
+        display.extend_from_slice(format!(" su - root → su - {}", switch.target).as_bytes());
+        display.extend_from_slice(&bytes[start + echo.len()..]);
+        Some(display)
+    }
+
     pub(super) fn observe_command_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        if self.switch_feedback.as_ref().is_some_and(|feedback| {
+            feedback.success && self.reported_user() != Some(&feedback.account)
+        }) {
+            self.switch_feedback = None;
+        }
         let Some(run) = self.command_run.as_mut() else {
             return;
         };
-        run.settle = None;
+        if run.switch.is_none() {
+            run.settle = None;
+        }
         let outcome = if self.engine.is_alt_screen() {
             Match::Stop(UNEXPECTED)
         } else {
@@ -362,12 +469,25 @@ impl TerminalView {
         };
         match outcome {
             Match::Waiting => {}
-            Match::Finished(message) => {
-                self.command_run = None;
-                if let Some(message) = message {
-                    self.notice(tr(message), cx);
+            Match::Failed(message) => {
+                if let Some(switch) = self.command_run.take().and_then(|run| run.switch) {
+                    self.show_switch_feedback(message, switch.target, false, cx);
                 }
-                cx.notify();
+            }
+            Match::Verified => {
+                if run.settle.is_some() {
+                    return;
+                }
+                let timer = cx.background_executor().timer(SETTLE);
+                run.settle = Some(cx.spawn(async move |this, cx| {
+                    timer.await;
+                    let _ = this.update(cx, |view, cx| {
+                        if let Some(switch) = view.command_run.take().and_then(|run| run.switch) {
+                            view.set_switch_identity(switch.target.clone());
+                            view.show_switch_feedback("已切换到", switch.target, true, cx);
+                        }
+                    });
+                }));
             }
             Match::Stop(reason) => {
                 self.cancel_command_run();
@@ -421,7 +541,7 @@ impl TerminalView {
         step.send.push('\r');
         if self.transport.write(step.send.as_bytes()).is_err() {
             self.notice(tr("发送失败，快捷命令已停止"), cx);
-        } else if !run.remaining.is_empty() {
+        } else if !run.remaining.is_empty() || run.switch.is_some() {
             self.wait_for_step(run, cx);
         }
     }
@@ -431,16 +551,48 @@ impl TerminalView {
         theme: &KunTheme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let run = self.command_run.as_ref()?;
+        let Some(run) = self.command_run.as_ref() else {
+            let result = self.switch_feedback.as_ref()?;
+            let color = if result.success {
+                theme.success_text()
+            } else {
+                theme.error_text()
+            };
+            return Some(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(18.))
+                    .max_w(gpui_kit::relative(0.9))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(7.))
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(color.opacity(0.4))
+                    .text_xs()
+                    .text_color(color)
+                    .child(format!("{} · {}", tr(result.label), result.account))
+                    .into_any_element(),
+            );
+        };
         let step = run.total - run.remaining.len() + 1;
-        let label = if run.switch.is_some() {
-            tr("正在切换用户…")
+        let label = if let Some(switch) = &run.switch {
+            format!(
+                "{} {}…",
+                tr(if switch.awaiting_reader() {
+                    "正在切换到"
+                } else {
+                    "正在验证用户"
+                }),
+                switch.target
+            )
         } else if run.remaining[0].secret {
-            tr("等待密码提示")
+            tr("等待密码提示").to_owned()
         } else if self.awaiting_login_prompt() {
-            tr("等待登录提示符")
+            tr("等待登录提示符").to_owned()
         } else {
-            tr("等待提示")
+            tr("等待提示").to_owned()
         };
         Some(
             div()
@@ -461,14 +613,14 @@ impl TerminalView {
                 .text_xs()
                 .text_color(theme.secondary_text())
                 .child(if run.switch.is_some() {
-                    label.to_owned()
+                    label
                 } else {
                     format!("{label} · {step}/{}", run.total)
                 })
                 .child(
                     micro_button("cancel-quick-command", tr("取消 · Esc")).on_click(cx.listener(
                         |view, _, _, cx| {
-                            view.cancel_command_run();
+                            view.cancel_command_with_feedback(cx);
                             cx.notify();
                         },
                     )),

@@ -3,6 +3,7 @@
 mod app;
 mod brand;
 mod diagnostics;
+mod feedback;
 mod i18n;
 mod persistence;
 mod terminal_fonts;

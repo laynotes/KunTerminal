@@ -125,6 +125,7 @@ pub trait SessionBackend: Send + Sync {
     fn close_by_connection_id(&self, connection_id: &str) -> usize;
     fn connected_connection_ids(&self) -> Vec<String>;
     fn list_sessions(&self) -> Vec<SessionInfo>;
+    fn round_trip_ms(&self, _session_id: &str) -> Option<u32> { None }
 
     fn attach_terminal(&self, session_id: &str) -> Result<AttachedTerminal, CoreError> {
         Err(CoreError::NotFound(session_id.to_owned()))
@@ -178,6 +179,12 @@ impl InProcessBackend {
 }
 
 impl SessionBackend for InProcessBackend {
+    fn round_trip_ms(&self, session_id: &str) -> Option<u32> {
+        // Never hold the session registry lock while waiting for the peer.
+        let transport = self.sessions.lock().ok()?.get(session_id)?.transport.clone()?;
+        transport.round_trip_ms()
+    }
+
     fn create_local_session(
         &self,
         cols: u16,

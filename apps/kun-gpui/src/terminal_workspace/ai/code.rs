@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use kun_core::ai::{SuggestedCommand, redact};
 
-use super::{Task, TerminalWorkspace};
+use super::{Task, TerminalWorkspace, ai_error};
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
 use crate::views::controls::{notice_notification, small_icon_button};
@@ -198,7 +198,7 @@ impl TerminalWorkspace {
             return;
         };
         if self.chat_target(cx).as_deref() != Some(session) {
-            self.copilot.error = Some("原终端会话已关闭或更换。".into());
+            self.copilot.error = Some(ai_error("原终端会话已关闭或更换。", cx));
             cx.notify();
             return;
         }
@@ -218,7 +218,7 @@ impl TerminalWorkspace {
                     // Never redirect a pending confirmation to a different tab,
                     // split or reconnected SSH session.
                     if ws.chat_target(cx).as_ref() != Some(&session) {
-                        ws.copilot.error = Some("原终端会话已关闭或更换。".into());
+                        ws.copilot.error = Some(ai_error("原终端会话已关闭或更换。", cx));
                         cx.notify();
                         return;
                     }

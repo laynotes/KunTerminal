@@ -9,7 +9,7 @@ pub mod session;
 pub mod sftp;
 pub mod ssh;
 
-pub use config::{ConfigLoadResult, ConfigStore, GroupMutationResult};
+pub use config::{ConfigLoadResult, ConfigStore, ConnectionChange, GroupMutationResult};
 pub use jump::{
     BastionDependents, JumpChainError, JumpConnectStage, ResolvedJumpChain, bastion_dependents,
     direct_jump_host_id, is_ssh_capable, resolve_jump_chain, would_create_cycle_for_connection,

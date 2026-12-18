@@ -2,6 +2,7 @@ mod operations;
 mod terminal;
 mod transfer_queue;
 
+use crate::feedback::Timed;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -251,7 +252,7 @@ pub(crate) struct BrowserPane {
     pub remote: Option<Arc<RemoteConnection>>,
     pub is_local: bool,
     pub connecting: bool,
-    pub feedback: Option<Feedback>,
+    pub feedback: Option<Timed<Feedback>>,
     refresh_pending: bool,
     revision: u64,
 }
@@ -577,7 +578,7 @@ impl KunTerminalApp {
                 if pane.remote.as_ref().is_some_and(|remote| remote.client.is_closed()) {
                     let error = result.err().unwrap_or_else(no_remote);
                     pane.reset(false, None);
-                    pane.feedback = Some(Feedback { success: false, message: error.to_string().into() });
+                    app.report_endpoint_result(side, false, error.to_string().into(), cx);
                 } else {
                     pane.files.finish(result, show, BrowsePath::label, window, cx);
                     if std::mem::take(&mut pane.refresh_pending) {
@@ -597,7 +598,10 @@ impl KunTerminalApp {
 
     pub(super) fn report_endpoint_result(&mut self, side: Side, success: bool, message: crate::i18n::Message, cx: &mut Context<Self>) {
         self.report_sftp_result(success, message.clone(), cx);
-        self.sftp.pane_mut(side).feedback = Some(Feedback { success, message });
+        let result = Feedback { success, message };
+        self.sftp.pane_mut(side).feedback = Some(Timed::new(result, cx, move |app| {
+            app.sftp.pane_mut(side).feedback = None;
+        }));
     }
 }
 

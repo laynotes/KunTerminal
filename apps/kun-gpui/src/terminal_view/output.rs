@@ -184,7 +184,9 @@ impl TerminalView {
                                     });
                                 }
                             }
-                            if view.output.feed_live(&mut view.engine, &bytes) {
+                            let display = view.compact_switch_echo(&bytes);
+                            let display = display.as_deref().unwrap_or(&bytes);
+                            if view.output.feed_live(&mut view.engine, display) {
                                 cx.emit(BackgroundOutput);
                             }
                             view.respond_to_pty();

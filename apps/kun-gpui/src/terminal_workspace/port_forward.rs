@@ -471,8 +471,16 @@ impl TerminalWorkspace {
         }
     }
 
+    pub(super) fn dismiss_forward_delete(&mut self) -> bool {
+        if self.port_forwards.pending_delete.take().is_some() {
+            self.port_forwards.rules_scroll.restore();
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn sync_port_forward_ticker(&mut self, cx: &mut Context<Self>) {
-        if !self.is_port_forward_open || !self.has_active_port_forwards(cx) {
+        if !self.forwards_visible() || !self.has_active_port_forwards(cx) {
             self.port_forwards.ticker = None;
             return;
         }
@@ -483,7 +491,7 @@ impl TerminalWorkspace {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let keep_running = this.update(cx, |ws, cx| {
-                    if !ws.is_port_forward_open || !ws.has_active_port_forwards(cx) {
+                    if !ws.forwards_visible() || !ws.has_active_port_forwards(cx) {
                         ws.port_forwards.ticker = None;
                         false
                     } else {
@@ -643,7 +651,7 @@ impl TerminalWorkspace {
             hops,
             keepalive,
             allow_open_browser,
-            self.is_port_forward_open
+            self.forwards_visible()
                 .then(|| self.port_forwards.rules_scroll.handle.offset().y),
             window,
             cx,
@@ -685,7 +693,7 @@ impl TerminalWorkspace {
                 ws.port_forwards.starting.remove(&key);
                 // Only follow a user-initiated result while the same list is
                 // still in view. Background starts and ticker updates stay put.
-                if ws.is_port_forward_open
+                if ws.forwards_visible()
                     && manual_scroll_offset == Some(ws.port_forwards.rules_scroll.handle.offset().y)
                     && ws.port_forwards.pending_delete.is_none()
                     && ws.active_target_connection(cx).is_some_and(|(target, _, _)| {
@@ -1020,7 +1028,7 @@ impl TerminalWorkspace {
         self.stop_overridden_shared_rules_on_connection(&new_rule, connection, cx);
         let rule_for_save = new_rule.clone();
         if self.persist_port_forwards(|list| list.push(rule_for_save), cx) {
-            if self.is_port_forward_open {
+            if self.forwards_visible() {
                 self.port_forwards.rules_scroll.request(new_rule.id.clone());
             }
             self.start_port_forward_rule(new_rule, &connection.id, service.web, window, cx);
@@ -1868,7 +1876,7 @@ impl TerminalWorkspace {
             .retain(|(rid, _), _| rid != &rule.id);
         self.port_forwards.modal = None;
 
-        if self.is_port_forward_open
+        if self.forwards_visible()
             && self.active_target_connection(cx)
                 .is_some_and(|(conn, _, _)| rule.applies_to(&conn))
         {
@@ -2068,6 +2076,7 @@ impl TerminalWorkspace {
 
     pub(super) fn render_port_forward_panel(
         &self,
+        width: f32,
         theme: &KunTheme,
         animate_enter: bool,
         window: &Window,
@@ -2502,7 +2511,7 @@ impl TerminalWorkspace {
                             let panel = div()
                                 .id("pf-conn-picker-panel")
                                 .occlude()
-                                .w(px(336.0))
+                                .w(px(width - 24.0))
                                 .flex()
                                 .flex_col()
                                 .overflow_hidden()
@@ -2869,7 +2878,7 @@ impl TerminalWorkspace {
 
         let panel = div()
             .id("port-forward-workspace")
-            .w(px(360.0))
+            .w(px(width))
             .h_full()
             .min_h_0()
             .flex_shrink_0()
@@ -2911,10 +2920,7 @@ impl TerminalWorkspace {
                     .child(
                         icon_button("pf-close-drawer", IconName::X, tr("关闭"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.is_port_forward_open = false;
-                                this.sync_port_forward_ticker(cx);
-                                this.focus_active_terminal(window, cx);
-                                cx.notify();
+                                this.set_drawer(None, window, cx);
                             })),
                     ),
             )
@@ -3791,6 +3797,10 @@ impl TerminalWorkspace {
                 el.child(self.port_forwards.rules_scroll.reveal(&rule.id, confirmation))
             })
             .into_any_element()
+    }
+
+    pub(crate) fn port_forward_modal_open(&self) -> bool {
+        self.port_forwards.modal.is_some()
     }
 
     pub(crate) fn render_port_forward_modal(
@@ -5071,7 +5081,7 @@ mod tests {
                     window,
                     cx,
                 );
-                ws.is_port_forward_open = true;
+                ws.drawer = Some(super::super::Drawer::Forwards);
                 for i in 0..8 {
                     ws.record_detected_port(&detected_port(3000 + i), cx);
                     ws.port_forwards.rules.push(PortForwardRule {

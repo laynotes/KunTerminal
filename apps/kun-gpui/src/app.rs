@@ -3,6 +3,7 @@ pub(crate) mod connections;
 pub(crate) mod diagnostics;
 pub(crate) mod ide;
 pub(crate) mod preferences;
+mod quick_open;
 pub(crate) mod sftp;
 
 use std::sync::Arc;
@@ -138,7 +139,8 @@ pub struct KunTerminalApp {
     config_info: ConfigLoadResult,
     preferences: PreferenceInputs,
     ai_settings: ai_settings::AiSettingsUi,
-    connection_ui: ConnectionUi,
+    pub(crate) connection_ui: ConnectionUi,
+    quick_open: quick_open::QuickOpen,
     sftp: SftpUi,
     ide: ide::IdeState,
     backend: Arc<dyn SessionBackend>,
@@ -326,6 +328,7 @@ impl KunTerminalApp {
             preferences: PreferenceInputs::new(&config_info.state.settings, window, cx),
             config_info,
             connection_ui: ConnectionUi::new(window, cx),
+            quick_open: quick_open::QuickOpen::new(window, cx),
             sftp: SftpUi::new(window, cx),
             ide: ide::IdeState::new(window, cx),
             backend,
@@ -500,6 +503,7 @@ impl KunTerminalApp {
     fn switch_tab(&mut self, tab: MainTab, window: &mut Window, cx: &mut Context<Self>) {
         self.current_tab = tab;
         if tab == MainTab::Connections {
+            window.focus(&self.connection_ui.table_focus, cx);
             ConnectedProfiles::refresh(cx);
         }
         if tab == MainTab::Terminal {
@@ -605,7 +609,6 @@ impl KunTerminalApp {
             .flex()
             .flex_col()
             .items_center()
-            .justify_between()
             .child(
                 div()
                     .relative()
@@ -671,6 +674,9 @@ impl KunTerminalApp {
                         },
                     )),
             )
+            .child(div().flex_1())
+            .child(self.quick_open_button(theme, window, cx))
+            .child(div().h(px(4.0)))
             .child(
                 toolbar_icon(
                     icon_button(
@@ -1200,6 +1206,7 @@ impl Render for KunTerminalApp {
             .when(self.current_tab == MainTab::Sftp, |el| {
                 el.children(render_file_operation(&self.sftp, &theme, cx))
             })
+            .children(self.render_quick_open(&theme, window, cx))
     }
 }
 

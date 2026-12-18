@@ -1,11 +1,15 @@
 mod ai;
 mod commands;
+mod drawers;
+use drawers::Drawer;
 mod history;
 mod files;
 mod panel_scroll;
 mod picker;
 mod port_forward;
 mod reconnect;
+mod status;
+mod tabs;
 pub(crate) use reconnect::RetryDue;
 
 use std::collections::HashMap;
@@ -13,12 +17,11 @@ use std::sync::Arc;
 
 use async_channel::Receiver;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::motion::{Presence, Transition};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable, WindowExt};
+use gpui_kit::component::{Icon, Selectable, Sizable, WindowExt};
 use gpui_kit::{
     AnyElement, App, Context, CursorStyle, DragMoveEvent, Entity, KeyDownEvent, ScrollHandle,
     SharedString, WeakEntity, Window, div, prelude::*, px,
@@ -32,7 +35,7 @@ use uuid::Uuid;
 
 use crate::app::connections::ConnectedProfiles;
 use crate::app::{KunTerminalApp, SIDEBAR_WIDTH};
-use crate::persistence::{SavedBounds, SavedTab, SavedWindow, default_ai_width};
+use crate::persistence::{PanelWidths, SavedBounds, SavedTab, SavedWindow, TabColor, TabOptions};
 use crate::terminal_view::{
     BackgroundOutput, DetectedPortEvent, TerminalSessionStatus, TerminalView, terminal_title,
 };
@@ -50,6 +53,7 @@ use port_forward::PortForwardPanel;
 pub struct TerminalTab {
     pub id: String,
     pub title: String,
+    options: TabOptions,
     pub layout: LayoutNode,
     pub focused_pane_id: String,
 }
@@ -80,6 +84,7 @@ impl TerminalTab {
         Some(SavedTab {
             id: self.id.clone(),
             title: self.title.clone(),
+            options: self.options.clone(),
             layout,
             focused_pane_id,
         })
@@ -98,12 +103,6 @@ fn pane_layout(id: &str, session_id: &str, connection_id: Option<&str>, title: &
 
 struct SplitDrag(String);
 
-struct AiResize;
-
-fn ai_width(requested: f32, available: f32) -> f32 {
-    requested.clamp(300.0, (available - 180.0).clamp(300.0, 640.0))
-}
-
 struct SplitDragPreview;
 
 impl Render for SplitDragPreview {
@@ -114,6 +113,12 @@ impl Render for SplitDragPreview {
 
 #[derive(Clone, Copy)]
 enum TabAction {
+    Rename,
+    TogglePin,
+    SetColor(TabColor),
+    Reconnect,
+    Reopen,
+    Close,
     Duplicate,
     NewWindow,
     OpenSftp,
@@ -180,16 +185,18 @@ pub struct TerminalWorkspace {
     backend: Arc<dyn SessionBackend>,
     tabs: Vec<TerminalTab>,
     tab_scroll: ScrollHandle,
+    tab_tools: tabs::TabTools,
     active_tab_id: Option<String>,
     panes: HashMap<String, Entity<TerminalView>>,
     recovery: reconnect::Recovery,
     theme_skin: ThemeSkin,
     font_size: f32,
     font_family: String,
-    is_port_forward_open: bool,
-    is_commands_open: bool,
-    is_ai_open: bool,
-    ai_width: f32,
+    drawer: Option<Drawer>,
+    drawer_focus: gpui_kit::FocusHandle,
+    widths: PanelWidths,
+    status: Entity<status::StatusBar>,
+    recent_switch: HashMap<String, String>,
     port_forwards: PortForwardPanel,
     command_panel: CommandPanel,
     history: history::HistoryPanel,
@@ -209,20 +216,23 @@ impl TerminalWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let workspace = cx.weak_entity();
         Self {
+            status: cx.new(|_| status::StatusBar::new(workspace)),
+            recent_switch: HashMap::new(),
             backend,
             tabs: Vec::new(),
             tab_scroll: ScrollHandle::new(),
+            tab_tools: tabs::TabTools::new(window, cx),
             active_tab_id: None,
             panes: HashMap::new(),
             recovery: reconnect::Recovery::default(),
             theme_skin: theme_skin.into(),
             font_size,
             font_family: String::new(),
-            is_port_forward_open: false,
-            is_commands_open: false,
-            is_ai_open: false,
-            ai_width: default_ai_width(),
+            drawer: None,
+            drawer_focus: cx.focus_handle(),
+            widths: PanelWidths::default(),
             port_forwards: PortForwardPanel::new(window, cx),
             command_panel: CommandPanel::new(custom_commands, window, cx),
             history: history::HistoryPanel::new(window, cx),
@@ -303,6 +313,38 @@ impl TerminalWorkspace {
         jump_notice: Option<String>,
         cx: &mut Context<Self>,
     ) -> (String, Entity<TerminalView>) {
+        let (pane_id, pane) = self.ssh_placeholder(&connection, jump_notice, cx);
+        let app = self.app.clone();
+        let id = pane_id.clone();
+        pane.update(cx, |view, _| {
+            view.on_first_layout(move |_, _, window, cx| {
+                let _ = app.update(cx, |app, cx| {
+                    app.connect_ssh_pane(id, connection, window, cx);
+                });
+            });
+        });
+        (pane_id, pane)
+    }
+
+    pub(crate) fn open_batch_ssh(
+        &mut self,
+        connection: &Connection,
+        jump_notice: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let (pane_id, pane) = self.ssh_placeholder(connection, jump_notice, cx);
+        let title = pane.read(cx).title.to_string();
+        self.insert_tab(pane_id.clone(), pane, title, window, cx);
+        pane_id
+    }
+
+    fn ssh_placeholder(
+        &self,
+        connection: &Connection,
+        jump_notice: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> (String, Entity<TerminalView>) {
         let address = format!("{}@{}", connection.username, connection.host);
         let title = if connection.name.trim().is_empty() {
             address.clone()
@@ -317,8 +359,6 @@ impl TerminalWorkspace {
         };
         let pane_id = format!("pane-{}", Uuid::new_v4());
         let pane = self.mount_pane(pane_id.clone(), info, Arc::new(DetachedTerminal), None, cx);
-        let app = self.app.clone();
-        let id = pane_id.clone();
         pane.update(cx, |view, cx| {
             let message = jump_notice.unwrap_or_else(|| {
                 if crate::i18n::english() {
@@ -328,11 +368,6 @@ impl TerminalWorkspace {
                 }
             });
             view.notice(&message, cx);
-            view.on_first_layout(move |_, _, window, cx| {
-                let _ = app.update(cx, |app, cx| {
-                    app.connect_ssh_pane(id, connection, window, cx);
-                });
-            });
         });
         (pane_id, pane)
     }
@@ -353,6 +388,7 @@ impl TerminalWorkspace {
         self.tabs.push(TerminalTab {
             id: tab_id.clone(),
             title,
+            options: TabOptions::default(),
             layout,
             focused_pane_id: pane_id,
         });
@@ -386,16 +422,12 @@ impl TerminalWorkspace {
     }
 
     pub fn focus_active_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self
-            .tabs
-            .iter()
-            .position(|tab| Some(&tab.id) == self.active_tab_id.as_ref())
-        {
-            self.tab_scroll.scroll_to_item(index);
-        }
+        self.follow_active_tab();
         if let Some(pane) = self.focused_pane_entity() {
             let fh = pane.read(cx).focus_handle.clone();
             window.focus(&fh, cx);
+        } else if self.tabs.is_empty() {
+            window.focus(&self.tab_tools.empty_focus, cx);
         }
     }
 
@@ -652,7 +684,7 @@ impl TerminalWorkspace {
         // Only the first unseen batch needs to invalidate the tab header.
         cx.subscribe(&pane, |_, _, _: &BackgroundOutput, cx| cx.notify()).detach();
         cx.subscribe(&pane, |ws, _, _: &crate::terminal_view::history::HistoryActivity, cx| {
-            if ws.history.open { cx.notify(); }
+            if ws.drawer == Some(Drawer::History) { cx.notify(); }
         }).detach();
         cx.subscribe(&pane, |ws, _, event: &DetectedPortEvent, cx| {
             ws.record_detected_port(event, cx);
@@ -672,18 +704,18 @@ impl TerminalWorkspace {
             bounds: Some(bounds),
             tabs,
             active,
-            ai_width: self.ai_width,
+            panels: self.widths,
         }
     }
 
     pub(crate) fn restore(&mut self, saved: SavedWindow, window: &mut Window, cx: &mut Context<Self>) {
-        self.ai_width = saved.ai_width.clamp(300.0, 640.0);
+        self.widths = saved.panels;
         if !self.backend.is_daemon() {
             cx.notify();
             return;
         }
         for item in saved.tabs {
-            let mut tab = TerminalTab { id: item.id, title: item.title, layout: item.layout, focused_pane_id: item.focused_pane_id };
+            let mut tab = TerminalTab { id: item.id, title: item.title, options: item.options, layout: item.layout, focused_pane_id: item.focused_pane_id };
             for id in tab.layout.pane_ids() {
                 let Some(LayoutNode::Pane { session_id, connection_id, title, .. }) = tab.layout.pane_mut(&id) else { continue };
                 let session = session_id.as_deref()
@@ -721,6 +753,7 @@ impl TerminalWorkspace {
                 self.tabs.push(tab);
             }
         }
+        self.tabs.sort_by_key(|tab| !tab.options.pinned);
         let active = saved.active.filter(|id| self.tabs.iter().any(|tab| &tab.id == id))
             .or_else(|| self.tabs.first().map(|tab| tab.id.clone()));
         self.select_tab(active, cx);
@@ -836,6 +869,7 @@ impl TerminalWorkspace {
                 let next_idx = idx.min(self.tabs.len().saturating_sub(1));
                 self.select_tab(self.tabs.get(next_idx).map(|t| t.id.clone()), cx);
             }
+            self.tab_tools.remember(removed_tab);
         }
 
         self.focus_active_terminal(window, cx);
@@ -850,6 +884,7 @@ impl TerminalWorkspace {
         for pane_id in tab.layout.pane_ids() {
             self.remove_pane(&pane_id, cx);
         }
+        self.tab_tools.remember(tab);
         if self.active_tab_id.as_deref() == Some(tab_id) {
             let next_idx = pos.min(self.tabs.len().saturating_sub(1));
             self.select_tab(self.tabs.get(next_idx).map(|t| t.id.clone()), cx);
@@ -861,6 +896,15 @@ impl TerminalWorkspace {
     fn handle_tab_action(&mut self, id: &str, action: TabAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else { return };
         match action {
+            TabAction::Rename => self.rename_tab(index, window, cx),
+            TabAction::TogglePin => self.toggle_pin(index, cx),
+            TabAction::SetColor(color) => {
+                self.tabs[index].options.color = color;
+                cx.notify();
+            }
+            TabAction::Reconnect => self.reconnect_tab(index, window, cx),
+            TabAction::Reopen => self.reopen_tab(window, cx),
+            TabAction::Close => self.close_tab(id, window, cx),
             TabAction::EnableDirectory => {
                 self.select_tab(Some(id.to_owned()), cx);
                 self.focus_active_terminal(window, cx);
@@ -895,7 +939,7 @@ impl TerminalWorkspace {
                     TabAction::CloseRight => &self.tabs[index + 1..],
                     _ => &self.tabs,
                 };
-                let ids: Vec<_> = selected.iter().map(|tab| tab.id.clone()).collect();
+                let ids: Vec<_> = selected.iter().filter(|tab| !tab.options.pinned).map(|tab| tab.id.clone()).collect();
                 for id in ids {
                     self.close_tab(&id, window, cx);
                 }
@@ -993,8 +1037,6 @@ impl TerminalWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let active_id = self.active_tab_id.as_deref();
-
         div()
             .h(px(36.0))
             .w_full()
@@ -1016,170 +1058,12 @@ impl TerminalWorkspace {
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
                     .scrollbar_width(px(0.0))
-                    .children(self.tabs.iter().enumerate().map(|(index, tab)| {
-                        let is_active = Some(tab.id.as_str()) == active_id;
-                        let pane_ids = tab.layout.pane_ids();
-                        let split_suffix = if pane_ids.len() > 1 {
-                            format!(" [{}]", pane_ids.len())
-                        } else {
-                            String::new()
-                        };
-                        let indicator = pane_ids.iter()
-                            .filter_map(|id| self.panes.get(id))
-                            .map(|pane| TabIndicator::for_pane(pane.read(cx)))
-                            .max()
-                            .unwrap_or(TabIndicator::Idle);
-                        let local = pane_ids.iter().all(|id| {
-                            self.panes.get(id).is_some_and(|pane| pane.read(cx).connection_id.is_none())
-                        });
-                        let production = pane_ids.iter().any(|id| {
-                            self.panes.get(id).is_some_and(|pane| {
-                                self.production_profile(pane.read(cx).connection_id.as_deref(), cx)
-                            })
-                        });
-                        let title = terminal_title(&tab.title, local);
-                        let label = if indicator == TabIndicator::Connecting {
-                            format!("{title}{split_suffix} · {}", crate::i18n::tr("连接中..."))
-                        } else {
-                            format!("{title}{split_suffix}")
-                        };
-                        let mut accessible = indicator.accessible_label(&label);
-                        if production {
-                            accessible = format!("{} · {accessible}", marks::production_label());
-                        }
-                        let exit_summary = if indicator == TabIndicator::Disconnected {
-                            let reasons = pane_ids.iter().enumerate().filter_map(|(index, id)| {
-                                let view = self.panes.get(id)?.read(cx);
-                                let reason = view.exit_reason.as_deref()?;
-                                let text = crate::terminal_view::session_ended(reason, false);
-                                Some(if pane_ids.len() > 1 {
-                                    format!("#{} · {text}", index + 1)
-                                } else {
-                                    text
-                                })
-                            }).collect::<Vec<_>>().join("\n");
-                            (!reasons.is_empty()).then_some(reasons)
-                        } else {
-                            None
-                        };
-                        if let Some(summary) = &exit_summary {
-                            accessible.push_str(" · ");
-                            accessible.push_str(summary);
-                        }
-                        let tab_id_click = tab.id.clone();
-                        let tab_id_close = tab.id.clone();
-                        let tab_id_menu = tab.id.clone();
-                        let workspace = cx.weak_entity();
-                        let has_right = index + 1 < self.tabs.len();
-
-                        div()
-                            .id(SharedString::from(format!("term-tab-{}", tab.id)))
-                            .group("terminal-tab")
-                            .relative()
-                            .role(gpui_kit::Role::Tab)
-                            .aria_label(accessible)
-                            .when_some(exit_summary, |el, reason| {
-                                el.tooltip(move |window, cx| {
-                                    Tooltip::new(reason.clone()).build(window, cx)
-                                })
-                            })
-                            .aria_selected(is_active)
-                            .tab_index(0)
-                            .focus_visible(|el| el.bg(theme.primary_soft))
-                            .h(px(36.0))
-                            .pl(px(8.0))
-                            .pr(px(12.0))
-                            .max_w(px(300.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .border_r_1()
-                            .border_color(theme.line)
-                            .when(is_active, |el| {
-                                el.bg(theme.canvas)
-                                    .text_color(theme.text)
-                                    .child(
-                                        div().absolute().top_0().left_0().w_full()
-                                            .h(px(2.0)).bg(if production { theme.danger } else { theme.primary }),
-                                    )
-                            })
-                            .when(!is_active, |el| {
-                                el.bg(theme.surface)
-                                    .text_color(theme.muted_strong)
-                                    .hover(|h| h.bg(theme.surface_hover).text_color(theme.text))
-                            })
-                            .active(|h| h.bg(theme.primary_soft))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_tab(Some(tab_id_click.clone()), cx);
-                                this.focus_active_terminal(window, cx);
-                                cx.notify();
-                            }))
-                            .context_menu(move |menu, _, cx| {
-                                let files = workspace.read_with(cx, |ws, cx| {
-                                    ws.tab_file_actions(&tab_id_menu, cx)
-                                }).ok().flatten();
-                                let item = |label: &'static str, action, enabled: bool| {
-                                    let id = tab_id_menu.clone();
-                                    let workspace = workspace.clone();
-                                    PopupMenuItem::new(label).disabled(!enabled).on_click(move |_, window, cx| {
-                                        let _ = workspace.update(cx, |this, cx| this.handle_tab_action(&id, action, window, cx));
-                                    })
-                                };
-                                menu.item(item(crate::i18n::tr("复制终端标签"), TabAction::Duplicate, true))
-                                    .item(item(crate::i18n::tr("在新窗口打开"), TabAction::NewWindow, true))
-                                    .when_some(files, |menu, (has_cwd, can_integrate)| {
-                                        menu.separator()
-                                            .item(item(crate::i18n::tr("打开服务器文件（SFTP）"), TabAction::OpenSftp, true))
-                                            .item(if has_cwd {
-                                                item(crate::i18n::tr("在 SFTP 中打开当前目录"), TabAction::OpenSftpDirectory, true)
-                                            } else {
-                                                item(crate::i18n::tr("启用 Bash / Zsh 目录联动…"), TabAction::EnableDirectory, can_integrate)
-                                            })
-                                    })
-                                    .separator()
-                                    .item(item(crate::i18n::tr("关闭左侧标签"), TabAction::CloseLeft, index > 0))
-                                    .item(item(crate::i18n::tr("关闭右侧标签"), TabAction::CloseRight, has_right))
-                                    .item(item(crate::i18n::tr("关闭所有标签"), TabAction::CloseAll, true))
-                            })
-                            .child(
-                                small_icon_button(
-                                    SharedString::from(format!("term-tab-close-{}", tab.id)),
-                                    IconName::X,
-                                    crate::i18n::tr("关闭标签"),
-                                )
-                                .flex_shrink_0()
-                                .text_color(theme.secondary_text())
-                                .opacity(0.60)
-                                .group_hover("terminal-tab", |el| el.opacity(1.0))
-                                .focus_visible(|el| el.opacity(1.0))
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.close_tab(&tab_id_close, window, cx);
-                                    },
-                                )),
-                            )
-                            .when(production, |el| {
-                                el.child(marks::production_badge(
-                                    format!("prod-tab-{}", tab.id),
-                                    theme,
-                                ))
-                            })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .font_family("monospace")
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(label),
-                            )
-                            .child(indicator.render(theme))
-                    }))
-                    .child(self.picker.render(theme, window, cx)),
+                    .children(self.tabs.iter().map(|tab| self.render_tab(tab, theme, cx))),
             )
+            .child(self.picker.render(theme, window, cx))
+            .when(!self.tabs.is_empty() || self.tab_tools.can_reopen(), |el| {
+                el.child(self.tab_list(theme, cx))
+            })
             .child(
                 div()
                     .h_full()
@@ -1225,86 +1109,14 @@ impl TerminalWorkspace {
                                 .bg(theme.line),
                         )
                     })
-                    .child(
-                        header_icon_btn(
-                            "toggle-port-forward-btn",
-                            IconName::ArrowLeftRight,
-                            crate::i18n::tr("端口转发"),
-                            self.is_port_forward_open,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.is_port_forward_open = !this.is_port_forward_open;
-                            if this.is_port_forward_open {
-                                this.history.open = false;
-                                this.is_commands_open = false;
-                                this.is_ai_open = false;
-                            }
-                            this.sync_port_forward_ticker(cx);
-                            this.focus_active_terminal(window, cx);
-                            cx.notify();
-                        }))
-                        .aria_expanded(self.is_port_forward_open),
-                    )
-                    .child(
-                        header_icon_btn(
-                            "toggle-history-btn",
-                            IconName::ClockArrowLeft,
-                            history::title(),
-                            self.history.open,
-                            theme,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_history(window, cx)),
-                        )
-                        .aria_expanded(self.history.open),
-                    )
-                    .child(
-                        header_icon_btn(
-                            "toggle-commands-btn",
-                            IconName::SquareTerminal,
-                            crate::i18n::tr("快捷命令"),
-                            self.is_commands_open,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.is_commands_open = !this.is_commands_open;
-                            if this.is_commands_open {
-                                this.history.open = false;
-                                this.is_port_forward_open = false;
-                                this.is_ai_open = false;
-                                this.sync_port_forward_ticker(cx);
-                                this.focus_command_search(window, cx);
-                            } else {
-                                this.focus_active_terminal(window, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .aria_expanded(self.is_commands_open),
-                    )
-                    .child(
-                        header_icon_btn(
-                            "toggle-ai-btn",
-                            IconName::Bot,
-                            crate::i18n::tr("AI 助手"),
-                            self.is_ai_open,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.is_ai_open = !this.is_ai_open;
-                            if this.is_ai_open {
-                                this.history.open = false;
-                                this.is_port_forward_open = false;
-                                this.is_commands_open = false;
-                                this.sync_port_forward_ticker(cx);
-                                this.focus_ai_input(window, cx);
-                            } else {
-                                this.focus_active_terminal(window, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .aria_expanded(self.is_ai_open),
-                    ),
+                    .children(Drawer::ALL.map(|drawer| {
+                        let selected = self.drawer == Some(drawer);
+                        header_icon_btn(drawer.button(), drawer.icon(), drawer.label(), selected, theme)
+                            .on_click(cx.listener(move |ws, _, window, cx| {
+                                ws.set_drawer((!selected).then_some(drawer), window, cx);
+                            }))
+                            .aria_expanded(selected)
+                    })),
             )
     }
 
@@ -1590,57 +1402,7 @@ impl Render for TerminalWorkspace {
                 .into_any_element(),
         };
 
-        let (enter_easing, exit_duration, exit_easing) = {
-            let motion = cx.theme().motion_tokens();
-            (
-                motion.easing_enter.clone(),
-                motion.duration_fast,
-                motion.easing_exit.clone(),
-            )
-        };
-        let port_forward_presence =
-            Presence::new("port-forward-panel-presence", self.is_port_forward_open)
-                .transition(
-                    Transition::new(if self.is_port_forward_open {
-                        std::time::Duration::from_millis(160)
-                    } else {
-                        exit_duration
-                    })
-                    .easing(if self.is_port_forward_open {
-                        enter_easing.clone()
-                    } else {
-                        exit_easing.clone()
-                    }),
-                )
-                .sample(window, cx);
-        let commands_presence = Presence::new("commands-panel-presence", self.is_commands_open)
-            .transition(
-                Transition::new(if self.is_commands_open {
-                    std::time::Duration::from_millis(160)
-                } else {
-                    exit_duration
-                })
-                .easing(if self.is_commands_open {
-                    enter_easing.clone()
-                } else {
-                    exit_easing.clone()
-                }),
-            )
-            .sample(window, cx);
-        let ai_presence = Presence::new("ai-panel-presence", self.is_ai_open)
-            .transition(
-                Transition::new(if self.is_ai_open {
-                    std::time::Duration::from_millis(160)
-                } else {
-                    exit_duration
-                })
-                .easing(if self.is_ai_open {
-                    enter_easing
-                } else {
-                    exit_easing
-                }),
-            )
-            .sample(window, cx);
+        let drawer = self.drawer_elements(available, &theme, window, cx);
 
         div()
             .size_full()
@@ -1649,6 +1411,8 @@ impl Render for TerminalWorkspace {
             .bg(theme.canvas)
             .text_color(theme.text)
             .overflow_hidden()
+            .when(self.tabs.is_empty(), |el| el.track_focus(&self.tab_tools.empty_focus))
+            .capture_key_down(cx.listener(Self::capture_tab_shortcut))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(self.render_header(&theme, window, cx))
             .child(
@@ -1668,102 +1432,10 @@ impl Render for TerminalWorkspace {
                             .child(content)
                             .children(self.render_detected_pills(&theme, cx)),
                     )
-                    .when(self.is_port_forward_open, |el| {
-                        el.child(self.render_port_forward_panel(&theme, true, window, cx))
-                    })
-                    .when(
-                        !self.is_port_forward_open
-                            && !self.is_commands_open
-                            && !self.is_ai_open
-                            && !self.history.open
-                            && port_forward_presence.should_render(),
-                        |el| {
-                            let p = port_forward_presence.progress;
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .right(px(-12.0 * (1.0 - p)))
-                                    .opacity(p)
-                                    .child(self.render_port_forward_panel(&theme, false, window, cx)),
-                            )
-                        },
-                    )
-                    .when(self.history.open, |el| el.child(self.render_history_panel(&theme, cx)))
-                    .when(self.is_commands_open, |el| {
-                        el.child(self.render_commands_panel(&theme, true, cx))
-                    })
-                    .when(
-                        !self.is_commands_open
-                            && !self.is_port_forward_open
-                            && !self.is_ai_open
-                            && !self.history.open
-                            && commands_presence.should_render(),
-                        |el| {
-                            let p = commands_presence.progress;
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .right(px(-12.0 * (1.0 - p)))
-                                    .opacity(p)
-                                    .child(self.render_commands_panel(&theme, false, cx)),
-                            )
-                        },
-                    )
-                    .when(self.is_ai_open, |el| {
-                        el.on_drag_move(cx.listener(
-                            |this, event: &DragMoveEvent<AiResize>, _, cx| {
-                                let width =
-                                    f32::from(event.bounds.right() - event.event.position.x);
-                                this.ai_width = ai_width(width, event.bounds.size.width.into());
-                                cx.notify();
-                            },
-                        ))
-                        .child(
-                            div()
-                                .id("ai-resize")
-                                .w(px(4.0))
-                                .h_full()
-                                .flex_shrink_0()
-                                .bg(theme.line_soft)
-                                .hover(|el| el.bg(theme.primary))
-                                .cursor(CursorStyle::ResizeLeftRight)
-                                .aria_label(crate::i18n::tr("调节 AI 侧栏宽度"))
-                                .on_drag(AiResize, |_, _, _, cx| cx.new(|_| SplitDragPreview)),
-                        )
-                        .child(self.render_ai_panel(
-                            ai_width(self.ai_width, available),
-                            &theme,
-                            true,
-                            cx,
-                        ))
-                    })
-                    .when(
-                        !self.is_ai_open
-                            && !self.is_port_forward_open
-                            && !self.is_commands_open
-                            && !self.history.open
-                            && ai_presence.should_render(),
-                        |el| {
-                            let p = ai_presence.progress;
-                            let width = ai_width(self.ai_width, available);
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .right(px(-12.0 * (1.0 - p)))
-                                    .opacity(p)
-                                    .border_l_1()
-                                    .border_color(theme.line_soft)
-                                    .child(self.render_ai_panel(width, &theme, false, cx)),
-                            )
-                        },
-                    ),
+                    .on_drag_move(cx.listener(Self::resize_drawer))
+                    .children(drawer),
             )
+            .when(active_tab.is_some(), |el| el.child(self.status.clone()))
     }
 }
 
@@ -1828,6 +1500,7 @@ mod tab_tests {
                 let ssh = pane_layout("ssh", "ssh", Some("server"), "Server");
                 assert!(layout.split_pane("local", SplitDirection::Horizontal, ssh));
                 ws.tabs.push(TerminalTab {
+                    options: TabOptions::default(),
                     id: "mixed".into(),
                     title: "Local".into(),
                     layout,
@@ -1876,6 +1549,7 @@ mod tab_tests {
     #[test]
     fn hidden_local_panes_survive_until_first_measurement() {
         let mut tab = TerminalTab {
+            options: TabOptions::default(),
             id: "tab".into(),
             title: "Local".into(),
             layout: pane_layout("shell", "", None, "Local"),
@@ -1890,6 +1564,7 @@ mod tab_tests {
     #[test]
     fn saves_only_attached_panes_while_ssh_is_connecting() {
         let mut tab = TerminalTab {
+            options: TabOptions::default(),
             id: "ssh".into(),
             title: "Server".into(),
             layout: pane_layout("remote", "", Some("profile"), "Server"),
@@ -1920,6 +1595,7 @@ mod tab_tests {
             let original = pane_layout("first", "session-1", Some("server-a"), "Server A");
             let pending = pane_layout("second", "", Some("server-a"), "Server A");
             let mut tab = TerminalTab {
+                options: TabOptions::default(),
                 id: "tab".into(),
                 title: "Server A".into(),
                 layout: original.clone(),

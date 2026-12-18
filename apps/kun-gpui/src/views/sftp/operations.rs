@@ -218,7 +218,7 @@ pub(crate) fn render_file_operation(
                             .gap(px(10.0))
                             .p(px(18.0))
                             .child(summary)
-                            .when_some(dialog.error.clone(), |el, error| {
+                            .when_some(dialog.error.as_deref(), |el, error| {
                                 el.child(
                                     div()
                                         .rounded(px(4.0))

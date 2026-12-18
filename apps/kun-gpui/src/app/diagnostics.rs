@@ -8,6 +8,7 @@ use gpui_kit::{
 use super::KunTerminalApp;
 use crate::diagnostics::{self, Event};
 use crate::i18n::tr;
+use crate::feedback::Timed;
 use crate::theme::KunTheme;
 use crate::views::controls::{compact_button, toggle_button};
 
@@ -19,7 +20,7 @@ pub(crate) struct Center {
     tabs: usize,
     crash_only: bool,
     confirm_clear: bool,
-    notice: Option<&'static str>,
+    notice: Option<Timed<&'static str>>,
     pending: Option<gpui_kit::Task<()>>,
 }
 
@@ -39,7 +40,7 @@ impl KunTerminalApp {
                 let center = &mut app.preferences.diagnostics;
                 match result {
                     Ok(events) => center.events = events,
-                    Err(_) => center.notice = Some("读取诊断日志失败"),
+                    Err(_) => center.show_notice("读取诊断日志失败", cx),
                 }
                 center.pending = None;
                 cx.notify();
@@ -64,11 +65,12 @@ impl KunTerminalApp {
                 .spawn(async move { std::fs::write(path, report) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.preferences.diagnostics.notice = Some(if result.is_ok() {
+                let message = if result.is_ok() {
                     "诊断报告已导出"
                 } else {
                     "诊断报告导出失败"
-                });
+                };
+                app.preferences.diagnostics.show_notice(message, cx);
                 cx.notify();
             });
         })
@@ -82,20 +84,25 @@ impl KunTerminalApp {
         } else {
             center.pending = None;
             center.confirm_clear = false;
-            center.notice = Some(
-                if diagnostics::clear(self.config_store.config_dir()).is_ok() {
-                    center.events.clear();
-                    "诊断日志已清空"
-                } else {
-                    "清空诊断日志失败"
-                },
-            );
+            let message = if diagnostics::clear(self.config_store.config_dir()).is_ok() {
+                center.events.clear();
+                "诊断日志已清空"
+            } else {
+                "清空诊断日志失败"
+            };
+            center.show_notice(message, cx);
         }
         cx.notify();
     }
 }
 
 impl Center {
+    fn show_notice(&mut self, message: &'static str, cx: &mut Context<KunTerminalApp>) {
+        self.notice = Some(Timed::new(message, cx, |app| {
+            app.preferences.diagnostics.notice = None;
+        }));
+    }
+
     fn summary(&self) -> String {
         format!(
             "KunTerminal {} · {} {} · {}\n{} {} · {} {}",
@@ -163,7 +170,7 @@ impl Center {
                         let _ = copy.update(cx, |app, cx| {
                             let state = &mut app.preferences.diagnostics;
                             cx.write_to_clipboard(ClipboardItem::new_string(state.report()));
-                            state.notice = Some("诊断报告已复制");
+                            state.show_notice("诊断报告已复制", cx);
                             cx.notify();
                         });
                     }),
@@ -253,7 +260,7 @@ impl Center {
             .child(self.summary())
             .child(div().text_color(theme.secondary_text()).child(description))
             .child(tools)
-            .when_some(self.notice, |el, text| {
+            .when_some(self.notice.as_deref().copied(), |el, text| {
                 el.child(div().text_color(theme.secondary_text()).child(tr(text)))
             })
             .child(div().flex().flex_wrap().gap(px(6.)).children(filters));

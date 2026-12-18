@@ -40,6 +40,7 @@ pub(crate) fn ssh_runtime() -> Result<&'static Runtime, CoreError> {
 
 enum SshCommand {
     Data(Vec<u8>),
+    Measure(std::sync::mpsc::SyncSender<Option<u32>>),
     Resize { cols: u16, rows: u16 },
     Close,
 }
@@ -49,6 +50,12 @@ pub struct SshTransport {
 }
 
 impl TerminalTransport for SshTransport {
+    fn round_trip_ms(&self) -> Option<u32> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.cmd_tx.send(SshCommand::Measure(tx)).ok()?;
+        rx.recv_timeout(Duration::from_secs(4)).ok().flatten()
+    }
+
     fn write(&self, data: &[u8]) -> Result<(), PtyError> {
         if data.is_empty() {
             return Ok(());
@@ -1048,6 +1055,13 @@ fn transport_exit(err: &russh::Error) -> &'static str {
     }
 }
 
+async fn measure_rtt(handle: &client::Handle<SshClientHandler>) -> Option<u32> {
+    let start = Instant::now();
+    tokio::time::timeout(Duration::from_secs(3), handle.send_ping()).await.ok()?.ok()?;
+    // A dropped ping channel can also wake the receiver on disconnect.
+    (!handle.is_closed()).then(|| start.elapsed().as_millis().max(1) as u32)
+}
+
 pub fn connect_ssh_session_with_hops(
     conn: &Connection,
     hops: &[Connection],
@@ -1138,11 +1152,28 @@ pub fn connect_ssh_session_with_hops(
         let mut draining = false;
         let finish = tokio::time::sleep(Duration::ZERO);
         tokio::pin!(finish);
+        // Poll a single outstanding probe alongside PTY I/O. Never type into
+        // the shell or block keystrokes, output and shutdown on its response.
+        let mut probe = Box::pin(measure_rtt(&handle));
+        let mut pending: Option<std::sync::mpsc::SyncSender<Option<u32>>> = None;
         let channel_end = loop {
             tokio::select! {
                 _ = &mut finish, if draining => break None,
+                latency = &mut probe, if pending.is_some() => {
+                    if let Some(sender) = pending.take() {
+                        let _ = sender.try_send(latency);
+                    }
+                    continue;
+                }
                 maybe_cmd = cmd_rx.recv(), if !draining => {
                     let result = match maybe_cmd {
+                        Some(SshCommand::Measure(reply)) => {
+                            if pending.is_none() {
+                                probe.set(measure_rtt(&handle));
+                                pending = Some(reply);
+                            }
+                            continue;
+                        }
                         Some(SshCommand::Data(bytes)) => channel.data_bytes(bytes).await,
                         Some(SshCommand::Resize { cols, rows }) => {
                             channel.window_change(cols as u32, rows as u32, 0, 0).await
@@ -1198,6 +1229,8 @@ pub fn connect_ssh_session_with_hops(
             }
         };
 
+        drop(probe);
+        drop(pending);
         let reason = match (status, channel_end) {
             (Some(reason), _) => reason,
             (None, Some(reason)) => reason.into(),
@@ -1514,6 +1547,8 @@ sJWR7W+cGvJ/vLsw==
         let (info, transport, rx) = connect_ssh_session(&conn, 30, 80, 24, &kh_path).unwrap();
         assert_eq!(info.mode, "ssh");
         assert_eq!(info.connection_id, "test-1");
+        assert!(transport.round_trip_ms().is_some());
+        assert!(transport.round_trip_ms().is_some());
 
         transport.resize(100, 32).unwrap();
         transport.write(b"ping-ssh").unwrap();
@@ -1537,6 +1572,7 @@ sJWR7W+cGvJ/vLsw==
         use crate::{InProcessBackend, SessionBackend};
         crate::daemon::with_test_backend(InProcessBackend::with_known_hosts_path(kh_path.clone()), |daemon| {
             let (session, original_transport, original_events) = daemon.create_ssh_session(&conn, 30, 80, 24).unwrap();
+            assert!(daemon.round_trip_ms(&session.id).is_some());
             // Splitting the same profile must create an independently closable shell.
             let (split, _split_transport, split_events) =
                 daemon.create_ssh_session(&conn, 30, 40, 24).unwrap();

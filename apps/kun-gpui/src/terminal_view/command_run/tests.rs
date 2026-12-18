@@ -349,12 +349,50 @@ impl Session {
         assert_eq!(writes.len(), 1);
         let command = String::from_utf8(writes.pop().unwrap()).unwrap();
         assert!(!command.contains("demo"));
-        assert!(command.contains("exec /bin/su - capaa </dev/tty"));
+        assert!(command.contains("exec /bin/su -l --session-command"));
+        assert!(command.contains(" capaa </dev/tty"));
         let nonce = &command.split_once("KunSu;").unwrap().1[..32];
         let signal = format!("\x1b]777;KunSu;{nonce};R\x07");
         assert!(!command.contains(&signal));
         (command, signal)
     }
+}
+
+#[gpui_kit::test]
+fn switch_menu_rechecks_idle_pane_and_target_before_writing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.json"));
+    store
+        .update_commands(|state| state.commands.push(custom_sequence()))
+        .unwrap();
+    cx.update(|cx| cx.set_global(DesktopRuntime::with_config(store.clone())));
+    let (s, cx) = Session::new(cx, false);
+    s.pane.update(cx, |view, cx| {
+        assert!(!view.run_switch_command("switch", "capaa", cx));
+    });
+    s.output("user@host $ ", cx);
+    s.pane.update(cx, |view, cx| {
+        assert!(view.history_at_prompt());
+        assert!(!view.run_switch_command("switch", "capaa", cx));
+    });
+    store
+        .update_commands(|state| state.commands[0] = switch_template())
+        .unwrap();
+    s.pane.update(cx, |view, cx| {
+        assert!(!view.run_switch_command("switch", "other", cx));
+        view.shell_os = "macos".into();
+        assert!(!view.run_switch_command("switch", "capaa", cx));
+        assert!(!view.switch_feedback.as_ref().unwrap().success);
+    });
+    s.assert_input(&[]);
+    s.pane.update(cx, |view, cx| {
+        view.shell_os = "linux".into();
+        assert!(view.run_switch_command("switch", "capaa", cx));
+        assert!(!view.run_switch_command("switch", "capaa", cx));
+    });
+    let writes = s.writes.0.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert!(!String::from_utf8_lossy(&writes[0]).contains("demo"));
 }
 
 #[gpui_kit::test]
@@ -364,6 +402,11 @@ fn switch_uses_one_live_control_frame_and_no_shell_prompt(cx: &mut TestAppContex
         let (bootstrap, signal) = s.start_switch(login, cx);
         s.replay(&signal, cx);
         s.output(&bootstrap, cx);
+        s.pane.read_with(cx, |view, _| {
+            let screen = view.ai_context();
+            assert!(!screen.contains("KunSu;"));
+            assert!(screen.contains("su - capaa"));
+        });
         s.output("\r\nPassword: ", cx);
         cx.executor().advance_clock(SETTLE);
         s.output("\r\n[root@host ~]# ", cx);
@@ -390,7 +433,7 @@ fn switch_uses_one_live_control_frame_and_no_shell_prompt(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn switch_skips_password_on_root_unsupported_or_stale_receiver(cx: &mut TestAppContext) {
     let (s, cx) = Session::new(cx, false);
-    for suffix in ["D\x07", "N\x07", "R\x07\r\nuser$ "] {
+    for suffix in ["M\x07", "N\x07", "R\x07\r\nuser$ "] {
         let (_, ready) = s.start_switch(false, cx);
         s.output(&ready.replace("R\x07", suffix), cx);
         s.output(&ready, cx);
@@ -401,6 +444,83 @@ fn switch_skips_password_on_root_unsupported_or_stale_receiver(cx: &mut TestAppC
         } else {
             s.assert_input(&[]);
         }
+    }
+}
+
+#[gpui_kit::test]
+fn switch_waits_for_actual_id_and_live_shell_and_clears_metadata_on_exit(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    for already_root in [false, true] {
+        let (_, ready) = s.start_switch(false, cx);
+        let marker = |state: &str| ready.replace(";R\x07", &format!(";{state}\x07"));
+        if !already_root {
+            s.output(&ready, cx);
+        }
+        s.output(&marker("A"), cx);
+        s.output(&ready, cx);
+        s.output("\r\n[root@test ~]# ", cx);
+        s.output("\x1b]7;file://localhost/home/capaa\x07", cx);
+        for chunk in marker("V;capaa").as_bytes().chunks(3) {
+            s.output(std::str::from_utf8(chunk).unwrap(), cx);
+        }
+        cx.executor().advance_clock(SETTLE);
+        s.pane.read_with(cx, |view, _| {
+            assert!(view.command_run.is_some());
+            assert!(view.reported_user().is_none() && view.switch_feedback.is_none());
+        });
+        s.output("hello", cx);
+        cx.executor().advance_clock(SETTLE);
+        s.pane.read_with(cx, |view, _| {
+            assert!(view.command_run.is_none());
+            assert!(view.switch_feedback.as_ref().unwrap().success);
+            assert_eq!(view.reported_user(), Some("capaa"));
+            assert_eq!(
+                view.reported_directory().unwrap().as_bytes(),
+                b"/home/capaa"
+            );
+        });
+        s.output(&marker("X"), cx);
+        s.pane.read_with(cx, |view, _| {
+            assert!(view.reported_user().is_none());
+            assert!(view.reported_directory().is_none());
+            assert!(view.switch_feedback.is_none());
+        });
+        if already_root {
+            s.assert_input(&[]);
+        } else {
+            s.assert_input(&[" demo 密码 \r"]);
+        }
+        s.writes.0.lock().unwrap().clear();
+    }
+}
+
+#[gpui_kit::test]
+fn switch_reports_denied_mismatched_and_early_exits(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    for (states, label) in [
+        (&["R", "X"][..], "root 认证失败"),
+        (&["A", "I"][..], "实际用户与目标用户不符"),
+        (&["A", "V;other"][..], "实际用户与目标用户不符"),
+        (&["A", "V;capaa", "X"][..], "目标 Shell 未就绪"),
+        (&["N"][..], "切换用户需要 Linux"),
+        (&["U"][..], "服务器的 su 不支持"),
+        (&["M"][..], "找不到目标用户"),
+    ] {
+        let (_, ready) = s.start_switch(true, cx);
+        for state in states {
+            s.output(&ready.replace(";R\x07", &format!(";{state}\x07")), cx);
+            if *state == "V;capaa" {
+                s.output("\x1b]7;file://localhost/home/capaa\x07login failed\r\n", cx);
+            }
+        }
+        cx.executor().advance_clock(SETTLE);
+        s.pane.read_with(cx, |view, _| {
+            assert!(view.command_run.is_none() && view.reported_user().is_none());
+            assert!(view.reported_directory().is_none());
+            let result = view.switch_feedback.as_ref().unwrap();
+            assert!(!result.success && result.label.starts_with(label));
+        });
+        s.writes.0.lock().unwrap().clear();
     }
 }
 
@@ -456,29 +576,50 @@ fn bash_bridge_keeps_password_out_of_echo_and_restores_interactive_stdin() {
         &stub,
         r#"#!/bin/bash
 [[ -z ${p+x} ]] || exit 2
+if [[ $1 = --help ]]; then
+  [[ $MODE = unsupported ]] || echo --session-command
+  exit 0
+fi
 if [[ $1 = -l && $2 = -c && $4 = root && ! -t 0 ]]; then
   IFS= read -r pw && [[ $pw = ' demo $a \ 密码 ' ]] || { echo REJECTED; exit 1; }
   exec /bin/bash -c "$3"
 fi
-[[ $1 = - && $2 = capaa && -t 0 ]] && echo ENTERED
+[[ $1 = -l && $2 = --session-command && $4 = capaa && -t 0 ]] || exit 1
+export SHELL=./mock-shell
+exec /bin/bash -c "$3"
 "#,
     )
     .unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
-    for (reply, expected) in [
-        (" demo $a \\ 密码 \r", "ENTERED"),
-        ("wrong-password\r", "REJECTED"),
-        ("\x03", ""),
+    for (name, body) in [
+        (
+            "mock-id",
+            "[[ $1 = -u && $2 = capaa && $MODE != missing ]] || { [[ $1 = -un ]] && echo capaa; }",
+        ),
+        ("mock-shell", "[[ $1 = -i && -t 0 ]] && echo ENTERED"),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for (mode, reply, expected) in [
+        ("accepted", " demo $a \\ 密码 \r", "ENTERED"),
+        ("denied", "wrong-password\r", "REJECTED"),
+        ("interrupted", "\x03", ""),
+        ("unsupported", "", ";U\x07"),
+        ("missing", "", ";M\x07"),
     ] {
         let (line, mut handshake) = Handshake::new("capaa");
         let script = line
             .replace("/bin/su", "./mock-su")
+            .replace("/usr/bin/id", "./mock-id")
             .replace("EUID == 0", "0 == 1");
         assert!(!script.contains("/bin/su"));
         let pair = native_pty_system().openpty(Default::default()).unwrap();
         let mut cmd = CommandBuilder::new("/bin/bash");
         cmd.env_clear();
         cmd.env("p", "exported");
+        cmd.env("MODE", mode);
         cmd.cwd(dir.path());
         cmd.args(["-pc", &script]);
         let mut child = pair.slave.spawn_command(cmd).unwrap();
@@ -515,8 +656,22 @@ fi
         }
         let status = child.wait().unwrap();
         let output = String::from_utf8_lossy(&bytes);
-        assert!(sent && output.contains(expected), "{output:?}");
+        assert_eq!(sent, !reply.is_empty(), "{output:?}");
+        assert!(output.contains(expected), "{output:?}");
+        assert_eq!(
+            output.contains("ENTERED"),
+            expected == "ENTERED",
+            "{output:?}"
+        );
+        assert_eq!(
+            output.contains(";V;capaa\x07"),
+            expected == "ENTERED",
+            "{output:?}"
+        );
         assert_eq!(status.success(), expected == "ENTERED", "{output:?}");
+        if !expected.is_empty() {
+            assert!(output.contains(";X\x07"), "{output:?}");
+        }
         assert!(!output.contains("demo") && !output.contains("wrong-password"));
     }
 }

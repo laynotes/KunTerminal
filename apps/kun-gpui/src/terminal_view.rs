@@ -104,6 +104,7 @@ pub struct TerminalView {
     hovered_link: bool,
     capture: Option<CommandCapture>,
     command_run: Option<command_run::CommandRun>,
+    switch_feedback: Option<command_run::SwitchFeedback>,
     pub(crate) pending_directory: Option<String>,
     command_history: history::Recorder,
     pub(crate) shell_os: String,
@@ -218,6 +219,7 @@ impl TerminalView {
             hovered_link: false,
             capture: None,
             command_run: None,
+            switch_feedback: None,
             pending_directory: None,
             command_history: history::Recorder::default(),
             shell_os: String::new(),
@@ -250,6 +252,7 @@ impl TerminalView {
         let first_connection = self.session_id.is_empty();
         self.command_history = history::Recorder::default();
         self.command_run = None;
+        self.switch_feedback = None;
         if !first_connection
             && self.session_id != session_id
             && let Some(backend) = &self.close_on_drop
@@ -330,7 +333,7 @@ impl TerminalView {
             return;
         }
         // Manual input always takes control, including paste and Ctrl+C.
-        if self.cancel_command_run() && bytes == b"\x03" {
+        if self.cancel_command_with_feedback(cx) && bytes == b"\x03" {
             cx.notify();
             return;
         }
@@ -343,7 +346,7 @@ impl TerminalView {
     }
 
     pub fn clear_buffer(&mut self, cx: &mut Context<Self>) {
-        self.cancel_command_run();
+        self.cancel_command_with_feedback(cx);
         self.engine.clear_history();
         self.scrollbar = scrollbar::TerminalScrollbar::default();
         self.drag_anchor = None;
@@ -412,6 +415,7 @@ impl TerminalView {
         self.pending_directory = None;
         self.close_history_block(cx);
         self.command_run = None;
+        self.switch_feedback = None;
         if let Some(capture) = self.capture.take() {
             capture.fail(crate::i18n::tr("终端连接已关闭。"));
         }
@@ -851,7 +855,7 @@ impl EntityInputHandler for TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_command_run();
+        self.cancel_command_with_feedback(cx);
         self.ime_marked_text = new_text.to_string();
         cx.notify();
     }
@@ -1379,7 +1383,7 @@ impl Render for TerminalView {
             .cursor(if self.hovered_link { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && view.command_run.is_some() {
-                    view.cancel_command_run();
+                    view.cancel_command_with_feedback(cx);
                     cx.notify();
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && view.search.is_some() {

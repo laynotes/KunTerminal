@@ -456,7 +456,7 @@ fn render_preferences(
         } else {
             tr("终端字体")
         },
-        form.when_some(inputs.error.clone(), |el, error| {
+        form.when_some(inputs.error.as_deref(), |el, error| {
             el.child(
                 div()
                     .rounded(px(4.0))
@@ -484,7 +484,7 @@ fn render_preferences(
                             .child(tr("未保存")),
                     )
                 })
-                .when(!edited && inputs.saved_group == Some(general), |el| {
+                .when(!edited && inputs.saved_group.as_deref() == Some(&general), |el| {
                     el.child(
                         div()
                             .text_xs()
@@ -660,7 +660,7 @@ fn render_session_service_card(
                         )
                     }),
             )
-            .when_some(preferences.daemon_error.clone(), |el, error| {
+            .when_some(preferences.daemon_error.as_deref(), |el, error| {
                 el.child(
                     div()
                         .rounded(px(4.0))
