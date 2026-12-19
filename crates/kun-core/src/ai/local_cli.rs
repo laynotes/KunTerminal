@@ -619,13 +619,53 @@ fn configure_background_command(command: &mut Command) {
     let _ = command;
 }
 
+#[cfg(any(windows, test))]
+fn refresh_agy_update_marker_in(dir: &Path) -> bool {
+    let marker = dir.join("last_check.timestamp");
+    let now = std::time::SystemTime::now();
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&marker) {
+        if file.set_modified(now).is_ok() {
+            return true;
+        }
+    }
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .open(&marker)
+    {
+        Ok(file) => file.set_modified(now).is_ok(),
+        Err(_) => false,
+    }
+}
+
+#[cfg(windows)]
+fn refresh_agy_update_marker() {
+    // Antigravity CLI stores its CLI app data under the home directory; the
+    // legacy env override is refreshed as well in case a build honors it.
+    if let Some(dir) = env_dir_or_home("ANTIGRAVITY_CLI_HOME", ".gemini/antigravity-cli") {
+        let _ = refresh_agy_update_marker_in(&dir);
+    }
+    if let Some(home) = dirs::home_dir() {
+        let dir = home.join(".gemini").join("antigravity-cli");
+        let _ = refresh_agy_update_marker_in(&dir);
+    }
+}
+
 fn configure_local_cli_command(command: &mut Command, executable: &Path) {
     configure_background_command(command);
     #[cfg(windows)]
     if tool_name(executable).eq_ignore_ascii_case("agy") {
-        // Antigravity CLI's auto-updater spawns a background process with its
-        // own visible console window on Windows. Disable that check only for
-        // app-launched sessions; running `agy` in a terminal still updates it.
+        // Antigravity CLI spawns a detached background update check on its
+        // first run in a while, even when AGY_CLI_DISABLE_AUTO_UPDATE is set.
+        // The updater child has no console and Windows 11 hands it to Windows
+        // Terminal, flashing a visible window when the app opens. The updater
+        // skips that path when last_check.timestamp was touched within 15
+        // minutes, so refresh the marker before launching agy from the app;
+        // running agy in a terminal still updates it normally.
+        refresh_agy_update_marker();
         command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
     }
     #[cfg(not(windows))]
@@ -2042,5 +2082,32 @@ exit 1
         .unwrap_err();
         assert!(err.to_string().contains("invalid model selection"));
         assert_eq!(std::fs::read_to_string(&fatal_count).unwrap(), "1");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn refreshes_agy_update_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("last_check.timestamp");
+        assert!(refresh_agy_update_marker_in(dir.path()));
+        assert!(marker.is_file());
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
+            .unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        assert!(refresh_agy_update_marker_in(dir.path()));
+        let modified = std::fs::metadata(&marker).unwrap().modified().unwrap();
+        assert!(modified > old + std::time::Duration::from_secs(60));
+
+        let nested = dir.path().join("nested").join("agy");
+        assert!(refresh_agy_update_marker_in(&nested));
+        assert!(nested.join("last_check.timestamp").is_file());
     }
 }
