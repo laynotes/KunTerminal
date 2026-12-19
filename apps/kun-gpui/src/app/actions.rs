@@ -644,7 +644,7 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
             t("重新打开关闭的标签", "Reopen Closed Tab"),
             MenuCommand::ReopenClosedTab,
         )
-        .disabled(!state.can_reopen_tab),
+        .disabled(!terminal_page || !state.can_reopen_tab),
     ];
 
     let view_entries = vec![
@@ -1101,7 +1101,11 @@ mod tests {
 
         // Terminal page with one open tab: terminal commands, drawers and font
         // commands are enabled; reopening is disabled until a tab was closed.
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
+            assert!(window.is_action_available(&NewLocalTab, cx));
+            assert!(window.is_action_available(&SplitHorizontal, cx));
+            assert!(window.is_action_available(&ToggleAi, cx));
+            assert!(window.is_action_available(&IncreaseFontSize, cx));
             let menus = GlobalState::global(cx).app_menus();
             assert_eq!(menus.len(), 5);
             for (menu, item) in [
@@ -1145,6 +1149,12 @@ mod tests {
         cx.update(|window, cx| window.render_frame(cx));
 
         cx.update(|window, cx| {
+            // Native macOS menus use action availability for enabled state.
+            assert!(window.is_action_available(&NewLocalTab, cx));
+            assert!(!window.is_action_available(&SplitHorizontal, cx));
+            assert!(!window.is_action_available(&CloseTabOrPane, cx));
+            assert!(!window.is_action_available(&ToggleAi, cx));
+            assert!(!window.is_action_available(&IncreaseFontSize, cx));
             let menus = GlobalState::global(cx).app_menus();
             // Terminal-only commands, terminal drawers and font commands are
             // disabled on the SFTP page.

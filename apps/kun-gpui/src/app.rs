@@ -1256,7 +1256,10 @@ impl Render for KunTerminalApp {
             }
         };
 
-        div()
+        let menu_state = self.menu_state(cx);
+        let terminal_ready = menu_state.terminal_page && menu_state.has_terminal_tab;
+        let can_reopen = menu_state.terminal_page && menu_state.can_reopen_tab;
+        let root = div()
             .relative()
             .size_full()
             .flex()
@@ -1267,22 +1270,33 @@ impl Render for KunTerminalApp {
             .track_focus(&self.root_focus)
             .on_action(cx.listener(Self::on_new_local_tab))
             .on_action(cx.listener(Self::on_quick_open))
-            .on_action(cx.listener(Self::on_close_tab_or_pane))
-            .on_action(cx.listener(Self::on_reopen_closed_tab))
-            .on_action(cx.listener(Self::on_split_horizontal))
-            .on_action(cx.listener(Self::on_split_vertical))
-            .on_action(cx.listener(Self::on_find_in_terminal))
-            .on_action(cx.listener(Self::on_clear_terminal))
-            .on_action(cx.listener(Self::on_toggle_forwards))
-            .on_action(cx.listener(Self::on_toggle_history))
-            .on_action(cx.listener(Self::on_toggle_commands))
-            .on_action(cx.listener(Self::on_toggle_ai))
-            .on_action(cx.listener(Self::on_increase_font_size))
-            .on_action(cx.listener(Self::on_decrease_font_size))
-            .on_action(cx.listener(Self::on_reset_font_size))
+            // Native macOS menus validate items through action availability,
+            // so listeners for disabled commands must not be registered.
+            .when(terminal_ready, |el| {
+                el.on_action(cx.listener(Self::on_close_tab_or_pane))
+                    .on_action(cx.listener(Self::on_split_horizontal))
+                    .on_action(cx.listener(Self::on_split_vertical))
+                    .on_action(cx.listener(Self::on_find_in_terminal))
+                    .on_action(cx.listener(Self::on_clear_terminal))
+            })
+            .when(can_reopen, |el| {
+                el.on_action(cx.listener(Self::on_reopen_closed_tab))
+            })
+            .when(menu_state.terminal_page, |el| {
+                el.on_action(cx.listener(Self::on_toggle_forwards))
+                    .on_action(cx.listener(Self::on_toggle_history))
+                    .on_action(cx.listener(Self::on_toggle_commands))
+                    .on_action(cx.listener(Self::on_toggle_ai))
+            })
+            .when(menu_state.terminal_font, |el| {
+                el.on_action(cx.listener(Self::on_increase_font_size))
+                    .on_action(cx.listener(Self::on_decrease_font_size))
+                    .on_action(cx.listener(Self::on_reset_font_size))
+            })
             .on_action(cx.listener(Self::on_check_updates))
             .on_action(cx.listener(Self::on_open_diagnostics))
-            .on_action(cx.listener(Self::on_open_about))
+            .on_action(cx.listener(Self::on_open_about));
+        root
             .children(self.render_titlebar(window, &theme))
             .child(
                 div()
