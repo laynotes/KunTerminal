@@ -24,7 +24,7 @@ Only final releases in `vMAJOR.MINOR.PATCH` format are accepted. Track progress 
 
 The client reads `latest.json` and `latest.json.sig` from the latest stable GitHub Release; no GitHub login is needed. A 404 on the first check is treated as no updates available.
 
-- Manual checks can re-offer skipped versions; automatic checks are on by default, first delayed by 15 seconds, then at least 24 hours apart after success, and retried after one hour on network errors; all windows share the same update task.
+- Manual checks can re-offer skipped versions; automatic checks are on by default, first checks one minute after startup and then every two hours; all windows share the same update task.
 - Settings and skipped versions are saved in `updates.json` in the config directory.
 - The client verifies the raw manifest bytes with the built-in Ed25519 public key, then compares final SemVer versions, rejecting downgrades, prereleases, and unexpected repos or platforms.
 - Update packages are capped at 256 MiB; length, SHA-256, and Ed25519 signature are verified; downloads are cancellable, staged files are cleaned up on app exit, and "Install later" still allows continuing within the same run.

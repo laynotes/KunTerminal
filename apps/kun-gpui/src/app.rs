@@ -165,9 +165,12 @@ pub struct KunTerminalApp {
     /// Focus target on the app root so menu actions always have a dispatch path,
     /// even on pages that do not focus an input of their own.
     root_focus: FocusHandle,
-    /// Update check overlay opened from Help / About without leaving the page.
+    /// Update notification manually opened from Help / About without leaving
+    /// the current page.
     update_popup_open: bool,
-    update_popup_focus: FocusHandle,
+    /// Version whose bottom-right update notification was dismissed in this
+    /// window; auto checks stay quiet for it until a newer release appears.
+    update_popup_dismissed: Option<String>,
 }
 
 impl KunTerminalApp {
@@ -188,7 +191,6 @@ impl KunTerminalApp {
         actions::bind_keys(cx, &config_info.state.settings.keybindings);
         menu_bar::init(cx);
         let root_focus = cx.focus_handle();
-        let update_popup_focus = cx.focus_handle();
         let menu_bar = if cfg!(target_os = "macos") || !cx.has_global::<gpui_kit::base::GlobalState>() {
             None
         } else {
@@ -374,7 +376,7 @@ impl KunTerminalApp {
             menu_state: None,
             root_focus,
             update_popup_open: false,
-            update_popup_focus,
+            update_popup_dismissed: None,
         };
         app.sync_menus(cx);
         app

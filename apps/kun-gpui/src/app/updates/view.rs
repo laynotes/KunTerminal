@@ -1,15 +1,11 @@
 use super::*;
 use crate::theme::KunTheme;
-use crate::views::controls::{Button, compact_button, enter_dialog, icon_button};
+use crate::views::controls::{Button, compact_button, enter_panel, icon_button};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::FocusTrapElement;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, Sizable};
-use gpui_kit::{
-    AnyElement, FontWeight, KeyDownEvent, MouseButton, Role, SharedString, Window, div, prelude::*,
-    px, relative,
-};
+use gpui_kit::{AnyElement, FontWeight, SharedString, Window, div, prelude::*, px, relative};
 
 const CURRENT_NOTES: &str = include_str!("../../../../../packaging/release-notes.md");
 
@@ -480,8 +476,8 @@ pub(crate) fn render(theme: &KunTheme, window: &mut Window, cx: &mut App) -> Any
         .child(preference(
             t("自动检查更新", "Check automatically"),
             t(
-                "每天检查一次，启动 15 秒后开始。",
-                "Check daily, starting 15 seconds after launch.",
+                "启动 1 分钟后首次检查，之后每 2 小时检查一次。",
+                "First check one minute after launch, then every two hours.",
             ),
             Switch::new("update-auto-check")
                 .small()
@@ -527,94 +523,296 @@ pub(crate) fn render(theme: &KunTheme, window: &mut Window, cx: &mut App) -> Any
         .into_any_element()
 }
 
-/// Renders the update card as a centered overlay so menu and shortcut
-/// invocations can check for updates without leaving the current page.
+/// Renders a compact update notification anchored to the bottom-right corner,
+/// matching the appearance of other desktop update toasts. Background checks
+/// raise it as soon as an offer arrives; Help -> Check for Updates opens it
+/// explicitly, and closing it quiets that version for this window.
 pub(crate) fn render_popup(
     app: &KunTerminalApp,
     theme: &KunTheme,
     window: &mut Window,
     cx: &mut Context<KunTerminalApp>,
 ) -> Option<AnyElement> {
-    if !app.update_popup_open {
+    // The Settings > About page already shows the full update card.
+    if app.current_tab == crate::app::MainTab::Settings
+        && app.settings_tab == crate::app::SettingsTab::About
+    {
         return None;
     }
-    let title = t("检查更新", "Check for Updates");
-    let panel = div()
-        .id("update-popup-dialog")
-        .role(Role::Dialog)
-        .aria_label(title)
-        .focus_trap("update-popup-focus", &app.update_popup_focus)
-        .w(px(620.))
-        .max_w_full()
-        .max_h_full()
+    let (offered, checking, downloading, in_place, package_ready, problem, checked, skipped, offer, primary_button) = {
+        let state = cx.try_global::<Center>()?;
+        let offered = state.offer.as_ref().map(|release| release.version.clone());
+        let auto_show = offered
+            .as_deref()
+            .is_some_and(|version| app.update_popup_dismissed.as_deref() != Some(version));
+        if !app.update_popup_open && !auto_show {
+            return None;
+        }
+        let downloading = match &state.activity {
+            Activity::Downloading { bytes, .. } => Some((
+                *bytes,
+                state.offer.as_ref().map_or(1, |release| release.size.max(1)),
+            )),
+            _ => None,
+        };
+        (
+            offered,
+            matches!(state.activity, Activity::Checking),
+            downloading,
+            state.in_place,
+            state.package.is_some(),
+            state.problem.clone(),
+            state.checked,
+            state.prefs.skipped.clone(),
+            state.offer.is_some(),
+            primary(state),
+        )
+    };
+    let version = offered
+        .clone()
+        .unwrap_or_else(|| VERSION.to_string());
+    let notes = cx
+        .try_global::<Center>()
+        .and_then(|state| state.offer.as_ref())
+        .map(|release| release.notes.clone())
+        .filter(|notes| !notes.trim().is_empty())
+        .unwrap_or_default();
+
+    let (title, headline, detail) = if checking {
+        (
+            t("检查更新", "Check for Updates"),
+            format!(
+                "KunTerminal v{VERSION} · {}",
+                t("正在检查更新…", "Checking for updates…")
+            ),
+            String::new(),
+        )
+    } else if let Some((received, total)) = downloading {
+        (
+            t("正在下载更新", "Downloading update"),
+            format!(
+                "KunTerminal v{version} · {}",
+                t("正在下载…", "Downloading…")
+            ),
+            format!(
+                "{}  {} / {}  ·  {}%",
+                t("正在下载", "Downloading"),
+                bytes(received),
+                bytes(total),
+                received.saturating_mul(100) / total.max(1)
+            ),
+        )
+    } else if let Some(problem) = problem {
+        (
+            if offer {
+                t("更新失败", "Update failed")
+            } else {
+                t("无法检查更新", "Update check failed")
+            },
+            format!("KunTerminal v{}", VERSION),
+            problem,
+        )
+    } else if package_ready {
+        (
+            t("可用更新", "Update available"),
+            format!(
+                "KunTerminal v{version} {}",
+                t("已准备就绪", "is ready")
+            ),
+            t(
+                "更新期间您的终端会话不会中断。",
+                "Your terminal sessions keep running during the update.",
+            )
+            .to_string(),
+        )
+    } else if offer {
+        (
+            t("可用更新", "Update available"),
+            format!(
+                "KunTerminal v{version} {}",
+                t("可以更新", "is available")
+            ),
+            if in_place {
+                t(
+                    "更新期间您的终端会话不会中断。",
+                    "Your terminal sessions keep running during the update.",
+                )
+                .to_string()
+            } else {
+                t(
+                    "此版本需通过包管理器或 GitHub 手动升级。",
+                    "Update this edition using the package manager or GitHub.",
+                )
+                .to_string()
+            },
+        )
+    } else if let Some(skipped) = skipped.filter(|_| checked) {
+        (
+            t("已跳过此版本", "Version skipped"),
+            format!("KunTerminal v{skipped}"),
+            String::new(),
+        )
+    } else if checked {
+        (
+            t("已是最新版本", "Up to date"),
+            format!(
+                "KunTerminal v{VERSION} {}",
+                t("已是最新", "is up to date")
+            ),
+            String::new(),
+        )
+    } else {
+        (
+            t("检查更新", "Check for Updates"),
+            format!("KunTerminal v{}", VERSION),
+            t(
+                "从 GitHub Releases 获取更新",
+                "Updates from GitHub Releases",
+            )
+            .to_string(),
+        )
+    };
+
+    let header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if offer || package_ready {
+                    theme.accent_text()
+                } else {
+                    theme.secondary_text()
+                })
+                .child(title),
+        )
+        .child(
+            icon_button("update-popup-close", IconName::X, t("关闭", "Close"))
+                .on_click(cx.listener(|app, _, _, cx| app.close_update_popup(cx))),
+        );
+
+    let mut body = div()
         .flex()
         .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::BOLD)
+                .child(headline),
+        );
+    if !detail.is_empty() {
+        body = body.child(
+            div()
+                .text_xs()
+                .line_height(px(18.))
+                .text_color(theme.secondary_text())
+                .child(detail),
+        );
+    }
+    if let Some((received, total)) = downloading {
+        body = body.child(
+            div()
+                .w_full()
+                .h(px(5.))
+                .mt(px(6.))
+                .rounded_full()
+                .bg(theme.line_soft)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative((received as f32 / total as f32).clamp(0., 1.)))
+                        .rounded_full()
+                        .bg(theme.primary),
+                ),
+        );
+    }
+
+    let notes_section = if notes.is_empty() {
+        None
+    } else {
+        let key = SharedString::from(format!("update-toast-notes-{version}"));
+        let expanded = window.use_keyed_state(key, cx, |_, _| false);
+        let open = *expanded.read(cx);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    compact_button("update-notes-link", t("发行说明", "Release notes"))
+                        .ghost()
+                        .icon(if open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .on_click(move |_, window, cx| {
+                            expanded.update(cx, |value, cx| {
+                                *value = !*value;
+                                cx.notify();
+                            });
+                            window.refresh();
+                        }),
+                )
+                .when(open, |el| {
+                    el.child(
+                        div()
+                            .id("update-toast-notes-scroll")
+                            .max_h(px(190.))
+                            .overflow_y_scroll()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(theme.line_soft)
+                            .bg(theme.canvas)
+                            .p(px(10.))
+                            .child(super::notes::render(
+                                "update-toast-notes",
+                                &notes,
+                                theme,
+                                cx,
+                            )),
+                    )
+                }),
+        )
+    };
+
+    let card = div()
+        .id("update-popup-card")
+        .w(px(340.))
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .p(px(14.))
         .rounded(px(12.))
         .border_1()
         .border_color(theme.line)
         .bg(theme.surface)
-        .text_color(theme.text)
-        .overflow_hidden()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                app.close_update_popup(window, cx);
-            }
-        }))
+        .shadow_lg()
+        .occlude()
+        .child(header)
+        .child(body)
+        .when_some(notes_section, |el, notes| el.child(notes))
         .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(16.))
-                .py(px(12.))
-                .bg(theme.surface_strong)
-                .border_b_1()
-                .border_color(theme.line_soft)
-                .child(
-                    Icon::new(IconName::RefreshCw)
-                        .size(px(15.))
-                        .text_color(theme.accent_text()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD)
-                        .child(title),
-                )
-                .child(
-                    icon_button("update-popup-close", IconName::X, t("关闭", "Close")).on_click(
-                        cx.listener(|app, _, window, cx| app.close_update_popup(window, cx)),
-                    ),
-                ),
-        )
-        .child(
-            div()
-                .id("update-popup-body")
-                .min_h_0()
-                .flex_1()
-                .overflow_y_scroll()
-                .p(px(14.))
-                .child(render(theme, window, cx)),
+            primary_button
+                .w_full()
+                .h(px(34.))
+                .rounded(px(8.)),
         );
+
     Some(
         div()
             .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(24.))
-            .bg(theme.overlay)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|app, _, window, cx| app.close_update_popup(window, cx)),
-            )
-            .child(enter_dialog(panel, cx))
+            .bottom(px(18.))
+            .right(px(18.))
+            .w(px(340.))
+            .max_w_full()
+            .child(enter_panel(card, "update-toast", cx))
             .into_any_element(),
     )
 }

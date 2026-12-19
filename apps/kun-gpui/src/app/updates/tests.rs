@@ -46,8 +46,8 @@ fn default_policy_skip_is_per_version_and_survives_restart() {
     let mut state = Center::new(dir.path());
     assert_eq!(state.prefs.skipped.as_deref(), Some("2.1.0"));
     let at = state.prefs.last_check;
-    assert!(!state.prefs.due(at + DAY - 1));
-    assert!(state.prefs.due(at + DAY));
+    assert!(!state.prefs.due(at + CHECK_INTERVAL - 1));
+    assert!(state.prefs.due(at + CHECK_INTERVAL));
     assert!(!state.finish_check(Ok(Some(offer())), false));
     assert!(state.offer.is_none());
     state.configure(|prefs| prefs.auto_download = true);
@@ -55,7 +55,7 @@ fn default_policy_skip_is_per_version_and_survives_restart() {
     assert!(state.offer.is_some());
     assert!(state.prefs.skipped.is_none());
     state.configure(|prefs| prefs.auto_check = false);
-    assert!(!Center::new(dir.path()).prefs.due(at + 2 * DAY));
+    assert!(!Center::new(dir.path()).prefs.due(at + 2 * CHECK_INTERVAL));
     assert!(!dir.path().join("config.json").exists());
 }
 
@@ -84,6 +84,60 @@ fn setup(cx: &mut TestAppContext) -> tempfile::TempDir {
         app.set_reduce_motion(true);
     });
     dir
+}
+
+#[gpui_kit::test]
+fn available_update_pops_bottom_right_and_dismisses_for_this_window(cx: &mut TestAppContext) {
+    let _dir = setup(cx);
+    let mut holder = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            let mut view = KunTerminalApp::new(None, None, window, cx);
+            view.current_tab = MainTab::Connections;
+            view
+        });
+        holder = Some(app.clone());
+        Root::new(app, window, cx)
+    });
+    let app = holder.unwrap();
+    cx.simulate_resize(size(px(1100.), px(780.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("update-popup-close").is_none(),
+            "no notification before an offer arrives"
+        );
+        cx.global_mut::<Center>().finish_check(Ok(Some(offer())), false);
+        window.render_frame(cx);
+        assert!(window.try_find("update-popup-close").is_some());
+        assert!(window.try_find("update-notes-link").is_some());
+        let action = window.find("update-download").bounds();
+        let right_gap = window.viewport_size().width - action.right();
+        let bottom_gap = window.viewport_size().height - action.bottom();
+        assert!(
+            (px(20.)..=px(48.)).contains(&right_gap),
+            "unexpected gap from action to right edge: {right_gap:?}"
+        );
+        assert!(
+            (px(20.)..=px(48.)).contains(&bottom_gap),
+            "unexpected gap from action to bottom edge: {bottom_gap:?}"
+        );
+        window.click("update-popup-close", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("update-popup-close").is_none(),
+            "closing quiets this version for the window"
+        );
+        assert_eq!(app.read(cx).update_popup_dismissed.as_deref(), Some("2.1.0"));
+        assert!(has_badge(cx), "the settings badge stays until skipped or installed");
+    });
+    // An explicit check reopens the notification even after dismissing it.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.open_update_popup(cx));
+        window.render_frame(cx);
+        assert!(window.try_find("update-popup-close").is_some());
+    });
 }
 
 #[gpui_kit::test]

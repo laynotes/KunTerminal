@@ -908,10 +908,10 @@ impl KunTerminalApp {
     pub(super) fn on_check_updates(
         &mut self,
         _: &CheckUpdates,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut gpui_kit::Context<Self>,
     ) {
-        self.open_update_popup(window, cx);
+        self.open_update_popup(cx);
     }
 
     pub(super) fn on_open_diagnostics(
@@ -1038,7 +1038,7 @@ mod tests {
             let app = app.read(cx);
             assert_eq!(app.current_tab, MainTab::Terminal);
             assert!(app.update_popup_open);
-            assert!(window.try_find("update-history").is_some());
+            assert!(window.try_find("update-popup-close").is_some());
             window.click("update-popup-close", cx);
         });
         cx.update(|_, cx| {

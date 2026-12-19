@@ -92,7 +92,7 @@ KunTerminal is a pure-Rust cross-platform desktop tool that combines a local ter
 
 ### App Updates and Releases
 
-- Update checks: view the current version, check GitHub stable releases, view release notes, or skip a specific version under "System Settings → About & Updates"; checks 15 seconds after startup by default, at least 24 hours apart after success, and retries after one hour on network errors; automatic download is off by default and downloads can be cancelled.
+- Update checks: view the current version, check GitHub stable releases, view release notes, or skip a specific version under "System Settings → About & Updates"; first checks one minute after startup and then every two hours; automatic download is off by default and downloads can be cancelled.
 - Signature verification: built-in Ed25519 public key verifies update manifests and package signatures, along with file length and SHA-256 (up to 256 MiB); rejects downgrades, prereleases, and updates from unexpected repos or platforms.
 - Installation flow: checks tasks in all windows before installing, blocking restart while file transfers, unsaved files, or related running tasks exist; save Cloud IDE files and finish transfers before confirming restart. Restart interrupts in-process terminals, file connections, and port forwards.
 - Supported platforms and artifacts:

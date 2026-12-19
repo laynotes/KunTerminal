@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use gpui_kit::{App, Context, Global, WeakEntity, Window};
+use gpui_kit::{App, Context, Global, WeakEntity};
 use kun_core::update::{self, Update};
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +24,10 @@ pub(crate) use view::{render, render_popup};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PUBLIC_KEY: &str = env!("KUN_UPDATE_PUBLIC_KEY");
 const RELEASES: &str = "https://github.com/laynotes/KunTerminal/releases";
-const DAY: u64 = 24 * 60 * 60;
+/// Automatic checks run one minute after launch, then every two hours.
+const CHECK_INTERVAL: u64 = 2 * 60 * 60;
+const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
+const CHECK_PERIOD: Duration = Duration::from_secs(CHECK_INTERVAL);
 
 fn t(zh: &'static str, en: &'static str) -> &'static str {
     if crate::i18n::english() { en } else { zh }
@@ -53,7 +56,9 @@ impl Default for Preferences {
 impl Preferences {
     fn due(&self, now: u64) -> bool {
         self.auto_check
-            && (self.last_check == 0 || now < self.last_check || now - self.last_check >= DAY)
+            && (self.last_check == 0
+                || now < self.last_check
+                || now - self.last_check >= CHECK_INTERVAL)
     }
 
     fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -230,9 +235,31 @@ impl Center {
 
     fn start_check(manual: bool, cx: &mut App) {
         let state = cx.global::<Self>();
-        if state.busy() || (!manual && (!state.prefs.due(now()) || state.package.is_some())) {
+        if state.busy()
+            || (!manual
+                && (!state.prefs.due(now())
+                    || !state.prefs.auto_check
+                    || state.package.is_some()))
+        {
             return;
         }
+        Self::run_check(manual, cx);
+    }
+
+    /// The launch/every-two-hours timer already paces automatic checks, so it
+    /// only skips while a check, download or staged package is in flight.
+    fn start_scheduled_check(cx: &mut App) {
+        let state = cx.global::<Self>();
+        if state.busy() || state.package.is_some() {
+            return;
+        }
+        if !state.prefs.auto_check {
+            return;
+        }
+        Self::run_check(false, cx);
+    }
+
+    fn run_check(manual: bool, cx: &mut App) {
         if !update::valid_public_key(PUBLIC_KEY) {
             if manual {
                 cx.global_mut::<Self>().problem = Some(
@@ -339,16 +366,12 @@ fn init(cx: &mut App) {
     cx.set_global(center);
     if !cx.is_test() {
         cx.spawn(async move |cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(15))
-                .await;
+            cx.background_executor().timer(FIRST_CHECK_DELAY).await;
             loop {
-                cx.update(|cx| Center::start_check(false, cx));
-                // Once per day after a successful query. Back off for an
-                // hour on a failed connection; never block window creation.
-                cx.background_executor()
-                    .timer(Duration::from_secs(3600))
-                    .await;
+                cx.update(|cx| Center::start_scheduled_check(cx));
+                // First launch checks after one minute, then every two hours.
+                // Never block window creation.
+                cx.background_executor().timer(CHECK_PERIOD).await;
             }
         })
         .detach();
@@ -370,24 +393,24 @@ pub(super) fn has_badge(cx: &App) -> bool {
 }
 
 impl KunTerminalApp {
-    /// Opens the update card as an overlay on top of the current page and
-    /// starts a manual check. Background checks still only light up the
-    /// Settings badge.
-    pub(super) fn open_update_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.update_popup_open {
-            self.update_popup_open = true;
-            window.focus(&self.update_popup_focus, cx);
-        }
+    /// Opens the bottom-right update notification and starts a manual check.
+    /// Background checks surface the same notification once an offer arrives.
+    pub(super) fn open_update_popup(&mut self, cx: &mut Context<Self>) {
+        self.update_popup_open = true;
+        self.update_popup_dismissed = None;
         check_now(cx);
         cx.notify();
     }
 
-    pub(super) fn close_update_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.update_popup_open {
-            return;
-        }
+    pub(super) fn close_update_popup(&mut self, cx: &mut Context<Self>) {
         self.update_popup_open = false;
-        window.focus(&self.root_focus, cx);
+        if let Some(version) = cx
+            .try_global::<Center>()
+            .and_then(|state| state.offer.as_ref())
+            .map(|offer| offer.version.clone())
+        {
+            self.update_popup_dismissed = Some(version);
+        }
         cx.notify();
     }
 }
