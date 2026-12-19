@@ -13,11 +13,13 @@
 - A new **Release mirrors** switch follows the interface language by default (on for Simplified Chinese, off for English) and keeps an explicit choice across language switches; when enabled, built-in mirror order can be adjusted or restored to defaults under "About & Updates → Update settings", stored in `updates.json`.
 - Three mirrors are built in: `gh-proxy.com`, `ghfast.top`, and `gh-proxy.org`. Checks and downloads always try GitHub first and fall back in order only on connection failures, timeouts, 5xx, or 429; 401/403/404, signature or verification failures, and user cancellation do not fall back.
 - Mirrors only rewrite the transport URL and never change the canonical GitHub URL in the manifest; manifests and packages still pass signature, length, and SHA-256 verification with the built-in key, and invalid mirror responses are skipped in favor of the next candidate. Each candidate has its own timeout (about 10 seconds for checks, 15 seconds idle for downloads), and redirects are limited to the active mirror and its declared aliases.
+- Release notes follow the interface language: English UI shows English release notes, `latest.json` adds `notes_en`, and older manifests fall back to Chinese automatically.
 
 ### Theme colors and UI polish
 
 - Success-style hints now follow the active theme accent color, fixing fixed green in "Update verified, ready to install", "No updates available", completed AI tasks, switch-user / quick command success, history exit code 0, and similar notices.
 - Update and session badge dots in the left sidebar use the theme accent color instead of a fixed red alert dot; tinted highlights pair it with the theme's soft primary color.
+- Fixed native macOS menus showing terminal-only items and font-size controls as clickable outside the terminal page; they are now properly disabled and dimmed.
 
 ### AI and platform fixes
 
