@@ -43,7 +43,8 @@ KunTerminal/
 │   └── kun-core/            # 配置、加密、SSH / SFTP / FTP、转发、会话服务、AI、更新
 ├── docs/                    # 设计与开发文档（含英文镜像 docs/en）
 ├── packaging/               # 图标、更新公钥与发布说明
-├── scripts/                 # 打包、版本与发布脚本
+├── scripts/                 # 版本与发布工具（Node）
+│   └── package/             # 各平台打包与签名脚本（macOS / Linux / Windows）
 └── Cargo.toml               # Workspace 清单
 ```
 

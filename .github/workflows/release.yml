@@ -148,16 +148,16 @@ jobs:
           retention-days: 3
       - name: Build macOS packages (ad hoc signature, not notarized)
         if: runner.os == 'macOS' && needs.plan.outputs.notarize == 'false'
-        run: ./scripts/package-macos.sh
+        run: ./scripts/package/macos.sh
       - name: Build Windows NSIS and ZIP
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/package-windows.ps1
+        run: ./scripts/package/windows.ps1
       - name: Build Linux DEB and AppImage
         if: runner.os == 'Linux'
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: ./scripts/package-linux.sh
+        run: ./scripts/package/linux.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: runner.os != 'macOS' || needs.plan.outputs.notarize == 'false'
         with:
@@ -206,7 +206,7 @@ jobs:
           KUN_APPLE_ID: ${{ secrets.KUN_APPLE_ID }}
           KUN_APPLE_TEAM_ID: ${{ secrets.KUN_APPLE_TEAM_ID }}
           KUN_APPLE_APP_PASSWORD: ${{ secrets.KUN_APPLE_APP_PASSWORD }}
-        run: ./scripts/sign-macos-ci.sh prebuilt/KunTerminal
+        run: ./scripts/package/sign-macos-ci.sh prebuilt/KunTerminal
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: packages-${{ matrix.target }}

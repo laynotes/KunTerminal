@@ -3,6 +3,14 @@
 # Never import signing credentials on the runners executing dependency builds.
 set -euo pipefail
 
+if [[ $# -ne 1 || ! -f "$1" ]]; then
+  echo "Usage: $0 /path/to/prebuilt/KunTerminal" >&2
+  exit 2
+fi
+prebuilt="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT_DIR"
+
 for name in KUN_APPLE_CERTIFICATES_P12 KUN_APPLE_P12_PASSWORD KUN_APPLE_ID KUN_APPLE_TEAM_ID KUN_APPLE_APP_PASSWORD; do
   if [[ -z "${!name:-}" ]]; then
     echo "::error::Missing $name in the macos-signing environment. Use workflow_dispatch check for unsigned builds." >&2
@@ -46,4 +54,4 @@ xcrun notarytool store-credentials "$KUN_NOTARY_PROFILE" --keychain "$chain" \
 unset KUN_APPLE_CERTIFICATES_P12 KUN_APPLE_P12_PASSWORD KUN_APPLE_APP_PASSWORD
 umask 022
 export SIGN_IDENTITY KUN_PKG_SIGN_IDENTITY
-./scripts/package-macos.sh --prebuilt "$1"
+./scripts/package/macos.sh --prebuilt "$prebuilt"

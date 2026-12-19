@@ -92,7 +92,7 @@ case "$(uname -m)" in
 esac
 mkdir -p dist
 export KUN_DIST_DIR="$(mktemp -d "$PWD/dist/test.XXXXXXXX")"
-./scripts/package-macos.sh
+./scripts/package/macos.sh
 KUN_UPDATE_PRIVATE_KEY="$(cat "$HOME/.config/kunterminal-release/private-key.txt")" \
   node scripts/release.mjs manifest "$KUN_DIST_DIR" --platform "$platform"
 archive="KunTerminal-$version-$(uname -m).app.zip"

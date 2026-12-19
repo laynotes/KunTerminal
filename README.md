@@ -167,9 +167,9 @@ cargo test --locked --workspace -- --test-threads=4
 打包（非 macOS 需先安装 `cargo install cargo-packager --locked --version 0.11.8`）：
 
 ```bash
-./scripts/package-macos.sh        # macOS: .app / .dmg / .pkg / .app.zip
-./scripts/package-linux.sh        # Linux: .deb / AppImage
-./scripts/package-windows.ps1     # Windows: NSIS / ZIP
+./scripts/package/macos.sh        # macOS: .app / .dmg / .pkg / .app.zip
+./scripts/package/linux.sh        # Linux: .deb / AppImage
+./scripts/package/windows.ps1     # Windows: NSIS / ZIP
 ```
 
 发布流程、更新签名与 GitHub Actions 说明见[打包与发布指南](docs/07-release.md)。

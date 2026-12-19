@@ -43,7 +43,8 @@ KunTerminal/
 │   └── kun-core/            # Config, crypto, SSH / SFTP / FTP, forwarding, session service, AI, updates
 ├── docs/                    # Design and development docs (English mirror under docs/en)
 ├── packaging/               # Icons, update public key, release notes
-├── scripts/                 # Packaging, versioning, and release scripts
+├── scripts/                 # Versioning and release tooling (Node)
+│   └── package/             # Per-platform packaging and signing scripts (macOS / Linux / Windows)
 └── Cargo.toml               # Workspace manifest
 ```
 

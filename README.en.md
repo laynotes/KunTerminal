@@ -165,9 +165,9 @@ cargo test --locked --workspace -- --test-threads=4
 Packaging (install `cargo install cargo-packager --locked --version 0.11.8` first on non-macOS):
 
 ```bash
-./scripts/package-macos.sh        # macOS: .app / .dmg / .pkg / .app.zip
-./scripts/package-linux.sh        # Linux: .deb / AppImage
-./scripts/package-windows.ps1     # Windows: NSIS / ZIP
+./scripts/package/macos.sh        # macOS: .app / .dmg / .pkg / .app.zip
+./scripts/package/linux.sh        # Linux: .deb / AppImage
+./scripts/package/windows.ps1     # Windows: NSIS / ZIP
 ```
 
 For the release flow, update signing, and GitHub Actions, see the [packaging and release guide](docs/en/07-release.md).

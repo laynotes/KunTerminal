@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
+usage() {
+  echo "Usage: $0 [all|deb|appimage]" >&2
+  exit 2
+}
+
+[[ $# -le 1 ]] || usage
 case "${1:-all}" in
   all) formats=deb,appimage ;;
   deb|appimage) formats="$1" ;;
-  *) echo "Usage: $0 [all|deb|appimage]" >&2; exit 2 ;;
+  *) usage ;;
 esac
 
 # cargo-packager 0.11.8 defaults to 0764 for a fresh AppRun. Pre-seed
@@ -20,7 +26,7 @@ if [[ "$formats" == *appimage* && "$(uname -m)" == x86_64 ]]; then
   checksum="f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f"
   if [[ ! -f "$launcher" ]] || ! echo "$checksum  $launcher" | sha256sum --check --status; then
     tmp="$(mktemp "$tools/.AppRun.XXXXXXXX")"
-    trap 'rm "$tmp"' EXIT
+    trap 'rm -f "$tmp"' EXIT
     curl --fail --silent --show-error --location --retry 3 --proto '=https' \
       https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64 -o "$tmp"
     echo "$checksum  $tmp" | sha256sum --check
@@ -30,4 +36,6 @@ if [[ "$formats" == *appimage* && "$(uname -m)" == x86_64 ]]; then
   chmod 0755 "$launcher"
 fi
 
-node scripts/release.mjs package "$formats" "$ROOT_DIR/dist/linux"
+output="$ROOT_DIR/dist/linux"
+node scripts/release.mjs package "$formats" "$output"
+echo "==> Packaging complete: $output ($formats)"
