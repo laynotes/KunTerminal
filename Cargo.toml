@@ -37,11 +37,6 @@ kun-layout = { path = "crates/kun-layout" }
 kun-terminal = { path = "crates/kun-terminal" }
 kun-core = { path = "crates/kun-core" }
 
-# Local Windows ConPTY fix: hide the console host from creation so opening a
-# local terminal from the GUI-subsystem release build does not flash a window.
-[patch.crates-io]
-portable-pty = { path = "third_party/portable-pty" }
-
 [profile.release]
 lto = "thin"
 codegen-units = 1
