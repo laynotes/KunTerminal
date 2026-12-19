@@ -6,7 +6,7 @@
 
 ## 1. 推送标签自动发布
 
-确认要发布的提交包含当前工作流，并先提交 [发布说明](../packaging/release-notes.md)。在该提交上创建并推送一个高于当前稳定版的标签，例如发布 `1.0.6`：
+确认要发布的提交包含当前工作流，并先提交 [中文发布说明](../packaging/release-notes.md) 与 [英文发布说明](../packaging/release-notes.en.md)。在该提交上创建并推送一个高于当前稳定版的标签，例如发布 `1.0.6`：
 
 ```bash
 git tag -a v1.0.6 -m "KunTerminal v1.0.6"
@@ -22,7 +22,7 @@ git push origin refs/tags/v1.0.6
 
 ## 2. 更新行为
 
-客户端从 GitHub Releases 的最新稳定版读取 `latest.json` 与 `latest.json.sig`，无需登录 GitHub。首次查询遇到 404 视为暂无更新。
+客户端从 GitHub Releases 的最新稳定版读取 `latest.json` 与 `latest.json.sig`，无需登录 GitHub。首次查询遇到 404 视为暂无更新。清单的 `notes` 保存中文说明，`notes_en` 保存英文说明；客户端按界面语言显示对应版本，旧清单缺少 `notes_en` 时回退到 `notes`。
 
 - 手动检查可重新找到已跳过的版本；自动检查默认开启，启动 1 分钟后首次检查，之后每 2 小时检查一次；所有窗口共享同一个更新任务。
 - 加速镜像：中文环境默认开启、英文环境默认关闭，可在「系统设置 → 关于与更新 → 更新设置」拨动开关并调整内置镜像顺序（记录在 `updates.json` 的 `use_mirrors` 与 `mirror_order`，存稳定 ID）。检查与下载始终先直连 GitHub，仅当直连出现连接失败、超时、5xx / 429 时才按顺序回退；每个候选使用独立超时（检查 10 秒、下载 15 秒空闲）。镜像只改写传输地址，清单与安装包仍用内置公钥、SHA-256 与长度逐项校验，镜像返回的无效内容会被跳过；重定向仅允许当前镜像自身、其声明别名与 GitHub 资产域名。新增内置镜像时旧配置自动追加到末尾。
@@ -67,7 +67,7 @@ node scripts/release.mjs keygen /绝对路径/未存在的目录
 
 ## 4. 在 GitHub 页面手动发布
 
-1. 在根目录 `Cargo.toml` 的 `[workspace.package]` 中提高版本号（例如 `1.0.5` → `1.0.6`），运行 `cargo check --workspace` 刷新 `Cargo.lock`，更新 [发布说明](../packaging/release-notes.md) 并合入 `main`。手动发布会自动创建标签，请勿提前打同名标签。
+1. 在根目录 `Cargo.toml` 的 `[workspace.package]` 中提高版本号（例如 `1.0.5` → `1.0.6`），运行 `cargo check --workspace` 刷新 `Cargo.lock`，更新 [中文发布说明](../packaging/release-notes.md) 与 [英文发布说明](../packaging/release-notes.en.md) 并合入 `main`。手动发布会自动创建标签，请勿提前打同名标签。
 2. 打开 [Actions → KunTerminal release](https://github.com/laynotes/KunTerminal/actions/workflows/release.yml)，点击 **Run workflow**，分支选择 **main**，`mode` 选择 **release**。
 3. 等待四平台构建、校验与签名完成。工作流会使用本次运行的提交创建草稿，上传并核对全部 17 个附件的 SHA-256，随后公开为 [Latest](https://github.com/laynotes/KunTerminal/releases/latest)。如已设置环境审批，需批准发布任务。
 

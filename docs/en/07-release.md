@@ -6,7 +6,7 @@ Applies to the [GitHub Actions workflow](../../.github/workflows/release.yml). P
 
 ## 1. Automatic Release by Pushing a Tag
 
-Make sure the commit to release contains the current workflow and first commit the [release notes](../../packaging/release-notes.md). Create and push a tag higher than the current stable version on that commit, for example releasing `1.0.6`:
+Make sure the commit to release contains the current workflow and first commit both the [Chinese release notes](../../packaging/release-notes.md) and the [English release notes](../../packaging/release-notes.en.md). Create and push a tag higher than the current stable version on that commit, for example releasing `1.0.6`:
 
 ```bash
 git tag -a v1.0.6 -m "KunTerminal v1.0.6"
@@ -22,7 +22,7 @@ Only final releases in `vMAJOR.MINOR.PATCH` format are accepted. Track progress 
 
 ## 2. Update Behavior
 
-The client reads `latest.json` and `latest.json.sig` from the latest stable GitHub Release; no GitHub login is needed. A 404 on the first check is treated as no updates available.
+The client reads `latest.json` and `latest.json.sig` from the latest stable GitHub Release; no GitHub login is needed. A 404 on the first check is treated as no updates available. The manifest stores Chinese notes in `notes` and English notes in `notes_en`; the client shows the version matching the interface language and falls back to `notes` when older manifests lack `notes_en`.
 
 - Manual checks can re-offer skipped versions; automatic checks are on by default, first checks one minute after startup and then every two hours; all windows share the same update task.
 - Accelerator mirrors: enabled by default for Chinese and disabled for English, with a switch and editable built-in mirror order under "System Settings → About & Updates → Update settings" (stored in `updates.json` as `use_mirrors` and `mirror_order` using stable ids). Checks and downloads always try GitHub first and only fall back in order on connection failures, timeouts, 5xx, or 429; each candidate has its own timeout (10s for checks, 15s idle for downloads). Mirrors only rewrite the transport URL: manifests and packages still pass the built-in public key, SHA-256, and length checks, and invalid mirror responses are skipped; redirects are limited to the active mirror, its declared aliases, and GitHub asset hosts. New built-in mirrors are appended to existing saved orders.
@@ -67,7 +67,7 @@ With `macos-signing` credentials configured, add the repository variable `KUN_MA
 
 ## 4. Manual Release from the GitHub Page
 
-1. Bump the version in root `Cargo.toml` `[workspace.package]` (e.g. `1.0.5` → `1.0.6`), run `cargo check --workspace` to refresh `Cargo.lock`, update [release notes](../../packaging/release-notes.md), and merge into `main`. Manual releases create the tag automatically; do not push a same-named tag beforehand.
+1. Bump the version in root `Cargo.toml` `[workspace.package]` (e.g. `1.0.5` → `1.0.6`), run `cargo check --workspace` to refresh `Cargo.lock`, update both the [Chinese release notes](../../packaging/release-notes.md) and [English release notes](../../packaging/release-notes.en.md), and merge into `main`. Manual releases create the tag automatically; do not push a same-named tag beforehand.
 2. Open [Actions → KunTerminal release](https://github.com/laynotes/KunTerminal/actions/workflows/release.yml), click **Run workflow**, select **main** as the branch, and choose **release** for `mode`.
 3. Wait for the four-platform builds, verification, and signing to finish. The workflow creates a draft from this run, uploads and verifies SHA-256 for all 17 assets, then publishes as [Latest](https://github.com/laynotes/KunTerminal/releases/latest). Approve the publish job if environment approval is configured.
 

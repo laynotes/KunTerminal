@@ -76,13 +76,20 @@ function checksum(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-function releaseNotes(version) {
-  const notesFile = join(root, 'packaging/release-notes.md');
-  const notes = process.env.KUN_RELEASE_NOTES || (existsSync(notesFile) && readFileSync(notesFile, 'utf8'));
+function releaseNotes(version, english = false) {
+  const file = join(root, 'packaging', english ? 'release-notes.en.md' : 'release-notes.md');
+  const override = english ? process.env.KUN_RELEASE_NOTES_EN : process.env.KUN_RELEASE_NOTES;
+  const notes = override || (existsSync(file) && readFileSync(file, 'utf8'));
   const text = notes ? notes.trim() : 'KunTerminal ' + version;
   // Include the notice in both the signed update feed and the GitHub release.
-  if (process.env.KUN_ADHOC_RELEASE === 'true' && !text.includes('未经 Apple Developer ID 签名和公证')) {
-    return text + '\n\n> macOS 使用临时签名，未经 Apple Developer ID 签名和公证。首次打开时系统可能会拦截。';
+  if (process.env.KUN_ADHOC_RELEASE === 'true') {
+    if (english) {
+      if (!text.includes('not notarized by Apple Developer ID')) {
+        return text + '\n\n> The macOS build is ad-hoc signed and not notarized by Apple Developer ID. The system may block the first launch.';
+      }
+    } else if (!text.includes('未经 Apple Developer ID 签名和公证')) {
+      return text + '\n\n> macOS 使用临时签名，未经 Apple Developer ID 签名和公证。首次打开时系统可能会拦截。';
+    }
   }
   return text;
 }
@@ -134,8 +141,8 @@ function manifest(directory, option, platform, dryRun = false) {
     }
   }
   const metadata = {
-    version, notes: releaseNotes(version), pub_date: new Date().toISOString(),
-    daemon_protocol: protocol, platforms,
+    version, notes: releaseNotes(version), notes_en: releaseNotes(version, true),
+    pub_date: new Date().toISOString(), daemon_protocol: protocol, platforms,
   };
   const bytes = Buffer.from(JSON.stringify(metadata, null, 2) + '\n');
   check(bytes.length <= 128 * 1024, 'Update manifest exceeds 128 KiB');

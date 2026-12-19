@@ -8,6 +8,19 @@ use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{AnyElement, FontWeight, SharedString, Window, div, prelude::*, px, relative};
 
 const CURRENT_NOTES: &str = include_str!("../../../../../packaging/release-notes.md");
+const CURRENT_NOTES_EN: &str = include_str!("../../../../../packaging/release-notes.en.md");
+
+fn current_notes() -> &'static str {
+    if crate::i18n::english() {
+        CURRENT_NOTES_EN
+    } else {
+        CURRENT_NOTES
+    }
+}
+
+fn localized_notes(update: &Update) -> &str {
+    update.localized_notes(crate::i18n::english())
+}
 
 fn bytes(n: u64) -> String {
     format!("{:.1} MB", n as f64 / 1_048_576.)
@@ -480,7 +493,10 @@ pub(crate) fn render(theme: &KunTheme, window: &mut Window, cx: &mut App) -> Any
     let closed = *collapsed.read(cx);
     let state = cx.global::<Center>();
     let offer = state.offer.as_ref();
-    let notes = offer.map_or(CURRENT_NOTES, |r| r.notes.as_str());
+    let notes: &str = match offer {
+        Some(release) => localized_notes(release),
+        None => current_notes(),
+    };
     let details = offer.map(|r| {
         format!(
             "{}  ·  {}",
@@ -681,7 +697,7 @@ pub(crate) fn render_popup(
     let notes = cx
         .try_global::<Center>()
         .and_then(|state| state.offer.as_ref())
-        .map(|release| release.notes.clone())
+        .map(|release| localized_notes(release).to_owned())
         .filter(|notes| !notes.trim().is_empty())
         .unwrap_or_default();
 

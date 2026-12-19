@@ -24,11 +24,13 @@ function fixture(t) {
   for (const script of ['release.mjs', 'release-version.mjs']) {
     copyFileSync(new URL(script, import.meta.url), join(workspace, 'scripts', script));
   }
+  writeFileSync(join(workspace, 'packaging/release-notes.md'), '中文更新说明\n');
+  writeFileSync(join(workspace, 'packaging/release-notes.en.md'), 'English release notes\n');
   writeFileSync(join(workspace, 'Cargo.toml'), '[package]\nname="kun-gpui"\nversion="1.2.3"\nedition="2024"\n');
   writeFileSync(join(workspace, 'Cargo.lock'), 'version=4\n[[package]]\nname="kun-gpui"\nversion="1.2.3"\n');
   writeFileSync(join(workspace, 'src/main.rs'), 'fn main() {}');
   writeFileSync(join(workspace, 'crates/kun-core/src/daemon.rs'), 'pub const PROTOCOL_VERSION: u16 = 5;\n');
-  const { KUN_UPDATE_PRIVATE_KEY, KUN_UPDATE_PUBLIC_KEY, KUN_RELEASE_NOTES, KUN_ADHOC_RELEASE, ...env } = process.env;
+  const { KUN_UPDATE_PRIVATE_KEY, KUN_UPDATE_PUBLIC_KEY, KUN_RELEASE_NOTES, KUN_RELEASE_NOTES_EN, KUN_ADHOC_RELEASE, ...env } = process.env;
   function run(args, error = null) {
     const result = spawnSync(process.execPath, ['scripts/release.mjs', ...args],
       {cwd: workspace, encoding: 'utf8', env});
@@ -76,6 +78,7 @@ test('production version and key have to match the checked-out app', t => {
 test('four packages, exact manifest bytes and all release assets verify', t => {
   const {run, output, env, key} = fixture(t);
   env.KUN_RELEASE_NOTES = '改进更新体验\nSecond line';
+  env.KUN_RELEASE_NOTES_EN = 'Improved updates\nSecond line';
   const read = name => readFileSync(join(output, name));
   run(['check-assets', output]);
   assert(!existsSync(join(output, 'latest.json')));
@@ -88,6 +91,7 @@ test('four packages, exact manifest bytes and all release assets verify', t => {
   assert.equal(manifest.version, '1.2.3');
   assert.equal(manifest.daemon_protocol, 5);
   assert.equal(manifest.notes, env.KUN_RELEASE_NOTES);
+  assert.equal(manifest.notes_en, env.KUN_RELEASE_NOTES_EN);
   assert(Date.parse(manifest.pub_date) > 0);
   const formats = {'macos-aarch64':'app-zip', 'macos-x86_64':'app-zip', 'windows-x86_64':'nsis', 'linux-x86_64':'appimage'};
   assert.deepEqual(Object.keys(manifest.platforms), Object.keys(formats));
@@ -211,6 +215,10 @@ test('manual release pins the SHA, discloses ad hoc signing, verifies 17 assets 
   const files = fixture(t);
   files.env.KUN_ADHOC_RELEASE = 'true';
   files.run(['manifest', files.output]);
+  const feed = JSON.parse(readFileSync(join(files.output, 'latest.json')));
+  assert.match(feed.notes, /^中文更新说明/);
+  assert.match(feed.notes_en, /^English release notes/);
+  assert.match(feed.notes_en, /not notarized by Apple Developer ID/);
   const {run, state} = github();
   const url = publish(releaseTarget(manual), files.output, run);
   assert.match(url, /published$/);

@@ -38,6 +38,7 @@ const DOWNLOAD_LIMIT: Duration = Duration::from_secs(15 * 60);
 pub struct Update {
     pub version: String,
     pub notes: String,
+    pub notes_en: Option<String>,
     pub pub_date: String,
     pub daemon_protocol: u16,
     pub size: u64,
@@ -46,10 +47,27 @@ pub struct Update {
     signature: Signature,
 }
 
+impl Update {
+    /// Release notes matching the interface language, falling back to the
+    /// Chinese notes for older manifests that predate `notes_en`.
+    pub fn localized_notes(&self, english: bool) -> &str {
+        if english {
+            self.notes_en
+                .as_deref()
+                .filter(|notes| !notes.trim().is_empty())
+                .unwrap_or(&self.notes)
+        } else {
+            &self.notes
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Manifest {
     version: String,
     notes: String,
+    #[serde(default)]
+    notes_en: Option<String>,
     pub_date: String,
     #[serde(default)]
     daemon_protocol: u16,
@@ -165,6 +183,7 @@ pub fn verify_manifest(
     Ok(Some(Update {
         version: manifest.version,
         notes: manifest.notes,
+        notes_en: manifest.notes_en,
         pub_date: manifest.pub_date,
         daemon_protocol: manifest.daemon_protocol,
         size: asset.size,

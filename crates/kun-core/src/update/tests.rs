@@ -35,6 +35,24 @@ fn verified(json: &Value, current: &str) -> Result<Option<Update>, String> {
 }
 
 #[test]
+fn localized_notes_prefer_english_and_fall_back_to_chinese() {
+    let doc = fixture("1.0.10");
+    let offer = verified(&doc, "1.0.9").unwrap().unwrap();
+    assert_eq!(offer.localized_notes(false), "test");
+    assert_eq!(offer.localized_notes(true), "test");
+
+    let mut doc = fixture("1.0.10");
+    doc["notes_en"] = json!("english notes");
+    let offer = verified(&doc, "1.0.9").unwrap().unwrap();
+    assert_eq!(offer.localized_notes(false), "test");
+    assert_eq!(offer.localized_notes(true), "english notes");
+
+    doc["notes_en"] = json!("   ");
+    let offer = verified(&doc, "1.0.9").unwrap().unwrap();
+    assert_eq!(offer.localized_notes(true), "test");
+}
+
+#[test]
 fn mirror_fallback_errors_report_the_attempted_count() {
     assert_eq!(mirrors_failed("primary".into(), 0), "primary");
     assert_eq!(

@@ -2,7 +2,7 @@ use super::*;
 use crate::app::{MainTab, SettingsTab, ai_settings::AiProviders};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
-use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
+use gpui_kit::{AppContext, TestAppContext, Window, base::Root, px, size, test::TestWindowExt};
 
 // An isolated verification key for UI tests. No network or real release keys.
 fn offer() -> Update {
@@ -21,7 +21,7 @@ fn offer() -> Update {
         }));
     }
     let data=serde_json::to_vec(&serde_json::json!({
-        "version":"2.1.0","pub_date":"2026-12-18T09:00:00Z","notes":"New tools","platforms":platforms,
+        "version":"2.1.0","pub_date":"2026-12-18T09:00:00Z","notes":"新工具说明","notes_en":"Translated release notes","platforms":platforms,
         "daemon_protocol":kun_core::daemon::PROTOCOL_VERSION
     })).unwrap();
     update::verify_manifest(
@@ -408,4 +408,72 @@ fn update_actions_align_and_notes_follow_the_offered_version(cx: &mut TestAppCon
         );
         assert!(window.find("update-notes-toggle").bounds().top() >= install.bottom());
     });
+}
+
+#[gpui_kit::test]
+fn release_notes_follow_the_interface_language(cx: &mut TestAppContext) {
+    let previous = if crate::i18n::english() { "en" } else { "zh" };
+    let _dir = setup(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = KunTerminalApp::new(None, None, window, cx);
+            app.current_tab = MainTab::Settings;
+            app.settings_tab = SettingsTab::About;
+            app
+        });
+        Root::new(view, window, cx)
+    });
+    cx.simulate_resize(size(px(1280.), px(1400.)));
+    cx.run_until_parked();
+    let painted = |window: &Window| {
+        gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .map(|text| text.text().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    cx.update(|_, cx| crate::i18n::set_language("zh", cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let chinese = painted(window);
+        assert!(chinese.contains("标题栏菜单与快捷键"), "{chinese}");
+        assert!(!chinese.contains("Title-bar menus and shortcuts"), "{chinese}");
+    });
+
+    cx.update(|_, cx| crate::i18n::set_language("en", cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let english = painted(window);
+        assert!(
+            english.contains("Title-bar menus and shortcuts"),
+            "{english}"
+        );
+        assert!(!english.contains("标题栏菜单与快捷键"), "{english}");
+
+        cx.global_mut::<Center>().finish_check(Ok(Some(offer())), false);
+        window.render_frame(cx);
+        let offered_en = painted(window);
+        assert!(
+            offered_en.contains("Translated release notes"),
+            "{offered_en}"
+        );
+        assert!(!offered_en.contains("新工具说明"), "{offered_en}");
+    });
+
+    cx.update(|_, cx| crate::i18n::set_language("zh", cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let offered_zh = painted(window);
+        assert!(offered_zh.contains("新工具说明"), "{offered_zh}");
+        assert!(
+            !offered_zh.contains("Translated release notes"),
+            "{offered_zh}"
+        );
+    });
+    cx.update(|_, cx| crate::i18n::set_language(previous, cx));
+    cx.run_until_parked();
 }
