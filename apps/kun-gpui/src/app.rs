@@ -779,7 +779,7 @@ impl KunTerminalApp {
                                             .right(px(6.0))
                                             .size(px(7.0))
                                             .rounded_full()
-                                            .bg(if tab == MainTab::Settings { theme.danger } else { theme.accent_text() }),
+                                            .bg(theme.accent_text()),
                                     )
                                 })
                         },

@@ -60,6 +60,57 @@ fn default_policy_skip_is_per_version_and_survives_restart() {
 }
 
 #[test]
+fn mirror_preferences_default_by_language_override_and_persist_in_order() {
+    let mut prefs = Preferences::default();
+    assert!(prefs.mirrors_enabled_for(false));
+    assert!(!prefs.mirrors_enabled_for(true));
+    assert!(prefs.mirror_order.is_empty());
+    prefs.use_mirrors = Some(true);
+    assert!(prefs.mirrors_enabled_for(true));
+    prefs.use_mirrors = Some(false);
+    assert!(!prefs.mirrors_enabled_for(false));
+
+    // Older updates.json files lack the mirror fields and keep working.
+    let legacy: Preferences =
+        serde_json::from_str(r#"{"auto_check":false,"last_check":7}"#).unwrap();
+    assert!(!legacy.auto_check);
+    assert_eq!(legacy.use_mirrors, None);
+    assert!(legacy.mirror_order.is_empty());
+
+    let mut prefs = Preferences::default();
+    assert!(prefs.move_mirror(0, 1));
+    let ids: Vec<&str> = update::mirrors::resolve_order(&prefs.mirror_order)
+        .iter()
+        .map(|mirror| mirror.id)
+        .collect();
+    assert_eq!(
+        ids,
+        ["ghfast-top", "gh-proxy-com", "gh-proxy-org"],
+        "saved order persists as stable ids and keeps untouched mirrors"
+    );
+    assert!(!prefs.move_mirror(0, -1));
+    assert!(!prefs.move_mirror(2, 1));
+    assert!(!prefs.move_mirror(9, 1));
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = Center::new(dir.path());
+    assert!(state.configure(|p| p.use_mirrors = Some(true)));
+    assert!(state.configure(|p| p.mirror_order = vec!["gh-proxy-org".into()]));
+    let mut reloaded = Center::new(dir.path());
+    assert_eq!(reloaded.prefs.use_mirrors, Some(true));
+    assert_eq!(
+        reloaded
+            .active_mirrors()
+            .iter()
+            .map(|mirror| mirror.id)
+            .collect::<Vec<_>>(),
+        ["gh-proxy-org", "gh-proxy-com", "ghfast-top"]
+    );
+    reloaded.configure(|p| p.use_mirrors = Some(false));
+    assert!(reloaded.active_mirrors().is_empty());
+}
+
+#[test]
 fn cancelled_download_is_not_an_installable_package() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = Center::new(dir.path());
@@ -171,6 +222,56 @@ fn badge_opens_update_settings_and_skip_dismisses_the_offer(cx: &mut TestAppCont
         assert!(window.try_find("update-check").is_some());
         window.click("update-auto-check", cx);
         assert!(!cx.global::<Center>().prefs.auto_check);
+    });
+}
+
+#[gpui_kit::test]
+fn mirror_settings_switch_reorder_and_reset_persist(cx: &mut TestAppContext) {
+    let dir = setup(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = KunTerminalApp::new(None, None, window, cx);
+            app.current_tab = MainTab::Settings;
+            app.settings_tab = SettingsTab::About;
+            app
+        });
+        Root::new(view, window, cx)
+    });
+    cx.simulate_resize(size(px(1280.), px(1400.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("update-use-mirrors").is_some());
+        assert!(window.try_find("update-mirror-down-gh-proxy-com").is_some());
+        assert!(window.try_find("update-mirrors-reset").is_none());
+
+        window.click("update-mirror-down-gh-proxy-com", cx);
+        window.render_frame(cx);
+        let state = cx.global::<Center>();
+        assert_eq!(
+            state.prefs.mirror_order,
+            vec![
+                "ghfast-top".to_owned(),
+                "gh-proxy-com".to_owned(),
+                "gh-proxy-org".to_owned()
+            ]
+        );
+        assert!(window.try_find("update-mirrors-reset").is_some());
+        let saved: Preferences = serde_json::from_slice(
+            &std::fs::read(dir.path().join("updates.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.mirror_order, state.prefs.mirror_order);
+
+        window.click("update-mirrors-reset", cx);
+        window.render_frame(cx);
+        assert!(cx.global::<Center>().prefs.mirror_order.is_empty());
+        assert!(window.try_find("update-mirrors-reset").is_none());
+
+        window.click("update-use-mirrors", cx);
+        window.render_frame(cx);
+        assert_eq!(cx.global::<Center>().prefs.use_mirrors, Some(false));
+        assert!(window.try_find("update-mirror-up-gh-proxy-com").is_none());
     });
 }
 

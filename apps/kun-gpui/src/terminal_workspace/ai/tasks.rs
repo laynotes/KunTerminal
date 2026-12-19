@@ -370,7 +370,7 @@ impl TerminalWorkspace {
             Phase::Waiting | Phase::Paused => (theme.warning_text(), theme.warning_soft),
             Phase::Running => (theme.accent_text(), theme.primary_soft),
             Phase::Cancelled => (theme.error_text(), theme.danger_soft),
-            Phase::Completed => (theme.success_text(), theme.success_soft),
+            Phase::Completed => (theme.accent_text(), theme.primary_soft),
         };
         let step_count = task.steps.len();
         let current = (task.index + 1).min(step_count);
@@ -392,7 +392,7 @@ impl TerminalWorkspace {
                     div()
                         .text_size(px(10.0))
                         .text_color(if ok {
-                            theme.success_text()
+                            theme.accent_text()
                         } else {
                             theme.secondary_text()
                         })

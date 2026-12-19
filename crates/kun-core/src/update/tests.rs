@@ -35,6 +35,15 @@ fn verified(json: &Value, current: &str) -> Result<Option<Update>, String> {
 }
 
 #[test]
+fn mirror_fallback_errors_report_the_attempted_count() {
+    assert_eq!(mirrors_failed("primary".into(), 0), "primary");
+    assert_eq!(
+        mirrors_failed("primary".into(), 3),
+        "primary（已尝试 3 个加速镜像）"
+    );
+}
+
+#[test]
 fn invalid_or_weak_keys_fail_before_any_request() {
     let mut identity = [0; 32];
     identity[0] = 1;

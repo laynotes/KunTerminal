@@ -591,7 +591,7 @@ impl TerminalWorkspace {
             })
             .unwrap_or_default();
         let (badge, color) = match entry.exit {
-            Some(0) => (t("成功 · 0", "OK · 0").to_owned(), theme.success),
+            Some(0) => (t("成功 · 0", "OK · 0").to_owned(), theme.accent_text()),
             Some(code) => (format!("{} {code}", t("退出", "Exit")), theme.error_text()),
             None => (t("未知", "Unknown").to_owned(), theme.secondary_text()),
         };

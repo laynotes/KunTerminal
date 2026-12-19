@@ -72,6 +72,95 @@ fn preference(
         .child(toggle)
 }
 
+fn mirror_order(state: &Center, theme: &KunTheme) -> impl IntoElement {
+    let mirrors = update::mirrors::resolve_order(&state.prefs.mirror_order);
+    let customized = mirrors
+        .iter()
+        .map(|mirror| mirror.id)
+        .ne(update::mirrors::builtin().iter().map(|mirror| mirror.id));
+    let total = mirrors.len();
+    let secondary = theme.secondary_text();
+    let rows = mirrors.into_iter().enumerate().map(move |(index, mirror)| {
+        let up = SharedString::from(format!("update-mirror-up-{}", mirror.id));
+        let down = SharedString::from(format!("update-mirror-down-{}", mirror.id));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .py(px(5.))
+            .child(
+                div()
+                    .w(px(16.))
+                    .flex_shrink_0()
+                    .text_color(secondary)
+                    .child(format!("{}", index + 1)),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(mirror.name))
+            .child(
+                icon_button(up, IconName::ChevronUp, t("上移", "Move up"))
+                    .w(px(24.))
+                    .h(px(24.))
+                    .disabled(index == 0)
+                    .on_click(move |_, _, cx| {
+                        if cx.global_mut::<Center>().configure(|prefs| {
+                            prefs.move_mirror(index, -1);
+                        }) {
+                            cx.refresh_windows();
+                        }
+                    }),
+            )
+            .child(
+                icon_button(down, IconName::ChevronDown, t("下移", "Move down"))
+                    .w(px(24.))
+                    .h(px(24.))
+                    .disabled(index + 1 >= total)
+                    .on_click(move |_, _, cx| {
+                        if cx.global_mut::<Center>().configure(|prefs| {
+                            prefs.move_mirror(index, 1);
+                        }) {
+                            cx.refresh_windows();
+                        }
+                    }),
+            )
+    });
+    div()
+        .pt(px(4.))
+        .pb(px(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .pb(px(4.))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t("加速镜像顺序", "Mirror order")),
+                )
+                .when(customized, |el| {
+                    el.child(
+                        compact_button(
+                            "update-mirrors-reset",
+                            t("恢复默认顺序", "Restore default order"),
+                        )
+                        .ghost()
+                        .icon(IconName::RotateCw)
+                        .on_click(|_, _, cx| {
+                            if cx
+                                .global_mut::<Center>()
+                                .configure(|prefs| prefs.mirror_order.clear())
+                            {
+                                cx.refresh_windows();
+                            }
+                        }),
+                    )
+                }),
+        )
+        .children(rows)
+}
+
 fn last_check(stamp: u64) -> Option<String> {
     let time = jiff::Timestamp::from_second(i64::try_from(stamp).ok()?).ok()?;
     (stamp != 0).then(|| {
@@ -83,7 +172,6 @@ fn last_check(stamp: u64) -> Option<String> {
 
 fn status(state: &Center, theme: &KunTheme) -> (IconName, gpui_kit::Hsla, String) {
     let accent = theme.accent_text();
-    let ok = theme.success_text();
     let muted = theme.secondary_text();
     match &state.activity {
         Activity::Checking => (
@@ -133,7 +221,7 @@ fn status(state: &Center, theme: &KunTheme) -> (IconName, gpui_kit::Hsla, String
         ),
         Activity::Idle if state.package.is_some() => (
             IconName::CircleCheck,
-            ok,
+            accent,
             t("更新包已验证，可以安装", "Verified and ready to install").into(),
         ),
         Activity::Idle if state.offer.is_some() => (
@@ -152,7 +240,7 @@ fn status(state: &Center, theme: &KunTheme) -> (IconName, gpui_kit::Hsla, String
         ),
         Activity::Idle if state.checked => (
             IconName::CircleCheck,
-            ok,
+            accent,
             t("暂无可用更新", "No updates available").into(),
         ),
         Activity::Idle => (
@@ -464,6 +552,7 @@ pub(crate) fn render(theme: &KunTheme, window: &mut Window, cx: &mut App) -> Any
                     cx,
                 )))
             });
+    let mirrors_enabled = state.prefs.mirrors_enabled();
     let prefs = card(theme)
         .px(px(16.))
         .pt(px(14.))
@@ -510,7 +599,25 @@ pub(crate) fn render(theme: &KunTheme, window: &mut Window, cx: &mut App) -> Any
                         .configure(|p| p.auto_download = *v);
                 }),
             theme,
-        ));
+        ))
+        .child(div().h(px(1.)).bg(theme.line_soft))
+        .child(preference(
+            t("国内加速镜像", "Release mirrors"),
+            t(
+                "GitHub 直连失败时按下方顺序尝试加速镜像；镜像仅作传输加速，更新清单与安装包仍校验签名。",
+                "Try these mirrors in order when GitHub is unreachable. Mirrors only accelerate transport; manifests and packages are still signature-verified.",
+            ),
+            Switch::new("update-use-mirrors")
+                .small()
+                .checked(mirrors_enabled)
+                .on_change(|value, _, cx| {
+                    cx.global_mut::<Center>()
+                        .configure(|p| p.use_mirrors = Some(*value));
+                    cx.refresh_windows();
+                }),
+            theme,
+        ))
+        .when(mirrors_enabled, |card| card.child(mirror_order(state, theme)));
     div()
         .w_full()
         .min_w_0()

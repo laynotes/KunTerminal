@@ -554,7 +554,7 @@ impl TerminalView {
         let Some(run) = self.command_run.as_ref() else {
             let result = self.switch_feedback.as_ref()?;
             let color = if result.success {
-                theme.success_text()
+                theme.accent_text()
             } else {
                 theme.error_text()
             };

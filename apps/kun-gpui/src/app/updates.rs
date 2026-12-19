@@ -14,7 +14,7 @@ use std::{
 };
 
 use gpui_kit::{App, Context, Global, WeakEntity};
-use kun_core::update::{self, Update};
+use kun_core::update::{self, Update, mirrors::Mirror};
 use serde::{Deserialize, Serialize};
 
 use super::KunTerminalApp;
@@ -40,6 +40,11 @@ struct Preferences {
     auto_download: bool,
     skipped: Option<String>,
     last_check: u64,
+    /// `None` follows the UI language (mirrors on for Chinese, off otherwise);
+    /// an explicit choice persists across language switches.
+    use_mirrors: Option<bool>,
+    /// Built-in mirror ids in the user's preferred order; empty means default.
+    mirror_order: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -49,11 +54,31 @@ impl Default for Preferences {
             auto_download: false,
             skipped: None,
             last_check: 0,
+            use_mirrors: None,
+            mirror_order: Vec::new(),
         }
     }
 }
 
 impl Preferences {
+    fn mirrors_enabled_for(&self, english: bool) -> bool {
+        self.use_mirrors.unwrap_or(!english)
+    }
+
+    fn mirrors_enabled(&self) -> bool {
+        self.mirrors_enabled_for(crate::i18n::english())
+    }
+
+    fn move_mirror(&mut self, index: usize, delta: isize) -> bool {
+        let mut order = update::mirrors::resolve_order(&self.mirror_order);
+        let target = index as isize + delta;
+        if index >= order.len() || target < 0 || target as usize >= order.len() {
+            return false;
+        }
+        order.swap(index, target as usize);
+        self.mirror_order = order.iter().map(|mirror| mirror.id.to_owned()).collect();
+        true
+    }
     fn due(&self, now: u64) -> bool {
         self.auto_check
             && (self.last_check == 0
@@ -171,6 +196,14 @@ impl Center {
         !matches!(self.activity, Activity::Idle)
     }
 
+    fn active_mirrors(&self) -> Vec<Mirror> {
+        if self.prefs.mirrors_enabled() {
+            update::mirrors::resolve_order(&self.prefs.mirror_order)
+        } else {
+            Vec::new()
+        }
+    }
+
     fn configure(&mut self, change: impl FnOnce(&mut Preferences)) -> bool {
         let mut prefs = self.prefs.clone();
         change(&mut prefs);
@@ -272,12 +305,13 @@ impl Center {
             }
             return;
         }
+        let mirrors = cx.global::<Self>().active_mirrors();
         let state = cx.global_mut::<Self>();
         state.activity = Activity::Checking;
         state.problem = None;
-        let check = cx
-            .background_executor()
-            .spawn(async { update::check(VERSION, PUBLIC_KEY) });
+        let check = cx.background_executor().spawn(async move {
+            update::check_with_mirrors(VERSION, PUBLIC_KEY, &mirrors)
+        });
         cx.spawn(async move |cx| {
             let result = check.await;
             cx.update(|cx| {
@@ -291,6 +325,7 @@ impl Center {
     }
 
     fn start_download(cx: &mut App) {
+        let mirrors = cx.global::<Self>().active_mirrors();
         let state = cx.global_mut::<Self>();
         if !state.in_place || state.busy() || state.package.is_some() {
             return;
@@ -311,9 +346,16 @@ impl Center {
                 .prefix("KunTerminal-update-")
                 .tempdir()
                 .map_err(|e| e.to_string())?;
-            let path = update::download(&offer, PUBLIC_KEY, dir.path(), &worker_cancel, |bytes| {
-                let _ = tx.try_send(bytes);
-            })?;
+            let path = update::download_with_mirrors(
+                &offer,
+                PUBLIC_KEY,
+                dir.path(),
+                &worker_cancel,
+                &mirrors,
+                |bytes| {
+                    let _ = tx.try_send(bytes);
+                },
+            )?;
             Ok::<_, String>(Package {
                 _directory: dir,
                 path,

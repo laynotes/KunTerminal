@@ -16,10 +16,24 @@ use hyper_util::client::proxy::matcher::Matcher;
 use hyper_util::rt::TokioExecutor;
 use tokio::time::timeout;
 
-const IDLE: Duration = Duration::from_secs(15);
+use super::mirrors::Mirror;
+
 const MAX_REDIRECTS: usize = 5;
-const TIMEOUT: &str = "连接 GitHub 超时，请检查网络或代理。";
+pub(super) const TIMEOUT: &str = "连接 GitHub 超时，请检查网络或代理。";
 const UNSAFE_URL: &str = "GitHub 更新重定向地址不受信任。";
+
+const GITHUB_RELEASE_PATH: &str = "/laynotes/KunTerminal/releases/";
+const ASSET_HOSTS: [&str; 3] = [
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+];
+/// Prefixed paths a mirror may serve; mirrors only forward these GitHub URLs.
+const MIRROR_PATHS: [&str; 3] = [
+    "/https://github.com/laynotes/KunTerminal/releases/",
+    "/https://release-assets.githubusercontent.com/",
+    "/https://objects.githubusercontent.com/",
+];
 
 pub(super) fn run<T>(
     limit: Duration,
@@ -76,48 +90,82 @@ fn proxy_matcher() -> Matcher {
     Matcher::from_env()
 }
 
+/// Which origins the current attempt may contact and redirect to.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Access {
+    GitHub,
+    Mirror {
+        host: &'static str,
+        aliases: &'static [&'static str],
+    },
+}
+
+impl Access {
+    pub(super) fn mirror(mirror: &Mirror) -> Self {
+        Self::Mirror {
+            host: mirror.host,
+            aliases: mirror.redirect_hosts,
+        }
+    }
+}
+
 pub(super) struct Client {
     tls: Arc<rustls::ClientConfig>,
     proxies: Matcher,
 }
 
 #[derive(Debug)]
-enum Failure {
-    Retry(&'static str),
-    Stop(&'static str),
+pub(super) enum Failure {
+    /// Transient transport failure; trying the next mirror is safe.
+    Retry(String),
+    /// Protocol, permission or validation failure; fallback would mask it.
+    Stop(String),
 }
 
-fn allowed(uri: &Uri) -> bool {
+fn allowed(uri: &Uri, access: Access) -> bool {
     if uri.scheme_str() != Some("https") {
         return false;
     }
-    match uri.authority().map(|a| a.as_str()) {
-        Some("github.com") => uri.path().starts_with("/laynotes/KunTerminal/releases/"),
-        Some(
-            "release-assets.githubusercontent.com"
-            | "objects.githubusercontent.com"
-            | "github-releases.githubusercontent.com",
-        ) => true,
-        _ => false,
+    let Some(authority) = uri.authority().map(|a| a.as_str()) else {
+        return false;
+    };
+    let path = uri.path();
+    if authority == "github.com" {
+        return path.starts_with(GITHUB_RELEASE_PATH);
     }
+    if ASSET_HOSTS.contains(&authority) {
+        return true;
+    }
+    let Access::Mirror { host, aliases } = access else {
+        return false;
+    };
+    if authority == host || aliases.contains(&authority) {
+        return MIRROR_PATHS.iter().any(|prefix| path.starts_with(prefix));
+    }
+    false
 }
 
-fn redirect(source: &Uri, location: &str) -> Result<Uri, Failure> {
+fn redirect(source: &Uri, location: &str, access: Access) -> Result<Uri, Failure> {
     // GitHub sometimes sends a root-relative Location for the first hop.
     let target = if location.starts_with('/') && !location.starts_with("//") {
         Uri::builder()
             .scheme("https")
-            .authority(source.authority().ok_or(Failure::Stop(UNSAFE_URL))?.clone())
+            .authority(
+                source
+                    .authority()
+                    .ok_or_else(|| Failure::Stop(UNSAFE_URL.into()))?
+                    .clone(),
+            )
             .path_and_query(location)
             .build()
-            .map_err(|_| Failure::Stop(UNSAFE_URL))?
+            .map_err(|_| Failure::Stop(UNSAFE_URL.into()))?
     } else {
         location
             .parse::<Uri>()
-            .map_err(|_| Failure::Stop(UNSAFE_URL))?
+            .map_err(|_| Failure::Stop(UNSAFE_URL.into()))?
     };
-    if !allowed(&target) {
-        return Err(Failure::Stop(UNSAFE_URL));
+    if !allowed(&target, access) {
+        return Err(Failure::Stop(UNSAFE_URL.into()));
     }
     Ok(target)
 }
@@ -134,23 +182,28 @@ impl Client {
         })
     }
 
-    async fn request(&self, uri: Uri) -> Result<Response<Incoming>, Failure> {
-        if !allowed(&uri) {
-            return Err(Failure::Stop(UNSAFE_URL));
+    async fn request(
+        &self,
+        uri: Uri,
+        access: Access,
+        idle: Duration,
+    ) -> Result<Response<Incoming>, Failure> {
+        if !allowed(&uri, access) {
+            return Err(Failure::Stop(UNSAFE_URL.into()));
         }
         let request = Request::get(uri.clone())
             .header(header::USER_AGENT, "KunTerminal-Updater")
             .header(header::ACCEPT_ENCODING, "identity")
             .header(header::CACHE_CONTROL, "no-cache")
             .body(Empty::<Bytes>::new())
-            .map_err(|_| Failure::Stop(UNSAFE_URL))?;
+            .map_err(|_| Failure::Stop(UNSAFE_URL.into()))?;
         let mut http = HttpConnector::new();
         http.enforce_http(false);
         let connector = HttpsConnector::from((http, self.tls.clone()));
         let builder = HttpClient::builder(TokioExecutor::new());
         let future = if let Some(proxy) = self.proxies.intercept(&uri) {
             if !matches!(proxy.uri().scheme_str(), Some("http" | "https")) {
-                return Err(Failure::Stop("在线更新仅支持 HTTP 或 HTTPS 代理。"));
+                return Err(Failure::Stop("在线更新仅支持 HTTP 或 HTTPS 代理。".into()));
             }
             let mut tunnel = Tunnel::new(proxy.uri().clone(), connector);
             if let Some(header) = proxy.basic_auth() {
@@ -163,35 +216,37 @@ impl Client {
         } else {
             builder.build(connector).request(request)
         };
-        timeout(IDLE, future)
+        timeout(idle, future)
             .await
-            .map_err(|_| Failure::Retry(TIMEOUT))?
-            .map_err(|_| Failure::Retry("无法连接 GitHub，请检查网络、系统证书或代理。"))
+            .map_err(|_| Failure::Retry(TIMEOUT.into()))?
+            .map_err(|_| Failure::Retry("无法连接 GitHub，请检查网络、系统证书或代理。".into()))
     }
 
+    /// One attempt for one URL; retries and mirror fallback are decided by the
+    /// caller so a stalled candidate consumes a single bounded budget.
     pub(super) async fn get(
         &self,
         url: &str,
+        access: Access,
         limit: u64,
+        idle: Duration,
         progress: impl Fn(u64),
-    ) -> Result<Option<Vec<u8>>, String> {
-        let uri = url.parse::<Uri>().map_err(|_| UNSAFE_URL)?;
-        for attempt in 0..=2 {
-            match fetch(uri.clone(), limit, &progress, |target| self.request(target)).await {
-                Ok(bytes) => return Ok(bytes),
-                Err(Failure::Retry(_)) if attempt < 2 => {
-                    tokio::time::sleep(Duration::from_millis(500 << attempt)).await;
-                }
-                Err(Failure::Stop(err) | Failure::Retry(err)) => return Err(err.into()),
-            }
-        }
-        unreachable!()
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        let uri = url
+            .parse::<Uri>()
+            .map_err(|_| Failure::Stop(UNSAFE_URL.into()))?;
+        fetch(uri, access, limit, idle, &progress, |target| {
+            self.request(target, access, idle)
+        })
+        .await
     }
 }
 
 async fn fetch<B, F>(
     mut uri: Uri,
+    access: Access,
     limit: u64,
+    idle: Duration,
     progress: impl Fn(u64),
     request: impl Fn(Uri) -> F,
 ) -> Result<Option<Vec<u8>>, Failure>
@@ -203,21 +258,21 @@ where
         let response = request(uri.clone()).await?;
         match response.status() {
             StatusCode::OK => {
-                return read_body(response.into_body(), limit, progress)
+                return read_body(response.into_body(), limit, idle, progress)
                     .await
                     .map(Some);
             }
             StatusCode::NOT_FOUND if hop == 0 => return Ok(None),
             StatusCode::NOT_FOUND => {
-                return Err(Failure::Stop("GitHub 发布文件不存在，请稍后再试。"));
+                return Err(Failure::Stop("GitHub 发布文件不存在，请稍后再试。".into()));
             }
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                 return Err(Failure::Stop(
-                    "GitHub 拒绝了访问请求，请检查网络或访问权限。",
+                    "GitHub 拒绝了访问请求，请检查网络或访问权限。".into(),
                 ));
             }
             StatusCode::TOO_MANY_REQUESTS => {
-                return Err(Failure::Stop("GitHub 请求过于频繁，请稍后再试。"));
+                return Err(Failure::Retry("GitHub 请求过于频繁，请稍后再试。".into()));
             }
             StatusCode::MOVED_PERMANENTLY
             | StatusCode::FOUND
@@ -228,41 +283,42 @@ where
                     .headers()
                     .get(header::LOCATION)
                     .and_then(|v| v.to_str().ok())
-                    .ok_or(Failure::Stop(UNSAFE_URL))?;
-                uri = redirect(&uri, location)?;
+                    .ok_or_else(|| Failure::Stop(UNSAFE_URL.into()))?;
+                uri = redirect(&uri, location, access)?;
             }
             status if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT => {
-                return Err(Failure::Retry("GitHub 暂时不可用，请稍后再试。"));
+                return Err(Failure::Retry("GitHub 暂时不可用，请稍后再试。".into()));
             }
-            _ => return Err(Failure::Stop("GitHub 更新请求失败。")),
+            _ => return Err(Failure::Stop("GitHub 更新请求失败。".into())),
         }
     }
-    Err(Failure::Stop("GitHub 更新重定向次数过多。"))
+    Err(Failure::Stop("GitHub 更新重定向次数过多。".into()))
 }
 
 async fn read_body(
     mut body: impl Body<Data = Bytes> + Unpin,
     limit: u64,
+    idle: Duration,
     progress: impl Fn(u64),
 ) -> Result<Vec<u8>, Failure> {
-    const TOO_LARGE: Failure = Failure::Stop("GitHub 返回文件超过大小限制。");
+    const TOO_LARGE: &str = "GitHub 返回文件超过大小限制。";
     if body.size_hint().lower() > limit {
-        return Err(TOO_LARGE);
+        return Err(Failure::Stop(TOO_LARGE.into()));
     }
     let mut bytes = Vec::new();
     let mut last = Instant::now();
-    while let Some(frame) = timeout(IDLE, body.frame())
+    while let Some(frame) = timeout(idle, body.frame())
         .await
-        .map_err(|_| Failure::Retry(TIMEOUT))?
+        .map_err(|_| Failure::Retry(TIMEOUT.into()))?
     {
-        let frame = frame.map_err(|_| Failure::Retry("更新下载中断，请稍后重试。"))?;
+        let frame = frame.map_err(|_| Failure::Retry("更新下载中断，请稍后重试。".into()))?;
         if let Some(data) = frame.data_ref() {
             if (bytes.len() + data.len()) as u64 > limit {
-                return Err(TOO_LARGE);
+                return Err(Failure::Stop(TOO_LARGE.into()));
             }
             bytes
                 .try_reserve(data.len())
-                .map_err(|_| Failure::Stop("更新文件过大，内存不足。"))?;
+                .map_err(|_| Failure::Stop("更新文件过大，内存不足。".into()))?;
             bytes.extend_from_slice(data);
             if last.elapsed() >= Duration::from_millis(100) {
                 progress(bytes.len() as u64);
@@ -282,6 +338,7 @@ mod tests {
     use std::future::ready;
     const ORIGIN: &str =
         "https://github.com/laynotes/KunTerminal/releases/latest/download/latest.json";
+    const IDLE: Duration = Duration::from_secs(5);
 
     #[tokio::test]
     async fn github_redirects_are_checked_before_the_next_request() {
@@ -298,7 +355,9 @@ mod tests {
             let requests = Cell::new(0);
             let result = fetch(
                 origin.clone(),
+                Access::GitHub,
                 100,
+                IDLE,
                 |_| {},
                 |_| {
                     requests.set(requests.get() + 1);
@@ -315,17 +374,38 @@ mod tests {
         }
         let requests = Cell::new(0);
         let progress = Cell::new(0);
-        let response=fetch(origin,5,|size|progress.set(size),|target|{
-            let hop=requests.get();
-            requests.set(hop+1);
-            let response=Response::builder();
-            let response=match hop{
-                0=>response.status(302).header(header::LOCATION,"/laynotes/KunTerminal/releases/download/v1.0.3/latest.json"),
-                1=>response.status(302).header(header::LOCATION,"https://release-assets.githubusercontent.com/github-production-release-asset/id?token=example"),
-                _=>{assert_eq!(target.host(),Some("release-assets.githubusercontent.com"));response.status(200)}
-            };
-            ready(Ok(response.body(Full::new(Bytes::from_static(b"hello"))).unwrap()))
-        }).await.unwrap().unwrap();
+        let response = fetch(
+            origin,
+            Access::GitHub,
+            5,
+            IDLE,
+            |size| progress.set(size),
+            |target| {
+                let hop = requests.get();
+                requests.set(hop + 1);
+                let response = Response::builder();
+                let response = match hop {
+                    0 => response.status(302).header(
+                        header::LOCATION,
+                        "/laynotes/KunTerminal/releases/download/v1.0.3/latest.json",
+                    ),
+                    1 => response.status(302).header(
+                        header::LOCATION,
+                        "https://release-assets.githubusercontent.com/github-production-release-asset/id?token=example",
+                    ),
+                    _ => {
+                        assert_eq!(target.host(), Some("release-assets.githubusercontent.com"));
+                        response.status(200)
+                    }
+                };
+                ready(Ok(response
+                    .body(Full::new(Bytes::from_static(b"hello")))
+                    .unwrap()))
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(response, b"hello");
         assert_eq!(progress.get(), 5);
         assert_eq!(requests.get(), 3);
@@ -336,7 +416,9 @@ mod tests {
         async fn simulate(status: u16) -> Result<Option<Vec<u8>>, Failure> {
             fetch(
                 Uri::from_static(ORIGIN),
+                Access::GitHub,
                 1,
+                IDLE,
                 |_| {},
                 |_| {
                     ready(Ok(Response::builder()
@@ -349,9 +431,49 @@ mod tests {
             .await
         }
         assert!(simulate(404).await.unwrap().is_none());
-        assert!(matches!(simulate(401).await,Err(Failure::Stop(text)) if text.contains("权限")));
+        assert!(
+            matches!(simulate(401).await, Err(Failure::Stop(text)) if text.contains("权限"))
+        );
         assert!(matches!(simulate(503).await, Err(Failure::Retry(_))));
-        assert!(matches!(simulate(302).await,Err(Failure::Stop(text)) if text.contains("重定向")));
-        assert!(matches!(simulate(200).await,Err(Failure::Stop(text)) if text.contains("大小")));
+        assert!(matches!(simulate(429).await, Err(Failure::Retry(_))));
+        assert!(matches!(simulate(302).await, Err(Failure::Stop(text)) if text.contains("重定向")));
+        assert!(matches!(simulate(200).await, Err(Failure::Stop(text)) if text.contains("大小")));
+    }
+
+    #[test]
+    fn mirror_access_only_allows_prefixed_github_paths_and_alias_hosts() {
+        let mirror = super::super::mirrors::BUILTIN[1];
+        let access = Access::mirror(&mirror);
+        let ok = [
+            format!(
+                "{}/https://github.com/laynotes/KunTerminal/releases/download/v2.1.0/Test.zip",
+                mirror.base
+            ),
+            format!(
+                "https://{}/https://github.com/laynotes/KunTerminal/releases/download/v2.1.0/Test.zip",
+                mirror.host
+            ),
+            format!(
+                "https://{}/https://release-assets.githubusercontent.com/github-production-release-asset/id?token=x",
+                mirror.redirect_hosts[0]
+            ),
+            "https://release-assets.githubusercontent.com/github-production-release-asset/id?token=x"
+                .to_owned(),
+        ];
+        for url in &ok {
+            assert!(allowed(&url.parse().unwrap(), access), "{url}");
+        }
+        let bad = [
+            "http://gh-proxy.com/https://github.com/laynotes/KunTerminal/releases/download/v2.1.0/Test.zip",
+            "https://gh-proxy.com/https://github.com/other/repo/releases/download/v2.1.0/Test.zip",
+            "https://gh-proxy.com/",
+            "https://gh-proxy.com:443/https://github.com/laynotes/KunTerminal/releases/download/v2.1.0/Test.zip",
+            "https://gh-proxy.org/https://github.com/laynotes/KunTerminal/releases/download/v2.1.0/Test.zip",
+            "https://gh-proxy.com@evil.invalid/https://github.com/laynotes/KunTerminal/releases/download/v2.1.0/Test.zip",
+        ];
+        for url in bad {
+            assert!(!allowed(&url.parse().unwrap(), access), "{url}");
+            assert!(!allowed(&url.parse().unwrap(), Access::GitHub), "{url}");
+        }
     }
 }
