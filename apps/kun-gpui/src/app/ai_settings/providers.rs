@@ -29,6 +29,10 @@ pub(crate) struct AiProviders {
     pub fetch_error: Option<String>,
     pub(super) fetch_timeout: Option<gpui_kit::Task<()>>,
     pub skills: Vec<(String, String)>,
+    /// Subprocess model discovery (`agy models` / `ollama list`) is opt-in:
+    /// startup only scans paths and config files.
+    pub(super) enrichment_requested: bool,
+    pub(super) local_models_loaded: bool,
 }
 
 impl Global for AiProviders {}
@@ -176,10 +180,42 @@ impl AiProviders {
             skills: skill_names(config),
             ..Self::default()
         });
-        Self::refresh(cx);
+        // Opening the app only scans installed CLI paths and config files;
+        // model discovery that launches external CLIs stays lazy so merely
+        // opening the app never starts agy or ollama.
+        Self::start_scan(cx);
     }
 
+    /// Lazily run subprocess model discovery the first time a surface needs
+    /// the full model list (model picker, AI settings).
+    pub(crate) fn ensure_local_models(cx: &mut App) {
+        let should_start = {
+            let providers = cx.global_mut::<Self>();
+            if providers.local_models_loaded {
+                return;
+            }
+            providers.enrichment_requested = true;
+            !providers.scanning
+        };
+        if should_start {
+            Self::start_scan(cx);
+        }
+    }
+
+    /// Explicit refresh button: rescan paths and subprocess models.
     pub(crate) fn refresh(cx: &mut App) {
+        let should_start = {
+            let providers = cx.global_mut::<Self>();
+            providers.enrichment_requested = true;
+            providers.local_models_loaded = false;
+            !providers.scanning
+        };
+        if should_start {
+            Self::start_scan(cx);
+        }
+    }
+
+    fn start_scan(cx: &mut App) {
         if cx.global::<Self>().scanning {
             return;
         }
@@ -213,32 +249,48 @@ impl AiProviders {
                 option.path.is_some()
                     && (option.command == "agy" || option.command.starts_with("ollama"))
             });
-            cx.update_global::<Self, _>(|providers, _| {
-                let mut merged = fast_options.clone();
-                for option in &mut merged {
-                    if (option.command == "agy" || option.command.starts_with("ollama"))
-                        && option.models.is_empty()
-                        && let Some(prev) = providers
-                            .local
-                            .iter()
-                            .find(|prev| prev.command == option.command)
-                        && !prev.models.is_empty()
-                    {
-                        option.models = prev.models.clone();
+            let should_enrich = {
+                let mut should = false;
+                cx.update_global::<Self, _>(|providers, _| {
+                    let mut merged = fast_options.clone();
+                    for option in &mut merged {
+                        if (option.command == "agy" || option.command.starts_with("ollama"))
+                            && option.models.is_empty()
+                            && let Some(prev) = providers
+                                .local
+                                .iter()
+                                .find(|prev| prev.command == option.command)
+                            && !prev.models.is_empty()
+                        {
+                            option.models = prev.models.clone();
+                        }
                     }
-                }
-                providers.local = merged;
-                if !needs_enrichment {
-                    providers.scanning = false;
-                }
-            });
-            if !needs_enrichment {
+                    providers.local = merged;
+                    if !needs_enrichment {
+                        providers.scanning = false;
+                        providers.local_models_loaded = true;
+                        providers.enrichment_requested = false;
+                    } else if providers.enrichment_requested {
+                        providers.enrichment_requested = false;
+                        should = true;
+                    } else {
+                        providers.scanning = false;
+                    }
+                });
+                should
+            };
+            if !should_enrich {
                 return;
             }
+            cx.update_global::<Self, _>(|providers, _| {
+                providers.scanning = true;
+            });
             let enrich_job = match start_cli_model_enrichment(fast_options) {
                 Ok(job) => job,
                 Err(err) => {
                     cx.update_global::<Self, _>(|providers, cx| {
+                        providers.local_models_loaded = true;
+                        providers.enrichment_requested = false;
                         providers.scan_failure(err.to_string(), cx);
                     });
                     return;
@@ -246,6 +298,8 @@ impl AiProviders {
             };
             let enriched = enrich_job.await;
             cx.update_global::<Self, _>(|providers, cx| {
+                providers.local_models_loaded = true;
+                providers.enrichment_requested = false;
                 match enriched {
                     Ok(options) => {
                         providers.local = options;

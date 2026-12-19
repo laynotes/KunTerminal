@@ -447,6 +447,9 @@ impl ModelPicker {
                     reset_search.update(cx, |input, cx| input.set_value("", window, cx));
                     return;
                 }
+                // Full model lists are discovered lazily when the picker opens,
+                // never while the app is merely starting up.
+                AiProviders::ensure_local_models(cx);
                 reset_search.update(cx, |input, cx| input.set_value("", window, cx));
                 let active_key = {
                     let catalog = cx.global::<AiProviders>();

@@ -1151,6 +1151,8 @@ impl Render for KunTerminalApp {
                                 this.settings_tab = tab;
                                 if tab == SettingsTab::Terminal {
                                     this.load_terminal_fonts(window, cx);
+                                } else if tab == SettingsTab::Ai {
+                                    ai_settings::AiProviders::ensure_local_models(cx);
                                 } else if tab == SettingsTab::Diagnostics {
                                     this.refresh_diagnostics(cx);
                                 } else if matches!(tab, SettingsTab::Basic | SettingsTab::About) {
