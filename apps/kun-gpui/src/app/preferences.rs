@@ -15,6 +15,7 @@ impl gpui_kit::Global for RetryPolicyChanged {}
 
 pub(crate) struct PreferenceInputs {
     pub diagnostics: super::diagnostics::Center,
+    pub shortcuts: super::shortcuts::ShortcutsUi,
     pub keepalive: Entity<InputState>,
     pub attempts: Entity<InputState>,
     pub initial_delay: Entity<InputState>,
@@ -98,6 +99,7 @@ impl PreferenceInputs {
         }
         Self {
             diagnostics: Default::default(),
+            shortcuts: super::shortcuts::ShortcutsUi::new(cx),
             keepalive,
             attempts,
             initial_delay,
@@ -331,7 +333,7 @@ impl KunTerminalApp {
         .detach();
     }
 
-    fn save_preferences(
+    pub(super) fn save_preferences(
         &mut self,
         settings: Settings,
         fields: &[&str],
@@ -358,7 +360,13 @@ impl KunTerminalApp {
                         view.set_font_size(settings.terminal_font_size as f32, cx);
                     });
                 }
+                let keybindings = fields
+                    .contains(&"keybindings")
+                    .then(|| settings.keybindings.clone());
                 self.config_info.state.settings = settings;
+                if let Some(keybindings) = keybindings {
+                    super::actions::apply_shortcut_overrides(cx, &keybindings);
+                }
                 self.config_info.loaded_from_disk = true;
                 self.preferences.error = None;
                 cx.notify();

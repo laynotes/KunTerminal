@@ -310,6 +310,9 @@ pub struct Settings {
     pub language: String,
     #[serde(default)]
     pub background_session_service: bool,
+    /// Shortcut overrides keyed by shortcut id, e.g. `{"findInTerminal": "ctrl-alt-f"}`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keybindings: BTreeMap<String, String>,
     #[serde(default)]
     pub ai: AIProviderSettings,
 }
@@ -329,6 +332,7 @@ impl Default for Settings {
             dark_skin: String::new(),
             language: default_language(),
             background_session_service: false,
+            keybindings: BTreeMap::new(),
             ai: AIProviderSettings::default(),
         }
     }

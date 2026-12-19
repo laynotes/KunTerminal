@@ -4725,7 +4725,10 @@ fn rule_menu_item(
 fn status_dot(theme: &KunTheme, status: &PortForwardStatus) -> gpui_kit::Div {
     let dot = div().size(px(7.0)).rounded_full();
     let (ring, dot) = match status {
-        PortForwardStatus::Running => (Some(theme.primary.opacity(0.16)), dot.bg(theme.primary)),
+        PortForwardStatus::Running => (
+            Some(theme.accent_text().opacity(0.16)),
+            dot.bg(theme.accent_text()),
+        ),
         PortForwardStatus::Starting => (None, dot.bg(theme.warning)),
         PortForwardStatus::Error { .. } => (Some(theme.danger.opacity(0.16)), dot.bg(theme.danger)),
         PortForwardStatus::Stopped => (

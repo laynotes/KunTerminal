@@ -328,7 +328,7 @@ fn explorer(
                                         .hover(move |el| el.bg(hover))
                                         .child(div().size(px(6.0)).rounded_full().flex_shrink_0().bg(
                                             if is_selected {
-                                                theme.primary
+                                                theme.accent_text()
                                             } else {
                                                 theme.muted
                                             },
@@ -830,7 +830,7 @@ fn terminal_panel(
                             .gap(px(6.0))
                             .child(div().size(px(6.0)).rounded_full().flex_shrink_0().bg(
                                 if connected {
-                                    theme.success
+                                    theme.accent_text()
                                 } else {
                                     theme.muted
                                 },

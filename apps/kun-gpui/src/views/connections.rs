@@ -206,7 +206,7 @@ fn format_search_in_all_label(match_count: usize) -> String {
 
 fn shared_forward_status_color(summary: PortForwardRuleSummary, theme: &KunTheme) -> Option<Hsla> {
     if summary.running > 0 {
-        Some(theme.success)
+        Some(theme.accent_text())
     } else if summary.starting > 0 {
         Some(theme.warning)
     } else if summary.error > 0 {
@@ -2161,7 +2161,7 @@ fn render_connection_row(
     let protocol = if ftp { "FTP" } else { "SSH" };
     let port = columns::port(conn);
     let status_color = if connected {
-        theme.success
+        theme.accent_text()
     } else {
         theme.muted
     };
@@ -4306,7 +4306,7 @@ mod locale_tests {
                 },
                 &theme,
             ),
-            Some(theme.success)
+            Some(theme.accent_text())
         );
         assert_eq!(
             shared_forward_status_color(

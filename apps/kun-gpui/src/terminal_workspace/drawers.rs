@@ -88,7 +88,6 @@ impl TerminalWorkspace {
         self.set_drawer(next, window, cx);
     }
 
-    #[cfg(test)]
     pub(crate) fn active_drawer(&self) -> Option<Drawer> {
         self.drawer
     }

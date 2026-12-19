@@ -252,7 +252,7 @@ fn trigger(
                 })
                 .when(!connecting, |el| {
                     el.child(div().size(px(6.0)).rounded_full().bg(if online {
-                        theme.primary
+                        theme.accent_text()
                     } else {
                         theme.muted
                     }))

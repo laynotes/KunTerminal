@@ -16,12 +16,12 @@ This checklist defines layout specs and key interaction constraints for the desk
 | Right drawer | Quick commands `360px`, AI Copilot `380px`; port forwarding and command history share the right space |
 | Status bar | Follows the current split; collapses secondary metrics in narrow windows |
 | Cloud IDE | `260px` file tree, multi-tab editor, embedded SSH terminal; regions collapse and dividers drag |
-| Settings page | Left category navigation, themes shown as cards, AI config and assets use dedicated tabs |
+| Settings page | Left category navigation, themes shown as cards, a Shortcuts tab for recording bindings and resetting defaults, and dedicated tabs for AI config and assets |
 | Bottom console | Collapsible communication monitor console on non-terminal / IDE pages |
 
 ## 2. Key Interactions
 
-- **Title-bar menus and shortcuts**: menu items and shortcuts share one set of Actions scoped to the current window; menu labels refresh after language switches; menu-bar buttons prevent window dragging on press.
+- **Title-bar menus and shortcuts**: menu items and shortcuts share one set of Actions scoped to the current window; terminal-only items (split / search / clear / close and reopen tab / drawers) are disabled outside the terminal page with visibly faded labels like macOS, font size fades the same way where no terminal is visible, and View checks the open drawer; all platforms share the top-level menus Session / Terminal / View / Help / About: Help holds Check for Updates (opens an update overlay without leaving the current page) and Diagnostics, while About holds About KunTerminal (jumps to Settings > About & updates) and Quit KunTerminal; macOS renders the same menus in the native system menu bar and Windows / Linux render them inside the custom title bar; menu labels refresh after language switches; menu-bar buttons prevent window dragging on press.
 - **AI Copilot**: chat and tasks have separate entries; generation can be stopped; attachments can be removed individually; task cards clearly distinguish waiting-for-confirmation, running, paused, and finished states.
 - **Cloud IDE**: editor tabs show the current path, unsaved, and saving states; collapsing the sidebar or terminal does not end the SSH session; the terminal keeps running after being collapsed.
 - **Quick command drawer**: independent search, collapsible groups, list with command previews; the new form includes group, title, description, and multi-line content; run, copy, hide, and delete entries are clearly distinguishable.

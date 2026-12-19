@@ -1167,7 +1167,7 @@ fn render_rail_item(
                             .right(px(3.0))
                             .size(px(7.0))
                             .rounded_full()
-                            .bg(theme.primary)
+                            .bg(theme.accent_text())
                             .border_1()
                             .border_color(if selected {
                                 theme.surface

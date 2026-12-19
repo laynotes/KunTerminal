@@ -268,6 +268,10 @@ impl TerminalWorkspace {
         self.tabs.len()
     }
 
+    pub(crate) fn can_reopen_closed_tab(&self) -> bool {
+        self.tab_tools.can_reopen()
+    }
+
     pub fn set_theme_skin(&mut self, skin: ThemeSkin, cx: &mut Context<Self>) {
         self.theme_skin = skin;
         for pane in self.panes.values() {

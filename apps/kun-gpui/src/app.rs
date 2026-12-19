@@ -5,6 +5,8 @@ pub(crate) mod diagnostics;
 pub(crate) mod ide;
 pub(crate) mod preferences;
 mod quick_open;
+mod menu_bar;
+pub(crate) mod shortcuts;
 pub(crate) mod updates;
 pub(crate) mod sftp;
 
@@ -19,12 +21,14 @@ use gpui_kit::component::{
     ThemeMode as ComponentThemeMode, WindowExt,
 };
 use gpui_kit::{
-    AnyElement, App, Context, Entity, SharedString, Window, WindowControlArea, div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, SharedString, Window, WindowControlArea, div,
+    prelude::*, px,
 };
 use kun_core::{ConfigLoadResult, ConfigStore, SessionBackend};
 
 use self::connections::{ConnectedProfiles, ConnectionUi};
 use self::sftp::SftpUi;
+use self::menu_bar::AppMenuBar as TitleMenuBar;
 use crate::terminal_workspace::TerminalWorkspace;
 use crate::i18n::{Message, tr};
 use crate::theme::{AppearanceMode, KunTheme, ThemeChoice, ThemeMode, ThemeSkin};
@@ -156,7 +160,14 @@ pub struct KunTerminalApp {
     layout_bounds: SavedBounds,
     layout_ready: bool,
     pending_layout_save: Option<gpui_kit::Task<()>>,
-    menu_bar: Option<Entity<gpui_kit::component::menu::AppMenuBar>>,
+    menu_bar: Option<Entity<TitleMenuBar>>,
+    menu_state: Option<actions::MenuState>,
+    /// Focus target on the app root so menu actions always have a dispatch path,
+    /// even on pages that do not focus an input of their own.
+    root_focus: FocusHandle,
+    /// Update check overlay opened from Help / About without leaving the page.
+    update_popup_open: bool,
+    update_popup_focus: FocusHandle,
 }
 
 impl KunTerminalApp {
@@ -171,18 +182,17 @@ impl KunTerminalApp {
         }
         cx.observe_global::<crate::i18n::Language>(|app, cx| {
             app.config_info.state.settings.language = cx.global::<crate::i18n::Language>().0.into();
-            actions::install_menus(cx);
-            if let Some(bar) = &app.menu_bar {
-                bar.update(cx, |bar, cx| bar.reload(cx));
-            }
+            app.sync_menus_forced(cx);
             cx.notify();
         }).detach();
-        actions::bind_keys(cx);
-        actions::install_menus(cx);
+        actions::bind_keys(cx, &config_info.state.settings.keybindings);
+        menu_bar::init(cx);
+        let root_focus = cx.focus_handle();
+        let update_popup_focus = cx.focus_handle();
         let menu_bar = if cfg!(target_os = "macos") || !cx.has_global::<gpui_kit::base::GlobalState>() {
             None
         } else {
-            Some(gpui_kit::component::menu::AppMenuBar::new(cx))
+            Some(TitleMenuBar::new(cx))
         };
         let (initial_choice, initial_skin) = Appearance::init(
             ThemeChoice::from_settings(&config_info.state.settings),
@@ -278,7 +288,14 @@ impl KunTerminalApp {
         cx.observe_in(&terminal_workspace, window, |app, _, window, cx| {
             app.record_layout(cx);
             app.present_ssh_confirmation(window, cx);
+            app.sync_menus(cx);
             cx.notify();
+        }).detach();
+        // When the focused element unmounts (switching to a page without its
+        // own input, closing a dialog, ...), fall back to the app root so
+        // title-bar menu actions still have a dispatch path.
+        cx.on_focus_lost(window, |app, window, cx| {
+            window.focus(&app.root_focus, cx);
         }).detach();
         cx.subscribe_in(&terminal_workspace, window, |app, ws, due: &crate::terminal_workspace::RetryDue, window, cx| {
             if let Some(conn) = ws.update(cx, |ws, cx| ws.begin_retry(due, cx)) {
@@ -335,7 +352,7 @@ impl KunTerminalApp {
             });
         });
 
-        Self {
+        let mut app = Self {
             current_tab: MainTab::Terminal,
             settings_tab: SettingsTab::Basic,
             theme_choice: initial_choice,
@@ -354,6 +371,49 @@ impl KunTerminalApp {
             logs,
             layout_id, window_id, layout_bounds, layout_ready: false, pending_layout_save: None,
             menu_bar,
+            menu_state: None,
+            root_focus,
+            update_popup_open: false,
+            update_popup_focus,
+        };
+        app.sync_menus(cx);
+        app
+    }
+
+    /// Whether terminal font-size commands apply to what is currently visible.
+    pub(crate) fn terminal_font_visible(&self) -> bool {
+        matches!(self.current_tab, MainTab::Terminal | MainTab::Ide)
+    }
+
+    fn menu_state(&self, cx: &App) -> actions::MenuState {
+        let ws = self.terminal_workspace.read(cx);
+        let terminal_page = self.current_tab == MainTab::Terminal;
+        actions::MenuState {
+            terminal_page,
+            has_terminal_tab: ws.tab_count() > 0,
+            can_reopen_tab: ws.can_reopen_closed_tab(),
+            terminal_font: self.terminal_font_visible(),
+            drawer: if terminal_page { ws.active_drawer() } else { None },
+        }
+    }
+
+    pub(crate) fn sync_menus(&mut self, cx: &mut Context<Self>) {
+        self.install_menus(false, cx);
+    }
+
+    fn sync_menus_forced(&mut self, cx: &mut Context<Self>) {
+        self.install_menus(true, cx);
+    }
+
+    fn install_menus(&mut self, force: bool, cx: &mut Context<Self>) {
+        let state = self.menu_state(cx);
+        if !force && self.menu_state == Some(state) {
+            return;
+        }
+        self.menu_state = Some(state);
+        let specs = actions::install_menus(cx, state);
+        if let Some(bar) = &self.menu_bar {
+            bar.update(cx, |bar, cx| bar.set_menus(specs, cx));
         }
     }
 
@@ -519,6 +579,9 @@ impl KunTerminalApp {
     }
 
     fn switch_tab(&mut self, tab: MainTab, window: &mut Window, cx: &mut Context<Self>) {
+        if tab != MainTab::Settings {
+            self.preferences.shortcuts.cancel();
+        }
         self.current_tab = tab;
         if tab == MainTab::Connections {
             window.focus(&self.connection_ui.table_focus, cx);
@@ -539,6 +602,7 @@ impl KunTerminalApp {
                 self.refresh_diagnostics(cx);
             }
         }
+        self.sync_menus(cx);
         cx.notify();
     }
 
@@ -713,7 +777,7 @@ impl KunTerminalApp {
                                             .right(px(6.0))
                                             .size(px(7.0))
                                             .rounded_full()
-                                            .bg(if tab == MainTab::Settings { theme.danger } else { theme.primary }),
+                                            .bg(if tab == MainTab::Settings { theme.danger } else { theme.accent_text() }),
                                     )
                                 })
                         },
@@ -814,7 +878,7 @@ impl KunTerminalApp {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(div().size(px(7.0)).rounded_full().bg(theme.primary))
+                            .child(div().size(px(7.0)).rounded_full().bg(theme.accent_text()))
                             .child(
                                 div()
                                     .text_xs()
@@ -1149,6 +1213,9 @@ impl Render for KunTerminalApp {
                         if let Some(app) = app_for_tab.upgrade() {
                             app.update(cx, |this, cx| {
                                 this.settings_tab = tab;
+                                if tab != SettingsTab::Shortcuts {
+                                    this.preferences.shortcuts.cancel();
+                                }
                                 if tab == SettingsTab::Terminal {
                                     this.load_terminal_fonts(window, cx);
                                 } else if tab == SettingsTab::Ai {
@@ -1195,6 +1262,7 @@ impl Render for KunTerminalApp {
             .bg(theme.canvas)
             .text_color(theme.text)
             .overflow_hidden()
+            .track_focus(&self.root_focus)
             .on_action(cx.listener(Self::on_new_local_tab))
             .on_action(cx.listener(Self::on_quick_open))
             .on_action(cx.listener(Self::on_close_tab_or_pane))
@@ -1212,6 +1280,7 @@ impl Render for KunTerminalApp {
             .on_action(cx.listener(Self::on_reset_font_size))
             .on_action(cx.listener(Self::on_check_updates))
             .on_action(cx.listener(Self::on_open_diagnostics))
+            .on_action(cx.listener(Self::on_open_about))
             .children(self.render_titlebar(window, &theme))
             .child(
                 div()
@@ -1272,6 +1341,7 @@ impl Render for KunTerminalApp {
                     .children(render_shortcut_editor(&self.sftp, &theme, cx))
             })
             .children(self.render_quick_open(&theme, window, cx))
+            .children(updates::render_popup(self, &theme, window, cx))
     }
 }
 

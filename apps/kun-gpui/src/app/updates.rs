@@ -13,13 +13,13 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use gpui_kit::{App, Context, Global, WeakEntity};
+use gpui_kit::{App, Context, Global, WeakEntity, Window};
 use kun_core::update::{self, Update};
 use serde::{Deserialize, Serialize};
 
 use super::KunTerminalApp;
 use crate::persistence::DesktopRuntime;
-pub(crate) use view::render;
+pub(crate) use view::{render, render_popup};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PUBLIC_KEY: &str = env!("KUN_UPDATE_PUBLIC_KEY");
@@ -367,6 +367,29 @@ pub(super) fn register_window(cx: &mut Context<KunTerminalApp>) {
 pub(super) fn has_badge(cx: &App) -> bool {
     cx.try_global::<Center>()
         .is_some_and(|state| state.offer.is_some())
+}
+
+impl KunTerminalApp {
+    /// Opens the update card as an overlay on top of the current page and
+    /// starts a manual check. Background checks still only light up the
+    /// Settings badge.
+    pub(super) fn open_update_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.update_popup_open {
+            self.update_popup_open = true;
+            window.focus(&self.update_popup_focus, cx);
+        }
+        check_now(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_update_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.update_popup_open {
+            return;
+        }
+        self.update_popup_open = false;
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
 }
 
 #[cfg(test)]

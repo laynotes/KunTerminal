@@ -23,6 +23,7 @@ use crate::theme::{AppearanceMode, KunTheme, ThemeChoice, ThemeSkin};
 pub enum SettingsTab {
     Basic,
     Terminal,
+    Shortcuts,
     Ai,
     Diagnostics,
     About,
@@ -48,9 +49,10 @@ pub fn render_settings_view(
     let active_idx = match active_tab {
         SettingsTab::Basic => 0,
         SettingsTab::Terminal => 1,
-        SettingsTab::Ai => 2,
-        SettingsTab::Diagnostics => 3,
-        SettingsTab::About => 4,
+        SettingsTab::Shortcuts => 2,
+        SettingsTab::Ai => 3,
+        SettingsTab::Diagnostics => 4,
+        SettingsTab::About => 5,
     };
     let (indicator_duration, indicator_easing) = {
         let motion = cx.theme().motion_tokens();
@@ -75,6 +77,12 @@ pub fn render_settings_view(
             crate::i18n::tr("终端设置"),
             crate::i18n::tr("字号与字体"),
             IconName::Terminal,
+        ),
+        (
+            SettingsTab::Shortcuts,
+            crate::i18n::tr("快捷键"),
+            crate::i18n::tr("自定义应用与终端快捷键"),
+            IconName::Keyboard,
         ),
         (
             SettingsTab::Ai,
@@ -265,6 +273,12 @@ pub fn render_settings_view(
                                         cx,
                                     ))
                                     .into_any_element(),
+                                SettingsTab::Shortcuts => preferences.shortcuts.render(
+                                    theme,
+                                    &config_info.state.settings,
+                                    app,
+                                    cx,
+                                ),
                                 SettingsTab::Ai => crate::app::ai_settings::render_ai_settings(
                                     ai_settings,
                                     config_info,
@@ -1092,6 +1106,8 @@ fn render_about_panel(
     } else {
         tr("当前运行模式：进程内会话")
     };
+    let restart_pending =
+        config_info.state.settings.background_session_service != daemon_running;
     let row = |label: &'static str, value: String| {
         div().flex().flex_wrap().items_center().justify_between().gap(px(6.))
             .child(div().text_color(theme.secondary_text()).child(label))
@@ -1102,9 +1118,9 @@ fn render_about_panel(
         "运行信息",
         div().flex().flex_col().gap(px(9.)).text_xs()
             .child(div().flex().flex_wrap().items_center().gap(px(8.))
-                .child(div().size(px(6.)).rounded_full().bg(theme.success))
+                .child(div().size(px(6.)).rounded_full().bg(if restart_pending { theme.warning } else { theme.accent_text() }))
                 .child(mode)
-                .when(config_info.state.settings.background_session_service != daemon_running, |el| {
+                .when(restart_pending, |el| {
                     el.child(div().text_color(theme.warning_text()).child(tr("配置已更改，重启应用后生效")))
                 }))
             .child(div().h(px(1.)).bg(theme.line_soft))

@@ -76,12 +76,6 @@ fn main() {
             std::future::ready(())
         })
         .detach();
-        cx.bind_keys([gpui_kit::KeyBinding::new(
-            if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" },
-            Quit,
-            None,
-        )]);
-
         cx.on_window_closed(|cx, window| {
             let keep = cx.windows().is_empty();
             let in_process = !cx.global::<persistence::DesktopRuntime>().backend.is_daemon();

@@ -336,6 +336,11 @@ impl ConfigStore {
             .ok_or_else(|| CoreError::Internal("配置中的 settings 必须为对象".to_string()))?;
         let encoded = encode_object(normalize_settings(preferences.clone()))?;
         for &field in fields {
+            // Empty values are omitted by serde; still persist clearing a map.
+            if field == "keybindings" && encoded.get(field).is_none() {
+                settings.insert(field.to_owned(), Value::Object(Map::new()));
+                continue;
+            }
             if let Some(value) = encoded.get(field).filter(|_| field != "ai") {
                 settings.insert(field.to_owned(), value.clone());
             }
@@ -1261,6 +1266,15 @@ pub fn normalize_settings(mut settings: Settings) -> Settings {
     if settings.terminal_font_family.trim().is_empty() {
         settings.terminal_font_family = kun_proto::DEFAULT_TERMINAL_FONT_FAMILY.to_owned();
     }
+    settings.keybindings = settings
+        .keybindings
+        .into_iter()
+        .filter_map(|(id, chord)| {
+            let id = id.trim();
+            let chord = chord.trim();
+            (!id.is_empty() && !chord.is_empty()).then(|| (id.to_owned(), chord.to_owned()))
+        })
+        .collect();
     settings
 }
 

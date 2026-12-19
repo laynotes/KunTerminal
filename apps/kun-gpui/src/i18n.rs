@@ -62,6 +62,8 @@ pub fn tr(label: &str) -> &str {
         "关于与更新" => "About & updates",
         "版本、软件更新与运行模式" => "Version, updates and runtime",
         "终端" => "Terminal",
+        "快捷键" => "Shortcuts",
+        "自定义应用与终端快捷键" => "Custom app and terminal shortcuts",
         "本地" => "LOCAL",
         "[成功]" => "[SUCCESS]",
         "[警告]" => "[WARNING]",

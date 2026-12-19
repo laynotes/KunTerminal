@@ -338,8 +338,8 @@ impl Render for StatusBar {
         let (dot, kind) = match view.status {
             TerminalSessionStatus::Connecting => (theme.warning, tr("连接中...")),
             TerminalSessionStatus::Closed => (theme.muted_strong, tr("已断开")),
-            TerminalSessionStatus::Active if ssh => (theme.success, "SSH"),
-            TerminalSessionStatus::Active => (theme.success, tr("本地")),
+            TerminalSessionStatus::Active if ssh => (theme.accent_text(), "SSH"),
+            TerminalSessionStatus::Active => (theme.accent_text(), tr("本地")),
         };
         let mut bar = div()
             .id("session-status")

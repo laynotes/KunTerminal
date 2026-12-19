@@ -1,11 +1,15 @@
 use super::*;
 use crate::theme::KunTheme;
-use crate::views::controls::{Button, compact_button};
+use crate::views::controls::{Button, compact_button, enter_dialog, icon_button};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::FocusTrapElement;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, Sizable};
-use gpui_kit::{AnyElement, FontWeight, SharedString, Window, div, prelude::*, px, relative};
+use gpui_kit::{
+    AnyElement, FontWeight, KeyDownEvent, MouseButton, Role, SharedString, Window, div, prelude::*,
+    px, relative,
+};
 
 const CURRENT_NOTES: &str = include_str!("../../../../../packaging/release-notes.md");
 
@@ -521,4 +525,96 @@ pub(crate) fn render(theme: &KunTheme, window: &mut Window, cx: &mut App) -> Any
         .when(!notes.trim().is_empty(), |el| el.child(notes_panel))
         .child(prefs)
         .into_any_element()
+}
+
+/// Renders the update card as a centered overlay so menu and shortcut
+/// invocations can check for updates without leaving the current page.
+pub(crate) fn render_popup(
+    app: &KunTerminalApp,
+    theme: &KunTheme,
+    window: &mut Window,
+    cx: &mut Context<KunTerminalApp>,
+) -> Option<AnyElement> {
+    if !app.update_popup_open {
+        return None;
+    }
+    let title = t("检查更新", "Check for Updates");
+    let panel = div()
+        .id("update-popup-dialog")
+        .role(Role::Dialog)
+        .aria_label(title)
+        .focus_trap("update-popup-focus", &app.update_popup_focus)
+        .w(px(620.))
+        .max_w_full()
+        .max_h_full()
+        .flex()
+        .flex_col()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(theme.line)
+        .bg(theme.surface)
+        .text_color(theme.text)
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                app.close_update_popup(window, cx);
+            }
+        }))
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(16.))
+                .py(px(12.))
+                .bg(theme.surface_strong)
+                .border_b_1()
+                .border_color(theme.line_soft)
+                .child(
+                    Icon::new(IconName::RefreshCw)
+                        .size(px(15.))
+                        .text_color(theme.accent_text()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                )
+                .child(
+                    icon_button("update-popup-close", IconName::X, t("关闭", "Close")).on_click(
+                        cx.listener(|app, _, window, cx| app.close_update_popup(window, cx)),
+                    ),
+                ),
+        )
+        .child(
+            div()
+                .id("update-popup-body")
+                .min_h_0()
+                .flex_1()
+                .overflow_y_scroll()
+                .p(px(14.))
+                .child(render(theme, window, cx)),
+        );
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .bg(theme.overlay)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _, window, cx| app.close_update_popup(window, cx)),
+            )
+            .child(enter_dialog(panel, cx))
+            .into_any_element(),
+    )
 }
