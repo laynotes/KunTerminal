@@ -220,6 +220,9 @@ fn badge_opens_update_settings_and_skip_dismisses_the_offer(cx: &mut TestAppCont
         window.render_frame(cx);
         assert!(!has_badge(cx));
         assert!(window.try_find("update-check").is_some());
+        // Collapse the release notes first so the settings switches stay in the viewport.
+        window.click("update-notes-toggle", cx);
+        window.render_frame(cx);
         window.click("update-auto-check", cx);
         assert!(!cx.global::<Center>().prefs.auto_check);
     });
