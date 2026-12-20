@@ -59,9 +59,10 @@ pub fn default_shell_family() -> &'static str {
 }
 
 fn shell_family(shell: &str) -> &'static str {
-    let name = Path::new(shell)
-        .file_name()
-        .and_then(|name| name.to_str())
+    // Split on both separators so Windows-style paths work on Unix runners too.
+    let name = shell
+        .rsplit(['/', '\\'])
+        .next()
         .unwrap_or(shell)
         .to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
