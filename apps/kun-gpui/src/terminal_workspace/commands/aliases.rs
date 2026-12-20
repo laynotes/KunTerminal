@@ -161,6 +161,37 @@ impl TerminalWorkspace {
         (total, enabled)
     }
 
+    pub(crate) fn new_alias_from_history(
+        &mut self,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_drawer(Some(super::super::Drawer::Commands), window, cx);
+        if self.command_panel.draft.is_some() || self.command_panel.alias_draft.is_some() {
+            window.push_notification(
+                warning_notification(tr("请先完成或取消当前编辑。"), cx),
+                cx,
+            );
+            return;
+        }
+        if command.chars().any(char::is_control) {
+            window.push_notification(
+                warning_notification(tr("多行或含控制字符的命令不能保存为别名"), cx),
+                cx,
+            );
+            return;
+        }
+        self.open_alias_draft(None, window, cx);
+        if let Some(draft) = self.command_panel.alias_draft.as_ref() {
+            draft
+                .expansion
+                .update(cx, |input, cx| input.set_value(command, window, cx));
+            cx.focus_view(&draft.name, window);
+        }
+        cx.notify();
+    }
+
     pub(super) fn open_alias_draft(
         &mut self,
         existing: Option<CommandAlias>,
@@ -1184,5 +1215,43 @@ mod tests {
         assert!(alias_applies_to(&both, "posix"));
         assert!(alias_applies_to(&powershell, "powershell"));
         assert!(alias_applies_to(&powershell, ""));
+    }
+
+    #[gpui_kit::test]
+    fn history_commands_prefill_quick_command_and_alias_drafts(cx: &mut TestAppContext) {
+        let (ws, _dir, cx) = alias_workspace(cx);
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.new_command_from_history("git status -sb".into(), "Demo", window, cx)
+            });
+            let ws = ws.read(cx);
+            let draft = ws.command_panel.draft.as_ref().expect("command draft");
+            assert_eq!(draft.title.read(cx).value(), "git status -sb");
+            let command = draft.command.as_ref().expect("plain command");
+            assert_eq!(command.body.read(cx).value(), "git status -sb");
+            assert_eq!(command.description.read(cx).value(), "来自 Demo 的历史命令");
+        });
+
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, _| ws.command_panel.draft = None);
+            ws.update(cx, |ws, cx| {
+                ws.new_alias_from_history("ls -la".into(), window, cx)
+            });
+            let ws = ws.read(cx);
+            let draft = ws.command_panel.alias_draft.as_ref().expect("alias draft");
+            assert_eq!(draft.name.read(cx).value(), "");
+            assert_eq!(draft.expansion.read(cx).value(), "ls -la");
+            assert_eq!(draft.shells, vec!["posix".to_string()]);
+            assert!(ws.command_panel.draft.is_none());
+        });
+
+        // Multi-line commands are rejected for aliases.
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, _| ws.command_panel.alias_draft = None);
+            ws.update(cx, |ws, cx| {
+                ws.new_alias_from_history("echo a\necho b".into(), window, cx)
+            });
+            assert!(ws.read(cx).command_panel.alias_draft.is_none());
+        });
     }
 }

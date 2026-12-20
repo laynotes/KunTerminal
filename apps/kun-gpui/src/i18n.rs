@@ -192,6 +192,9 @@ pub fn tr(label: &str) -> &str {
         "运行命令" => "Run command",
         "复制命令" => "Copy command",
         "请先完成或取消当前编辑。" => "Please finish or cancel the current edit first.",
+        "多行或含控制字符的命令不能保存为别名" => {
+            "Multi-line commands or commands with control characters cannot be saved as aliases"
+        }
         "拖动调整侧栏宽度，双击还原" => "Drag to resize the sidebar, double-click to reset",
         "本地 CLI" => "Local CLI",
         "打开 AI 设置" => "Open AI settings",

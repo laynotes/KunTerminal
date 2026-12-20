@@ -122,6 +122,23 @@ impl Draft {
     }
 }
 
+fn history_command_name(command: &str) -> String {
+    let line = command.lines().next().unwrap_or_default().trim();
+    let mut name: String = line.chars().take(24).collect();
+    if line.chars().count() > 24 {
+        name.push('…');
+    }
+    if name.is_empty() {
+        if crate::i18n::english() {
+            "History command".into()
+        } else {
+            "历史命令".into()
+        }
+    } else {
+        name
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CommandMode {
     Plain,
@@ -385,6 +402,47 @@ impl TerminalWorkspace {
                 false
             }
         }
+    }
+
+    pub(super) fn new_command_from_history(
+        &mut self,
+        command: String,
+        host: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_drawer(Some(super::Drawer::Commands), window, cx);
+        if self.command_panel.draft.is_some() || self.command_panel.alias_draft.is_some() {
+            window.push_notification(
+                crate::views::controls::warning_notification(tr("请先完成或取消当前编辑。"), cx),
+                cx,
+            );
+            return;
+        }
+        let host = host.trim();
+        let description = if host.is_empty() {
+            if crate::i18n::english() {
+                "From history".to_owned()
+            } else {
+                "来自历史命令".to_owned()
+            }
+        } else if crate::i18n::english() {
+            format!("From history on {host}")
+        } else {
+            format!("来自 {host} 的历史命令")
+        };
+        let name = history_command_name(&command);
+        let template = CustomCommand {
+            name: name.clone(),
+            title: name,
+            description,
+            command,
+            ..Default::default()
+        };
+        self.command_panel.tab = PanelTab::Commands;
+        self.command_panel.alias_draft = None;
+        self.command_panel.pending_delete = None;
+        self.open_command_draft(Some(template), None, window, cx);
     }
 
     pub(super) fn new_switch_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {

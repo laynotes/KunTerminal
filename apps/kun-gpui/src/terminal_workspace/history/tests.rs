@@ -24,6 +24,52 @@ fn failed_filter_never_assumes_unreported_exit_is_success() {
     assert!(ResultFilter::Unknown.matches(None));
 }
 
+fn block(command: &str, host: &str, started: i64) -> Block {
+    Block {
+        id: Uuid::new_v4(),
+        command: command.into(),
+        host: host.into(),
+        connection: Some(host.into()),
+        started,
+        elapsed_ms: 1,
+        exit: Some(0),
+        starred: false,
+        session: "s".into(),
+        output: None,
+    }
+}
+
+#[test]
+fn frequency_stats_merge_identical_commands_and_sort() {
+    let entries = vec![
+        block("ls -l", "a", 10),
+        block("pwd", "a", 20),
+        block("ls -l", "b", 30),
+        block("  ls -l  ", "a", 25),
+        block("pwd", "a", 40),
+        block("echo hi", "b", 50),
+        block("echo later", "b", 70),
+        block("   ", "a", 60),
+    ];
+    let stats = aggregate_history(entries.iter());
+    assert_eq!(stats.len(), 4);
+    assert_eq!(stats[0].command, "ls -l");
+    assert_eq!(stats[0].count, 3);
+    assert_eq!(stats[0].last_started, 30);
+    assert_eq!(stats[0].hosts, vec!["a", "b"]);
+    assert_eq!(stats[1].command, "pwd");
+    assert_eq!(stats[1].count, 2);
+    assert_eq!(stats[1].last_started, 40);
+    assert_eq!(stats[1].hosts, vec!["a"]);
+    // Equal counts fall back to most recently used first.
+    assert_eq!(stats[2].command, "echo later");
+    assert_eq!(stats[3].command, "echo hi");
+    assert_eq!(stats[2].hosts, vec!["b"]);
+    assert_eq!(stat_hosts_label(&stats[0], false), "2 台主机");
+    assert_eq!(stat_hosts_label(&stats[0], true), "a");
+    assert_eq!(stat_hosts_label(&stats[1], true), "a");
+}
+
 #[gpui_kit::test]
 fn panel_collects_echoed_commands_and_fills_without_an_enter(cx: &mut TestAppContext) {
     cx.update(|app| {
@@ -123,6 +169,13 @@ fn panel_collects_echoed_commands_and_fills_without_an_enter(cx: &mut TestAppCon
         assert_eq!(writes.try_recv().unwrap(), b"\r");
         assert_eq!(writes.try_recv().unwrap(), b"echo test");
         assert!(writes.is_empty());
+        window.click("history-frequency", app);
+        window.render_frame(app);
+        assert_eq!(ws.read(app).history.view, HistoryView::Frequency);
+        window.click("history-stat-1-records", app);
+        window.render_frame(app);
+        assert_eq!(ws.read(app).history.view, HistoryView::Detail);
+        assert_eq!(ws.read(app).history.search.read(app).value(), "echo test");
         window.click("history-settings", app);
         window.render_frame(app);
         window.click("history-clear", app);

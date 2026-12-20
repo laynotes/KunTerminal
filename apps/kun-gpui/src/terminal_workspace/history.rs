@@ -54,6 +54,169 @@ impl ResultFilter {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum HistoryView {
+    #[default]
+    Detail,
+    Frequency,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CommandStat {
+    command: String,
+    count: usize,
+    last_started: i64,
+    hosts: Vec<String>,
+}
+
+/// Merge identical commands (trimmed, exact match) across the selected
+/// entries and count how often each occurred, most frequent first.
+fn aggregate_history<'a>(entries: impl IntoIterator<Item = &'a Block>) -> Vec<CommandStat> {
+    let mut stats: Vec<CommandStat> = Vec::new();
+    for entry in entries {
+        let command = entry.command.trim();
+        if command.is_empty() {
+            continue;
+        }
+        let host = entry.host.trim();
+        if let Some(stat) = stats.iter_mut().find(|stat| stat.command == command) {
+            stat.count += 1;
+            if entry.started > stat.last_started {
+                stat.last_started = entry.started;
+            }
+            if !host.is_empty() && !stat.hosts.iter().any(|item| item == host) {
+                stat.hosts.push(host.to_owned());
+                stat.hosts.sort();
+            }
+        } else {
+            stats.push(CommandStat {
+                command: command.to_owned(),
+                count: 1,
+                last_started: entry.started,
+                hosts: (!host.is_empty())
+                    .then(|| host.to_owned())
+                    .into_iter()
+                    .collect(),
+            });
+        }
+    }
+    stats.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| b.last_started.cmp(&a.last_started))
+            .then_with(|| a.command.cmp(&b.command))
+    });
+    stats
+}
+
+fn frequency_title(classes: usize, uses: usize) -> String {
+    if crate::i18n::english() {
+        format!(
+            "Frequency · {classes} {} · {uses} {}",
+            if classes == 1 { "type" } else { "types" },
+            if uses == 1 { "use" } else { "uses" }
+        )
+    } else {
+        format!("高频统计 · {classes} 类 · {uses} 次")
+    }
+}
+
+fn frequency_scope_text(current_host: bool, host: Option<&str>) -> String {
+    if crate::i18n::english() {
+        match (current_host, host) {
+            (true, Some(host)) => format!("Current host {host} · duplicate commands merged"),
+            (true, None) => "Current host · duplicate commands merged".to_owned(),
+            (false, _) => "All hosts · duplicate commands merged".to_owned(),
+        }
+    } else {
+        match (current_host, host) {
+            (true, Some(host)) => format!("当前主机 {host} · 相同命令已合并计数"),
+            (true, None) => "当前主机 · 相同命令已合并计数".to_owned(),
+            (false, _) => "全部主机 · 相同命令已合并计数".to_owned(),
+        }
+    }
+}
+
+fn stat_hosts_label(stat: &CommandStat, current_host: bool) -> String {
+    if current_host {
+        return stat
+            .hosts
+            .first()
+            .cloned()
+            .unwrap_or_else(|| t("当前主机", "Current host").to_owned());
+    }
+    match stat.hosts.as_slice() {
+        [] => t("未知主机", "Unknown host").to_owned(),
+        [one] => one.clone(),
+        hosts if crate::i18n::english() => format!("{} hosts", hosts.len()),
+        hosts => format!("{} 台主机", hosts.len()),
+    }
+}
+
+fn stamp_text(started: i64) -> String {
+    jiff::Timestamp::from_second(started)
+        .ok()
+        .map(|n| {
+            n.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn history_convert_button(
+    id: SharedString,
+    command: String,
+    host: String,
+    cx: &Context<TerminalWorkspace>,
+) -> AnyElement {
+    let alias_ok = !command.chars().any(char::is_control);
+    let command_alias = command.clone();
+    let ws_command = cx.weak_entity();
+    let ws_alias = cx.weak_entity();
+    micro_button(id, t("转换", "Convert"))
+        .dropdown_caret(true)
+        .dropdown_menu(move |menu, _, _| {
+            let ws_command = ws_command.clone();
+            let ws_alias = ws_alias.clone();
+            let command_item = command.clone();
+            let host_item = host.clone();
+            let command_item_alias = command_alias.clone();
+            menu.item(
+                PopupMenuItem::new(t("保存为快捷命令", "Save as quick command"))
+                    .icon(Icon::new(IconName::Terminal))
+                    .on_click(move |_, window, cx| {
+                        let _ = ws_command.update(cx, |ws, cx| {
+                            ws.new_command_from_history(
+                                command_item.clone(),
+                                &host_item,
+                                window,
+                                cx,
+                            )
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(if alias_ok {
+                    t("保存为别名", "Save as alias")
+                } else {
+                    t(
+                        "保存为别名（多行命令不支持）",
+                        "Save as alias (single line only)",
+                    )
+                })
+                .icon(Icon::new(IconName::Zap))
+                .disabled(!alias_ok)
+                .on_click(move |_, window, cx| {
+                    let _ = ws_alias.update(cx, |ws, cx| {
+                        ws.new_alias_from_history(command_item_alias.clone(), window, cx)
+                    });
+                }),
+            )
+        })
+        .into_any_element()
+}
+
 pub(super) struct HistoryPanel {
     search: Entity<InputState>,
     exclude: Entity<InputState>,
@@ -62,6 +225,7 @@ pub(super) struct HistoryPanel {
     recent_days: i64,
     current_host: bool,
     starred: bool,
+    view: HistoryView,
     limit: usize,
     expanded: Option<Uuid>,
     scroll: PanelScroll,
@@ -97,6 +261,7 @@ impl HistoryPanel {
             recent_days: 0,
             current_host: false,
             starred: false,
+            view: HistoryView::Detail,
             limit: 30,
             expanded: None,
             scroll: Default::default(),
@@ -291,7 +456,23 @@ impl TerminalWorkspace {
                         || e.command.to_lowercase().contains(&query))
             })
             .collect();
-        let has_more = matches.len() > state.limit;
+        let frequency = state.view == HistoryView::Frequency;
+        let stats = if frequency {
+            aggregate_history(matches.iter().copied())
+        } else {
+            Vec::new()
+        };
+        let row_count = if frequency {
+            stats.len()
+        } else {
+            matches.len()
+        };
+        let has_more = row_count > state.limit;
+        let header_title = if frequency {
+            frequency_title(stats.len(), matches.len())
+        } else {
+            format!("{} · {}", title(), matches.len())
+        };
         let result = state.result;
         let days = state.recent_days;
         let ws = cx.weak_entity();
@@ -365,7 +546,7 @@ impl TerminalWorkspace {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{} · {}", title(), matches.len())),
+                    .child(header_title),
             )
             .child(
                 toggle_button("history-enabled", record_label, enabled, theme)
@@ -437,6 +618,23 @@ impl TerminalWorkspace {
                         })),
                     )
                     .child(
+                        toggle_button(
+                            "history-frequency",
+                            t("高频统计", "Frequency"),
+                            frequency,
+                            theme,
+                        )
+                        .on_click(cx.listener(|ws, _, _, cx| {
+                            ws.history.view = if ws.history.view == HistoryView::Frequency {
+                                HistoryView::Detail
+                            } else {
+                                HistoryView::Frequency
+                            };
+                            ws.history.reset();
+                            cx.notify();
+                        })),
+                    )
+                    .child(
                         small_icon_button(
                             "history-starred",
                             star_icon,
@@ -465,6 +663,46 @@ impl TerminalWorkspace {
         } else {
             t("没有匹配的命令", "No matching commands")
         };
+        let mut list_rows: Vec<AnyElement> = Vec::new();
+        if frequency && enabled && !matches.is_empty() {
+            let host = matches.first().map(|entry| entry.host.as_str());
+            list_rows.push(
+                div()
+                    .px(px(2.0))
+                    .pt(px(1.0))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_size(px(10.0))
+                    .text_color(theme.secondary_text())
+                    .child(
+                        Icon::new(IconName::ChartBar)
+                            .size(px(11.0))
+                            .text_color(theme.muted_strong),
+                    )
+                    .child(frequency_scope_text(state.current_host, host))
+                    .into_any_element(),
+            );
+        }
+        if frequency {
+            list_rows.extend(
+                stats
+                    .iter()
+                    .take(state.limit)
+                    .enumerate()
+                    .map(|(index, stat)| {
+                        self.render_history_stat(index + 1, stat, state.current_host, theme, cx)
+                    }),
+            );
+        } else {
+            list_rows.extend(
+                matches
+                    .iter()
+                    .take(state.limit)
+                    .map(|entry| self.render_history_block(entry, theme, cx)),
+            );
+        }
         let rows = div()
             .px(px(10.))
             .pb(px(12.))
@@ -492,12 +730,7 @@ impl TerminalWorkspace {
                         .child(empty),
                 )
             })
-            .children(
-                matches
-                    .into_iter()
-                    .take(state.limit)
-                    .map(|entry| self.render_history_block(entry, theme, cx)),
-            )
+            .children(list_rows)
             .when(has_more, |el| {
                 el.child(
                     compact_button("history-more", t("显示更多", "Show more")).on_click(
@@ -574,6 +807,131 @@ impl TerminalWorkspace {
             .into_any_element()
     }
 
+    fn render_history_stat(
+        &self,
+        rank: usize,
+        stat: &CommandStat,
+        current_host: bool,
+        theme: &KunTheme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let key = |kind: &str| SharedString::from(format!("history-stat-{rank}-{kind}"));
+        let fill = stat.command.clone();
+        let can_fill = !stat.command.chars().any(char::is_control)
+            && self.focused_pane_entity().is_some();
+        let can_view = !stat.command.chars().any(char::is_control);
+        let view_command = stat.command.clone();
+        let stamp = stamp_text(stat.last_started);
+        let host_label = stat_hosts_label(stat, current_host);
+        div()
+            .id(key("card"))
+            .p(px(9.))
+            .rounded(px(7.))
+            .bg(theme.canvas)
+            .border_1()
+            .border_color(theme.line_soft)
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .font_family("monospace")
+                            .text_size(px(10.))
+                            .text_color(theme.muted_strong)
+                            .child(format!("#{rank}")),
+                    )
+                    .child(
+                        div()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(theme.primary_soft)
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.accent_text())
+                            .child(format!("×{}", stat.count)),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.secondary_text())
+                            .child(stamp),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family("monospace")
+                    .text_size(px(12.))
+                    .truncate()
+                    .child(stat.command.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(10.))
+                            .text_color(theme.secondary_text())
+                            .child(host_label),
+                    )
+                    .child(
+                        micro_button(key("insert"), t("填入终端", "Insert"))
+                            .disabled(!can_fill)
+                            .on_click(cx.listener(move |ws, _, window, cx| {
+                                if let Some(pane) = ws.focused_pane_entity() {
+                                    if pane.update(cx, |view, cx| view.insert_history(&fill, cx)) {
+                                        ws.focus_active_terminal(window, cx);
+                                    } else {
+                                        window.push_notification(
+                                            warning_notification(
+                                                t(
+                                                    "请先回到空白的 Shell 提示符。",
+                                                    "Return to an empty shell prompt first.",
+                                                ),
+                                                cx,
+                                            ),
+                                            cx,
+                                        );
+                                    }
+                                }
+                            })),
+                    )
+                    .child(history_convert_button(
+                        key("convert"),
+                        stat.command.clone(),
+                        stat.hosts.first().cloned().unwrap_or_default(),
+                        cx,
+                    ))
+                    .when(can_view, |el| {
+                        el.child(
+                            micro_button(key("records"), t("查看记录", "Records")).on_click(
+                                cx.listener(move |ws, _, window, cx| {
+                                    ws.history.view = HistoryView::Detail;
+                                    ws.history.expanded = None;
+                                    ws.history.search.update(cx, |input, cx| {
+                                        input.set_value(view_command.clone(), window, cx);
+                                    });
+                                    ws.history.reset();
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_history_block(
         &self,
         entry: &Block,
@@ -582,14 +940,7 @@ impl TerminalWorkspace {
     ) -> AnyElement {
         let id = entry.id;
         let expanded = self.history.expanded == Some(id);
-        let stamp = jiff::Timestamp::from_second(entry.started)
-            .ok()
-            .map(|n| {
-                n.to_zoned_datetime(jiff::tz::TimeZone::system())
-                    .strftime("%m-%d %H:%M")
-                    .to_string()
-            })
-            .unwrap_or_default();
+        let stamp = stamp_text(entry.started);
         let (badge, color) = match entry.exit {
             Some(0) => (t("成功 · 0", "OK · 0").to_owned(), theme.accent_text()),
             Some(code) => (format!("{} {code}", t("退出", "Exit")), theme.error_text()),
@@ -691,6 +1042,12 @@ impl TerminalWorkspace {
                                 }
                             })),
                     )
+                    .child(history_convert_button(
+                        key("convert"),
+                        entry.command.clone(),
+                        entry.host.clone(),
+                        cx,
+                    ))
                     .child(div().flex_1())
                     .child(
                         small_icon_button(
