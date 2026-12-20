@@ -1,14 +1,19 @@
-### Reverse SOCKS5 tunnel
+### Quick command aliases
 
-- Port forwarding adds a **Reverse SOCKS5** rule: it listens on the server loopback address (default `127.0.0.1:1080`) and resolves and dials targets from this device through the SSH tunnel, letting server programs use this device's network to reach the internet or intranet resources.
-- Supports unauthenticated SOCKS5 TCP `CONNECT` with IPv4 / domain / IPv6 only; rejects `BIND`, `UDP ASSOCIATE`, and non-loopback binds. Invalid or timed-out requests receive the matching SOCKS5 error code without stopping the tunnel.
-- Rules can be private per connection or shared per group, support auto-start with the connection, start/stop, status view and traffic counters, and clean up automatically on disconnect or stop; `AllowTcpForwarding` restrictions and port conflicts produce clear messages.
-- Rule cards show a `SOCKS5` badge with `listen address → this device's network`, and the menu copies `export ALL_PROXY=socks5h://127.0.0.1:1080`. Programs on the server must explicitly use `ALL_PROXY` or `--socks5-hostname`; `wget` does not support SOCKS.
+- The Commands panel adds an **Aliases** tab: define aliases for common commands (for example `ll → ls -l`), choose the shells they apply to (Bash/Zsh, PowerShell, cmd), enable or disable them, edit, duplicate or delete entries, and preview the exact script that will be injected.
+- New local, SSH and IDE terminals automatically receive aliases after their first prompt. Saving, editing or deleting an alias also syncs all open sessions without reconnecting.
+- Aliases apply only to the current shell session; `~/.zshrc`, `$PROFILE` and the registry are never modified. Existing definitions in the shell are not overridden, and nested shells do not inherit aliases.
+- Injection runs silently: the command and its echo are hidden, nothing is added to command history or blocks, and SSH login commands wait for alias injection to finish before running.
 
-### Linux ARM64
+### Background session service and system tray
 
-- Added **Linux ARM64** packages (`.deb` and AppImage) and in-app update support.
-- The release workflow now covers five platforms: macOS Apple Silicon / Intel, Windows x64, and Linux x64 / ARM64.
+- New **Background session service** mode (off by default): local and SSH sessions stay alive in a separate session service. Closing the window keeps the app in the system tray (the Dock on macOS), so you can reopen it and replay output at any time.
+- The tray menu offers **Open window** and **Quit**; quitting stops the background service and closes every session. The service follows the UI process lifetime and cleans up sessions and runtime files when the UI exits or crashes.
+- The app now runs as a single instance; launching it again focuses the existing window. The Windows application icon has been updated.
+
+### Diagnostics center
+
+- The diagnostics event list now uses severity colors, shows full timestamps (`YYYY-MM-DD HH:MM:SS`), source locations and panic causes, and keeps the header, summary, actions and filters fixed while only the event list scrolls.
 
 ### Installation
 
