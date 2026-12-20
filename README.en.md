@@ -27,7 +27,7 @@ KunTerminal is a pure-Rust cross-platform desktop tool that combines a local ter
 - Host fingerprint verification: prompts for confirmation on first connect or fingerprint change, then writes to `known_hosts`.
 - SSH keepalive: enabled for both terminal and SFTP sessions, configurable interval, default 45 seconds.
 - Jump hosts (ProxyJump): select saved SSH connections as jump hosts in the connection editor; supports multi-hop chains, adding / removing / reordering, connection tests, and cycle detection; SSH terminal, SFTP, and Cloud IDE share jump host config and confirm fingerprints hop by hop.
-- Port forwarding: local and remote forwarding; rules can be private per connection or shared per group, with saving, start/stop, auto-start, status view, and one-click open of forwarded web services in the browser; port occupancy detection and free port suggestions; binds loopback by default, cleaned up automatically when connections end or sessions close.
+- Port forwarding: local, remote, and reverse SOCKS5 forwarding (server loopback listener, TCP CONNECT only, letting server programs use this device's network through the tunnel); rules can be private per connection or shared per group, with saving, start/stop, auto-start, status view, and one-click open of forwarded web services in the browser; port occupancy detection and free port suggestions; binds loopback by default, cleaned up automatically when connections end or sessions close.
 - Auto-reconnect on disconnect: off by default, with a global switch and per-connection overrides; global retry count (1–20), initial interval, and max interval (1–300 seconds) are configurable, defaulting to 5 retries waiting 2, 4, 8, 16, 30 seconds; shows a countdown after network interruption or heartbeat timeout, with retry now or cancel; stops retrying on auth failure or host fingerprint changes; after reconnecting, keeps original panes and existing output without replaying unsubmitted input from before disconnect.
 - Quick connect: open with `⌘P` (`Ctrl+P` on Windows / Linux); search by name, host, IP, username, group, pinyin initials, or full pinyin with space-separated terms; filter recent and favorites; `Enter` connects or switches to an existing session, `Shift+Enter` opens a new tab, `⌘Enter` / `Ctrl+Enter` opens in SFTP.
 - Connection management: add, edit, delete, duplicate connections; filter by group and keyword; drag to organize groups and favorites; multi-select bulk actions (bulk connect, change jump host, set login command, set auto-reconnect); undo moves within 5 seconds; favorite and pin; production environment tags; manual sorting; column width adjustment; compact mode and hidden columns; copy connection address or SSH command (without password).
@@ -100,7 +100,7 @@ KunTerminal is a pure-Rust cross-platform desktop tool that combines a local ter
 - Supported platforms and artifacts:
   - macOS Apple Silicon / Intel: `.app`, `.dmg`, `.pkg`, `.app.zip`, with optional Developer ID signing and notarization.
   - Windows x64: NSIS installer and portable ZIP.
-  - Linux x64: `.deb` and AppImage.
+  - Linux x64 / ARM64: `.deb` and AppImage.
 - In-app updates: macOS replaces in place via `.app.zip`; Windows installed editions launch the NSIS upgrade wizard (portable editions update manually from the release page); Linux AppImage supports in-place updates, and DEB updates via the package manager or manually.
 
 ## Tech Stack

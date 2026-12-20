@@ -92,6 +92,8 @@ jobs:
             target: windows-x86_64
           - runner: ubuntu-24.04
             target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

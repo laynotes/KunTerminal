@@ -119,6 +119,7 @@ fn platform() -> Result<(&'static str, &'static str, &'static str), String> {
         ("macos", "x86_64") => Ok(("macos-x86_64", "app-zip", ".zip")),
         ("windows", "x86_64") => Ok(("windows-x86_64", "nsis", ".exe")),
         ("linux", "x86_64") => Ok(("linux-x86_64", "appimage", ".AppImage")),
+        ("linux", "aarch64") => Ok(("linux-aarch64", "appimage", ".AppImage")),
         _ => Err("当前平台暂不支持在线更新，请从 GitHub Releases 手动安装。".into()),
     }
 }

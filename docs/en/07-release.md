@@ -16,8 +16,8 @@ git push origin refs/tags/v1.0.6
 Only final releases in `vMAJOR.MINOR.PATCH` format are accepted. Track progress in [Actions](https://github.com/laynotes/KunTerminal/actions/workflows/release.yml).
 
 1. The workflow verifies the commit the tag points to, an existing release or draft with the same name, and published stable releases. Each job syncs the workspace version in `Cargo.toml` and `Cargo.lock` inside a temporary checkout, keeping locked dependencies without writing back to the repository.
-2. macOS Apple Silicon, macOS Intel, Windows x64, and Linux x64 package in parallel. When notarization is not enabled, macOS uses ad-hoc signing and notes this on the release page and update manifest.
-3. Once all four platforms are ready, the workflow signs the update packages and `latest.json` with the update key, uploads and verifies 17 assets, then publishes the draft as [Latest](https://github.com/laynotes/KunTerminal/releases/latest). If an environment approval is configured, it must be approved first.
+2. macOS Apple Silicon, macOS Intel, Windows x64, Linux x64, and Linux ARM64 package in parallel. When notarization is not enabled, macOS uses ad-hoc signing and notes this on the release page and update manifest.
+3. Once all five platforms are ready, the workflow signs the update packages and `latest.json` with the update key, uploads and verifies 20 assets, then publishes the draft as [Latest](https://github.com/laynotes/KunTerminal/releases/latest). If an environment approval is configured, it must be approved first.
 4. If the tag is moved during release, verification fails, or a release with the same name exists, the workflow stops. Check the failure reason; do not move a published tag.
 
 ## 2. Update Behavior
@@ -36,7 +36,7 @@ The client reads `latest.json` and `latest.json.sig` from the latest stable GitH
 | --- | --- | --- |
 | macOS Apple Silicon / Intel | DMG, PKG | Matching-architecture `.app.zip`, verifying app identifier, version, architecture, code signature, and original signing team; move the app to a writable location first |
 | Windows x64 | NSIS EXE, portable ZIP | Installed editions launch the NSIS wizard; portable editions update manually from the release page |
-| Linux x64 | DEB, AppImage | AppImage v2 supports in-place updates; DEB updated via package manager or manually |
+| Linux x64 / ARM64 | DEB, AppImage | AppImage v2 supports in-place updates; DEB updated via package manager or manually |
 
 ## 3. Release Credentials
 
@@ -69,7 +69,7 @@ With `macos-signing` credentials configured, add the repository variable `KUN_MA
 
 1. Bump the version in root `Cargo.toml` `[workspace.package]` (e.g. `1.0.5` → `1.0.6`), run `cargo check --workspace` to refresh `Cargo.lock`, update both the [Chinese release notes](../../packaging/release-notes.md) and [English release notes](../../packaging/release-notes.en.md), and merge into `main`. Manual releases create the tag automatically; do not push a same-named tag beforehand.
 2. Open [Actions → KunTerminal release](https://github.com/laynotes/KunTerminal/actions/workflows/release.yml), click **Run workflow**, select **main** as the branch, and choose **release** for `mode`.
-3. Wait for the four-platform builds, verification, and signing to finish. The workflow creates a draft from this run, uploads and verifies SHA-256 for all 17 assets, then publishes as [Latest](https://github.com/laynotes/KunTerminal/releases/latest). Approve the publish job if environment approval is configured.
+3. Wait for the five-platform builds, verification, and signing to finish. The workflow creates a draft from this run, uploads and verifies SHA-256 for all 20 assets, then publishes as [Latest](https://github.com/laynotes/KunTerminal/releases/latest). Approve the publish job if environment approval is configured.
 
 | Manual Mode | Result | Credentials |
 | --- | --- | --- |

@@ -77,8 +77,8 @@ export function publish(target, directory, run = gh) {
     fail('Missing ad hoc macOS signing notice in the signed manifest.');
   }
   const files = readdirSync(directory).sort();
-  // Ten packages, four detached package signatures, manifest + signature and checksums.
-  if (files.length !== 17) fail('Incomplete release asset set.');
+  // Eleven packages, five detached package signatures, manifest + signature and checksums.
+  if (files.length !== 20) fail('Incomplete release asset set.');
   const hashes = new Map(files.map(name => [name, 'sha256:' + createHash('sha256')
     .update(readFileSync(resolve(directory, name))).digest('hex')]));
   preflight(target, run);

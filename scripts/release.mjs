@@ -69,6 +69,7 @@ function packages(version) {
     'macos-x86_64': ['app-zip', prefix + '-x86_64.app.zip', prefix + '-x86_64.dmg', prefix + '-x86_64.pkg'],
     'windows-x86_64': ['nsis', 'KunTerminal_' + version + '_x64-setup.exe', prefix + '-windows-x64.zip'],
     'linux-x86_64': ['appimage', 'KunTerminal_' + version + '_x86_64.AppImage', 'KunTerminal_' + version + '_amd64.deb'],
+    'linux-aarch64': ['appimage', 'KunTerminal_' + version + '_aarch64.AppImage', 'KunTerminal_' + version + '_arm64.deb'],
   };
 }
 

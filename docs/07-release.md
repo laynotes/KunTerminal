@@ -16,8 +16,8 @@ git push origin refs/tags/v1.0.6
 仅接受 `v主版本.次版本.修订号` 格式的正式版。可在 [Actions](https://github.com/laynotes/KunTerminal/actions/workflows/release.yml) 查看进度。
 
 1. 工作流核对标签指向的提交、同名发布或草稿以及已发布的稳定版。每个任务在临时检出目录中同步 `Cargo.toml` 与 `Cargo.lock` 的工作区版本，保留锁定依赖，不回写仓库。
-2. macOS Apple Silicon、macOS Intel、Windows x64 与 Linux x64 并行打包。未启用公证时，macOS 使用临时签名，并在发布页与更新清单中注明未公证。
-3. 四个平台全部就绪后，工作流使用更新密钥签署更新包与 `latest.json`，上传并核验 17 个附件，然后将草稿公开为 [Latest](https://github.com/laynotes/KunTerminal/releases/latest)。配置了环境审批时需先批准。
+2. macOS Apple Silicon、macOS Intel、Windows x64、Linux x64 与 Linux ARM64 并行打包。未启用公证时，macOS 使用临时签名，并在发布页与更新清单中注明未公证。
+3. 五个平台全部就绪后，工作流使用更新密钥签署更新包与 `latest.json`，上传并核验 20 个附件，然后将草稿公开为 [Latest](https://github.com/laynotes/KunTerminal/releases/latest)。配置了环境审批时需先批准。
 4. 发布过程中若标签被移动、校验失败或已存在同名发布，工作流会停止。请核对失败原因，不要移动已发布的标签。
 
 ## 2. 更新行为
@@ -36,7 +36,7 @@ git push origin refs/tags/v1.0.6
 | --- | --- | --- |
 | macOS Apple Silicon / Intel | DMG、PKG | 对应架构的 `.app.zip`，校验应用标识、版本、架构、代码签名与原签名团队；请先将应用移到可写目录 |
 | Windows x64 | NSIS EXE、便携 ZIP | 安装版启动 NSIS 向导；便携版从发布页手动更新 |
-| Linux x64 | DEB、AppImage | AppImage v2 支持原位更新；DEB 通过包管理器或手动更新 |
+| Linux x64 / ARM64 | DEB、AppImage | AppImage v2 支持原位更新；DEB 通过包管理器或手动更新 |
 
 ## 3. 发布凭据
 
@@ -69,7 +69,7 @@ node scripts/release.mjs keygen /绝对路径/未存在的目录
 
 1. 在根目录 `Cargo.toml` 的 `[workspace.package]` 中提高版本号（例如 `1.0.5` → `1.0.6`），运行 `cargo check --workspace` 刷新 `Cargo.lock`，更新 [中文发布说明](../packaging/release-notes.md) 与 [英文发布说明](../packaging/release-notes.en.md) 并合入 `main`。手动发布会自动创建标签，请勿提前打同名标签。
 2. 打开 [Actions → KunTerminal release](https://github.com/laynotes/KunTerminal/actions/workflows/release.yml)，点击 **Run workflow**，分支选择 **main**，`mode` 选择 **release**。
-3. 等待四平台构建、校验与签名完成。工作流会使用本次运行的提交创建草稿，上传并核对全部 17 个附件的 SHA-256，随后公开为 [Latest](https://github.com/laynotes/KunTerminal/releases/latest)。如已设置环境审批，需批准发布任务。
+3. 等待五平台构建、校验与签名完成。工作流会使用本次运行的提交创建草稿，上传并核对全部 20 个附件的 SHA-256，随后公开为 [Latest](https://github.com/laynotes/KunTerminal/releases/latest)。如已设置环境审批，需批准发布任务。
 
 | 手动模式 | 结果 | 凭据 |
 | --- | --- | --- |

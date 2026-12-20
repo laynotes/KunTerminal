@@ -22,6 +22,7 @@
 - [x] SSH 保活，默认 45 秒，可配置。 [SSH 实现](../crates/kun-core/src/ssh.rs)
 - [x] 多级跳板机链（ProxyJump）、循环引用检查、逐跳指纹确认，终端 / SFTP / Cloud IDE 共用。 [跳板链](../crates/kun-core/src/jump.rs)
 - [x] 本地 / 远程端口转发：按连接私有或按分组共享、启停、自动启动、端口冲突检测、浏览器打开、连接结束清理。 [端口转发](../crates/kun-core/src/forward.rs)
+- [x] 反向 SOCKS5：服务器回环端口（默认 `127.0.0.1:1080`）经 SSH 隧道由本机解析并连接目标，仅支持 TCP CONNECT；无认证、拒绝 BIND / UDP，保存后可从规则菜单复制 `ALL_PROXY` 命令。 [SOCKS5](../crates/kun-core/src/forward/socks5.rs)
 - [x] SSH 断线自动重连：全局开关与按连接覆盖、重试次数与退避间隔、倒计时、立即重试 / 取消、保留窗格与输出。 [重连策略](../apps/kun-gpui/src/terminal_workspace/reconnect.rs)
 - [x] 快速连接：按名称、主机、IP、用户、分组、拼音首字母与全拼搜索，筛选最近 / 收藏，键盘操作。 [快速连接](../apps/kun-gpui/src/app/quick_open.rs)
 - [x] 连接管理：分组、拖拽整理、多选批量操作、收藏 / 置顶 / 生产标记、撤销移动、排序、列设置、复制地址 / SSH 命令、连接测试与系统探测。 [连接管理](../apps/kun-gpui/src/app/connections.rs)

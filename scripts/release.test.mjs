@@ -53,6 +53,7 @@ function fixture(t) {
     'KunTerminal-1.2.3-x86_64.app.zip', 'KunTerminal-1.2.3-x86_64.dmg', 'KunTerminal-1.2.3-x86_64.pkg',
     'KunTerminal_1.2.3_x64-setup.exe', 'KunTerminal-1.2.3-windows-x64.zip',
     'KunTerminal_1.2.3_x86_64.AppImage', 'KunTerminal_1.2.3_amd64.deb',
+    'KunTerminal_1.2.3_aarch64.AppImage', 'KunTerminal_1.2.3_arm64.deb',
   ];
   for (const name of assets) writeFileSync(join(output, name), 'test package ' + name);
   return {run, workspace, output, assets, env, keys, key, pinned};
@@ -93,7 +94,7 @@ test('four packages, exact manifest bytes and all release assets verify', t => {
   assert.equal(manifest.notes, env.KUN_RELEASE_NOTES);
   assert.equal(manifest.notes_en, env.KUN_RELEASE_NOTES_EN);
   assert(Date.parse(manifest.pub_date) > 0);
-  const formats = {'macos-aarch64':'app-zip', 'macos-x86_64':'app-zip', 'windows-x86_64':'nsis', 'linux-x86_64':'appimage'};
+  const formats = {'macos-aarch64':'app-zip', 'macos-x86_64':'app-zip', 'windows-x86_64':'nsis', 'linux-x86_64':'appimage', 'linux-aarch64':'appimage'};
   assert.deepEqual(Object.keys(manifest.platforms), Object.keys(formats));
   for (const [target, item] of Object.entries(manifest.platforms)) {
     assert.equal(item.format, formats[target]);
@@ -211,7 +212,7 @@ test('preflight rejects duplicate drafts, exact tags, downgrades and stale commi
   assert(!state.draft);
 });
 
-test('manual release pins the SHA, discloses ad hoc signing, verifies 17 assets and becomes Latest', t => {
+test('manual release pins the SHA, discloses ad hoc signing, verifies 20 assets and becomes Latest', t => {
   const files = fixture(t);
   files.env.KUN_ADHOC_RELEASE = 'true';
   files.run(['manifest', files.output]);
@@ -224,7 +225,7 @@ test('manual release pins the SHA, discloses ad hoc signing, verifies 17 assets 
   assert.match(url, /published$/);
   assert.equal(state.draft.target_commitish, manual.GITHUB_SHA);
   assert.equal(state.draft.tag_name, manual.TAG);
-  assert.equal(state.draft.assets.length,17);
+  assert.equal(state.draft.assets.length,20);
   assert.equal(state.draft.draft, true);
   assert.match(state.draft.body,/未经 Apple Developer ID 签名和公证/);
   assert.deepEqual(state.publication,{draft:false, prerelease:false, make_latest:'true'});

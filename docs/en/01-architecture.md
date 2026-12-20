@@ -6,7 +6,7 @@ English · [简体中文](../01-architecture.md)
 
 - **Pure Rust implementation**: desktop UI, terminal engine, SSH / SFTP / FTP, port forwarding, configuration, and AI orchestration are all implemented in Rust, with no Electron, WebView, or external sidecar processes.
 - **Native GPU rendering**: the UI is built on GPUI and the terminal canvas is a custom `Element`, supporting Chinese IME, CJK wide-character alignment, and high refresh rates.
-- **Consistent cross-platform experience**: macOS (Apple Silicon / Intel), Windows x64, and Linux x64.
+- **Consistent cross-platform experience**: macOS (Apple Silicon / Intel), Windows x64, and Linux x64 / ARM64.
 - **Lean dependency boundaries**: the workspace is fixed at 5 crates to avoid over-splitting before interfaces stabilize.
 - **Terminal-first**: sessions, splits, file management, and AI tasks are all centered on real terminal workflows.
 

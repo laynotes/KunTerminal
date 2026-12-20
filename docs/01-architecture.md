@@ -6,7 +6,7 @@
 
 - **纯 Rust 实现**：桌面界面、终端内核、SSH / SFTP / FTP、端口转发、配置与 AI 编排全部使用 Rust，不依赖 Electron、WebView 或外部 sidecar 进程。
 - **原生 GPU 渲染**：界面基于 GPUI 构建，终端画布使用自绘 `Element`，支持中文 IME、CJK 宽字符对齐与高刷新率渲染。
-- **跨平台一致体验**：支持 macOS（Apple Silicon / Intel）、Windows x64 与 Linux x64。
+- **跨平台一致体验**：支持 macOS（Apple Silicon / Intel）、Windows x64 与 Linux x64 / ARM64。
 - **精简依赖边界**：Workspace 固定为 5 个 crate，避免接口未稳定前过度拆分。
 - **终端优先**：会话、分屏、文件管理与 AI 任务都以真实终端工作流为中心。
 

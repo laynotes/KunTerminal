@@ -20,7 +20,7 @@ use kun_core::forward::{
     bind_hosts_overlap, format_bytes, format_uptime, is_local_port_available,
     next_free_local_port, next_free_remote_port,
 };
-use kun_proto::{Connection, PortForwardDirection, PortForwardRule, PortForwardScope};
+use kun_proto::{Connection, PortForwardDirection, PortForwardKind, PortForwardRule, PortForwardScope};
 use uuid::Uuid;
 
 use super::{KunTheme, PanelScroll, TerminalWorkspace};
@@ -48,6 +48,7 @@ struct DetectedServices {
 enum ModalPortWarning {
     InvalidLocalPort,
     InvalidRemotePort,
+    InvalidSocksHost,
     LocalPortInUse { port: u16, suggested: u16 },
     RemotePortInUse { port: u16, suggested: u16 },
 }
@@ -59,6 +60,7 @@ pub(super) struct PortForwardModal {
     selected_group: String,
     focus_handle: FocusHandle,
     direction: PortForwardDirection,
+    kind: PortForwardKind,
     name: Entity<InputState>,
     local_host: Entity<InputState>,
     local_port: Entity<InputState>,
@@ -130,6 +132,30 @@ struct ResolvedConnectionRule {
     /// When a shared rule conflicts with a private rule on this connection,
     /// holds the overriding private rule's name.
     overridden_by: Option<String>,
+}
+
+fn is_loopback_forward_host(host: &str) -> bool {
+    matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1" | "[::1]"
+    )
+}
+
+fn format_forward_host_port(host: &str, port: u16) -> String {
+    let host = host.trim();
+    let bare = host.strip_prefix('[').and_then(|value| value.strip_suffix(']')).unwrap_or(host);
+    if bare.contains(':') {
+        format!("[{bare}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn socks_proxy_command(host: &str, port: u16) -> String {
+    format!(
+        "export ALL_PROXY=socks5h://{}",
+        format_forward_host_port(host, port)
+    )
 }
 
 fn group_display_label(group: &str) -> String {
@@ -360,6 +386,7 @@ impl TerminalWorkspace {
                 group: trimmed_group,
                 name: String::new(),
                 direction: PortForwardDirection::Local,
+                kind: PortForwardKind::Fixed,
                 local_host: "127.0.0.1".into(),
                 local_port: default_port,
                 remote_host: "127.0.0.1".into(),
@@ -994,6 +1021,7 @@ impl TerminalWorkspace {
                 group: String::new(),
                 name: service.suggested_name.clone(),
                 direction: PortForwardDirection::Local,
+                kind: PortForwardKind::Fixed,
                 local_host: "127.0.0.1".into(),
                 local_port: service.port,
                 remote_host: service.host.clone(),
@@ -1018,6 +1046,7 @@ impl TerminalWorkspace {
             group: String::new(),
             name: service.suggested_name.clone(),
             direction: PortForwardDirection::Local,
+            kind: PortForwardKind::Fixed,
             local_host: "127.0.0.1".into(),
             local_port: service.port,
             remote_host: service.host.clone(),
@@ -1462,6 +1491,7 @@ impl TerminalWorkspace {
             scope,
             selected_group,
             direction,
+            kind,
             local_host,
             local_port_raw,
             remote_host,
@@ -1483,6 +1513,7 @@ impl TerminalWorkspace {
                 modal.scope,
                 modal.selected_group.clone(),
                 modal.direction,
+                modal.kind,
                 lh,
                 lp,
                 rh,
@@ -1494,6 +1525,8 @@ impl TerminalWorkspace {
         };
         let parsed_local = local_port_raw.parse::<u16>().ok().filter(|&p| p >= 1);
         let parsed_remote = remote_port_raw.parse::<u16>().ok().filter(|&p| p >= 1);
+        let is_socks = direction == PortForwardDirection::Remote
+            && kind == PortForwardKind::Socks5;
         let warning = match direction {
             PortForwardDirection::Local => {
                 if !local_port_raw.is_empty() && parsed_local.is_none() {
@@ -1517,7 +1550,9 @@ impl TerminalWorkspace {
                 }
             }
             PortForwardDirection::Remote => {
-                if !remote_port_raw.is_empty() && parsed_remote.is_none() {
+                if is_socks && !is_loopback_forward_host(&remote_host) {
+                    Some(ModalPortWarning::InvalidSocksHost)
+                } else if !remote_port_raw.is_empty() && parsed_remote.is_none() {
                     Some(ModalPortWarning::InvalidRemotePort)
                 } else if let Some(port) = parsed_remote
                     && let Some(suggested) = self.remote_port_conflict_for_modal(
@@ -1593,6 +1628,7 @@ impl TerminalWorkspace {
             init_scope,
             init_group,
             init_dir,
+            init_kind,
             init_name,
             init_lh,
             init_lp,
@@ -1612,6 +1648,7 @@ impl TerminalWorkspace {
                 scope,
                 group,
                 dir,
+                rule.kind,
                 rule.name,
                 if rule.local_host.is_empty() {
                     "127.0.0.1".to_owned()
@@ -1644,6 +1681,7 @@ impl TerminalWorkspace {
                 PortForwardScope::Private,
                 connection.group.trim().to_owned(),
                 PortForwardDirection::Local,
+                PortForwardKind::Fixed,
                 String::new(),
                 "127.0.0.1".to_owned(),
                 default_port.to_string(),
@@ -1697,6 +1735,7 @@ impl TerminalWorkspace {
             selected_group: init_group,
             focus_handle,
             direction: init_dir,
+            kind: init_kind,
             name,
             local_host,
             local_port,
@@ -1727,6 +1766,9 @@ impl TerminalWorkspace {
         let scope = modal.scope;
         let selected_group = modal.selected_group.trim().to_owned();
         let direction = modal.direction;
+        let kind = modal.kind;
+        let is_socks = direction == PortForwardDirection::Remote
+            && kind == PortForwardKind::Socks5;
         let raw_name = modal.name.read(cx).value().trim().to_owned();
         let local_host = {
             let v = modal.local_host.read(cx).value().trim().to_owned();
@@ -1739,17 +1781,34 @@ impl TerminalWorkspace {
         };
         let remote_port_str = modal.remote_port.read(cx).value().trim().to_owned();
         let auto_start = modal.auto_start;
-        let open_browser = direction == PortForwardDirection::Local && modal.open_browser;
+        let open_browser =
+            direction == PortForwardDirection::Local && modal.open_browser;
         let local_port_input = modal.local_port.clone();
+        let remote_host_input = modal.remote_host.clone();
         let remote_port_input = modal.remote_port.clone();
 
-        let Some(local_port) = local_port_str.parse::<u16>().ok().filter(|&p| p >= 1) else {
+        if is_socks && !is_loopback_forward_host(&remote_host) {
             if let Some(modal) = &mut self.port_forwards.modal {
-                modal.error = Some("请输入 1–65535 之间的本地端口".into());
+                modal.error =
+                    Some("反向 SOCKS5 仅支持服务器回环地址（127.0.0.1 / localhost / ::1）".into());
             }
-            cx.focus_view(&local_port_input, window);
+            cx.focus_view(&remote_host_input, window);
             cx.notify();
             return;
+        }
+        let local_port = if is_socks {
+            0
+        } else {
+            let Some(local_port) = local_port_str.parse::<u16>().ok().filter(|&p| p >= 1)
+            else {
+                if let Some(modal) = &mut self.port_forwards.modal {
+                    modal.error = Some("请输入 1–65535 之间的本地端口".into());
+                }
+                cx.focus_view(&local_port_input, window);
+                cx.notify();
+                return;
+            };
+            local_port
         };
         let Some(remote_port) = remote_port_str.parse::<u16>().ok().filter(|&p| p >= 1) else {
             if let Some(modal) = &mut self.port_forwards.modal {
@@ -1808,9 +1867,13 @@ impl TerminalWorkspace {
         }
 
         let name = if raw_name.is_empty() {
-            match direction {
-                PortForwardDirection::Local => format!("服务 :{remote_port}"),
-                PortForwardDirection::Remote => format!("服务 :{local_port}"),
+            if is_socks {
+                format!("SOCKS5 :{remote_port}")
+            } else {
+                match direction {
+                    PortForwardDirection::Local => format!("服务 :{remote_port}"),
+                    PortForwardDirection::Remote => format!("服务 :{local_port}"),
+                }
             }
         } else {
             raw_name
@@ -1834,7 +1897,16 @@ impl TerminalWorkspace {
             },
             name: name.clone(),
             direction,
-            local_host,
+            kind: if is_socks {
+                PortForwardKind::Socks5
+            } else {
+                PortForwardKind::Fixed
+            },
+            local_host: if is_socks {
+                "127.0.0.1".to_owned()
+            } else {
+                local_host
+            },
             local_port,
             remote_host,
             remote_port,
@@ -3080,6 +3152,8 @@ impl TerminalWorkspace {
                 || matches!(status, PortForwardStatus::Error { port_in_use: false, .. }));
         let confirming_delete = self.port_forwards.pending_delete.as_deref() == Some(&rule.id);
 
+        let is_socks = rule.direction == PortForwardDirection::Remote
+            && rule.kind == PortForwardKind::Socks5;
         let target_conn_id = conn
             .as_ref()
             .map(|c| c.id.clone())
@@ -3092,15 +3166,26 @@ impl TerminalWorkspace {
         let stop_conn_id = target_conn_id.clone();
         let start_rule = rule.clone();
         let start_conn_id = target_conn_id.clone();
-        let (copy_addr, copy_label) = match rule.direction {
-            PortForwardDirection::Local => (
-                format!("{}:{}", rule.local_host, rule.local_port),
-                tr("复制本地地址"),
-            ),
-            PortForwardDirection::Remote => (
-                format!("{}:{}", rule.remote_host, rule.remote_port),
-                tr("复制远端地址"),
-            ),
+        let (copy_addr, copy_label) = if is_socks {
+            (
+                socks_proxy_command(&rule.remote_host, rule.remote_port),
+                if english() {
+                    "Copy proxy command"
+                } else {
+                    "复制代理命令"
+                },
+            )
+        } else {
+            match rule.direction {
+                PortForwardDirection::Local => (
+                    format!("{}:{}", rule.local_host, rule.local_port),
+                    tr("复制本地地址"),
+                ),
+                PortForwardDirection::Remote => (
+                    format!("{}:{}", rule.remote_host, rule.remote_port),
+                    tr("复制远端地址"),
+                ),
+            }
         };
         let edit_rule = rule.clone();
         let restart_rule = rule.clone();
@@ -3515,17 +3600,25 @@ impl TerminalWorkspace {
                                     .child(display_name.clone()),
                             )
                             .child({
-                                let (dir_label, dir_bg, dir_fg) = match rule.direction {
-                                    PortForwardDirection::Local => (
-                                        if english() { "Local" } else { "本地" },
-                                        theme.surface_strong,
-                                        theme.secondary_text(),
-                                    ),
-                                    PortForwardDirection::Remote => (
-                                        tr("远端"),
+                                let (dir_label, dir_bg, dir_fg) = if is_socks {
+                                    (
+                                        "SOCKS5",
                                         theme.primary_soft,
                                         theme.accent_text(),
-                                    ),
+                                    )
+                                } else {
+                                    match rule.direction {
+                                        PortForwardDirection::Local => (
+                                            if english() { "Local" } else { "本地" },
+                                            theme.surface_strong,
+                                            theme.secondary_text(),
+                                        ),
+                                        PortForwardDirection::Remote => (
+                                            tr("远端"),
+                                            theme.primary_soft,
+                                            theme.accent_text(),
+                                        ),
+                                    }
                                 };
                                 div()
                                     .flex_shrink_0()
@@ -3637,7 +3730,28 @@ impl TerminalWorkspace {
                             .child(menu),
                     ),
             )
-            .child(
+            .child(if is_socks {
+                div()
+                    .mt(px(5.0))
+                    .font_family("monospace")
+                    .text_size(px(11.0))
+                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_strong)
+                            .child(format_forward_host_port(&rule.remote_host, rule.remote_port)),
+                    )
+                    .child(div().text_color(theme.secondary_text()).child("→"))
+                    .child(div().text_color(theme.secondary_text()).child(if english() {
+                        "This device's network"
+                    } else {
+                        "本机网络"
+                    }))
+            } else {
                 div()
                     .mt(px(5.0))
                     .font_family("monospace")
@@ -3687,8 +3801,8 @@ impl TerminalWorkspace {
                                     format!("{}:{}", rule.local_host, rule.local_port)
                                 }
                             }),
-                    ),
-            )
+                    )
+            })
             .child(status_line);
 
         let confirm_msg = if confirm_rule.is_shared() {
@@ -3826,6 +3940,7 @@ impl TerminalWorkspace {
             if v.is_empty() { "127.0.0.1".to_owned() } else { v }
         };
         let is_remote = modal.direction == PortForwardDirection::Remote;
+        let is_socks = is_remote && modal.kind == PortForwardKind::Socks5;
         let is_shared = modal.scope == PortForwardScope::Shared;
         let inline_warn: Option<(String, Option<(u16, bool)>)> = if let Some(err) = &modal.error {
             let alt = match modal.port_warning {
@@ -3842,6 +3957,14 @@ impl TerminalWorkspace {
                 Some(ModalPortWarning::InvalidRemotePort) => {
                     Some((tr("请输入 1–65535 之间的远端端口").to_owned(), None))
                 }
+                Some(ModalPortWarning::InvalidSocksHost) => Some((
+                    if english() {
+                        "Reverse SOCKS5 only supports server loopback addresses (127.0.0.1 / localhost / ::1)".to_owned()
+                    } else {
+                        "反向 SOCKS5 仅支持服务器回环地址（127.0.0.1 / localhost / ::1）".to_owned()
+                    },
+                    None,
+                )),
                 Some(ModalPortWarning::LocalPortInUse { port, suggested }) => {
                     let msg = if english() {
                         format!("Local port {port} is already in use")
@@ -3902,11 +4025,15 @@ impl TerminalWorkspace {
         let ws_group_select = workspace.clone();
         let ws_dir_local = workspace.clone();
         let ws_dir_remote = workspace.clone();
+        let ws_dir_socks = workspace.clone();
+        let ws_socks_refresh = workspace.clone();
         let ws_fix = workspace.clone();
         let ws_auto = workspace.clone();
         let ws_browser = workspace.clone();
         let ws_submit = workspace.clone();
         let local_port_entity = modal.local_port.clone();
+        let remote_host_entity = modal.remote_host.clone();
+        let socks_port_input = modal.remote_port.clone();
         let remote_port_entity = modal.remote_port.clone();
 
         let local_row = modal_field(
@@ -3945,7 +4072,11 @@ impl TerminalWorkspace {
         );
         let remote_row = modal_field(
             theme,
-            tr("远端"),
+            if is_socks {
+                if english() { "Server" } else { "服务器监听" }
+            } else {
+                tr("远端")
+            },
             label_w,
             div()
                 .flex_1()
@@ -3958,7 +4089,11 @@ impl TerminalWorkspace {
                         Input::new(&modal.remote_host)
                             .small()
                             .font_family("monospace")
-                            .aria_label(tr("远端主机")),
+                            .aria_label(if is_socks {
+                                if english() { "Server listen address" } else { "服务器监听地址" }
+                            } else {
+                                tr("远端主机")
+                            }),
                     ),
                 )
                 .child(
@@ -3973,7 +4108,11 @@ impl TerminalWorkspace {
                         Input::new(&modal.remote_port)
                             .small()
                             .font_family("monospace")
-                            .aria_label(tr("远端端口")),
+                            .aria_label(if is_socks {
+                                if english() { "Server listen port" } else { "服务器监听端口" }
+                            } else {
+                                tr("远端端口")
+                            }),
                     ),
                 ),
         );
@@ -4388,6 +4527,7 @@ impl TerminalWorkspace {
                                     let _ = ws_dir_local.update(cx, |this, cx| {
                                         if let Some(modal) = &mut this.port_forwards.modal {
                                             modal.direction = PortForwardDirection::Local;
+                                            modal.kind = PortForwardKind::Fixed;
                                             modal.error = None;
                                         }
                                         this.refresh_modal_port_warning(cx);
@@ -4399,7 +4539,7 @@ impl TerminalWorkspace {
                                 toggle_button(
                                     "pf-dir-remote",
                                     tr("远端转发 (-R)"),
-                                    is_remote,
+                                    is_remote && !is_socks,
                                     theme,
                                 )
                                 .flex_1()
@@ -4407,9 +4547,45 @@ impl TerminalWorkspace {
                                     let _ = ws_dir_remote.update(cx, |this, cx| {
                                         if let Some(modal) = &mut this.port_forwards.modal {
                                             modal.direction = PortForwardDirection::Remote;
+                                            modal.kind = PortForwardKind::Fixed;
                                             modal.open_browser = false;
                                             modal.error = None;
                                         }
+                                        this.refresh_modal_port_warning(cx);
+                                        cx.notify();
+                                    });
+                                }),
+                            )
+                            .child(
+                                toggle_button(
+                                    "pf-dir-socks",
+                                    if english() { "Reverse SOCKS5" } else { "反向 SOCKS5" },
+                                    is_socks,
+                                    theme,
+                                )
+                                .flex_1()
+                                .on_click(move |_, window, cx| {
+                                    let _ = ws_dir_socks.update(cx, |this, cx| {
+                                        if let Some(modal) = &mut this.port_forwards.modal {
+                                            modal.direction = PortForwardDirection::Remote;
+                                            modal.kind = PortForwardKind::Socks5;
+                                            modal.open_browser = false;
+                                            modal.error = None;
+                                        }
+                                        cx.notify();
+                                    });
+                                    let _ = remote_host_entity.update(cx, |input, cx| {
+                                        if !is_loopback_forward_host(&input.value()) {
+                                            input.set_value("127.0.0.1", window, cx);
+                                        }
+                                    });
+                                    let _ = socks_port_input.update(cx, |input, cx| {
+                                        let value = input.value().trim().to_owned();
+                                        if value.is_empty() || value == "0" || value == "3000" {
+                                            input.set_value("1080", window, cx);
+                                        }
+                                    });
+                                    let _ = ws_socks_refresh.update(cx, |this, cx| {
                                         this.refresh_modal_port_warning(cx);
                                         cx.notify();
                                     });
@@ -4422,7 +4598,13 @@ impl TerminalWorkspace {
                             .mt(px(-6.0))
                             .text_size(px(11.0))
                             .text_color(theme.secondary_text())
-                            .child(if is_remote {
+                            .child(if is_socks {
+                                if english() {
+                                    "Server apps → tunneled through this device's network"
+                                } else {
+                                    "服务器上的程序 → 经隧道使用本机网络"
+                                }
+                            } else if is_remote {
                                 tr("本地服务 → 远端访问")
                             } else {
                                 tr("远端服务 → 本地访问")
@@ -4438,7 +4620,20 @@ impl TerminalWorkspace {
                             .child(Input::new(&modal.name).small().aria_label(tr("名称"))),
                     ))
                     .map(|el| {
-                        if is_remote {
+                        if is_socks {
+                            el.child(remote_row).child(
+                                div()
+                                    .pl(px(indent_w))
+                                    .mt(px(-4.0))
+                                    .text_size(px(11.0))
+                                    .text_color(theme.secondary_text())
+                                    .child(if english() {
+                                        "Only TCP CONNECT is supported. Programs on the server can use this SOCKS5 endpoint to reach targets through this device."
+                                    } else {
+                                        "仅支持 TCP CONNECT。服务器上的程序可通过此 SOCKS5 入口经本机网络访问目标。"
+                                    }),
+                            )
+                        } else if is_remote {
                             el.child(remote_row).child(local_row)
                         } else {
                             el.child(local_row).child(remote_row)
@@ -4505,7 +4700,45 @@ impl TerminalWorkspace {
                             ),
                         )
                     })
-                    .child(if is_remote {
+                    .child(if is_socks {
+                        let socks_port = modal
+                            .remote_port
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .parse::<u16>()
+                            .ok()
+                            .filter(|&port| port >= 1)
+                            .unwrap_or(1080);
+                        let socks_command = socks_proxy_command(&remote_host, socks_port);
+                        div()
+                            .pl(px(indent_w))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .text_size(px(11.0))
+                            .text_color(theme.secondary_text())
+                            .child(if english() {
+                                "Programs on the server can use this SOCKS5 endpoint to reach targets through this device. Only TCP CONNECT is supported."
+                            } else {
+                                "服务器上的程序可通过此 SOCKS5 入口经本机网络访问目标（仅 TCP CONNECT）。"
+                            })
+                            .child(
+                                div()
+                                    .font_family("monospace")
+                                    .text_color(theme.text)
+                                    .child(socks_command),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.warning_text())
+                                    .child(if english() {
+                                        "While running, processes on the server that can reach this loopback port may use this device's network access."
+                                    } else {
+                                        "运行期间，服务器上可访问此回环端口的进程可借用本机网络访问本机可达的地址。"
+                                    }),
+                            )
+                    } else if is_remote {
                         let remote_loopback =
                             matches!(remote_host.as_str(), "127.0.0.1" | "localhost" | "::1");
                         div()
@@ -4880,6 +5113,9 @@ fn translate_forward_text(text: &str) -> String {
     {
         return format!("Remote forwarding is disabled on server (AllowTcpForwarding={val})");
     }
+    if text == "反向 SOCKS5 仅支持服务器回环地址（127.0.0.1 / localhost / ::1）" {
+        return "Reverse SOCKS5 only supports server loopback addresses (127.0.0.1 / localhost / ::1)".to_owned();
+    }
     if text == "服务器禁止远端端口监听（PermitListen=none）" {
         return "Server forbids remote port listening (PermitListen=none)".to_owned();
     }
@@ -5051,6 +5287,86 @@ mod tests {
             assert!(action.bottom() < submit.top());
             assert!(submit.bottom() <= window.fully_visible_bounds().bottom());
         });
+    }
+
+    #[gpui_kit::test]
+    fn reverse_socks5_mode_uses_loopback_defaults_and_validates_binding(cx: &mut TestAppContext) {
+        use gpui_kit::{Render, base::Root, test::TestWindowExt};
+
+        struct Dialog(Entity<TerminalWorkspace>);
+        impl Render for Dialog {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().relative().children(
+                    self.0.read(cx).render_port_forward_modal(
+                        self.0.downgrade(),
+                        &[],
+                        &[],
+                        &KunTheme::light(),
+                        cx,
+                    ),
+                )
+            }
+        }
+
+        let ws = test_workspace(cx);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            cx.set_reduce_motion(true);
+            ws.update(cx, |ws, cx| {
+                ws.open_new_port_forward_modal(
+                    ssh_conn("test", "Server", "test.invalid", 22, "team"),
+                    window,
+                    cx,
+                );
+            });
+            let view = cx.new(|_| Dialog(ws.clone()));
+            Root::new(view, window, cx)
+        });
+        cx.simulate_resize(size(px(720.), px(900.)));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("pf-open-browser").is_some());
+            window.click("pf-dir-socks", cx);
+            window.render_frame(cx);
+
+            let state = ws.read(cx);
+            let modal = state.port_forwards.modal.as_ref().unwrap();
+            assert_eq!(modal.direction, PortForwardDirection::Remote);
+            assert_eq!(modal.kind, PortForwardKind::Socks5);
+            assert_eq!(modal.remote_host.read(cx).value().trim(), "127.0.0.1");
+            assert_eq!(modal.remote_port.read(cx).value().trim(), "1080");
+            assert!(window.try_find("pf-open-browser").is_none());
+            let host_input = modal.remote_host.clone();
+
+            host_input.update(cx, |input, cx| {
+                input.set_value("0.0.0.0", window, cx);
+            });
+            ws.update(cx, |ws, cx| ws.refresh_modal_port_warning(cx));
+            window.render_frame(cx);
+            let state = ws.read(cx);
+            let modal = state.port_forwards.modal.as_ref().unwrap();
+            assert!(matches!(
+                modal.port_warning,
+                Some(ModalPortWarning::InvalidSocksHost)
+            ));
+        });
+    }
+
+    #[test]
+    fn reverse_socks5_card_formats_loopback_and_ipv6_endpoints() {
+        assert_eq!(format_forward_host_port("127.0.0.1", 1080), "127.0.0.1:1080");
+        assert_eq!(format_forward_host_port("::1", 1080), "[::1]:1080");
+        assert_eq!(format_forward_host_port("[::1]", 1080), "[::1]:1080");
+        assert_eq!(
+            socks_proxy_command("127.0.0.1", 1080),
+            "export ALL_PROXY=socks5h://127.0.0.1:1080"
+        );
+        assert_eq!(
+            socks_proxy_command("::1", 1080),
+            "export ALL_PROXY=socks5h://[::1]:1080"
+        );
+        assert!(is_loopback_forward_host("localhost"));
+        assert!(is_loopback_forward_host("127.0.0.1"));
+        assert!(!is_loopback_forward_host("0.0.0.0"));
     }
 
     #[gpui_kit::test]

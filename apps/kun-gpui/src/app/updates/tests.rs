@@ -13,6 +13,7 @@ fn offer() -> Update {
         ("macos-x86_64", "app-zip", "zip"),
         ("windows-x86_64", "nsis", "exe"),
         ("linux-x86_64", "appimage", "AppImage"),
+        ("linux-aarch64", "appimage", "AppImage"),
     ] {
         platforms.insert(os.into(),serde_json::json!({
             "url":format!("https://github.com/laynotes/KunTerminal/releases/download/v2.1.0/Test.{ext}"),
@@ -438,8 +439,8 @@ fn release_notes_follow_the_interface_language(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         window.render_frame(cx);
         let chinese = painted(window);
-        assert!(chinese.contains("标题栏菜单与快捷键"), "{chinese}");
-        assert!(!chinese.contains("Title-bar menus and shortcuts"), "{chinese}");
+        assert!(chinese.contains("反向 SOCKS5 隧道"), "{chinese}");
+        assert!(!chinese.contains("Reverse SOCKS5 tunnel"), "{chinese}");
     });
 
     cx.update(|_, cx| crate::i18n::set_language("en", cx));
@@ -448,10 +449,10 @@ fn release_notes_follow_the_interface_language(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let english = painted(window);
         assert!(
-            english.contains("Title-bar menus and shortcuts"),
+            english.contains("Reverse SOCKS5 tunnel"),
             "{english}"
         );
-        assert!(!english.contains("标题栏菜单与快捷键"), "{english}");
+        assert!(!english.contains("反向 SOCKS5 隧道"), "{english}");
 
         cx.global_mut::<Center>().finish_check(Ok(Some(offer())), false);
         window.render_frame(cx);

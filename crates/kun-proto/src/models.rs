@@ -477,6 +477,17 @@ pub enum PortForwardDirection {
     Remote,
 }
 
+/// How a remote forward handles incoming server-side connections.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PortForwardKind {
+    /// Forward every server-side connection to a fixed local target.
+    #[default]
+    Fixed,
+    /// Expose a loopback SOCKS5 proxy on the server via the SSH tunnel.
+    Socks5,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PortForwardRule {
@@ -492,6 +503,8 @@ pub struct PortForwardRule {
     pub name: String,
     #[serde(default)]
     pub direction: PortForwardDirection,
+    #[serde(default)]
+    pub kind: PortForwardKind,
     #[serde(default = "default_loopback_host")]
     pub local_host: String,
     #[serde(default)]
@@ -745,6 +758,7 @@ mod tests {
             group: String::new(),
             name: "Vite dev".into(),
             direction: PortForwardDirection::Local,
+            kind: PortForwardKind::Fixed,
             local_host: "127.0.0.1".into(),
             local_port: 3000,
             remote_host: "127.0.0.1".into(),
@@ -759,6 +773,7 @@ mod tests {
             group: "生产环境".into(),
             name: "Webhook".into(),
             direction: PortForwardDirection::Remote,
+            kind: PortForwardKind::Fixed,
             local_host: "127.0.0.1".into(),
             local_port: 9000,
             remote_host: "127.0.0.1".into(),
@@ -800,6 +815,18 @@ mod tests {
         assert_eq!(partial.remote_host, "127.0.0.1");
         assert!(!partial.auto_start);
         assert!(!partial.open_browser);
+        assert_eq!(partial.kind, PortForwardKind::Fixed);
+
+        let socks: PortForwardRule = serde_json::from_str(
+            r#"{"id":"pf-socks","connectionId":"conn-1","direction":"remote","kind":"socks5","remoteHost":"127.0.0.1","remotePort":1080}"#,
+        )
+        .unwrap();
+        assert_eq!(socks.kind, PortForwardKind::Socks5);
+        let encoded_socks = serde_json::to_value(&socks).unwrap();
+        assert_eq!(encoded_socks["kind"], "socks5");
+        assert_eq!(encoded_socks["direction"], "remote");
+        let decoded_socks: PortForwardRule = serde_json::from_value(encoded_socks).unwrap();
+        assert_eq!(decoded_socks, socks);
     }
 
     #[test]

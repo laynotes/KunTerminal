@@ -1,4 +1,5 @@
 pub mod detect;
+mod socks5;
 
 use std::collections::HashMap;
 use std::io;
@@ -7,7 +8,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kun_proto::{Connection, PortForwardDirection, PortForwardRule};
+use kun_proto::{Connection, PortForwardDirection, PortForwardKind, PortForwardRule};
 use russh::{ChannelOpenFailure, Disconnect, client};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -98,6 +99,7 @@ struct RemoteForwardRoute {
     remote_port: u16,
     local_host: String,
     local_port: u16,
+    socks5: bool,
     bytes_up: Arc<AtomicU64>,
     bytes_down: Arc<AtomicU64>,
     active_connections: Arc<AtomicUsize>,
@@ -185,7 +187,10 @@ impl PortForwardManager {
         if rule_id.is_empty() {
             return Err(CoreError::Validation("缺少端口转发规则 ID".into()));
         }
-        if rule.local_port == 0 {
+        let direction = rule.direction;
+        let is_socks = direction == PortForwardDirection::Remote
+            && rule.kind == PortForwardKind::Socks5;
+        if rule.local_port == 0 && !is_socks {
             return Err(CoreError::Validation("请输入 1–65535 之间的本地端口".into()));
         }
         if rule.remote_port == 0 {
@@ -195,7 +200,14 @@ impl PortForwardManager {
         if remote_host.is_empty() {
             return Err(CoreError::Validation("远端主机地址不能为空".into()));
         }
-        let local_host = {
+        if is_socks && normalize_bind_host(&remote_host) != BindScope::Loopback {
+            return Err(CoreError::Validation(
+                "反向 SOCKS5 仅支持服务器回环地址（127.0.0.1 / localhost / ::1）".into(),
+            ));
+        }
+        let local_host = if is_socks {
+            "127.0.0.1".to_owned()
+        } else {
             let trimmed = rule.local_host.trim();
             if trimmed.is_empty() {
                 "127.0.0.1".to_owned()
@@ -203,8 +215,7 @@ impl PortForwardManager {
                 trimmed.to_owned()
             }
         };
-        let direction = rule.direction;
-        let local_port = rule.local_port;
+        let local_port = if is_socks { 0 } else { rule.local_port };
         let remote_port = rule.remote_port;
         let connection_id = if !conn.id.trim().is_empty() {
             conn.id.trim().to_owned()
@@ -285,6 +296,7 @@ impl PortForwardManager {
                 local_port,
                 remote_host,
                 remote_port,
+                is_socks,
                 generation,
                 bytes_up,
                 bytes_down,
@@ -462,6 +474,7 @@ impl PortForwardManager {
         local_port: u16,
         remote_host: String,
         remote_port: u16,
+        socks5: bool,
         generation: u64,
         bytes_up: Arc<AtomicU64>,
         bytes_down: Arc<AtomicU64>,
@@ -495,6 +508,7 @@ impl PortForwardManager {
                         remote_port,
                         local_host: local_host.clone(),
                         local_port,
+                        socks5,
                         bytes_up: Arc::clone(&bytes_up),
                         bytes_down: Arc::clone(&bytes_down),
                         active_connections: Arc::clone(&active_connections),
@@ -878,6 +892,49 @@ impl PortForwardManager {
                     return;
                 };
                 tokio::spawn(async move {
+                    if route.socks5 {
+                        if *route.shutdown.borrow() {
+                            reply
+                                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                                .await;
+                            return;
+                        }
+                        reply.accept().await;
+                        let mut channel_stream = channel.into_stream();
+                        let mut shutdown = route.shutdown.clone();
+                        let target_result = {
+                            let negotiate = socks5::negotiate(&mut channel_stream);
+                            tokio::pin!(negotiate);
+                            let mut wait_shutdown = shutdown.clone();
+                            tokio::select! {
+                                result = &mut negotiate => result,
+                                _ = async move {
+                                    while !*wait_shutdown.borrow() {
+                                        if wait_shutdown.changed().await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                } => return,
+                            }
+                        };
+                        let Ok(local_stream) = target_result else {
+                            return;
+                        };
+                        if *route.shutdown.borrow() {
+                            return;
+                        }
+                        route.active_connections.fetch_add(1, Ordering::Relaxed);
+                        let _guard = ActiveConnGuard(Arc::clone(&route.active_connections));
+                        let _ = bridge_streams(
+                            local_stream,
+                            channel_stream,
+                            Arc::clone(&route.bytes_up),
+                            Arc::clone(&route.bytes_down),
+                            &mut shutdown,
+                        )
+                        .await;
+                        return;
+                    }
                     let connect_res = tokio::time::timeout(
                         Duration::from_secs(5),
                         TcpStream::connect((route.local_host.as_str(), route.local_port)),
@@ -1870,6 +1927,7 @@ sJWR7W+cGvJ/vLsw==
             connection_id: conn.id.clone(),
             name: "Echo".into(),
             direction: PortForwardDirection::Local,
+            kind: PortForwardKind::Fixed,
             local_host: "127.0.0.1".into(),
             local_port,
             remote_host: "127.0.0.1".into(),
@@ -2051,6 +2109,178 @@ sJWR7W+cGvJ/vLsw==
         manager.stop_all();
         assert!(is_local_port_available("127.0.0.1", remote_port));
 
+        echo_task.abort();
+        ssh_task.abort();
+    }
+
+    #[test]
+    fn reverse_socks5_tunnels_tcp_and_enforces_loopback_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let kh_path = dir.path().join("known_hosts");
+        let (conn, ssh_task) = start_test_ssh_server(&kh_path);
+        let rt = ssh_runtime().unwrap();
+
+        let (echo_port, echo_task) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let task = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 256];
+                        loop {
+                            match sock.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    if sock.write_all(&buf[..n]).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            (port, task)
+        });
+
+        let remote_port = reserve_free_port();
+        let manager = PortForwardManager::with_known_hosts_path(&kh_path);
+        let rule = PortForwardRule {
+            id: "rule-reverse-socks".into(),
+            connection_id: conn.id.clone(),
+            name: "Reverse SOCKS".into(),
+            direction: PortForwardDirection::Remote,
+            kind: PortForwardKind::Socks5,
+            local_host: "127.0.0.1".into(),
+            local_port: 0,
+            remote_host: "127.0.0.1".into(),
+            remote_port,
+            auto_start: false,
+            open_browser: false,
+            ..Default::default()
+        };
+        manager.start(&rule, &conn, 30).unwrap();
+        let snap = manager.snapshot("rule-reverse-socks").unwrap();
+        assert_eq!(snap.status, PortForwardStatus::Running);
+        assert_eq!(snap.direction, PortForwardDirection::Remote);
+        assert!(manager.occupied_local_ports().is_empty());
+
+        let reply = rt.block_on(async {
+            let mut client = TcpStream::connect(("127.0.0.1", remote_port))
+                .await
+                .unwrap();
+            client.write_all(&[0x05, 0x01, 0xa0]).await.unwrap();
+            let mut method = [0u8; 2];
+            client.read_exact(&mut method).await.unwrap();
+            assert_eq!(method, [0x05, 0xff]);
+
+            let mut client = TcpStream::connect(("127.0.0.1", remote_port))
+                .await
+                .unwrap();
+            client.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+            let mut method = [0u8; 2];
+            client.read_exact(&mut method).await.unwrap();
+            assert_eq!(method, [0x05, 0x00]);
+
+            // BIND is not supported by this minimal SOCKS5 server.
+            client
+                .write_all(&[0x05, 0x02, 0x00, 0x01, 127, 0, 0, 1, 0, 80])
+                .await
+                .unwrap();
+            let mut unsupported = [0u8; 10];
+            client.read_exact(&mut unsupported).await.unwrap();
+            assert_eq!(&unsupported[..2], &[0x05, 0x07]);
+            drop(client);
+
+            let mut client = TcpStream::connect(("127.0.0.1", remote_port))
+                .await
+                .unwrap();
+            client.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+            let mut method = [0u8; 2];
+            client.read_exact(&mut method).await.unwrap();
+            assert_eq!(method, [0x05, 0x00]);
+            let port = echo_port.to_be_bytes();
+            client
+                .write_all(&[0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, port[0], port[1]])
+                .await
+                .unwrap();
+            let mut response = [0u8; 10];
+            client.read_exact(&mut response).await.unwrap();
+            assert_eq!(&response[..2], &[0x05, 0x00]);
+            client.write_all(b"reverse-socks").await.unwrap();
+            let mut echoed = [0u8; 13];
+            client.read_exact(&mut echoed).await.unwrap();
+            assert_eq!(&echoed, b"reverse-socks");
+            drop(client);
+
+            // Domain requests resolve locally on the client machine.
+            let mut client = TcpStream::connect(("127.0.0.1", remote_port))
+                .await
+                .unwrap();
+            client.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+            let mut method = [0u8; 2];
+            client.read_exact(&mut method).await.unwrap();
+            let mut request = vec![0x05, 0x01, 0x00, 0x03, 9];
+            request.extend_from_slice(b"127.0.0.1");
+            request.extend_from_slice(&port);
+            client.write_all(&request).await.unwrap();
+            let mut response = [0u8; 10];
+            client.read_exact(&mut response).await.unwrap();
+            assert_eq!(&response[..2], &[0x05, 0x00]);
+            client.write_all(b"domain").await.unwrap();
+            let mut echoed = [0u8; 6];
+            client.read_exact(&mut echoed).await.unwrap();
+            assert_eq!(&echoed, b"domain");
+            drop(client);
+
+            // A failed local dial is reported as SOCKS5 connection refused.
+            let closed_port = reserve_free_port().to_be_bytes();
+            let mut client = TcpStream::connect(("127.0.0.1", remote_port))
+                .await
+                .unwrap();
+            client.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+            let mut method = [0u8; 2];
+            client.read_exact(&mut method).await.unwrap();
+            client
+                .write_all(&[
+                    0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, closed_port[0], closed_port[1],
+                ])
+                .await
+                .unwrap();
+            let mut response = [0u8; 10];
+            client.read_exact(&mut response).await.unwrap();
+            assert_eq!(&response[..2], &[0x05, 0x05]);
+            drop(client);
+            b"reverse-socks".to_vec()
+        });
+        assert_eq!(reply, b"reverse-socks");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let snap = manager.snapshot("rule-reverse-socks").unwrap();
+            if snap.bytes_up >= 13 && snap.bytes_down >= 13 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let snap = manager.snapshot("rule-reverse-socks").unwrap();
+        assert!(snap.bytes_up >= 13);
+        assert!(snap.bytes_down >= 13);
+
+        let invalid = PortForwardRule {
+            id: "rule-reverse-socks-public".into(),
+            remote_host: "0.0.0.0".into(),
+            ..rule.clone()
+        };
+        let err = manager.start(&invalid, &conn, 30).unwrap_err();
+        assert!(err.to_string().contains("回环地址"), "{err}");
+
+        manager.stop("rule-reverse-socks");
+        assert_eq!(
+            manager.snapshot("rule-reverse-socks").unwrap().status,
+            PortForwardStatus::Stopped
+        );
+        manager.stop_all();
         echo_task.abort();
         ssh_task.abort();
     }
@@ -2306,6 +2536,7 @@ PROC6 00000000000000000000000000000000:0BB8
             group: "Cluster".into(),
             name: "App".into(),
             direction: PortForwardDirection::Local,
+            kind: PortForwardKind::Fixed,
             local_host: "127.0.0.1".into(),
             local_port,
             remote_host: "127.0.0.1".into(),
@@ -2438,6 +2669,7 @@ PROC6 00000000000000000000000000000000:0BB8
             connection_id: target.id.clone(),
             name: "Jump Echo".into(),
             direction: PortForwardDirection::Local,
+            kind: PortForwardKind::Fixed,
             local_host: "127.0.0.1".into(),
             local_port,
             remote_host: "127.0.0.1".into(),
