@@ -120,11 +120,45 @@ fn panel_tab_button(
         .on_click(on_click)
 }
 
+/// Whether an alias applies to the shell family of the focused terminal.
+/// An empty family (no terminal or unsupported shell) shows every alias.
+fn alias_applies_to(alias: &CommandAlias, family: &str) -> bool {
+    family.is_empty() || alias.shells.iter().any(|shell| shell == family)
+}
+
+fn hidden_aliases_hint(count: usize) -> String {
+    if crate::i18n::english() {
+        format!(
+            "{count} alias{} for other shells hidden",
+            if count == 1 { "" } else { "es" }
+        )
+    } else {
+        format!("已隐藏其他 Shell 的 {count} 个别名")
+    }
+}
+
 impl TerminalWorkspace {
     fn focused_shell_family(&self, cx: &App) -> String {
         self.focused_pane_entity()
             .map(|pane| pane.read(cx).shell_family().to_owned())
             .unwrap_or_default()
+    }
+
+    /// Number of aliases usable in the focused terminal and how many of them
+    /// are enabled. Returns all aliases when no terminal shell is known.
+    pub(super) fn alias_counts(&self, cx: &App) -> (usize, usize) {
+        let family = self.focused_shell_family(cx);
+        let mut total = 0usize;
+        let mut enabled = 0usize;
+        for alias in &self.command_panel.state.aliases {
+            if alias_applies_to(alias, &family) {
+                total += 1;
+                if alias.enabled {
+                    enabled += 1;
+                }
+            }
+        }
+        (total, enabled)
     }
 
     pub(super) fn open_alias_draft(
@@ -412,10 +446,19 @@ impl TerminalWorkspace {
     ) -> AnyElement {
         let panel = &self.command_panel;
         let focused_family = self.focused_shell_family(cx);
-        let aliases: Vec<CommandAlias> = panel
-            .state
-            .aliases
+        let focused_conflicts: Vec<String> = self
+            .focused_pane_entity()
+            .map(|pane| pane.read(cx).alias_conflicts().to_vec())
+            .unwrap_or_default();
+        let all_aliases = &panel.state.aliases;
+        let scoped_count = all_aliases
             .iter()
+            .filter(|alias| alias_applies_to(alias, &focused_family))
+            .count();
+        let hidden_for_shell = all_aliases.len() - scoped_count;
+        let aliases: Vec<CommandAlias> = all_aliases
+            .iter()
+            .filter(|alias| alias_applies_to(alias, &focused_family))
             .filter(|alias| {
                 query.is_empty()
                     || alias.name.to_lowercase().contains(query)
@@ -424,7 +467,8 @@ impl TerminalWorkspace {
             })
             .cloned()
             .collect();
-        let empty = panel.state.aliases.is_empty();
+        let empty = all_aliases.is_empty();
+        let none_for_shell = !empty && scoped_count == 0;
         let mut list = div().flex().flex_col().gap(px(6.0)).px(px(12.0)).pb(px(12.0));
         if let Some(err) = panel.error.as_deref() {
             list = list.child(
@@ -442,6 +486,8 @@ impl TerminalWorkspace {
         if aliases.is_empty() {
             let message = if empty {
                 tr("为常用命令创建别名，例如 ll → ls -l")
+            } else if none_for_shell {
+                tr("当前 Shell 没有适用的别名")
             } else {
                 tr("无匹配命令")
             };
@@ -460,6 +506,14 @@ impl TerminalWorkspace {
                             .text_center()
                             .child(message),
                     )
+                    .when(none_for_shell, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(theme.muted_strong)
+                                .child(hidden_aliases_hint(hidden_for_shell)),
+                        )
+                    })
                     .when(empty, |el| {
                         el.child(
                             micro_button("aliases-empty-new", tr("新建别名")).on_click(
@@ -477,8 +531,13 @@ impl TerminalWorkspace {
                 &panel.pending_delete,
                 Some(PendingDelete::Alias(pending)) if pending == &alias.id
             );
-            let not_applicable = !focused_family.is_empty()
-                && !alias.shells.iter().any(|shell| shell == &focused_family);
+            let applies_here =
+                !focused_family.is_empty() && alias_applies_to(&alias, &focused_family);
+            let conflict = alias.enabled
+                && applies_here
+                && focused_conflicts
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&alias.name));
             let edit_alias = alias.clone();
             let copy_id = alias.id.clone();
             let delete_id = alias.id.clone();
@@ -541,7 +600,7 @@ impl TerminalWorkspace {
                                         .truncate()
                                         .font_family("monospace")
                                         .text_size(px(11.0))
-                                        .text_color(if alias.enabled {
+                                        .text_color(if alias.enabled && !conflict {
                                             theme.text
                                         } else {
                                             theme.secondary_text()
@@ -555,7 +614,15 @@ impl TerminalWorkspace {
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(4.0))
-                                .children(alias.shells.iter().map(|shell| {
+                                .children(
+                                    alias
+                                        .shells
+                                        .iter()
+                                        .filter(|shell| {
+                                            focused_family.is_empty()
+                                                || shell.as_str() == focused_family
+                                        })
+                                        .map(|shell| {
                                     let label = shell_label(shell);
                                     div()
                                         .px(px(4.0))
@@ -589,22 +656,20 @@ impl TerminalWorkspace {
                                             .child(alias.description.clone()),
                                     )
                                 }),
-                        )
-                        .when(not_applicable, |el| {
-                            el.child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(theme.muted_strong)
-                                    .child(tr("不适用于当前 Shell")),
-                            )
-                        }),
+                        ),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
                         .flex()
-                        .items_center()
-                        .gap(px(1.0))
+                        .flex_col()
+                        .items_end()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(1.0))
                         .child(
                             small_icon_button(
                                 SharedString::from(format!("alias-edit-{}", alias.id)),
@@ -660,12 +725,28 @@ impl TerminalWorkspace {
                         .child(
                             Switch::new(SharedString::from(format!("alias-enabled-{}", alias.id)))
                                 .small()
-                                .checked(alias.enabled)
-                                .tooltip(tr("启用别名"))
+                                .checked(alias.enabled && !conflict)
+                                .disabled(conflict)
+                                .tooltip(if conflict {
+                                    tr("检测到已存在")
+                                } else {
+                                    tr("启用别名")
+                                })
                                 .on_change(cx.listener(move |this, enabled, _, cx| {
                                     this.set_alias_enabled(&toggle_id, *enabled, cx);
                                 })),
                         ),
+                        )
+                        .when(conflict, |el| {
+                            el.child(
+                                div()
+                                    .pr(px(2.0))
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.error_text())
+                                    .child(tr("检测到已存在")),
+                            )
+                        }),
                 );
             let card = div()
                 .id(SharedString::from(format!("alias-row-{}", alias.id)))
@@ -1082,5 +1163,26 @@ mod tests {
 
         let raw = std::fs::read_to_string(dir.path().join("config.json")).unwrap();
         assert!(raw.contains("\"la\"") && raw.contains("ls -la"));
+    }
+
+    #[test]
+    fn aliases_are_filtered_by_shell_family() {
+        let posix = CommandAlias {
+            shells: vec!["posix".into()],
+            ..Default::default()
+        };
+        let powershell = CommandAlias {
+            shells: vec!["powershell".into()],
+            ..Default::default()
+        };
+        let both = CommandAlias {
+            shells: vec!["posix".into(), "powershell".into()],
+            ..Default::default()
+        };
+        assert!(alias_applies_to(&posix, "posix"));
+        assert!(!alias_applies_to(&powershell, "posix"));
+        assert!(alias_applies_to(&both, "posix"));
+        assert!(alias_applies_to(&powershell, "powershell"));
+        assert!(alias_applies_to(&powershell, ""));
     }
 }

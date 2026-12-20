@@ -768,6 +768,9 @@ impl TerminalWorkspace {
         cx.subscribe(&pane, |ws, _, _: &crate::terminal_view::history::HistoryActivity, cx| {
             if ws.drawer == Some(Drawer::History) { cx.notify(); }
         }).detach();
+        cx.subscribe(&pane, |ws, _, _: &crate::terminal_view::AliasStateChanged, cx| {
+            if ws.drawer == Some(Drawer::Commands) { cx.notify(); }
+        }).detach();
         cx.subscribe(&pane, |ws, _, event: &DetectedPortEvent, cx| {
             ws.record_detected_port(event, cx);
         })

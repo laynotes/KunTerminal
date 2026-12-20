@@ -237,6 +237,8 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
             "Create aliases for common commands, e.g. ll → ls -l"
         }
         "不适用于当前 Shell" => "Not used by this shell",
+        "当前 Shell 没有适用的别名" => "No aliases for this shell",
+        "检测到已存在" => "Already exists",
         "当前 Shell 暂不支持自动注入" => "Alias injection is not supported for this shell",
         "请先回到空闲的命令提示符" => "Return to an idle command prompt first",
         "当前 Shell 没有可用的命令别名" => "No command aliases apply to this shell",

@@ -29,7 +29,7 @@ use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb, hsla_from_termin
 use interaction::TerminalSearch;
 use command_capture::CommandCapture;
 pub(crate) use command_capture::CapturedCommand;
-pub(crate) use aliases::AfterInject;
+pub(crate) use aliases::{AfterInject, AliasStateChanged};
 pub(crate) use directory::directory_command;
 pub(crate) use command_run::{su_target, valid_su_user, validate_step};
 pub(crate) use output::{BackgroundOutput, DetectedPortEvent};
@@ -117,6 +117,9 @@ pub struct TerminalView {
     alias_echo: Option<aliases::AliasEcho>,
     /// Names injected into the current shell; used to reconcile edits.
     applied_aliases: Vec<String>,
+    /// Names skipped because the shell already defines them.
+    alias_conflicts: Vec<String>,
+    pending_alias_conflicts: Vec<String>,
     pending_alias_sync: Option<Vec<kun_proto::CommandAlias>>,
 }
 
@@ -238,6 +241,8 @@ impl TerminalView {
             alias_feedback: None,
             alias_echo: None,
             applied_aliases: Vec::new(),
+            alias_conflicts: Vec::new(),
+            pending_alias_conflicts: Vec::new(),
             pending_alias_sync: None,
         }
     }

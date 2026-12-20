@@ -8,6 +8,10 @@ use crate::models::CommandState;
 
 pub const ALIAS_SHELLS: [&str; 3] = ["posix", "powershell", "cmd"];
 
+/// Marker printed by injected scripts instead of overriding an existing
+/// alias/command; the UI hides it and reports the name as conflicted.
+pub const ALIAS_CONFLICT_MARKER: &str = "__KUN_ALIAS_EXISTS__";
+
 const MAX_NAME: usize = 32;
 const MAX_EXPANSION: usize = 512;
 const MAX_DESCRIPTION: usize = 120;
@@ -206,7 +210,27 @@ fn selected<'a>(aliases: &'a [CommandAlias], shell: &str) -> Vec<&'a CommandAlia
         .collect()
 }
 
+fn posix_guard(name: &str, quote: &str) -> String {
+    format!(
+        "if type {name} >/dev/null 2>&1; then echo {ALIAS_CONFLICT_MARKER} {name}; else alias {name}={quote}; fi"
+    )
+}
+
+fn powershell_guard(name: &str, expansion: &str) -> String {
+    format!(
+        "if (Get-Command '{name}' -ErrorAction SilentlyContinue) {{ Write-Output '{ALIAS_CONFLICT_MARKER} {name}' }} else {{ function global:{name} {{ {expansion} @args }} }}"
+    )
+}
+
+fn cmd_guard(name: &str, expansion: &str) -> String {
+    format!(
+        "doskey /macros | findstr /b /c:\"{name}=\" >nul && echo {ALIAS_CONFLICT_MARKER} {name} || doskey {name}={expansion} $*"
+    )
+}
+
 /// Build the one-line shell command that declares enabled aliases for `shell`.
+/// Existing definitions are never overwritten; they report a conflict marker
+/// instead so the client can show the alias as disabled in this session.
 /// Returns `None` when nothing applies or the shell family is unsupported.
 pub fn alias_injection(aliases: &[CommandAlias], shell: &str) -> Option<AliasInjection> {
     if !shell_supported(shell) {
@@ -221,40 +245,31 @@ pub fn alias_injection(aliases: &[CommandAlias], shell: &str) -> Option<AliasInj
             .iter()
             .map(|alias| {
                 let name = alias.name.trim();
-                format!(
-                    " type {name} >/dev/null 2>&1 || alias {name}={}",
-                    posix_quote(alias.expansion.trim())
-                )
+                posix_guard(name, &posix_quote(alias.expansion.trim()))
             })
             .collect::<Vec<_>>()
-            .join(";"),
+            .join("; "),
         "powershell" => items
             .iter()
             .map(|alias| {
-                let name = alias.name.trim();
-                format!(
-                    "if (!(Get-Command '{name}' -ErrorAction SilentlyContinue)) {{ function global:{name} {{ {} @args }} }}",
-                    alias.expansion.trim()
-                )
+                powershell_guard(alias.name.trim(), alias.expansion.trim())
             })
             .collect::<Vec<_>>()
             .join("; "),
         "cmd" => items
             .iter()
-            .map(|alias| {
-                let name = alias.name.trim();
-                format!(
-                    "doskey /macros | findstr /b /c:\"{name}=\" >nul || doskey {name}={} $*",
-                    alias.expansion.trim()
-                )
-            })
+            .map(|alias| cmd_guard(alias.name.trim(), alias.expansion.trim()))
             .collect::<Vec<_>>()
             .join(" & "),
         _ => return None,
     };
     let names: Vec<String> = items.iter().map(|a| a.name.trim().to_owned()).collect();
     Some(AliasInjection {
-        line,
+        line: if shell == "posix" {
+            format!(" {line}")
+        } else {
+            line
+        },
         count: items.len(),
         names,
     })
@@ -293,9 +308,7 @@ pub fn alias_sync_injection(
                 if was_applied(name) {
                     parts.push(format!("alias {name}={quote}"));
                 } else {
-                    parts.push(format!(
-                        "type {name} >/dev/null 2>&1 || alias {name}={quote}"
-                    ));
+                    parts.push(posix_guard(name, &quote));
                 }
             }
             if parts.is_empty() {
@@ -321,9 +334,7 @@ pub fn alias_sync_injection(
                         "function global:{name} {{ {expansion} @args }}"
                     ));
                 } else {
-                    parts.push(format!(
-                        "if (!(Get-Command '{name}' -ErrorAction SilentlyContinue)) {{ function global:{name} {{ {expansion} @args }} }}"
-                    ));
+                    parts.push(powershell_guard(name, expansion));
                 }
             }
             if parts.is_empty() {
@@ -345,9 +356,7 @@ pub fn alias_sync_injection(
                 if was_applied(name) {
                     parts.push(format!("doskey {name}={expansion} $*"));
                 } else {
-                    parts.push(format!(
-                        "doskey /macros | findstr /b /c:\"{name}=\" >nul || doskey {name}={expansion} $*"
-                    ));
+                    parts.push(cmd_guard(name, expansion));
                 }
             }
             if parts.is_empty() {
@@ -460,24 +469,32 @@ mod tests {
 
         let posix = alias_injection(&aliases, "posix").unwrap();
         assert_eq!(posix.count, 3);
-        assert!(posix.line.starts_with(" type ll >/dev/null 2>&1 || alias ll='ls -l';"));
-        assert!(posix.line.contains("alias gs='git status -sb'"));
-        assert!(posix.line.contains("alias quote='echo '\\''hi'\\'''"));
+        assert!(posix.line.starts_with(
+            " if type ll >/dev/null 2>&1; then echo __KUN_ALIAS_EXISTS__ ll; else alias ll='ls -l'; fi;"
+        ));
+        assert!(posix
+            .line
+            .contains("then echo __KUN_ALIAS_EXISTS__ gs; else alias gs='git status -sb'; fi"));
+        assert!(posix
+            .line
+            .contains("else alias quote='echo '\\''hi'\\'''; fi"));
         assert!(!posix.line.contains("Get-ChildItem") && !posix.line.contains("off="));
         assert!(!posix.line.contains('\n'));
 
         let powershell = alias_injection(&aliases, "powershell").unwrap();
         assert_eq!(powershell.count, 2);
         assert!(powershell.line.contains(
-            "if (!(Get-Command 'll' -ErrorAction SilentlyContinue)) { function global:ll { Get-ChildItem @args } }"
+            "if (Get-Command 'll' -ErrorAction SilentlyContinue) { Write-Output '__KUN_ALIAS_EXISTS__ ll' } else { function global:ll { Get-ChildItem @args } }"
         ));
-        assert!(powershell.line.contains("function global:gs { git status -sb @args }"));
+        assert!(powershell.line.contains(
+            "Write-Output '__KUN_ALIAS_EXISTS__ gs' } else { function global:gs { git status -sb @args } }"
+        ));
 
         let cmd = alias_injection(&aliases, "cmd").unwrap();
         assert_eq!(cmd.count, 1);
         assert_eq!(
             cmd.line,
-            "doskey /macros | findstr /b /c:\"ll=\" >nul || doskey ll=dir /a $*"
+            "doskey /macros | findstr /b /c:\"ll=\" >nul && echo __KUN_ALIAS_EXISTS__ ll || doskey ll=dir /a $*"
         );
 
         assert!(alias_injection(&aliases, "fish").is_none());
@@ -500,7 +517,7 @@ mod tests {
         assert_eq!(first.names, vec!["ll".to_string()]);
         assert_eq!(
             first.line,
-            " type ll >/dev/null 2>&1 || alias ll='ls -la'"
+            " if type ll >/dev/null 2>&1; then echo __KUN_ALIAS_EXISTS__ ll; else alias ll='ls -la'; fi"
         );
 
         // Editing an alias defined earlier writes it directly; removing a
@@ -517,13 +534,13 @@ mod tests {
         );
         assert_eq!(
             alias_sync_injection(&[aliases[2].clone()], "powershell", &[]).unwrap().line,
-            "if (!(Get-Command 'll' -ErrorAction SilentlyContinue)) { function global:ll { Get-ChildItem -Force @args } }"
+            "if (Get-Command 'll' -ErrorAction SilentlyContinue) { Write-Output '__KUN_ALIAS_EXISTS__ ll' } else { function global:ll { Get-ChildItem -Force @args } }"
         );
 
         let cmd = alias_sync_injection(&aliases, "cmd", &["old".into()]).unwrap();
         assert_eq!(
             cmd.line,
-            "doskey old= & doskey /macros | findstr /b /c:\"dir=\" >nul || doskey dir=dir /a $*"
+            "doskey old= & doskey /macros | findstr /b /c:\"dir=\" >nul && echo __KUN_ALIAS_EXISTS__ dir || doskey dir=dir /a $*"
         );
 
         // Removing everything leaves only the cleanup command.

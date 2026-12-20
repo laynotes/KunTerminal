@@ -669,8 +669,7 @@ impl TerminalWorkspace {
         let groups = panel.groups(&query);
         let total_commands: usize = groups.iter().map(|group| group.total_count).sum();
         let total_groups = groups.len();
-        let alias_total = panel.state.aliases.len();
-        let alias_enabled = panel.state.aliases.iter().filter(|a| a.enabled).count();
+        let (alias_total, alias_enabled) = self.alias_counts(cx);
         let header_subtitle = if crate::i18n::english() {
             if panel.tab == PanelTab::Aliases {
                 let noun = if alias_total == 1 { "alias" } else { "aliases" };

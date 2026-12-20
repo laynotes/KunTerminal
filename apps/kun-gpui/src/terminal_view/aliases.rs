@@ -6,11 +6,15 @@
 //! reconciled into already-open shells as soon as they are idle at a prompt.
 use std::time::{Duration, Instant};
 
-use gpui_kit::{AnyElement, Context, Task, div, prelude::*, px, relative};
+use gpui_kit::{AnyElement, Context, EventEmitter, Task, div, prelude::*, px, relative};
 use kun_proto::{CommandAlias, CustomCommand};
 use kun_terminal::TerminalEngine;
 
 use super::{KunTheme, TerminalSessionStatus, TerminalView};
+
+/// Emitted when injected aliases or conflicts for this session change.
+pub(crate) struct AliasStateChanged;
+impl EventEmitter<AliasStateChanged> for TerminalView {}
 
 const SETTLE: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -32,7 +36,6 @@ enum Phase {
 
 pub(super) struct AliasInject {
     line: String,
-    count: usize,
     names: Vec<String>,
     after: Option<AfterInject>,
     phase: Phase,
@@ -58,6 +61,8 @@ pub(super) struct AliasFeedback {
 pub(super) struct AliasEcho {
     probe: EchoProbe,
     done: bool,
+    markers: Vec<u8>,
+    conflicts: Vec<String>,
 }
 
 #[derive(Default)]
@@ -132,6 +137,52 @@ impl AliasEcho {
         Self {
             probe: EchoProbe::default(),
             done: false,
+            markers: Vec::new(),
+            conflicts: Vec::new(),
+        }
+    }
+
+    fn scan_markers(&mut self, bytes: &[u8]) {
+        const MARKER: &[u8] = kun_proto::ALIAS_CONFLICT_MARKER.as_bytes();
+        self.markers.extend_from_slice(bytes);
+        loop {
+            let Some(pos) = self
+                .markers
+                .windows(MARKER.len())
+                .position(|window| window == MARKER)
+            else {
+                break;
+            };
+            let after = pos + MARKER.len();
+            let start = after + usize::from(self.markers.get(after) == Some(&b' '));
+            let Some(rel_end) = self.markers[start..]
+                .iter()
+                .position(|b| b.is_ascii_whitespace() || *b < 0x20)
+            else {
+                if pos > 0 {
+                    self.markers.drain(..pos);
+                }
+                break;
+            };
+            let end = start + rel_end;
+            if end > start {
+                let name = String::from_utf8_lossy(&self.markers[start..end])
+                    .trim()
+                    .to_owned();
+                if !name.is_empty()
+                    && !self
+                        .conflicts
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(&name))
+                {
+                    self.conflicts.push(name);
+                }
+            }
+            self.markers.drain(..end.min(self.markers.len()));
+        }
+        if self.markers.len() > 4096 {
+            let drop = self.markers.len() - 1024;
+            self.markers.drain(..drop);
         }
     }
 
@@ -139,6 +190,7 @@ impl AliasEcho {
         if self.done {
             return bytes.to_vec();
         }
+        self.scan_markers(bytes);
         self.probe.feed(bytes);
         if self.probe.at_prompt() {
             self.done = true;
@@ -173,13 +225,20 @@ impl TerminalView {
         &self.applied_aliases
     }
 
+    /// Alias names that already existed in this shell and were left untouched.
+    pub(crate) fn alias_conflicts(&self) -> &[String] {
+        &self.alias_conflicts
+    }
+
     /// Filter output before it reaches the terminal grid. Returns `None` when
     /// no alias echo filter is active.
     pub(super) fn hide_alias_echo(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
-        let filter = self.alias_echo.as_mut()?;
+        let mut filter = self.alias_echo.take()?;
         let output = filter.feed(bytes);
         if filter.is_done() {
-            self.alias_echo = None;
+            self.pending_alias_conflicts = std::mem::take(&mut filter.conflicts);
+        } else {
+            self.alias_echo = Some(filter);
         }
         Some(output)
     }
@@ -231,7 +290,6 @@ impl TerminalView {
         });
         self.alias_inject = Some(AliasInject {
             line,
-            count,
             names,
             after,
             phase: Phase::Waiting,
@@ -269,19 +327,22 @@ impl TerminalView {
             kun_proto::alias_sync_injection(&desired, &self.shell, &self.applied_aliases)
         else {
             self.pending_alias_sync = None;
+            if !self.alias_conflicts.is_empty() {
+                self.alias_conflicts.clear();
+                cx.emit(AliasStateChanged);
+            }
             return;
         };
         let payload = format!("{}\r", sync.line);
         if self.transport.write(payload.as_bytes()).is_err() {
             return;
         }
+        self.pending_alias_conflicts.clear();
         self.alias_echo = Some(AliasEcho::new());
         self.command_history.forget();
-        self.applied_aliases = sync.names.clone();
         let fallback = Self::inject_fallback_task(cx);
         self.alias_inject = Some(AliasInject {
             line: sync.line,
-            count: sync.count,
             names: sync.names,
             after: None,
             phase: Phase::Sent,
@@ -410,9 +471,9 @@ impl TerminalView {
             return;
         }
         inject.phase = Phase::Sent;
+        self.pending_alias_conflicts.clear();
         self.alias_echo = Some(AliasEcho::new());
         self.command_history.forget();
-        self.applied_aliases = inject.names.clone();
         inject.fallback = Some(Self::inject_fallback_task(cx));
         self.alias_inject = Some(inject);
     }
@@ -423,8 +484,34 @@ impl TerminalView {
         };
         self.command_history.forget();
         self.alias_echo = None;
-        if inject.phase == Phase::Sent && !inject.silent {
-            self.show_alias_feedback(applied_message(inject.count), true, cx);
+        if inject.phase == Phase::Sent {
+            let pending = std::mem::take(&mut self.pending_alias_conflicts);
+            let conflicts: Vec<String> = pending
+                .into_iter()
+                .filter(|name| inject.names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+                .collect();
+            // A conflicting alias belongs to the user's shell; never track it
+            // as ours so disabling/removing it will not unset the original.
+            self.applied_aliases = inject
+                .names
+                .iter()
+                .filter(|name| !conflicts.iter().any(|c| c.eq_ignore_ascii_case(name)))
+                .cloned()
+                .collect();
+            let applied = self.applied_aliases.len();
+            self.alias_conflicts = conflicts.clone();
+            cx.emit(AliasStateChanged);
+            if !inject.silent {
+                if applied > 0 {
+                    self.show_alias_feedback(applied_message(applied), true, cx);
+                } else if !conflicts.is_empty() {
+                    self.show_alias_feedback(
+                        crate::i18n::tr("检测到已存在").to_owned(),
+                        false,
+                        cx,
+                    );
+                }
+            }
         }
         self.continue_after_alias(inject.after, cx);
         self.try_flush_alias_sync(cx);
@@ -443,6 +530,8 @@ impl TerminalView {
         self.alias_feedback = None;
         self.alias_echo = None;
         self.applied_aliases.clear();
+        self.alias_conflicts.clear();
+        self.pending_alias_conflicts.clear();
         self.pending_alias_sync = None;
     }
 
@@ -450,7 +539,7 @@ impl TerminalView {
         if !kun_proto::shell_supported(&self.shell) {
             return Err("当前 Shell 暂不支持自动注入");
         }
-        if !self.alias_prompt_ready() {
+        if self.alias_inject.is_some() || !self.alias_prompt_ready() {
             return Err("请先回到空闲的命令提示符");
         }
         Ok(())
@@ -476,13 +565,12 @@ impl TerminalView {
             self.continue_after_alias(after, cx);
             return Err("发送失败，快捷命令已停止");
         }
+        self.pending_alias_conflicts.clear();
         self.alias_echo = Some(AliasEcho::new());
         self.command_history.forget();
-        self.applied_aliases = names.clone();
         let fallback = Self::inject_fallback_task(cx);
         self.alias_inject = Some(AliasInject {
             line,
-            count,
             names,
             after,
             phase: Phase::Sent,

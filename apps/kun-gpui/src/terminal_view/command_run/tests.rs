@@ -874,7 +874,9 @@ fn alias_sync_updates_existing_shell_overwrites_edits_and_removes_disabled(cx: &
         view.shell = "posix".into();
         view.sync_aliases(&[alias("ll", "ls -l", true)], cx);
     });
-    s.assert_input(&[" type ll >/dev/null 2>&1 || alias ll='ls -l'\r"]);
+    s.assert_input(&[
+        " if type ll >/dev/null 2>&1; then echo __KUN_ALIAS_EXISTS__ ll; else alias ll='ls -l'; fi\r"
+    ]);
     s.output("\r\nuser@host ~ % ", cx);
     s.pane.read_with(cx, |view, _| {
         assert!(view.alias_inject.is_none());
@@ -887,7 +889,7 @@ fn alias_sync_updates_existing_shell_overwrites_edits_and_removes_disabled(cx: &
         view.sync_aliases(&[alias("ll", "ls -la", true)], cx);
     });
     s.assert_input(&[
-        " type ll >/dev/null 2>&1 || alias ll='ls -l'\r",
+        " if type ll >/dev/null 2>&1; then echo __KUN_ALIAS_EXISTS__ ll; else alias ll='ls -l'; fi\r",
         " alias ll='ls -la'\r",
     ]);
     s.output("\r\nuser@host ~ % ", cx);
@@ -897,7 +899,7 @@ fn alias_sync_updates_existing_shell_overwrites_edits_and_removes_disabled(cx: &
         view.sync_aliases(&[alias("ll", "ls -la", false)], cx);
     });
     s.assert_input(&[
-        " type ll >/dev/null 2>&1 || alias ll='ls -l'\r",
+        " if type ll >/dev/null 2>&1; then echo __KUN_ALIAS_EXISTS__ ll; else alias ll='ls -l'; fi\r",
         " alias ll='ls -la'\r",
         " unalias ll 2>/dev/null\r",
     ]);
