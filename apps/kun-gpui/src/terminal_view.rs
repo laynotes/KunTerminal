@@ -1,4 +1,5 @@
 mod interaction;
+mod aliases;
 mod command_capture;
 mod command_run;
 mod directory;
@@ -28,6 +29,7 @@ use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb, hsla_from_termin
 use interaction::TerminalSearch;
 use command_capture::CommandCapture;
 pub(crate) use command_capture::CapturedCommand;
+pub(crate) use aliases::AfterInject;
 pub(crate) use directory::directory_command;
 pub(crate) use command_run::{su_target, valid_su_user, validate_step};
 pub(crate) use output::{BackgroundOutput, DetectedPortEvent};
@@ -108,6 +110,14 @@ pub struct TerminalView {
     pub(crate) pending_directory: Option<String>,
     command_history: history::Recorder,
     pub(crate) shell_os: String,
+    /// Shell family used for command alias injection: posix | powershell | cmd.
+    pub(crate) shell: String,
+    alias_inject: Option<aliases::AliasInject>,
+    alias_feedback: Option<aliases::AliasFeedback>,
+    alias_echo: Option<aliases::AliasEcho>,
+    /// Names injected into the current shell; used to reconcile edits.
+    applied_aliases: Vec<String>,
+    pending_alias_sync: Option<Vec<kun_proto::CommandAlias>>,
 }
 
 impl Focusable for TerminalView {
@@ -223,6 +233,12 @@ impl TerminalView {
             pending_directory: None,
             command_history: history::Recorder::default(),
             shell_os: String::new(),
+            shell: String::new(),
+            alias_inject: None,
+            alias_feedback: None,
+            alias_echo: None,
+            applied_aliases: Vec::new(),
+            pending_alias_sync: None,
         }
     }
 
@@ -245,6 +261,7 @@ impl TerminalView {
         &mut self,
         session_id: String,
         shell_os: String,
+        shell: String,
         transport: Arc<dyn TerminalTransport>,
         rx: Receiver<PtyEvent>,
         cx: &mut Context<Self>,
@@ -253,6 +270,7 @@ impl TerminalView {
         self.command_history = history::Recorder::default();
         self.command_run = None;
         self.switch_feedback = None;
+        self.clear_alias_inject();
         if !first_connection
             && self.session_id != session_id
             && let Some(backend) = &self.close_on_drop
@@ -261,6 +279,7 @@ impl TerminalView {
         }
         self.session_id = session_id;
         self.shell_os = shell_os;
+        self.shell = shell;
         self.transport = transport;
         if self.pending_local_input.is_none() {
             self.ime_marked_text.clear();
@@ -333,6 +352,7 @@ impl TerminalView {
             return;
         }
         // Manual input always takes control, including paste and Ctrl+C.
+        self.cancel_pending_alias_inject(cx);
         if self.cancel_command_with_feedback(cx) && bytes == b"\x03" {
             cx.notify();
             return;
@@ -416,6 +436,7 @@ impl TerminalView {
         self.close_history_block(cx);
         self.command_run = None;
         self.switch_feedback = None;
+        self.clear_alias_inject();
         if let Some(capture) = self.capture.take() {
             capture.fail(crate::i18n::tr("终端连接已关闭。"));
         }
@@ -1378,6 +1399,7 @@ impl Render for TerminalView {
                 .child(TerminalElement { view: cx.entity() }))
             .child(self.render_scrollbar(&theme, window, cx))
             .children(self.render_command_status(&theme, cx))
+            .children(self.render_alias_feedback(&theme))
             .children(self.render_directory_action(&theme, cx))
             .children(self.render_search(&theme, cx))
             .when(self.hovered_link, |el| el.child(div().absolute().bottom(px(8.0)).right(px(17.0))

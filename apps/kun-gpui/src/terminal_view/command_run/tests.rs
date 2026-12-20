@@ -681,3 +681,309 @@ exec /bin/bash -c "$3"
         assert!(!output.contains("demo") && !output.contains("wrong-password"));
     }
 }
+
+#[gpui_kit::test]
+fn alias_injection_waits_for_prompt_write_once_and_skips_history(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let line = " type ll >/dev/null 2>&1 || alias ll='ls -l'".to_string();
+    let expected = format!("{line}\r");
+    s.pane.update(cx, |view, cx| {
+        view.shell = "posix".into();
+        view.start_alias_injection(line.clone(), 1, vec!["ll".into()], None, cx);
+    });
+    s.output("Last login: today\r\n", cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    s.assert_input(&[]);
+
+    s.output("user@host ~ % ", cx);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    s.assert_input(&[]);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    s.assert_input(&[expected.as_str()]);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.alias_inject.is_some());
+        assert!(!view.history_has_running());
+    });
+
+    // The echoed line and the next prompt finish the injection without
+    // creating a history block or writing a second time.
+    s.output("\r\nuser@host ~ % ", cx);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.alias_inject.is_none());
+        assert!(view.alias_feedback.is_some());
+        assert!(!view.history_has_running());
+    });
+    cx.executor().advance_clock(Duration::from_secs(4));
+    s.pane.read_with(cx, |view, _| assert!(view.alias_feedback.is_none()));
+    s.assert_input(&[expected.as_str()]);
+}
+
+#[gpui_kit::test]
+fn alias_injection_is_cancelled_by_manual_input_or_timeout(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let line = "alias ll='ls -l'".to_string();
+    s.pane.update(cx, |view, cx| {
+        view.shell = "posix".into();
+        view.start_alias_injection(line.clone(), 1, vec!["ll".into()], None, cx);
+    });
+    s.output("user@host ~ % ", cx);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    s.pane.update(cx, |view, cx| {
+        assert!(view.alias_inject.is_some());
+        view.write_bytes(b"l", cx);
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    s.pane.read_with(cx, |view, _| assert!(view.alias_inject.is_none()));
+    s.assert_input(&["l"]);
+
+    // Without any prompt the pending injection gives up after the deadline.
+    s.output("\x1b[2J\x1b[H", cx);
+    s.pane.update(cx, |view, cx| {
+        view.shell = "posix".into();
+        view.start_alias_injection(line, 1, vec!["ll".into()], None, cx);
+    });
+    cx.executor().advance_clock(Duration::from_secs(9));
+    s.pane.read_with(cx, |view, _| assert!(view.alias_inject.is_none()));
+    s.assert_input(&["l"]);
+}
+
+#[gpui_kit::test]
+fn alias_injection_respects_alt_screen_and_works_for_cmd_prompts(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let line = "alias ll='ls -l'".to_string();
+    s.pane.update(cx, |view, cx| {
+        view.shell = "posix".into();
+        view.start_alias_injection(line, 1, vec!["ll".into()], None, cx);
+    });
+    s.output("\x1b[?1049h", cx);
+    s.output("user@host ~ % ", cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    s.assert_input(&[]);
+
+    s.output("\x1b[?1049l", cx);
+    s.output("user@host ~ % ", cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    let expected = "alias ll='ls -l'\r";
+    s.assert_input(&[expected]);
+    s.output("\r\nuser@host ~ % ", cx);
+
+    let alias = kun_proto::CommandAlias {
+        id: "a1".into(),
+        name: "ll".into(),
+        expansion: "dir /a".into(),
+        shells: vec!["cmd".into()],
+        enabled: true,
+        ..Default::default()
+    };
+    let injection = kun_proto::alias_injection(std::slice::from_ref(&alias), "cmd").unwrap();
+    let cmd_line = format!("{}\r", injection.line);
+    s.pane.update(cx, |view, cx| {
+        view.shell = "cmd".into();
+        view.start_alias_injection(injection.line, injection.count, injection.names, None, cx);
+    });
+    s.output("\r\nC:\\Users\\tester> ", cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    s.assert_input(&[expected, cmd_line.as_str()]);
+}
+
+#[gpui_kit::test]
+fn deferred_login_command_runs_after_alias_injection_completes(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let line = "alias ll='ls -l'".to_string();
+    let expected = format!("{line}\r");
+    let command = CustomCommand {
+        command: "pwd".into(),
+        ..Default::default()
+    };
+    s.pane.update(cx, |view, cx| {
+        view.shell = "posix".into();
+        view.start_alias_injection(
+            line,
+            1,
+            vec!["ll".into()],
+            Some(crate::terminal_view::AfterInject::Login(command)),
+            cx,
+        );
+    });
+    s.output("user@host ~ % ", cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    s.assert_input(&[expected.as_str()]);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.command_run.is_none());
+        assert!(view.alias_inject.is_some());
+    });
+
+    // Returning to the prompt finishes injection and only then starts the
+    // login command, which waits for the next prompt before sending.
+    s.output("\r\nuser@host ~ % ", cx);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.alias_inject.is_none());
+        assert!(view.command_run.is_some());
+    });
+    s.assert_input(&[expected.as_str()]);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    s.assert_input(&[expected.as_str()]);
+    s.output("user@host ~ % ", cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    s.assert_input(&[expected.as_str(), "pwd", "\r"]);
+}
+
+#[gpui_kit::test]
+fn manual_alias_apply_requires_idle_supported_shell_and_reports_feedback(
+    cx: &mut TestAppContext,
+) {
+    let (s, cx) = Session::new(cx, false);
+    s.pane.update(cx, |view, cx| {
+        view.shell = "fish".into();
+        assert!(view.alias_ready().is_err());
+        assert!(view.apply_alias_script("x".into(), 1, vec!["ll".into()], cx).is_err());
+        view.shell = "posix".into();
+        // Not available while a full-screen program is running.
+        view.engine.feed(b"\x1b[?1049h");
+        assert!(view.apply_alias_script("alias ll='ls -l'".into(), 1, vec!["ll".into()], cx).is_err());
+        view.engine.feed(b"\x1b[?1049l");
+    });
+    s.output("user@host ~ % ", cx);
+    s.pane.update(cx, |view, cx| {
+        assert!(view.alias_ready().is_ok());
+        view.apply_alias_script("alias ll='ls -l'".into(), 1, vec!["ll".into()], cx)
+            .unwrap();
+        assert!(view.alias_feedback.is_none());
+    });
+    s.assert_input(&["alias ll='ls -l'\r"]);
+    s.output("\r\nuser@host ~ % ", cx);
+    s.pane.update(cx, |view, _| {
+        assert!(view.alias_inject.is_none());
+        assert!(view.alias_feedback.is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn alias_sync_updates_existing_shell_overwrites_edits_and_removes_disabled(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let alias = |name: &str, expansion: &str, enabled: bool| kun_proto::CommandAlias {
+        id: "a1".into(),
+        name: name.into(),
+        expansion: expansion.into(),
+        shells: vec!["posix".into()],
+        enabled,
+        ..Default::default()
+    };
+    s.output("user@host ~ % ", cx);
+    s.pane.update(cx, |view, cx| {
+        view.shell = "posix".into();
+        view.sync_aliases(&[alias("ll", "ls -l", true)], cx);
+    });
+    s.assert_input(&[" type ll >/dev/null 2>&1 || alias ll='ls -l'\r"]);
+    s.output("\r\nuser@host ~ % ", cx);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.alias_inject.is_none());
+        assert_eq!(view.applied_aliases, vec!["ll".to_string()]);
+        assert!(view.alias_feedback.is_some());
+    });
+
+    // Editing an injected alias overwrites it directly instead of skipping it.
+    s.pane.update(cx, |view, cx| {
+        view.sync_aliases(&[alias("ll", "ls -la", true)], cx);
+    });
+    s.assert_input(&[
+        " type ll >/dev/null 2>&1 || alias ll='ls -l'\r",
+        " alias ll='ls -la'\r",
+    ]);
+    s.output("\r\nuser@host ~ % ", cx);
+
+    // Disabling an injected alias removes it from the existing shell.
+    s.pane.update(cx, |view, cx| {
+        view.sync_aliases(&[alias("ll", "ls -la", false)], cx);
+    });
+    s.assert_input(&[
+        " type ll >/dev/null 2>&1 || alias ll='ls -l'\r",
+        " alias ll='ls -la'\r",
+        " unalias ll 2>/dev/null\r",
+    ]);
+    s.output("\r\nuser@host ~ % ", cx);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.applied_aliases.is_empty());
+        assert!(view.alias_inject.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn alias_injection_detects_windows_shell_prompt_after_cursor_sequences(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let alias = kun_proto::CommandAlias {
+        id: "a1".into(),
+        name: "ll".into(),
+        expansion: "ls".into(),
+        shells: vec!["powershell".into()],
+        enabled: true,
+        ..Default::default()
+    };
+    let injection = kun_proto::alias_injection(std::slice::from_ref(&alias), "powershell").unwrap();
+    let expected = format!("{}\r", injection.line);
+    s.pane.update(cx, |view, cx| {
+        view.shell = "powershell".into();
+        view.start_alias_injection(
+            injection.line,
+            injection.count,
+            injection.names,
+            None,
+            cx,
+        );
+    });
+    // Clear-screen + cursor-home/visibility sequences make the history line
+    // parser mark the line as unreliable, but the terminal grid still shows
+    // the prompt at the cursor.
+    s.output("\x1b[2J\x1b[H\x1b[?25h", cx);
+    s.output("PS C:\\Users\\tester> ", cx);
+    s.pane.read_with(cx, |view, _| {
+        assert!(!view.history_at_prompt());
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    s.assert_input(&[expected.as_str()]);
+    s.output("\r\nPS C:\\Users\\tester> ", cx);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.alias_inject.is_none());
+        assert!(view.alias_feedback.is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn hidden_alias_echo_leaves_only_the_original_prompt_on_screen(cx: &mut TestAppContext) {
+    use kun_terminal::TerminalEngine as _;
+
+    let (s, cx) = Session::new(cx, false);
+    let line = "alias ll='ls -l'";
+    s.pane.update(cx, |view, cx| {
+        view.shell = "posix".into();
+        view.start_alias_injection(
+            line.into(),
+            1,
+            vec!["ll".into()],
+            None,
+            cx,
+        );
+    });
+    s.output("user@host ~ % ", cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    s.assert_input(&["alias ll='ls -l'\r"]);
+    // Colored echo + Enter + next prompt are hidden from the visible grid.
+    s.output("\x1b[33malias\x1b[0m ll='ls -l'\r\n", cx);
+    s.pane.read_with(cx, |view, _| assert!(view.alias_inject.is_some()));
+    s.output("user@host ~ % ", cx);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.alias_inject.is_none());
+        let snap = view.engine.snapshot(&view.palette());
+        let mut screen = String::new();
+        for row in 0..snap.rows {
+            for cell in &snap.cells[row * snap.cols..(row + 1) * snap.cols] {
+                if !cell.wide_spacer {
+                    screen.push(cell.c);
+                }
+            }
+            screen.push('\n');
+        }
+        assert!(!screen.contains("alias"), "{screen:?}");
+        assert_eq!(screen.matches("user@host ~ %").count(), 1, "{screen:?}");
+    });
+}

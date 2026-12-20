@@ -8,6 +8,6 @@ pub use engine::{
     AlacrittyEngine, SnapshotCell, TerminalCursor, TerminalCursorShape, TerminalEngine,
     TerminalSnapshot,
 };
-pub use env::default_shell_command;
+pub use env::{default_shell_command, default_shell_family};
 pub use palette::{TerminalPalette, TerminalRgb};
 pub use pty::{LocalPty, PtyError, PtyEvent, ReplayChunk, TerminalTransport};

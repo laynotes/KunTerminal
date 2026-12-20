@@ -1,5 +1,10 @@
+pub mod aliases;
 pub mod frame;
 pub mod models;
 
+pub use aliases::{
+    ALIAS_SHELLS, AliasInjection, CommandAlias, alias_injection, alias_sync_injection,
+    normalize_alias, shell_label, shell_supported, validate_command_aliases,
+};
 pub use frame::{Frame, FrameKind, MAX_FRAME_LEN, ProtoError, decode_frame, encode_frame};
 pub use models::*;

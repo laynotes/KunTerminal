@@ -217,6 +217,56 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "服务器禁止远端端口监听（PermitListen=none）" => {
             "Server forbids remote port listening (PermitListen=none)"
         }
+        "别名" => "Alias",
+        "新建别名" => "New alias",
+        "编辑别名" => "Edit alias",
+        "复制别名" => "Duplicate alias",
+        "删除别名" => "Delete alias",
+        "启用别名" => "Enable alias",
+        "已复制别名" => "Duplicated alias",
+        "已删除别名" => "Deleted alias",
+        "展开为" => "Expands to",
+        "适用 Shell" => "Shells",
+        "启用" => "Enabled",
+        "已停用" => "Disabled",
+        "注入预览" => "Injection preview",
+        "应用到当前会话" => "Apply to current session",
+        "别名，例如 ll" => "Alias, e.g. ll",
+        "展开为，例如 ls -l" => "Expands to, e.g. ls -l",
+        "为常用命令创建别名，例如 ll → ls -l" => {
+            "Create aliases for common commands, e.g. ll → ls -l"
+        }
+        "不适用于当前 Shell" => "Not used by this shell",
+        "当前 Shell 暂不支持自动注入" => "Alias injection is not supported for this shell",
+        "请先回到空闲的命令提示符" => "Return to an idle command prompt first",
+        "当前 Shell 没有可用的命令别名" => "No command aliases apply to this shell",
+        "填写有效的别名、展开内容并选择 Shell 后显示注入命令。" => {
+            "Enter a valid alias and expansion and pick a shell to preview the injected command."
+        }
+        "别名仅注入当前会话的 Shell，不修改 ~/.zshrc、$PROFILE 或注册表；嵌套 Shell 不继承。" => {
+            "Aliases are injected into this shell session only. ~/.zshrc, $PROFILE and the registry are not modified, and nested shells do not inherit them."
+        }
+        "命令别名" => "Command aliases",
+        "在终端右侧「快捷命令 → 别名」中管理。新会话启动时会自动注入当前 Shell；不会修改 ~/.zshrc、$PROFILE 或注册表，嵌套 Shell 不继承。" => {
+            "Manage aliases in Commands → Aliases on the right side of the terminal. New sessions inject them into the current shell automatically. ~/.zshrc, $PROFILE and the registry are not modified, and nested shells do not inherit them."
+        }
+        "请填写别名" => "Enter an alias",
+        "展开内容不能为空" => "Expansion cannot be empty",
+        "展开内容不能与别名相同" => "Expansion cannot be the same as the alias",
+        "展开内容不能包含换行或其他控制字符" => {
+            "Expansion cannot contain line breaks or control characters"
+        }
+        "请至少选择一种适用的 Shell" => "Select at least one shell",
+        "不支持的 Shell 类型" => "Unsupported shell type",
+        "适用的 Shell 不能重复" => "Shells cannot repeat",
+        "PowerShell 展开内容暂不支持 { }" => "PowerShell expansions cannot contain { }",
+        "cmd 展开内容不能包含 & | < > ^ % $" => "cmd expansions cannot contain & | < > ^ % $",
+        "别名只能包含字母、数字、_ . -，且以字母或下划线开头" => {
+            "Aliases may contain letters, digits, _ . - and start with a letter or underscore"
+        }
+        "别名不能超过 32 个字符" => "Aliases must be 32 characters or fewer",
+        "展开内容不能超过 512 个字符" => "Expansions must be 512 characters or fewer",
+        "说明不能超过 120 个字符" => "Descriptions must be 120 characters or fewer",
         _ => return None,
     })
 }

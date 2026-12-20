@@ -62,7 +62,7 @@ struct Running {
     exit: Option<i32>,
 }
 
-fn looks_like_prompt(line: &str) -> bool {
+pub(super) fn looks_like_prompt(line: &str) -> bool {
     let text = line.trim_end();
     if text.is_empty() || text.len() > 512 || text.contains("://") {
         return false;
@@ -70,6 +70,11 @@ fn looks_like_prompt(line: &str) -> bool {
     (text.ends_with(['$', '%', '#', '❯'])
         && (text.chars().count() == 1 || text.contains('@') || line.ends_with(' ')))
         || (text.starts_with("PS ") && text.ends_with('>'))
+        // cmd.exe prompt such as `C:\Users\name>`.
+        || (text.ends_with('>')
+            && text.as_bytes().len() >= 3
+            && text.as_bytes()[0].is_ascii_alphabetic()
+            && text.as_bytes()[1] == b':')
 }
 
 impl Running {
@@ -340,6 +345,10 @@ impl Perform for Stream {
 }
 
 impl Recorder {
+    pub(super) fn forget(&mut self) {
+        self.stream.forget();
+    }
+
     fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.stream, bytes);
         self.stream.detect_idle();
@@ -359,6 +368,11 @@ impl Recorder {
 }
 
 impl TerminalView {
+    #[cfg(test)]
+    pub(super) fn history_has_running(&self) -> bool {
+        self.command_history.stream.running.is_some()
+    }
+
     pub(crate) fn reported_user(&self) -> Option<&str> {
         self.command_history.stream.user.as_deref()
     }

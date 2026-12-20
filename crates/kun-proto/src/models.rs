@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::aliases::CommandAlias;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IpcError {
@@ -217,6 +219,8 @@ pub struct CommandState {
     pub groups: Vec<CommandGroup>,
     #[serde(default)]
     pub commands: Vec<CustomCommand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<CommandAlias>,
     #[serde(default)]
     pub hidden_builtin_commands: Vec<String>,
     #[serde(default)]
@@ -424,6 +428,9 @@ pub struct SessionInfo {
     pub started_at: String,
     #[serde(default)]
     pub remote_home: String,
+    /// Shell family for alias injection: posix | powershell | cmd | empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shell: String,
 }
 
 /// One-shot command output (mapped from Go `models.TerminalOutput`).

@@ -415,6 +415,10 @@ impl ConfigStore {
         let mut commands = stored.clone();
         redact_command_secrets(&mut commands);
         edit(&mut commands);
+        for alias in &mut commands.aliases {
+            kun_proto::normalize_alias(alias);
+        }
+        commands.validate_aliases().map_err(CoreError::Validation)?;
         for command in &mut commands.commands {
             if command.steps.is_empty() {
                 continue;
@@ -1422,6 +1426,77 @@ mod tests {
                 .unwrap()
                 .contains(ENCRYPTED_SECRET_PREFIX)
         );
+    }
+
+    #[test]
+    fn command_aliases_round_trip_and_reject_invalid_or_duplicate_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let saved = store
+            .update_commands(|state| {
+                state.aliases.push(kun_proto::CommandAlias {
+                    id: "a1".into(),
+                    name: "  ll  ".into(),
+                    expansion: "  ls -l  ".into(),
+                    description: " 详细列表 ".into(),
+                    shells: vec!["posix".into()],
+                    enabled: true,
+                });
+                state.aliases.push(kun_proto::CommandAlias {
+                    id: "a2".into(),
+                    name: "ll".into(),
+                    expansion: "Get-ChildItem".into(),
+                    description: String::new(),
+                    shells: vec!["powershell".into()],
+                    enabled: true,
+                });
+            })
+            .unwrap();
+        assert_eq!(saved.aliases[0].name, "ll");
+        assert_eq!(saved.aliases[0].expansion, "ls -l");
+        assert_eq!(saved.aliases[0].description, "详细列表");
+        assert_eq!(store.load_readonly().state.commands.aliases, saved.aliases);
+
+        let before = fs::read_to_string(store.path()).unwrap();
+        let duplicate = save_alias(&store, "ll", "ls -la", "posix");
+        assert!(duplicate.is_err());
+        let invalid = save_alias(&store, "1 bad", "ls", "posix");
+        assert!(invalid.is_err());
+        let empty = save_alias(&store, "x", "", "posix");
+        assert!(empty.is_err());
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), before);
+
+        // Only enabled entries reserve a name; disabled duplicates are allowed.
+        let disabled = save_alias_with(&store, "ll", "ls -la", "posix", false);
+        assert!(disabled.is_ok());
+    }
+
+    fn save_alias(
+        store: &ConfigStore,
+        name: &str,
+        expansion: &str,
+        shell: &str,
+    ) -> Result<CommandState, CoreError> {
+        save_alias_with(store, name, expansion, shell, true)
+    }
+
+    fn save_alias_with(
+        store: &ConfigStore,
+        name: &str,
+        expansion: &str,
+        shell: &str,
+        enabled: bool,
+    ) -> Result<CommandState, CoreError> {
+        store.update_commands(|state| {
+            state.aliases.push(kun_proto::CommandAlias {
+                id: format!("test-{name}-{shell}-{enabled}"),
+                name: name.into(),
+                expansion: expansion.into(),
+                description: String::new(),
+                shells: vec![shell.into()],
+                enabled,
+            });
+        })
     }
 
     #[test]

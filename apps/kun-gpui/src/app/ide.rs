@@ -331,6 +331,13 @@ impl KunTerminalApp {
         let size = self.config_info.state.settings.terminal_font_size as f32;
         let font = self.config_info.state.settings.terminal_font_family.clone();
         let theme = self.active_skin;
+        // Read the live alias list so aliases created in this session apply to
+        // a newly opened IDE terminal on the server too.
+        let aliases = cx
+            .try_global::<crate::persistence::DesktopRuntime>()
+            .map(|runtime| runtime.config.load_readonly().state.commands.aliases)
+            .unwrap_or_default();
+        let injection = kun_proto::alias_injection(&aliases, &info.shell);
         let terminal = cx.new(|cx| {
             let mut terminal = TerminalView::new(
                 info.id,
@@ -342,8 +349,19 @@ impl KunTerminalApp {
                 size,
                 cx,
             );
+            terminal.shell_os = info.os_type;
+            terminal.shell = info.shell;
             terminal.start_output(rx, false, cx);
             terminal.set_font_family(&font, cx);
+            if let Some(injection) = injection {
+                terminal.start_alias_injection(
+                    injection.line,
+                    injection.count,
+                    injection.names,
+                    None,
+                    cx,
+                );
+            }
             if !backend.is_daemon() {
                 terminal.set_close_on_drop(Arc::clone(&backend));
             }

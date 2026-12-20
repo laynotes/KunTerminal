@@ -157,6 +157,7 @@ impl TerminalView {
                         } else {
                             view.respond_to_pty();
                         }
+                        view.observe_alias_output(cx);
                         cx.notify();
                     }),
                     PtyEvent::Data(mut bytes) => {
@@ -186,12 +187,15 @@ impl TerminalView {
                             }
                             let display = view.compact_switch_echo(&bytes);
                             let display = display.as_deref().unwrap_or(&bytes);
+                            let hidden = view.hide_alias_echo(display);
+                            let display = hidden.as_deref().unwrap_or(display);
                             if view.output.feed_live(&mut view.engine, display) {
                                 cx.emit(BackgroundOutput);
                             }
                             view.respond_to_pty();
                             view.observe_history(&bytes, cx);
                             view.observe_command_output(&bytes, cx);
+                            view.observe_alias_output(cx);
                             cx.notify();
                         })
                     }

@@ -580,6 +580,13 @@ mod tests {
             ("检测到的服务", "Detected services"),
             ("映射到本地", "Map locally"),
             ("创建并启动", "Create & Start"),
+            ("新建别名", "New alias"),
+            ("应用到当前会话", "Apply to current session"),
+            ("不适用于当前 Shell", "Not used by this shell"),
+            ("请先回到空闲的命令提示符", "Return to an idle command prompt first"),
+            ("当前 Shell 暂不支持自动注入", "Alias injection is not supported for this shell"),
+            ("展开内容不能为空", "Expansion cannot be empty"),
+            ("命令别名", "Command aliases"),
         ];
         for en in [false, true, false] {
             ENGLISH.set(en);

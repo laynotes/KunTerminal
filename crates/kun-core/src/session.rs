@@ -217,6 +217,7 @@ impl SessionBackend for InProcessBackend {
             mode: "local".to_string(),
             started_at,
             remote_home: String::new(),
+            shell: kun_terminal::default_shell_family().to_string(),
         };
 
         let mut guard = self

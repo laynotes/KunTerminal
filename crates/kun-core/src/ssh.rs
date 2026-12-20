@@ -1262,6 +1262,12 @@ pub fn connect_ssh_session_with_hops(
         conn.name.trim().to_string()
     };
 
+    // Remote OS detection can only confirm a POSIX login shell for Linux and
+    // macOS. Windows OpenSSH and unknown hosts stay without alias injection.
+    let shell = match os_type.as_str() {
+        "linux" | "macos" => "posix".to_string(),
+        _ => String::new(),
+    };
     let info = SessionInfo {
         id,
         ssh_port: if conn.port <= 0 { 22 } else { conn.port as u16 },
@@ -1274,6 +1280,7 @@ pub fn connect_ssh_session_with_hops(
         mode: "ssh".to_string(),
         started_at,
         remote_home,
+        shell,
     };
 
     let transport: Arc<dyn TerminalTransport> = Arc::new(SshTransport { cmd_tx });

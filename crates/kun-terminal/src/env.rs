@@ -52,6 +52,27 @@ pub fn default_shell_command() -> CommandBuilder {
     cmd
 }
 
+/// Shell family of the default local shell, used for alias injection.
+/// Empty means alias injection is not supported for that shell (e.g. fish).
+pub fn default_shell_family() -> &'static str {
+    shell_family(resolve_default_shell().as_str())
+}
+
+fn shell_family(shell: &str) -> &'static str {
+    let name = Path::new(shell)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(shell)
+        .to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    match name {
+        "pwsh" | "powershell" => "powershell",
+        "cmd" => "cmd",
+        "fish" => "",
+        _ => "posix",
+    }
+}
+
 fn resolve_default_shell() -> String {
     #[cfg(windows)]
     {
@@ -153,6 +174,19 @@ mod tests {
         let joined = enrich_macos_path("/usr/bin:/bin:/usr/bin");
         assert!(joined.starts_with("/usr/bin:/bin"));
         assert_eq!(joined.matches("/usr/bin").count(), 1);
+    }
+
+    #[test]
+    fn recognizes_shell_families_for_alias_injection() {
+        assert_eq!(shell_family("/usr/bin/pwsh"), "powershell");
+        assert_eq!(
+            shell_family(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            "powershell"
+        );
+        assert_eq!(shell_family(r"C:\Windows\System32\cmd.exe"), "cmd");
+        assert_eq!(shell_family("/usr/bin/fish"), "");
+        assert_eq!(shell_family("/bin/zsh"), "posix");
+        assert_eq!(shell_family("/bin/bash"), "posix");
     }
 
     #[cfg(windows)]

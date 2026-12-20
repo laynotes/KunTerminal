@@ -45,6 +45,7 @@
 - [x] 切换用户：受控 Bash 命令、回显关闭后单次发送密码、`su --session-command` 登录环境、登录模式 Bash / Zsh。 [切换用户](../apps/kun-gpui/src/terminal_view/command_run/switch_user.rs)
 - [x] 多步交互：等待文本匹配、密码行识别、超时与取消、失败 / 断线停止。 [命令执行](../apps/kun-gpui/src/terminal_view/command_run.rs)
 - [x] SSH 连接登录后自动运行绑定命令。 [登录命令](../apps/kun-gpui/src/terminal_workspace/commands.rs)
+- [x] 命令别名：快捷命令面板「别名」标签页管理名称 / 展开内容 / 适用 Shell（Bash/Zsh、PowerShell、cmd）；新会话在首个提示符后自动注入当前 Shell（不覆盖已有定义、不写启动文件、不产生历史块），也支持手动「应用到当前会话」。 [命令别名](../crates/kun-proto/src/aliases.rs) · [注入](../apps/kun-gpui/src/terminal_view/aliases.rs)
 
 ## Cloud IDE
 

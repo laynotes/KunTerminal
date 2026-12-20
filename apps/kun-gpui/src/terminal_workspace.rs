@@ -615,13 +615,33 @@ impl TerminalWorkspace {
             .find_map(|tab| tab.layout.pane_mut(pane_id)) else { return false };
         *session_id = Some(info.id.clone());
         self.recovery.attached(pane_id, &info);
+        let is_ssh = connection.is_some();
+        let injection =
+            kun_proto::alias_injection(self.command_panel.aliases(), &info.shell);
         pane.update(cx, |view, cx| {
-            view.attach_session(info.id, info.os_type, transport, rx, cx);
-            if connection.is_some() {
+            view.attach_session(info.id, info.os_type, info.shell, transport, rx, cx);
+            let after = if is_ssh {
                 match login {
-                    Ok(Some(command)) => view.start_login_command(command, cx),
-                    Ok(None) => view.start_pending_directory(cx),
-                    Err(err) => view.notice(&crate::i18n::error(&err), cx),
+                    Ok(Some(command)) => Some(crate::terminal_view::AfterInject::Login(command)),
+                    Ok(None) => Some(crate::terminal_view::AfterInject::Directory),
+                    Err(err) => {
+                        view.notice(&crate::i18n::error(&err), cx);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(injection) = injection {
+                view.start_alias_injection(injection.line, injection.count, injection.names, after, cx);
+            } else if let Some(after) = after {
+                match after {
+                    crate::terminal_view::AfterInject::Login(command) => {
+                        view.start_login_command(command, cx)
+                    }
+                    crate::terminal_view::AfterInject::Directory => {
+                        view.start_pending_directory(cx)
+                    }
                 }
             }
         });
@@ -721,6 +741,7 @@ impl TerminalWorkspace {
             }
             view.set_font_family(&self.font_family, cx);
             view.shell_os = info.os_type;
+            view.shell = info.shell;
             if !self.backend.is_daemon() {
                 view.set_close_on_drop(Arc::clone(&self.backend));
             }

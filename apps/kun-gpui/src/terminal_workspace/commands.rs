@@ -1,3 +1,4 @@
+mod aliases;
 mod steps;
 #[cfg(test)]
 mod scroll_tests;
@@ -72,6 +73,13 @@ const BUILTIN: &[(&str, &str, &str)] = &[
 enum PendingDelete {
     Group(String),
     Command(String),
+    Alias(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PanelTab {
+    Commands,
+    Aliases,
 }
 
 pub(super) struct CommandPanel {
@@ -79,6 +87,8 @@ pub(super) struct CommandPanel {
     scroll: PanelScroll,
     search: Entity<InputState>,
     draft: Option<Draft>,
+    alias_draft: Option<aliases::AliasDraft>,
+    tab: PanelTab,
     pending_delete: Option<PendingDelete>,
     error: Option<FormError>,
 }
@@ -297,7 +307,7 @@ fn remove_custom_group(state: &mut CommandState, group_id: &str) -> usize {
 
 impl CommandPanel {
     pub(super) fn has_draft(&self) -> bool {
-        self.draft.is_some()
+        self.draft.is_some() || self.alias_draft.is_some()
     }
 
     pub(super) fn new(
@@ -325,9 +335,15 @@ impl CommandPanel {
             scroll: PanelScroll::default(),
             search,
             draft: None,
+            alias_draft: None,
+            tab: PanelTab::Commands,
             pending_delete: None,
             error: None,
         }
+    }
+
+    pub(super) fn aliases(&self) -> &[kun_proto::CommandAlias] {
+        &self.state.aliases
     }
 
     fn dismiss_delete(&mut self) {
@@ -653,14 +669,23 @@ impl TerminalWorkspace {
         let groups = panel.groups(&query);
         let total_commands: usize = groups.iter().map(|group| group.total_count).sum();
         let total_groups = groups.len();
+        let alias_total = panel.state.aliases.len();
+        let alias_enabled = panel.state.aliases.iter().filter(|a| a.enabled).count();
         let header_subtitle = if crate::i18n::english() {
-            let cmd_noun = if total_commands == 1 {
-                "command"
+            if panel.tab == PanelTab::Aliases {
+                let noun = if alias_total == 1 { "alias" } else { "aliases" };
+                format!("{alias_total} {noun} · {alias_enabled} enabled")
             } else {
-                "commands"
-            };
-            let grp_noun = if total_groups == 1 { "group" } else { "groups" };
-            format!("{total_commands} {cmd_noun} · {total_groups} {grp_noun}")
+                let cmd_noun = if total_commands == 1 {
+                    "command"
+                } else {
+                    "commands"
+                };
+                let grp_noun = if total_groups == 1 { "group" } else { "groups" };
+                format!("{total_commands} {cmd_noun} · {total_groups} {grp_noun}")
+            }
+        } else if panel.tab == PanelTab::Aliases {
+            format!("{alias_total} 个别名 · {alias_enabled} 个已启用")
         } else {
             format!("{total_commands} 条命令 · {total_groups} 个分组")
         };
@@ -675,6 +700,7 @@ impl TerminalWorkspace {
         .dropdown_menu(move |menu, _, _| {
             let app = workspace.clone();
             let group_app = workspace.clone();
+            let alias_app = workspace.clone();
             let restore_app = workspace.clone();
             menu.item(
                 PopupMenuItem::new(crate::i18n::tr("新建命令"))
@@ -696,6 +722,15 @@ impl TerminalWorkspace {
                     .on_click(move |_, window, cx| {
                         let _ = group_app.update(cx, |workspace, cx| {
                             workspace.open_command_draft(None, None, window, cx)
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(crate::i18n::tr("新建别名"))
+                    .icon(Icon::new(IconName::Zap))
+                    .on_click(move |_, window, cx| {
+                        let _ = alias_app.update(cx, |workspace, cx| {
+                            workspace.open_alias_draft(None, window, cx)
                         });
                     }),
             )
@@ -730,9 +765,11 @@ impl TerminalWorkspace {
             .capture_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     if workspace.command_panel.draft.is_some()
+                        || workspace.command_panel.alias_draft.is_some()
                         || workspace.command_panel.pending_delete.is_some()
                     {
                         workspace.command_panel.draft = None;
+                        workspace.command_panel.alias_draft = None;
                         workspace.command_panel.dismiss_delete();
                         workspace.command_panel.error = None;
                         workspace.focus_command_search(window, cx);
@@ -775,7 +812,7 @@ impl TerminalWorkspace {
                                     .child(header_subtitle),
                             ),
                     )
-                    .when(panel.draft.is_none(), |el| el.child(add))
+                    .when(panel.draft.is_none() && panel.alias_draft.is_none(), |el| el.child(add))
                     .child(
                         icon_button("commands-clear", IconName::Eraser, crate::i18n::tr("清屏"))
                             .disabled(!session_active)
@@ -797,9 +834,20 @@ impl TerminalWorkspace {
                 .child(self.render_command_draft(draft, theme, cx))
                 .into_any_element();
         }
+        if panel.alias_draft.is_some() {
+            return header
+                .child(self.render_alias_draft(theme, cx))
+                .into_any_element();
+        }
+        let header = header.child(self.render_command_tabs(
+            total_commands,
+            alias_total,
+            theme,
+            cx,
+        ));
         let panel = header
             .child(
-                div().px(px(12.0)).pt(px(10.0)).pb(px(8.0)).flex_shrink_0().child(
+                div().px(px(12.0)).pt(px(8.0)).pb(px(8.0)).flex_shrink_0().child(
                     Input::new(&panel.search)
                         .small()
                         .aria_label(crate::i18n::tr("搜索命令"))
@@ -825,7 +873,13 @@ impl TerminalWorkspace {
                         }),
                 ),
             )
-            .child(panel.scroll.viewport(
+            .child(if panel.tab == PanelTab::Aliases {
+                panel.scroll.viewport(
+                    "commands-list-viewport",
+                    self.render_alias_list(theme, &query, cx),
+                )
+            } else {
+                panel.scroll.viewport(
                 "commands-list-viewport",
                 div()
                     .flex()
@@ -1193,7 +1247,8 @@ impl TerminalWorkspace {
                             })
                             .map(|block| panel.scroll.reveal_start(&group.key, block))
                     })),
-            ));
+                )
+            });
         if animate_enter {
             enter_panel(panel, "commands-panel-enter", cx)
         } else {
@@ -1740,6 +1795,7 @@ mod tests {
                     group_id: "g2".into(),
                 },
             ],
+            aliases: Vec::new(),
             hidden_builtin_commands: Vec::new(),
             collapsed_groups: CommandCollapseState {
                 open_key: "custom-g1".into(),
@@ -1797,6 +1853,7 @@ mod tests {
                     group_id: "dsc".into(),
                 },
             ],
+            aliases: Vec::new(),
             hidden_builtin_commands: Vec::new(),
             collapsed_groups: CommandCollapseState::default(),
         };

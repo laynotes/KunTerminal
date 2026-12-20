@@ -1061,7 +1061,7 @@ fn render_terminal_panel(
 ) -> AnyElement {
     let dec_cb = on_set_font_size.clone();
     let inc_cb = on_set_font_size.clone();
-    setting_card(
+    let font_card = setting_card(
         theme,
         "终端字号",
         div()
@@ -1095,7 +1095,24 @@ fn render_terminal_panel(
                     .on_click(move |_, window, cx| on_set_font_size(14.0, window, cx)),
             )
             .into_any_element(),
-    )
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(font_card)
+        .child(setting_card(
+            theme,
+            "命令别名",
+            div()
+                .text_xs()
+                .text_color(theme.secondary_text())
+                .child(tr(
+                    "在终端右侧「快捷命令 → 别名」中管理。新会话启动时会自动注入当前 Shell；不会修改 ~/.zshrc、$PROFILE 或注册表，嵌套 Shell 不继承。",
+                ))
+                .into_any_element(),
+        ))
+        .into_any_element()
 }
 
 fn render_about_panel(

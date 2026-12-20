@@ -45,6 +45,7 @@ The items below reflect capabilities already implemented in the workspace.
 - [x] Switch user: controlled Bash command, single password send after echo is disabled, `su --session-command` login environment, login-mode Bash / Zsh. [Switch user](../../apps/kun-gpui/src/terminal_view/command_run/switch_user.rs)
 - [x] Multi-step interaction: wait-for-text matching, password line detection, timeout and cancel, stop on failure / disconnect. [Command execution](../../apps/kun-gpui/src/terminal_view/command_run.rs)
 - [x] Auto-run bound commands after SSH login. [Login commands](../../apps/kun-gpui/src/terminal_workspace/commands.rs)
+- [x] Command aliases: manage name / expansion / shells (Bash/Zsh, PowerShell, cmd) in Commands → Aliases; new sessions inject them into the current shell after the first prompt (without overriding existing definitions, editing startup files, or creating history blocks), and "Apply to current session" writes them on demand. [Aliases](../../crates/kun-proto/src/aliases.rs) · [Injection](../../apps/kun-gpui/src/terminal_view/aliases.rs)
 
 ## Cloud IDE
 
