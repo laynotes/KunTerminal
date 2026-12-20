@@ -28,6 +28,8 @@ KunTerminal --core-daemon <config-dir>/run
 - A random token, listen address, protocol version, and process ID are written to `run/core.json` (on Unix, readable only by the current user).
 - Clients first complete a `Hello(protocolVersion)` handshake; subsequent requests carry the token. Each session keeps the last 2 MiB of output for replay.
 - Closing the window only detaches the UI connection; local / SSH sessions keep running in the background. Reopening the window attaches by saved session ID and replays output.
+- In resident mode the UI process outlives its last window: Windows shows a system tray icon (left click opens the window; right-click menu offers "Open window" and "Quit"), while macOS keeps the Dock icon (clicking it reopens the window). Quitting stops port forwards, stops the session service, and closes every local / SSH session.
+- The UI process keeps a single instance via `run/ui.lock`; launching it again only wakes the running instance's windows. The session service records the PID of the UI process that spawned it and, if that process crashes or is killed, stops itself, closes every session, and removes `run/core.json`.
 - If the service fails to start or is unavailable, the desktop app automatically falls back to the in-process backend and shows the reason in the communication monitor console.
 
 ## 3. Workspace Structure

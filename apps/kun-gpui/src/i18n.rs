@@ -85,9 +85,11 @@ pub fn tr(label: &str) -> &str {
         }
         "会话服务" => "Session service",
         "后台会话常驻" => "Background session service",
-        "开启后会在后台保留本地和 SSH 会话，关闭窗口或重启后可恢复并回放输出；默认关闭以在同进程运行，不残留后台进程。" => {
-            "Keep local and SSH sessions alive in a background daemon across window closes and restarts. Off by default for zero background processes."
+        "开启后会在后台保留本地和 SSH 会话：关闭窗口时应用常驻系统托盘（macOS 为 Dock），可随时打开窗口并回放输出；点击「退出」会停止后台服务并关闭全部会话。默认关闭以在同进程运行，不残留后台进程。" => {
+            "Keep local and SSH sessions alive in a background service: closing the window leaves the app in the system tray (the Dock on macOS) so you can reopen it and replay output at any time. Quitting stops the service and closes every session. Off by default for zero background processes."
         }
+        "窗口" => "Window",
+        "退出" => "Quit",
         "配置已更改，重启应用后生效" => "Setting changed — restart the app to apply",
         "已保存，重启应用后生效。" => "Saved. Restart the app to apply.",
         "后台服务运行中" => "Background service running",
@@ -566,6 +568,8 @@ mod tests {
             ("该 CLI 不支持推理强度", "This CLI does not support reasoning effort"),
             ("后台会话常驻", "Background session service"),
             ("停止后台服务", "Stop background service"),
+            ("窗口", "Window"),
+            ("退出", "Quit"),
             ("已保存，重启应用后生效。", "Saved. Restart the app to apply."),
             ("删除分组", "Delete group"),
             ("已删除分组", "Deleted group"),

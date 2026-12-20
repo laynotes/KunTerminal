@@ -28,6 +28,11 @@ const HISTORY_LIMIT: usize = 2 * 1024 * 1024;
 const HISTORY_CHUNK_LIMIT: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(55);
+/// Set by the UI process when it spawns the daemon. The daemon watches this
+/// PID and shuts down once the UI is gone (crash, forced kill, or a quit that
+/// could not reach the service).
+const LEASE_PARENT_ENV: &str = "KUNTERMINAL_DAEMON_PARENT_PID";
+const LEASE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Endpoint {
@@ -102,6 +107,7 @@ impl DaemonBackend {
         command
             .arg("--core-daemon")
             .arg(dir)
+            .env(LEASE_PARENT_ENV, std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -817,6 +823,13 @@ impl Server {
 }
 
 pub fn serve(dir: &Path) -> Result<(), CoreError> {
+    let lease_parent = std::env::var(LEASE_PARENT_ENV)
+        .ok()
+        .and_then(|pid| pid.parse::<u32>().ok());
+    serve_with_parent(dir, lease_parent)
+}
+
+fn serve_with_parent(dir: &Path, lease_parent: Option<u32>) -> Result<(), CoreError> {
     fs::create_dir_all(dir).map_err(ipc_error)?;
     #[cfg(unix)]
     {
@@ -859,6 +872,9 @@ pub fn serve(dir: &Path) -> Result<(), CoreError> {
         backend: InProcessBackend::new(),
         hubs: Mutex::new(HashMap::new()),
     });
+    if let Some(parent) = lease_parent {
+        watch_lease_parent(parent, Arc::clone(&server));
+    }
     for connection in listener.incoming() {
         if server.shutdown.load(Ordering::SeqCst) {
             break;
@@ -875,6 +891,57 @@ pub fn serve(dir: &Path) -> Result<(), CoreError> {
     server.close_all();
     let _ = fs::remove_file(&endpoint_file);
     Ok(())
+}
+
+/// Ties the daemon to the UI process that spawned it. Polling the parent PID
+/// also covers crashes and forced kills, which never reach `Request::Shutdown`.
+fn watch_lease_parent(parent: u32, server: Arc<Server>) {
+    thread::spawn(move || {
+        while !server.shutdown.load(Ordering::SeqCst) {
+            if !process_alive(parent) {
+                server.shutdown.store(true, Ordering::SeqCst);
+                server.close_all();
+                let _ = fs::remove_file(&server.endpoint_file);
+                // Wake the blocking accept loop so `serve` can return.
+                let _ = TcpStream::connect_timeout(&server.address, Duration::from_millis(200));
+                return;
+            }
+            thread::sleep(LEASE_POLL_INTERVAL);
+        }
+    });
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    pid > 0 && pid <= i32::MAX as u32 && unsafe { kill(pid as i32, 0) == 0 }
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn WaitForSingleObject(handle: *mut std::ffi::c_void, millis: u32) -> u32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_TIMEOUT: u32 = 0x0000_0102;
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: the handle is checked and closed before returning.
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let result = WaitForSingleObject(handle, 0);
+        CloseHandle(handle);
+        result == WAIT_TIMEOUT
+    }
 }
 
 fn write_json<T: Serialize>(stream: &mut impl Write, value: &T) -> Result<(), CoreError> {
@@ -1160,5 +1227,23 @@ mod tests {
         handle.join().unwrap().unwrap();
         assert!(!dir.path().join("core.json").exists());
         assert_eq!(DaemonBackend::status(dir.path()), DaemonStatus::default());
+    }
+
+    #[test]
+    fn daemon_stops_when_its_lease_parent_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let serve_dir = dir.path().to_path_buf();
+        // u32::MAX is never a live process, so the lease watcher fires promptly.
+        let handle = thread::spawn(move || serve_with_parent(&serve_dir, Some(u32::MAX)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !handle.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "daemon did not stop after its lease parent exited"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        handle.join().unwrap().unwrap();
+        assert!(!dir.path().join("core.json").exists());
     }
 }

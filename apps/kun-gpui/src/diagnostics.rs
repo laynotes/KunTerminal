@@ -34,9 +34,39 @@ pub(crate) enum Kind {
     RetryCancelled,
 }
 
+/// Visual severity used by the diagnostics list. Crash entries stay paired
+/// with [`Kind::crash`]; the filter keeps its binary definition.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) enum Level {
+    /// Normal lifecycle noise (process start/quit, cancelled retries).
+    Routine,
+    /// Reconnect progress worth noticing but not a fault.
+    Notice,
+    /// Recoverable connection or configuration failures.
+    Warning,
+    /// Unexpected exits and panics.
+    Critical,
+}
+
 impl Kind {
     pub(crate) fn crash(self) -> bool {
         matches!(self, Self::Panic | Self::UncleanExit)
+    }
+    pub(crate) fn level(self) -> Level {
+        match self {
+            Self::Start | Self::Quit | Self::RetryCancelled => Level::Routine,
+            Self::Retry | Self::Recovered => Level::Notice,
+            Self::ConfigError
+            | Self::ServiceError
+            | Self::ConnectionError
+            | Self::Authentication
+            | Self::Fingerprint
+            | Self::FileConnectionError
+            | Self::NetworkLost
+            | Self::HeartbeatTimeout
+            | Self::RetryFailed => Level::Warning,
+            Self::UncleanExit | Self::Panic => Level::Critical,
+        }
     }
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -123,26 +153,38 @@ impl Event {
         }
         event
     }
-    pub(crate) fn location(&self) -> String {
-        let location = self
+    fn local(&self) -> Option<jiff::ZonedDateTime> {
+        jiff::Timestamp::from_millisecond(self.time_ms)
+            .ok()
+            .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()))
+    }
+    /// Compact source location and panic cause without the report separator.
+    /// Empty when the event has neither.
+    pub(crate) fn detail(&self) -> String {
+        let source = self
             .source
             .as_ref()
             .filter(|(file, _, _)| valid_source(file))
-            .map(|(file, line, col)| format!(" · {file}:{line}:{col}"))
+            .map(|(file, line, col)| format!("{file}:{line}:{col}"))
             .unwrap_or_default();
-        if let Some(cause) = self.cause {
-            format!("{location} · {cause:?}")
+        match (source.is_empty(), self.cause) {
+            (true, None) => String::new(),
+            (false, None) => source,
+            (true, Some(cause)) => format!("{cause:?}"),
+            (false, Some(cause)) => format!("{source} · {cause:?}"),
+        }
+    }
+    pub(crate) fn location(&self) -> String {
+        let detail = self.detail();
+        if detail.is_empty() {
+            detail
         } else {
-            location
+            format!(" · {detail}")
         }
     }
     pub(crate) fn time(&self) -> String {
-        jiff::Timestamp::from_millisecond(self.time_ms)
-            .map(|t| {
-                t.to_zoned_datetime(jiff::tz::TimeZone::system())
-                    .strftime("%Y-%m-%d %H:%M:%S")
-                    .to_string()
-            })
+        self.local()
+            .map(|t| t.strftime("%Y-%m-%d %H:%M:%S").to_string())
             .unwrap_or_default()
     }
 }
@@ -406,5 +448,40 @@ mod tests {
         assert!(entries[0].daemon);
         assert!(path(&recorder.directory, true, true).exists());
         recorder.finish();
+    }
+
+    #[test]
+    fn list_helpers_classify_levels_split_dates_and_strip_location_separator() {
+        for (kind, level) in [
+            (Kind::Start, Level::Routine),
+            (Kind::Quit, Level::Routine),
+            (Kind::RetryCancelled, Level::Routine),
+            (Kind::Retry, Level::Notice),
+            (Kind::Recovered, Level::Notice),
+            (Kind::ConfigError, Level::Warning),
+            (Kind::HeartbeatTimeout, Level::Warning),
+            (Kind::RetryFailed, Level::Warning),
+            (Kind::UncleanExit, Level::Critical),
+            (Kind::Panic, Level::Critical),
+        ] {
+            assert_eq!(kind.level(), level, "{kind:?}");
+        }
+        assert_eq!(Kind::Panic.level(), Level::Critical);
+        assert!(Kind::Panic.crash());
+        assert!(!Kind::ConnectionError.crash());
+
+        assert_eq!(Event::new(false, Kind::Start).detail(), "");
+        assert_eq!(Event::new(false, Kind::Start).location(), "");
+
+        let mut panic = Event::panic(true, "/private/home/test/terminal.rs", 123, 10);
+        assert_eq!(panic.detail(), "terminal.rs:123:10");
+        assert_eq!(panic.location(), " · terminal.rs:123:10");
+        let time = panic.time();
+        assert_eq!(time.len(), 19, "{time}");
+        assert!(time.starts_with("20") && time.as_bytes()[10] == b' ', "{time}");
+
+        panic.cause = Some(PanicCause::Unwrap);
+        assert_eq!(panic.detail(), "terminal.rs:123:10 · Unwrap");
+        assert_eq!(panic.location(), " · terminal.rs:123:10 · Unwrap");
     }
 }

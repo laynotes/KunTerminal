@@ -5,6 +5,7 @@ members = [
     "crates/kun-layout",
     "crates/kun-terminal",
     "crates/kun-core",
+    "crates/kun-tray",
     "apps/kun-gpui",
 ]
 

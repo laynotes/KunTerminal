@@ -286,7 +286,9 @@ pub fn render_settings_view(
                                     theme,
                                     cx,
                                 ),
-                                SettingsTab::Diagnostics => preferences.diagnostics.render(theme, app),
+                                SettingsTab::Diagnostics => {
+                                    preferences.diagnostics.render(theme, app, window)
+                                }
                                 SettingsTab::About => div()
                                     .flex()
                                     .flex_col()
@@ -616,7 +618,7 @@ fn render_session_service_card(
                 div()
                     .text_xs()
                     .text_color(theme.secondary_text())
-                    .child(tr("开启后会在后台保留本地和 SSH 会话，关闭窗口或重启后可恢复并回放输出；默认关闭以在同进程运行，不残留后台进程。")),
+                    .child(tr("开启后会在后台保留本地和 SSH 会话：关闭窗口时应用常驻系统托盘（macOS 为 Dock），可随时打开窗口并回放输出；点击「退出」会停止后台服务并关闭全部会话。默认关闭以在同进程运行，不残留后台进程。")),
             )
             .child(
                 div()

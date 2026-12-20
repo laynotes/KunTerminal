@@ -65,6 +65,19 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "列表显示前 50 条，导出可查看全部筛选记录。" => {
             "Showing 50 events. Export for all matching records."
         }
+        "时间" => "Time",
+        "事件" => "Event",
+        "来源" => "Source",
+        "运行模式" => "Runtime",
+        "已记录事件" => "Recorded events",
+        "无异常记录" => "No anomalies",
+        "暂无崩溃或异常退出记录" => "No crashes or unexpected exits",
+        "切换到「全部事件」查看其他诊断记录。" => {
+            "Switch to All events to see the remaining diagnostics."
+        }
+        "进程启动、异常退出与连接事件会记录在这里。" => {
+            "Process starts, unexpected exits and connection events are recorded here."
+        }
         _ => return None,
     })
 }

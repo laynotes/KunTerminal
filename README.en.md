@@ -74,7 +74,7 @@ KunTerminal is a pure-Rust cross-platform desktop tool that combines a local ter
 
 ### Persistent Sessions and Layout Restore
 
-- Session modes: in-process session mode by default with no background process; "Persistent background sessions" can be enabled in settings on demand, enabling a dedicated session service with local IPC for attach, detach, and terminal output replay, and the background service can be stopped in settings.
+- Session modes: in-process session mode by default with no background process; "Persistent background sessions" can be enabled in settings on demand, enabling a dedicated session service with local IPC for attach, detach, and terminal output replay. While enabled, closing the window keeps the app resident (system tray on Windows, the Dock on macOS); choosing Quit or pressing ⌘Q stops the background service and closes every session.
 - Mixed-frame IPC: JSON frames (`0x01`) for the control plane and binary frames (`0x02`) for terminal streams, with per-session `Attach` / `Detach` subscriptions, balancing control-plane readability with high-frequency terminal output performance.
 - Layout persistence: `layout.json` stores window size, tabs, split ratios, and focused pane; the layout is restored automatically when reopening the desktop app, re-attaching background local / SSH sessions; replay restores the rows / cols at output time and then adapts to the current pane size.
 
@@ -134,7 +134,7 @@ KunTerminal is a pure-Rust cross-platform desktop tool that combines a local ter
 Running modes:
 
 - By default, the UI and core services run in the same process, with zero IPC overhead for debugging and local use.
-- With "Persistent background sessions" enabled, `KunTerminal --core-daemon <dir>` starts a dedicated session service; the UI attaches to or detaches from sessions over local loopback TCP IPC, and local and SSH sessions keep running after the window is closed.
+- With "Persistent background sessions" enabled, `KunTerminal --core-daemon <dir>` starts a dedicated session service; the UI attaches to or detaches from sessions over local loopback TCP IPC, and local and SSH sessions keep running after the window is closed. Quitting stops the service and closes every session; the service also stops on its own if the UI process that spawned it exits unexpectedly.
 
 ## Building and Running
 

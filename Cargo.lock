@@ -4642,6 +4642,7 @@ dependencies = [
  "kun-layout",
  "kun-proto",
  "kun-terminal",
+ "kun-tray",
  "pinyin",
  "portable-pty",
  "serde",
@@ -4679,6 +4680,23 @@ dependencies = [
  "async-channel",
  "portable-pty",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kun-tray"
+version = "1.0.5"
+dependencies = [
+ "async-channel",
+ "gpui",
+ "image",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "static_assertions",
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+ "zbus 6.6.0",
 ]
 
 [[package]]

@@ -1,16 +1,35 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::Sizable;
 use gpui_kit::{
-    AnyElement, AppContext, ClipboardItem, Context, FontWeight, WeakEntity, div, prelude::*, px,
+    AnyElement, AppContext, ClipboardItem, Context, FontWeight, Hsla, SharedString, WeakEntity,
+    Window, div, prelude::*, px,
 };
 
 use super::KunTerminalApp;
-use crate::diagnostics::{self, Event};
-use crate::i18n::tr;
+use crate::diagnostics::{self, Event, Level};
 use crate::feedback::Timed;
+use crate::i18n::tr;
 use crate::theme::KunTheme;
-use crate::views::controls::{compact_button, toggle_button};
+use crate::views::controls::{compact_button, icon_tile, toggle_button};
+
+/// Rows rendered at once; the exported report keeps every matching event.
+const SHOWN_LIMIT: usize = 50;
+
+#[derive(Clone, Copy)]
+struct Notice {
+    text: &'static str,
+    error: bool,
+}
+
+struct Tone {
+    dot: Hsla,
+    text: Hsla,
+    weight: FontWeight,
+}
 
 #[derive(Default)]
 pub(crate) struct Center {
@@ -20,7 +39,7 @@ pub(crate) struct Center {
     tabs: usize,
     crash_only: bool,
     confirm_clear: bool,
-    notice: Option<Timed<&'static str>>,
+    notice: Option<Timed<Notice>>,
     pending: Option<gpui_kit::Task<()>>,
 }
 
@@ -40,7 +59,7 @@ impl KunTerminalApp {
                 let center = &mut app.preferences.diagnostics;
                 match result {
                     Ok(events) => center.events = events,
-                    Err(_) => center.show_notice("读取诊断日志失败", cx),
+                    Err(_) => center.show_error("读取诊断日志失败", cx),
                 }
                 center.pending = None;
                 cx.notify();
@@ -65,12 +84,11 @@ impl KunTerminalApp {
                 .spawn(async move { std::fs::write(path, report) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                let message = if result.is_ok() {
-                    "诊断报告已导出"
-                } else {
-                    "诊断报告导出失败"
-                };
-                app.preferences.diagnostics.show_notice(message, cx);
+                let center = &mut app.preferences.diagnostics;
+                match result {
+                    Ok(()) => center.show_notice("诊断报告已导出", cx),
+                    Err(_) => center.show_error("诊断报告导出失败", cx),
+                }
                 cx.notify();
             });
         })
@@ -84,21 +102,66 @@ impl KunTerminalApp {
         } else {
             center.pending = None;
             center.confirm_clear = false;
-            let message = if diagnostics::clear(self.config_store.config_dir()).is_ok() {
+            if diagnostics::clear(self.config_store.config_dir()).is_ok() {
                 center.events.clear();
-                "诊断日志已清空"
+                center.show_notice("诊断日志已清空", cx);
             } else {
-                "清空诊断日志失败"
-            };
-            center.show_notice(message, cx);
+                center.show_error("清空诊断日志失败", cx);
+            }
         }
         cx.notify();
     }
 }
 
+fn tone(level: Level, theme: &KunTheme) -> Tone {
+    match level {
+        Level::Routine => Tone {
+            dot: theme.muted,
+            text: theme.secondary_text(),
+            weight: FontWeight::MEDIUM,
+        },
+        Level::Notice => Tone {
+            dot: theme.accent_text(),
+            text: theme.accent_text(),
+            weight: FontWeight::MEDIUM,
+        },
+        Level::Warning => Tone {
+            dot: theme.warning,
+            text: theme.warning_text(),
+            weight: FontWeight::MEDIUM,
+        },
+        Level::Critical => Tone {
+            dot: theme.danger,
+            text: theme.error_text(),
+            weight: FontWeight::SEMIBOLD,
+        },
+    }
+}
+
+fn anomaly_hint(count: usize) -> String {
+    if count == 0 {
+        tr("无异常记录").to_owned()
+    } else if crate::i18n::english() {
+        format!(
+            "{count} {}",
+            if count == 1 { "anomaly" } else { "anomalies" }
+        )
+    } else {
+        format!("含 {count} 条异常")
+    }
+}
+
 impl Center {
     fn show_notice(&mut self, message: &'static str, cx: &mut Context<KunTerminalApp>) {
-        self.notice = Some(Timed::new(message, cx, |app| {
+        self.set_notice(message, false, cx);
+    }
+
+    fn show_error(&mut self, message: &'static str, cx: &mut Context<KunTerminalApp>) {
+        self.set_notice(message, true, cx);
+    }
+
+    fn set_notice(&mut self, text: &'static str, error: bool, cx: &mut Context<KunTerminalApp>) {
+        self.notice = Some(Timed::new(Notice { text, error }, cx, |app| {
             app.preferences.diagnostics.notice = None;
         }));
     }
@@ -144,79 +207,257 @@ impl Center {
         text
     }
 
-    pub(crate) fn render(&self, theme: &KunTheme, app: WeakEntity<KunTerminalApp>) -> AnyElement {
+    pub(crate) fn render(
+        &self,
+        theme: &KunTheme,
+        app: WeakEntity<KunTerminalApp>,
+        window: &Window,
+    ) -> AnyElement {
+        // Only the event rows scroll; keep the panel header, stats and tools fixed.
+        let list_max_h = (window.viewport_size().height - px(400.)).clamp(px(160.), px(560.));
         let refresh = app.clone();
         let copy = app.clone();
         let export = app.clone();
         let clear = app.clone();
         let cancel = app.clone();
-        let mut list = self.visible().peekable();
-        let empty = list.peek().is_none();
+
+        let total = self.events.len();
+        let crash_count = self.events.iter().filter(|e| e.kind.crash()).count();
+        let visible: Vec<&Event> = self.visible().collect();
+        let truncated = visible.len() > SHOWN_LIMIT;
+        let shown: Vec<&Event> = visible.iter().take(SHOWN_LIMIT).copied().collect();
+        let notice = self.notice.as_deref().copied();
+
+        let header = div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .justify_between()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(260.))
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(icon_tile(theme, IconName::Activity))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(tr("诊断中心")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.secondary_text())
+                                    .child(tr(
+                                        "本地记录事件类型、时间和异常代码位置，可导出最近 300 条。报告不含主机地址、终端内容或凭据。",
+                                    )),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(theme.line_soft)
+                    .bg(theme.canvas)
+                    .font_family("monospace")
+                    .text_size(px(11.))
+                    .text_color(theme.secondary_text())
+                    .child(format!(
+                        "KunTerminal {} · {} {}",
+                        env!("CARGO_PKG_VERSION"),
+                        std::env::consts::OS,
+                        std::env::consts::ARCH
+                    )),
+            );
+
+        let stat = |label: &'static str, value: String, extra: Option<String>, dot: bool| {
+            div()
+                .flex_1()
+                .min_w(px(132.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.line_soft)
+                .bg(theme.canvas)
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.secondary_text())
+                        .child(tr(label)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .when(dot, |el| {
+                            el.child(div().size(px(6.)).rounded_full().bg(theme.accent_text()))
+                        })
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(value),
+                        )
+                        .when_some(extra, |el, extra| {
+                            el.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.secondary_text())
+                                    .child(extra),
+                            )
+                        }),
+                )
+        };
+        let stats = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(stat(
+                "运行模式",
+                tr(if self.service {
+                    "后台会话常驻"
+                } else {
+                    "进程内会话"
+                })
+                .to_owned(),
+                None,
+                true,
+            ))
+            .child(stat(
+                "连接数",
+                self.connections.to_string(),
+                None,
+                false,
+            ))
+            .child(stat(
+                "终端标签",
+                self.tabs.to_string(),
+                None,
+                false,
+            ))
+            .child(stat(
+                "已记录事件",
+                total.to_string(),
+                Some(anomaly_hint(crash_count)),
+                false,
+            ));
+
         let tools = div()
             .flex()
             .flex_wrap()
-            .gap(px(6.))
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
             .child(
-                compact_button("diagnostic-refresh", tr("刷新"))
-                    .icon(IconName::RefreshCw)
-                    .on_click(move |_, _, cx| {
-                        let _ = refresh.update(cx, |app, cx| app.refresh_diagnostics(cx));
-                    }),
-            )
-            .child(
-                compact_button("diagnostic-copy", tr("复制报告"))
-                    .icon(IconName::Copy)
-                    .on_click(move |_, _, cx| {
-                        let _ = copy.update(cx, |app, cx| {
-                            let state = &mut app.preferences.diagnostics;
-                            cx.write_to_clipboard(ClipboardItem::new_string(state.report()));
-                            state.show_notice("诊断报告已复制", cx);
-                            cx.notify();
-                        });
-                    }),
-            )
-            .child(
-                compact_button("diagnostic-export", tr("导出报告"))
-                    .icon(IconName::Download)
-                    .primary()
-                    .on_click(move |_, _, cx| {
-                        let _ = export.update(cx, |app, cx| app.export_diagnostics(cx));
-                    }),
-            )
-            .when(!self.events.is_empty(), |row| {
-                row.child(
-                    compact_button(
-                        "diagnostic-clear",
-                        tr(if self.confirm_clear {
-                            "确认清空全部日志"
-                        } else {
-                            "清空日志"
-                        }),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        compact_button("diagnostic-refresh", tr("刷新"))
+                            .icon(IconName::RefreshCw)
+                            .on_click(move |_, _, cx| {
+                                let _ = refresh.update(cx, |app, cx| app.refresh_diagnostics(cx));
+                            }),
                     )
-                    .when(self.confirm_clear, |b| b.danger())
-                    .on_click(move |_, _, cx| {
-                        let _ = clear.update(cx, |app, cx| app.clear_diagnostics(cx));
+                    .child(
+                        compact_button("diagnostic-copy", tr("复制报告"))
+                            .icon(IconName::Copy)
+                            .on_click(move |_, _, cx| {
+                                let _ = copy.update(cx, |app, cx| {
+                                    let state = &mut app.preferences.diagnostics;
+                                    cx.write_to_clipboard(ClipboardItem::new_string(state.report()));
+                                    state.show_notice("诊断报告已复制", cx);
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        compact_button("diagnostic-export", tr("导出报告"))
+                            .icon(IconName::Download)
+                            .primary()
+                            .on_click(move |_, _, cx| {
+                                let _ = export.update(cx, |app, cx| app.export_diagnostics(cx));
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .when(self.confirm_clear, |row| {
+                        row.child(
+                            compact_button("diagnostic-cancel", tr("取消"))
+                                .ghost()
+                                .on_click(move |_, _, cx| {
+                                    let _ = cancel.update(cx, |app, cx| {
+                                        app.preferences.diagnostics.confirm_clear = false;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    })
+                    .when(!self.events.is_empty(), |row| {
+                        row.child(
+                            compact_button(
+                                "diagnostic-clear",
+                                tr(if self.confirm_clear {
+                                    "确认清空全部日志"
+                                } else {
+                                    "清空日志"
+                                }),
+                            )
+                            .icon(IconName::Trash)
+                            .when(self.confirm_clear, |b| b.danger())
+                            .when(!self.confirm_clear, |b| {
+                                b.ghost().tint(theme.danger_soft, theme.error_text())
+                            })
+                            .on_click(move |_, _, cx| {
+                                let _ = clear.update(cx, |app, cx| app.clear_diagnostics(cx));
+                            }),
+                        )
                     }),
-                )
-            })
-            .when(self.confirm_clear, |row| {
-                row.child(compact_button("diagnostic-cancel", tr("取消")).on_click(
-                    move |_, _, cx| {
-                        let _ = cancel.update(cx, |app, cx| {
-                            app.preferences.diagnostics.confirm_clear = false;
-                            cx.notify();
-                        });
-                    },
-                ))
-            });
-        let filters = [
-            (false, "diagnostic-all", "全部事件"),
-            (true, "diagnostic-crash", "崩溃与异常退出"),
-        ]
-        .map(|(flag, id, label)| {
+            );
+
+        let filter_chip = |id: &'static str, label: &'static str, flag: bool, count: usize| {
             let app = app.clone();
-            toggle_button(id, tr(label), self.crash_only == flag, theme).on_click(
-                move |_, _, cx| {
+            let selected = self.crash_only == flag;
+            toggle_button(id, tr(label), selected, theme)
+                .child(
+                    div()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(if selected { theme.surface } else { theme.canvas })
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.secondary_text())
+                        .child(count.to_string()),
+                )
+                .on_click(move |_, _, cx| {
                     let _ = app.update(cx, |app, cx| {
                         let center = &mut app.preferences.diagnostics;
                         center.crash_only = flag;
@@ -224,12 +465,241 @@ impl Center {
                         center.notice = None;
                         cx.notify();
                     });
-                },
-            )
+                })
+        };
+
+        let notice_view = notice.map(|notice| {
+            let color = if notice.error {
+                theme.error_text()
+            } else {
+                theme.secondary_text()
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(
+                    Icon::new(if notice.error {
+                        IconName::CircleAlert
+                    } else {
+                        IconName::CircleCheck
+                    })
+                    .size(px(13.))
+                    .text_color(if notice.error {
+                        theme.error_text()
+                    } else {
+                        theme.accent_text()
+                    }),
+                )
+                .child(div().text_xs().text_color(color).child(tr(notice.text)))
         });
-        let description = tr(
-            "本地记录事件类型、时间和异常代码位置，可导出最近 300 条。报告不含主机地址、终端内容或凭据。",
-        );
+        let filters = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(filter_chip("diagnostic-all", "全部事件", false, total))
+                    .child(filter_chip("diagnostic-crash", "崩溃与异常退出", true, crash_count)),
+            )
+            .when_some(notice_view, |row, notice| row.child(notice));
+
+        let column_header = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(6.))
+            .bg(theme.canvas)
+            .border_b_1()
+            .border_color(theme.line_soft)
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.secondary_text())
+            .child(div().w(px(132.)).flex_shrink_0().child(tr("时间")))
+            .child(div().flex_1().min_w_0().child(tr("事件")))
+            .child(div().w(px(80.)).flex_shrink_0().text_right().child(tr("来源")));
+
+        let mut list_card = div()
+            .flex()
+            .flex_col()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.line_soft)
+            .overflow_hidden()
+            .bg(theme.surface)
+            .child(column_header);
+
+        if shown.is_empty() {
+            let (title, hint) = if self.pending.is_some() {
+                (tr("正在加载…"), None)
+            } else if total == 0 {
+                (
+                    tr("暂无诊断记录"),
+                    Some(tr("进程启动、异常退出与连接事件会记录在这里。")),
+                )
+            } else {
+                (
+                    tr("暂无崩溃或异常退出记录"),
+                    Some(tr("切换到「全部事件」查看其他诊断记录。")),
+                )
+            };
+            list_card = list_card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.))
+                    .px(px(16.))
+                    .py(px(32.))
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .rounded_full()
+                            .bg(theme.canvas)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(if self.pending.is_some() {
+                                Spinner::new().with_size(px(14.)).into_any_element()
+                            } else {
+                                Icon::new(IconName::Inbox)
+                                    .size(px(15.))
+                                    .text_color(theme.muted_strong)
+                                    .into_any_element()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(title),
+                    )
+                    .when_some(hint, |el, hint| {
+                        el.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.secondary_text())
+                                .child(hint),
+                        )
+                    }),
+            );
+        } else {
+            let row_hover = theme.surface_hover;
+            let mut rows = div()
+                .id("diagnostic-list-scroll")
+                .flex()
+                .flex_col()
+                .max_h(list_max_h)
+                .overflow_y_scrollbar();
+            for (row_index, &event) in shown.iter().enumerate() {
+                let look = tone(event.kind.level(), theme);
+                let detail = event.detail();
+                let daemon = event.daemon;
+                let row = div()
+                    .id(SharedString::from(format!("diagnostic-row-{row_index}")))
+                    .mx(px(4.))
+                    .my(px(1.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .hover(move |style| style.bg(row_hover))
+                    .child(
+                        div()
+                            .w(px(132.))
+                            .flex_shrink_0()
+                            .font_family("monospace")
+                            .text_size(px(11.))
+                            .text_color(theme.secondary_text())
+                            .child(event.time()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(
+                                div()
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(look.dot),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .font_weight(look.weight)
+                                    .text_color(look.text)
+                                    .child(tr(event.kind.label())),
+                            )
+                            .when(!detail.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(theme.line_soft)
+                                        .bg(theme.canvas)
+                                        .font_family("monospace")
+                                        .text_size(px(11.))
+                                        .text_color(theme.secondary_text())
+                                        .child(detail),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(theme.line_soft)
+                                    .bg(theme.canvas)
+                                    .text_size(px(11.))
+                                    .text_color(theme.secondary_text())
+                                    .child(
+                                        Icon::new(if daemon {
+                                            IconName::Server
+                                        } else {
+                                            IconName::Monitor
+                                        })
+                                        .size(px(11.))
+                                        .text_color(theme.muted_strong),
+                                    )
+                                    .child(tr(if daemon { "会话服务" } else { "桌面端" })),
+                            ),
+                    );
+                rows = rows.child(row);
+            }
+            list_card = list_card.child(rows);
+        }
+
         let mut panel = div()
             .flex()
             .flex_col()
@@ -240,72 +710,20 @@ impl Center {
             .border_color(theme.line)
             .bg(theme.surface)
             .text_xs()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .child(
-                        Icon::new(IconName::Activity)
-                            .size(px(16.))
-                            .text_color(theme.accent_text()),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("诊断中心")),
-                    ),
-            )
-            .child(self.summary())
-            .child(div().text_color(theme.secondary_text()).child(description))
+            .child(header)
+            .child(stats)
             .child(tools)
-            .when_some(self.notice.as_deref().copied(), |el, text| {
-                el.child(div().text_color(theme.secondary_text()).child(tr(text)))
-            })
-            .child(div().flex().flex_wrap().gap(px(6.)).children(filters));
-        if empty {
-            panel = panel.child(div().text_color(theme.secondary_text()).child(tr(
-                if self.pending.is_some() {
-                    "正在加载…"
-                } else {
-                    "暂无诊断记录"
-                },
-            )));
-        }
-        panel
-            .children(list.take(50).map(|e| {
+            .child(filters)
+            .child(list_card);
+        if truncated {
+            panel = panel.child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .pt(px(8.))
-                    .border_t_1()
-                    .border_color(theme.line_soft)
-                    .child(div().text_color(theme.secondary_text()).child(e.time()))
-                    .child(div().text_color(theme.accent_text()).child(tr(if e.daemon {
-                        "会话服务"
-                    } else {
-                        "桌面端"
-                    })))
-                    .child(
-                        div()
-                            .text_color(if e.kind.crash() {
-                                theme.error_text()
-                            } else {
-                                theme.text
-                            })
-                            .child(format!("{}{}", tr(e.kind.label()), e.location())),
-                    )
-            }))
-            .when(self.visible().count() > 50, |el| {
-                el.child(
-                    div()
-                        .text_color(theme.secondary_text())
-                        .child(tr("列表显示前 50 条，导出可查看全部筛选记录。")),
-                )
-            })
-            .into_any_element()
+                    .text_size(px(11.))
+                    .text_color(theme.secondary_text())
+                    .child(tr("列表显示前 50 条，导出可查看全部筛选记录。")),
+            );
+        }
+        panel.into_any_element()
     }
 }
 

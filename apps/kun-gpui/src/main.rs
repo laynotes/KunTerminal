@@ -10,16 +10,26 @@ mod terminal_fonts;
 mod terminal_view;
 mod terminal_workspace;
 mod theme;
+#[cfg(target_os = "windows")]
+mod tray;
 mod update_install;
 mod views;
+
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::KunTerminalApp;
 use gpui_kit::assets::AllAssets;
 use gpui_kit::{
-    App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size,
+    App, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px,
+    size,
 };
 
-gpui_kit::actions!(kun_app, [Quit]);
+gpui_kit::actions!(kun_app, [Quit, TrayOpenWindow]);
+
+const UI_LOCK_FILE: &str = "ui.lock";
+const UI_ACTIVATE_FILE: &str = "ui.activate";
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -42,9 +52,33 @@ fn main() {
         diagnostics::finish();
         return;
     }
-    diagnostics::install(kun_core::ConfigStore::default_store().config_dir(), false);
+    let config_dir = kun_core::ConfigStore::default_store()
+        .config_dir()
+        .to_path_buf();
+    diagnostics::install(&config_dir, false);
+    let run_dir = config_dir.join("run");
+
+    // Only one UI process runs per user profile. A second launch wakes the
+    // resident instance instead of opening another UI over the same daemon.
+    let _ui_lock = match acquire_ui_lock(&run_dir) {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => return,
+        Err(_) => None,
+    };
+
     let desktop = persistence::DesktopRuntime::new();
-    let application = gpui_kit::application().with_assets(AllAssets);
+    let resident = desktop.backend.is_daemon();
+    let activate_path = run_dir.join(UI_ACTIVATE_FILE);
+    let application = gpui_kit::application()
+        .with_assets(AllAssets)
+        // Resident mode must outlive its last window so the tray/Dock entry
+        // can reopen it; in-process mode keeps the platform default (quit
+        // when the last window closes on Windows/Linux, stay on macOS).
+        .with_quit_mode(if resident {
+            QuitMode::Explicit
+        } else {
+            QuitMode::Default
+        });
     application.on_reopen(|cx| {
         if cx.has_global::<persistence::DesktopRuntime>() && cx.windows().is_empty() {
             reopen_windows(cx);
@@ -56,22 +90,36 @@ fn main() {
         terminal_fonts::register(cx.text_system());
         cx.bind_keys(terminal_view::key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &TrayOpenWindow, cx| show_main_window(cx));
         cx.on_app_quit(|cx| {
-            let (backend, port_forwards) = {
+            let (backend, port_forwards, run_dir, daemon) = {
                 let runtime = cx.global_mut::<persistence::DesktopRuntime>();
                 runtime.quitting = true;
                 let _ = runtime.flush();
                 (
-                    (!runtime.backend.is_daemon()).then(|| runtime.backend.clone()),
+                    runtime.backend.clone(),
                     runtime.port_forwards.clone(),
+                    runtime.config.config_dir().join("run"),
+                    runtime.backend.is_daemon(),
                 )
             };
             port_forwards.stop_all();
-            if let Some(backend) = backend {
+            if daemon {
+                // Quitting closes every session. Stopping the daemon closes
+                // all of its sessions; closing them individually is only a
+                // fallback for older daemons that cannot be stopped remotely.
+                if kun_core::daemon::DaemonBackend::shutdown(&run_dir).is_err() {
+                    for session in backend.list_sessions() {
+                        let _ = backend.close_session(&session.id);
+                    }
+                }
+            } else {
                 for session in backend.list_sessions() {
                     let _ = backend.close_session(&session.id);
                 }
             }
+            #[cfg(target_os = "windows")]
+            tray::close(cx);
             diagnostics::finish();
             std::future::ready(())
         })
@@ -86,9 +134,74 @@ fn main() {
             }
         })
         .detach();
+        #[cfg(target_os = "windows")]
+        if resident {
+            tray::install(cx);
+        }
         reopen_windows(cx);
+        spawn_activation_watcher(cx, activate_path);
         cx.activate(true);
     });
+}
+
+fn acquire_ui_lock(run_dir: &Path) -> std::io::Result<Option<File>> {
+    fs::create_dir_all(run_dir)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(run_dir.join(UI_LOCK_FILE))?;
+    match lock.try_lock() {
+        Ok(()) => {
+            // A marker left by an earlier session must not wake this one.
+            let _ = fs::remove_file(run_dir.join(UI_ACTIVATE_FILE));
+            Ok(Some(lock))
+        }
+        Err(fs::TryLockError::WouldBlock) => {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default();
+            let _ = fs::write(run_dir.join(UI_ACTIVATE_FILE), stamp.to_string());
+            Ok(None)
+        }
+        Err(fs::TryLockError::Error(err)) => Err(err),
+    }
+}
+
+fn spawn_activation_watcher(cx: &mut App, path: PathBuf) {
+    cx.spawn(async move |cx| {
+        let mut last = String::new();
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let Ok(current) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if current.is_empty() || current == last {
+                continue;
+            }
+            last = current;
+            let _ = cx.update(|cx| show_main_window(cx));
+        }
+    })
+    .detach();
+}
+
+/// Brings the existing windows forward, or restores the saved layout when
+/// the app is resident without a window.
+pub(crate) fn show_main_window(cx: &mut App) {
+    let windows = cx.windows();
+    if windows.is_empty() {
+        reopen_windows(cx);
+    } else {
+        for handle in windows {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        }
+    }
+    cx.activate(true);
 }
 
 fn reopen_windows(cx: &mut App) {
@@ -149,4 +262,32 @@ fn open_window(
         app
     })
     .detach_and_log_err(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_launch_signals_the_resident_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let activate = dir.path().join(UI_ACTIVATE_FILE);
+        fs::write(&activate, "stale").unwrap();
+
+        let first = acquire_ui_lock(dir.path())
+            .unwrap()
+            .expect("first instance acquires the lock");
+        assert!(!activate.exists(), "stale wake-up marker is cleared");
+
+        assert!(
+            acquire_ui_lock(dir.path()).unwrap().is_none(),
+            "a second launch must not acquire the lock"
+        );
+        assert!(!fs::read_to_string(&activate).unwrap().is_empty());
+
+        drop(first);
+        let third = acquire_ui_lock(dir.path()).unwrap();
+        assert!(third.is_some(), "closing the lock releases the instance");
+        assert!(!activate.exists());
+    }
 }

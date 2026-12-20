@@ -31,6 +31,9 @@ vte = "0.15"
 [build-dependencies]
 embed-resource = "3"
 
+[target.'cfg(target_os = "windows")'.dependencies]
+kun-tray = { path = "../../crates/kun-tray" }
+
 [dev-dependencies]
 ed25519-dalek = "3"
 gpui-kit = { workspace = true, features = ["test-support"] }
