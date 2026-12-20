@@ -439,8 +439,8 @@ fn release_notes_follow_the_interface_language(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         window.render_frame(cx);
         let chinese = painted(window);
-        assert!(chinese.contains("反向 SOCKS5 隧道"), "{chinese}");
-        assert!(!chinese.contains("Reverse SOCKS5 tunnel"), "{chinese}");
+        assert!(chinese.contains("快捷命令别名"), "{chinese}");
+        assert!(!chinese.contains("Quick command aliases"), "{chinese}");
     });
 
     cx.update(|_, cx| crate::i18n::set_language("en", cx));
@@ -449,10 +449,10 @@ fn release_notes_follow_the_interface_language(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let english = painted(window);
         assert!(
-            english.contains("Reverse SOCKS5 tunnel"),
+            english.contains("Quick command aliases"),
             "{english}"
         );
-        assert!(!english.contains("反向 SOCKS5 隧道"), "{english}");
+        assert!(!english.contains("快捷命令别名"), "{english}");
 
         cx.global_mut::<Center>().finish_check(Ok(Some(offer())), false);
         window.render_frame(cx);
