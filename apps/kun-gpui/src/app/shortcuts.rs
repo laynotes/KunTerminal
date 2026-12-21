@@ -430,6 +430,27 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn frequency_stepper_stays_compact_and_right_aligned(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        init_store(cx, &store);
+        let (_app, cx) = quick_actions_window(cx);
+        for width in [1500., 760.] {
+            cx.simulate_resize(size(px(width), px(840.)));
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                let left = window.find("decrement").bounds().left();
+                let right = window.find("increment").bounds().right();
+                let edge = window.find("settings-record-history").bounds().right();
+                // Measure inside the stepper's one-pixel border.
+                let span = right - left;
+                assert!((span - px(108.)).abs() <= px(1.), "stepper width: {span:?}");
+                assert!((edge - right).abs() <= px(2.), "switch: {edge:?}, stepper: {right:?}");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
     fn quick_actions_frequency_min_saves_and_tracks_other_windows(cx: &mut TestAppContext) {
         use crate::terminal_view::history::History;
         use gpui_kit::component::input::InputEvent;

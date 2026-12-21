@@ -345,6 +345,7 @@ fn render_automation(
                 tr("按当前筛选范围计数，达到此次数的命令才会显示。可设置 1–500 次。"),
                 NumberInput::new(&inputs.frequency_min)
                     .small()
+                    .flex_none()
                     .w(px(110.))
                     .accessibility_label(frequency)
                     .disabled(history.read_only)
