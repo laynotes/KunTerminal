@@ -1,21 +1,21 @@
-### Quick command aliases
+### Command history and frequency statistics
 
-- The Commands panel adds an **Aliases** tab: define aliases for common commands (for example `ll → ls -l`), choose the shells they apply to (Bash/Zsh, PowerShell, cmd), enable or disable them, edit, duplicate or delete entries, and preview the exact script that will be injected.
-- New local, SSH and IDE terminals automatically receive aliases after their first prompt. Saving, editing or deleting an alias also syncs all open sessions without reconnecting.
-- Aliases apply only to the current shell session; `~/.zshrc`, `$PROFILE` and the registry are never modified. Existing definitions in the shell are not overridden, and nested shells do not inherit aliases.
-- Injection runs silently: the command and its echo are hidden, nothing is added to command history or blocks, and SSH login commands wait for alias injection to finish before running.
+- **Command history is on by default.** Upgrades preserve a saved opt-out. All windows share the last 500 commands, encrypted on this device. Turn recording off in **Settings → Quick Actions**, or start a command with a space to skip it.
+- **Frequency** shows commands used at least 5 times within the current filters. Sort by count or most recent use. Click **At least 5 uses** to change the minimum, or enter any value from 1 to 500 in **Quick Actions**. Returning from **Records** restores your filters and scroll position.
+- Convert a history entry to a quick command or a single-line alias. Duplicate commands trigger a warning, and aliases created from history start disabled. Remove sensitive arguments before saving. Plain commands and aliases are stored separately as plain text in your configuration.
 
-### Background session service and system tray
+### AI provider management
 
-- New **Background session service** mode (off by default): local and SSH sessions stay alive in a separate session service. Closing the window keeps the app in the system tray (the Dock on macOS), so you can reopen it and replay output at any time.
-- The tray menu offers **Open window** and **Quit**; quitting stops the background service and closes every session. The service follows the UI process lifetime and cleans up sessions and runtime files when the UI exits or crashes.
-- The app now runs as a single instance; launching it again focuses the existing window. The Windows application icon has been updated.
+- View and switch providers under **AI → Providers → API providers**. Add and edit providers in a separate dialog. Only the first provider defaults to active. Duplicating a provider omits the API key and custom headers.
+- **Test connection** checks the model list endpoint and shows response time. Search the fetched list or enter a model name manually. Enable **Multimodal** to send images to compatible models.
+- Advanced settings now include request timeouts and custom headers. API keys and header values are encrypted on disk. Changing the service address or provider type prevents reuse of the previous credentials.
 
-### Diagnostics center
+### Settings and background sessions
 
-- The diagnostics event list now uses severity colors, shows full timestamps (`YYYY-MM-DD HH:MM:SS`), source locations and panic causes, and keeps the header, summary, actions and filters fixed while only the event list scrolls.
+- **Shortcuts** is now **Quick Actions**, with controls for command history, automatic alias application and keyboard shortcuts. You can still apply aliases manually to the current session when automatic application is off.
+- SSH keepalive and reconnect settings, the concurrent transfer limit and terminal font now save automatically. The settings header is more compact, and the frequency control stays narrow on wide screens.
+- Reopening a window with background sessions enabled no longer displays alias setup scripts. Fixed an issue that could remove existing aliases when the prompt was slow to return, and false conflict reports caused by command echo in Windows cmd.
 
-### Installation
+### Before upgrading
 
-- Installers are provided for macOS (Apple Silicon, Intel), Windows x64, and Linux x64 / ARM64.
-- Save files and finish transfers before upgrading. Restarting may interrupt terminal sessions and port forwarding.
+- Save your files and finish transfers before restarting. Restarting ends existing terminal sessions and port forwards. For manual upgrades, quit the app completely before launching the new version so the background service is updated too.

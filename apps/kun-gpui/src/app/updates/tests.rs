@@ -413,6 +413,17 @@ fn update_actions_align_and_notes_follow_the_offered_version(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn release_notes_follow_the_interface_language(cx: &mut TestAppContext) {
+    // Check the titles of the actual release files, which change each release.
+    fn first_heading(notes: &str) -> &str {
+        notes
+            .lines()
+            .map(|line| line.trim_start_matches('#').trim())
+            .find(|line| !line.is_empty())
+            .expect("release notes must not be empty")
+    }
+    let zh = first_heading(include_str!("../../../../../packaging/release-notes.md"));
+    let en = first_heading(include_str!("../../../../../packaging/release-notes.en.md"));
+    assert_ne!(zh, en);
     let previous = if crate::i18n::english() { "en" } else { "zh" };
     let _dir = setup(cx);
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -439,8 +450,8 @@ fn release_notes_follow_the_interface_language(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         window.render_frame(cx);
         let chinese = painted(window);
-        assert!(chinese.contains("快捷命令别名"), "{chinese}");
-        assert!(!chinese.contains("Quick command aliases"), "{chinese}");
+        assert!(chinese.contains(zh), "{chinese}");
+        assert!(!chinese.contains(en), "{chinese}");
     });
 
     cx.update(|_, cx| crate::i18n::set_language("en", cx));
@@ -448,11 +459,8 @@ fn release_notes_follow_the_interface_language(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         window.render_frame(cx);
         let english = painted(window);
-        assert!(
-            english.contains("Quick command aliases"),
-            "{english}"
-        );
-        assert!(!english.contains("快捷命令别名"), "{english}");
+        assert!(english.contains(en), "{english}");
+        assert!(!english.contains(zh), "{english}");
 
         cx.global_mut::<Center>().finish_check(Ok(Some(offer())), false);
         window.render_frame(cx);
