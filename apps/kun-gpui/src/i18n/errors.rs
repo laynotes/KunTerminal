@@ -27,6 +27,22 @@ fn translated_message(message: &str) -> Option<String> {
     if label != message {
         return Some(label.to_owned());
     }
+    // Both manifest checks and downloads append the mirror count to the
+    // original GitHub error only after all fallback attempts fail.
+    if let Some((reason, count)) = message
+        .strip_suffix(" 个加速镜像）")
+        .and_then(|s| s.rsplit_once("（已尝试 "))
+        && let Ok(count) = count.parse::<usize>()
+    {
+        let noun = if count == 1 { "mirror" } else { "mirrors" };
+        return Some(format!("{} (Tried {count} {noun})", tr(reason)));
+    }
+    if let Some(target) = message
+        .strip_prefix("本次发布没有适用于 ")
+        .and_then(|s| s.strip_suffix(" 的更新包。"))
+    {
+        return Some(format!("This release has no update package for {target}."));
+    }
     if let Some((action, tail)) = message.split_once('「') {
         if let Some((path, detail)) = tail.rsplit_once("」失败：") {
             let translated = tr(action);
@@ -175,6 +191,102 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "无法读取当前目录" => "Could not read the current directory",
         "处理本地图片失败" => "Could not process the local image",
         "无法加载系统证书" => "Could not load system certificates",
+        "无法加载系统证书。" => "Could not load system certificates.",
+        "请输入有效的 HTTPS 镜像地址，不含账号、参数或片段。" => {
+            "Enter an HTTPS mirror URL without credentials, query parameters or fragments."
+        }
+        "该地址已由 GitHub 或内置镜像提供。" => {
+            "This address belongs to GitHub or a built-in mirror."
+        }
+        "该镜像已添加。" => "This mirror is already on the list.",
+        "最多可添加 8 个自定义镜像。" => "You can add up to 8 custom mirrors.",
+        "该镜像已被移除，请重新添加。" => "This mirror was removed. Add it again.",
+        "该更新源没有提供更新清单。" => "No update manifest was found on this source.",
+        "无法保存更新设置" => "Could not save update settings",
+        "无法创建更新临时目录" => "Could not create a temporary folder for the update",
+        "当前构建没有有效的更新公钥，请使用 GitHub 发布版。" => {
+            "Missing update verification key. Use a GitHub release build."
+        }
+        "未配置有效的更新公钥，已禁用在线更新。" => {
+            "Online updates are disabled because the update verification key is missing or invalid."
+        }
+        "当前平台暂不支持在线更新，请从 GitHub Releases 手动安装。" => {
+            "Online updates are unavailable on this platform. Install manually from GitHub Releases."
+        }
+        "无法启动更新任务。" => "Could not start the update task.",
+        "连接 GitHub 超时，请检查网络或代理。" => {
+            "The connection to GitHub timed out. Check your network or proxy."
+        }
+        "无法连接 GitHub，请检查网络、系统证书或代理。" => {
+            "Could not connect to GitHub. Check your network, system certificates or proxy."
+        }
+        "在线更新仅支持 HTTP 或 HTTPS 代理。" => {
+            "Online updates only support HTTP or HTTPS proxies."
+        }
+        "GitHub 更新重定向地址不受信任。" => {
+            "GitHub redirected the update request to an untrusted URL."
+        }
+        "GitHub 更新重定向次数过多。" => {
+            "Too many redirects while fetching the update from GitHub."
+        }
+        "GitHub 发布文件不存在，请稍后再试。" => {
+            "GitHub release file not found. Try again later."
+        }
+        "GitHub 拒绝了访问请求，请检查网络或访问权限。" => {
+            "GitHub denied access. Check your network or permissions."
+        }
+        "GitHub 请求过于频繁，请稍后再试。" => {
+            "GitHub rate limit reached. Try again later."
+        }
+        "GitHub 暂时不可用，请稍后再试。" => {
+            "GitHub is temporarily unavailable. Try again later."
+        }
+        "GitHub 更新请求失败。" => "The update request to GitHub failed.",
+        "GitHub 返回文件超过大小限制。" => {
+            "The file returned by GitHub exceeds the size limit."
+        }
+        "更新清单过大。" => "The update manifest is too large.",
+        "GitHub 缺少更新清单签名。" => {
+            "The update manifest signature is missing from GitHub."
+        }
+        "更新清单签名验证失败。" => "Update manifest signature verification failed.",
+        "更新签名格式无效。" => "Invalid update signature format.",
+        "更新清单格式不正确。" => "Invalid update manifest format.",
+        "无法识别当前应用版本。" => "Could not identify the installed app version.",
+        "无法识别更新版本。" => "Could not identify the update version.",
+        "稳定版更新清单包含非正式版本。" => {
+            "The stable update manifest lists a non-stable version."
+        }
+        "更新清单中的发布日期无效。" => {
+            "The release date in the update manifest is invalid."
+        }
+        "更新包格式或大小不受支持。" => "Unsupported update package format or size.",
+        "更新包 SHA-256 格式无效。" => "Invalid SHA-256 format for the update package.",
+        "更新包下载地址与版本或平台不匹配。" => {
+            "The download URL does not match the update version or platform."
+        }
+        "GitHub 上找不到该版本的更新包。" => {
+            "GitHub has no update package for this version."
+        }
+        "已取消下载" => "Download canceled",
+        "更新服务器不支持从当前位置续传。" => {
+            "The server cannot resume the download at this position."
+        }
+        "更新下载中断，请稍后重试。" => {
+            "Update download interrupted. Please try again later."
+        }
+        "更新文件过大，内存不足。" => "Not enough memory for the update file.",
+        "更新包大小或 SHA-256 校验失败。" => {
+            "Update package size or SHA-256 verification failed."
+        }
+        "更新包签名验证失败。" => "Update package signature verification failed.",
+        "无法创建更新临时文件。" => "Could not create a temporary update file.",
+        "无法保存更新包，请检查磁盘空间。" => {
+            "Could not save the update package. Check available disk space."
+        }
+        "无法保存更新包，请检查目录权限。" => {
+            "Could not save the update package. Check folder permissions."
+        }
         "连接 AI 服务失败" => "Could not connect to the AI service",
         "拉取模型列表超时。" => "Fetching models timed out.",
         "模型列表返回无效 JSON。" => "The model list response is not valid JSON.",

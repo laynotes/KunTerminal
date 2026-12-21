@@ -692,6 +692,40 @@ mod tests {
     }
 
     #[test]
+    fn update_errors_localize_mirror_counts_and_preserve_details() {
+        let previous = ENGLISH.replace(true);
+        for (message, expected) in [
+            (
+                "更新下载中断，请稍后重试。",
+                "Update download interrupted. Please try again later.",
+            ),
+            (
+                "GitHub 暂时不可用，请稍后再试。（已尝试 1 个加速镜像）",
+                "GitHub is temporarily unavailable. Try again later. (Tried 1 mirror)",
+            ),
+            (
+                "连接 GitHub 超时，请检查网络或代理。（已尝试 12 个加速镜像）",
+                "The connection to GitHub timed out. Check your network or proxy. (Tried 12 mirrors)",
+            ),
+            (
+                "本次发布没有适用于 macos-aarch64 的更新包。",
+                "This release has no update package for macos-aarch64.",
+            ),
+            (
+                "更新包签名验证失败。",
+                "Update package signature verification failed.",
+            ),
+            (
+                "无法创建更新临时目录：/下载/tmp",
+                "Could not create a temporary folder for the update: /下载/tmp",
+            ),
+        ] {
+            assert_eq!(error(message), expected);
+        }
+        ENGLISH.set(previous);
+    }
+
+    #[test]
     fn translate_only_known_error_text_without_rewriting_paths_or_diagnostics() {
         ENGLISH.set(true);
         assert_eq!(

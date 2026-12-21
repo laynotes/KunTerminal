@@ -1,20 +1,26 @@
 //! One release check and download per process, shared by all desktop windows.
 mod install;
+mod mirror_form;
+mod mirror_list;
 mod notes;
 mod view;
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use gpui_kit::{App, Context, Global, WeakEntity};
-use kun_core::update::{self, Update, mirrors::Mirror};
+use kun_core::update::{
+    self, DownloadProgress, DownloadResume, Update,
+    mirrors::{GITHUB_ID, Mirror, Sources},
+};
 use serde::{Deserialize, Serialize};
 
 use super::KunTerminalApp;
@@ -43,8 +49,10 @@ struct Preferences {
     /// `None` follows the UI language (mirrors on for Chinese, off otherwise);
     /// an explicit choice persists across language switches.
     use_mirrors: Option<bool>,
-    /// Built-in mirror ids in the user's preferred order; empty means default.
+    /// Ordered source IDs, including GitHub once the user moves a source.
     mirror_order: Vec<String>,
+    removed_mirrors: Vec<String>,
+    custom_mirrors: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -56,6 +64,8 @@ impl Default for Preferences {
             last_check: 0,
             use_mirrors: None,
             mirror_order: Vec::new(),
+            removed_mirrors: Vec::new(),
+            custom_mirrors: Vec::new(),
         }
     }
 }
@@ -69,16 +79,43 @@ impl Preferences {
         self.mirrors_enabled_for(crate::i18n::english())
     }
 
-    fn move_mirror(&mut self, index: usize, delta: isize) -> bool {
-        let mut order = update::mirrors::resolve_order(&self.mirror_order);
-        let target = index as isize + delta;
-        if index >= order.len() || target < 0 || target as usize >= order.len() {
+    fn ordered_sources(&self, order: &[String]) -> Sources {
+        Sources::resolve(order, &self.custom_mirrors, &self.removed_mirrors)
+    }
+
+    fn sources(&self) -> Sources {
+        self.ordered_sources(&self.mirror_order)
+    }
+
+    fn move_source(&mut self, index: usize, delta: isize) -> bool {
+        let mut ids: Vec<_> = self
+            .sources()
+            .iter()
+            .map(|mirror| mirror.map_or(GITHUB_ID, |m| m.id.as_ref()).to_owned())
+            .collect();
+        let Some(target) = index.checked_add_signed(delta) else {
+            return false;
+        };
+        if index >= ids.len() || target >= ids.len() || target == index {
             return false;
         }
-        order.swap(index, target as usize);
-        self.mirror_order = order.iter().map(|mirror| mirror.id.to_owned()).collect();
+        ids.swap(index, target);
+        self.mirror_order = ids;
         true
     }
+
+    fn normalize_mirrors(&mut self) {
+        self.custom_mirrors = self
+            .ordered_sources(&[])
+            .iter()
+            .flatten()
+            .filter(|m| m.is_custom())
+            .map(|m| m.base.to_string())
+            .collect();
+        self.removed_mirrors
+            .retain(|id| update::mirrors::builtin().iter().any(|m| m.id == *id));
+    }
+
     fn due(&self, now: u64) -> bool {
         self.auto_check
             && (self.last_check == 0
@@ -134,7 +171,7 @@ enum Activity {
     Idle,
     Checking,
     Downloading {
-        bytes: u64,
+        progress: DownloadProgress,
         cancel: Arc<AtomicBool>,
     },
     Confirming,
@@ -146,12 +183,21 @@ struct Center {
     windows: Vec<WeakEntity<KunTerminalApp>>,
     path: PathBuf,
     prefs: Preferences,
+    probes: HashMap<String, Probe>,
+    next_probe: u64,
     activity: Activity,
     offer: Option<Update>,
+    // Unverified bytes for this offer only. The worker owns them while downloading.
+    resume: DownloadResume,
     package: Option<Arc<Package>>,
     problem: Option<String>,
     checked: bool,
     in_place: bool,
+}
+
+enum Probe {
+    Running(u64),
+    Finished(Result<Duration, String>),
 }
 
 impl Global for Center {}
@@ -175,16 +221,20 @@ impl Center {
         // Keep update options outside config.json. Updating them never reads
         // or rewrites SSH credentials or requires a saved connection.
         let path = root.join("updates.json");
-        let prefs = fs::read(&path)
+        let mut prefs: Preferences = fs::read(&path)
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
+        prefs.normalize_mirrors();
         Self {
             windows: Vec::new(),
             path,
             prefs,
+            probes: HashMap::new(),
+            next_probe: 0,
             activity: Activity::Idle,
             offer: None,
+            resume: DownloadResume::default(),
             package: None,
             problem: None,
             checked: false,
@@ -196,11 +246,126 @@ impl Center {
         !matches!(self.activity, Activity::Idle)
     }
 
-    fn active_mirrors(&self) -> Vec<Mirror> {
+    // Keep the original failure so an already visible message follows a
+    // language change in both the settings page and the update popup.
+    fn localized_problem(&self) -> Option<String> {
+        let mut message = crate::i18n::error(self.problem.as_deref()?);
+        if !self.resume.is_empty()
+            && let Some(offer) = &self.offer
+        {
+            let percent = (self.resume.len() as u64).saturating_mul(100) / offer.size.max(1);
+            if crate::i18n::english() {
+                message.push_str(&format!(" You can resume from {percent}%."));
+            } else {
+                message.push_str(&format!(" 可从 {percent}% 继续下载。"));
+            }
+        }
+        Some(message)
+    }
+
+    fn active_sources(&self) -> Sources {
         if self.prefs.mirrors_enabled() {
-            update::mirrors::resolve_order(&self.prefs.mirror_order)
+            self.prefs.sources()
         } else {
-            Vec::new()
+            Sources::github_first(&[])
+        }
+    }
+
+    fn save_mirror(&mut self, replacing: Option<&str>, input: &str) -> Result<(), String> {
+        let mirror = Mirror::custom(input)?;
+        if self
+            .prefs
+            .custom_mirrors
+            .iter()
+            .any(|url| url == &mirror.base)
+        {
+            return if replacing == Some(mirror.id.as_ref()) {
+                Ok(())
+            } else {
+                Err("该镜像已添加。".into())
+            };
+        }
+        let index = if let Some(id) = replacing {
+            let index = self
+                .prefs
+                .custom_mirrors
+                .iter()
+                .position(|url| Mirror::custom(url).is_ok_and(|m| m.id == id))
+                .ok_or("该镜像已被移除，请重新添加。")?;
+            Some(index)
+        } else {
+            if self.prefs.custom_mirrors.len() >= update::mirrors::MAX_CUSTOM {
+                return Err("最多可添加 8 个自定义镜像。".into());
+            }
+            None
+        };
+        if !self.configure(|p| {
+            if let Some(index) = index {
+                p.custom_mirrors[index] = mirror.base.into_owned();
+                for id in &mut p.mirror_order {
+                    if Some(id.as_str()) == replacing {
+                        *id = mirror.id.to_string();
+                    }
+                }
+            } else {
+                p.custom_mirrors.push(mirror.base.into_owned());
+            }
+        }) {
+            return Err(self.problem.clone().unwrap_or_default());
+        }
+        if let Some(id) = replacing {
+            self.probes.remove(id);
+        }
+        Ok(())
+    }
+
+    fn remove_mirror(&mut self, id: &str) -> bool {
+        let sources = self.prefs.sources();
+        let Some(mirror) = sources.iter().flatten().find(|m| m.id == id) else {
+            return false;
+        };
+        if !self.configure(|p| {
+            p.mirror_order.retain(|entry| entry != id);
+            if mirror.is_custom() {
+                p.custom_mirrors.retain(|url| url != &mirror.base);
+            } else {
+                p.removed_mirrors.push(id.to_owned());
+            }
+        }) {
+            return false;
+        }
+        self.probes.remove(id);
+        true
+    }
+
+    fn test_source(mirror: Option<Mirror>, cx: &mut App) {
+        let id = mirror
+            .as_ref()
+            .map_or(GITHUB_ID, |m| m.id.as_ref())
+            .to_owned();
+        let state = cx.global_mut::<Self>();
+        if matches!(state.probes.get(&id), Some(Probe::Running(_))) {
+            return;
+        }
+        state.next_probe += 1;
+        let token = state.next_probe;
+        state.probes.insert(id.clone(), Probe::Running(token));
+        let task = cx
+            .background_executor()
+            .spawn(async move { update::test_source(PUBLIC_KEY, mirror.as_ref()) });
+        cx.spawn(async move |cx| {
+            let result = task.await;
+            cx.update(|cx| cx.global_mut::<Self>().finish_probe(&id, token, result));
+        })
+        .detach();
+    }
+
+    fn finish_probe(&mut self, id: &str, token: u64, result: Result<Duration, String>) {
+        // A source may have been edited, removed or added back while testing.
+        if let Some(probe) = self.probes.get_mut(id)
+            && matches!(probe, Probe::Running(active) if *active == token)
+        {
+            *probe = Probe::Finished(result);
         }
     }
 
@@ -208,10 +373,7 @@ impl Center {
         let mut prefs = self.prefs.clone();
         change(&mut prefs);
         if let Err(error) = prefs.save(&self.path) {
-            self.problem = Some(format!(
-                "{} {error}",
-                t("无法保存更新设置。", "Could not save update settings.")
-            ));
+            self.problem = Some(format!("无法保存更新设置：{error}"));
             return false;
         }
         self.prefs = prefs;
@@ -226,6 +388,7 @@ impl Center {
             && self.configure(|prefs| prefs.skipped = Some(version))
         {
             self.offer = None;
+            self.resume = DownloadResume::default();
             self.package = None;
             self.problem = None;
         }
@@ -255,9 +418,12 @@ impl Center {
                     .as_ref()
                     .zip(next.as_ref())
                     .is_some_and(|(old, new)| {
-                        old.version == new.version && old.sha256 == new.sha256
+                        old.version == new.version
+                            && old.sha256 == new.sha256
+                            && old.size == new.size
                     });
                 if !unchanged {
+                    self.resume = DownloadResume::default();
                     self.package = None;
                 }
                 self.offer = next;
@@ -295,23 +461,18 @@ impl Center {
     fn run_check(manual: bool, cx: &mut App) {
         if !update::valid_public_key(PUBLIC_KEY) {
             if manual {
-                cx.global_mut::<Self>().problem = Some(
-                    t(
-                        "当前构建没有有效的更新公钥，请使用 GitHub 发布版。",
-                        "Missing update verification key. Use a GitHub release build.",
-                    )
-                    .into(),
-                );
+                cx.global_mut::<Self>().problem =
+                    Some("当前构建没有有效的更新公钥，请使用 GitHub 发布版。".into());
             }
             return;
         }
-        let mirrors = cx.global::<Self>().active_mirrors();
+        let sources = cx.global::<Self>().active_sources();
         let state = cx.global_mut::<Self>();
         state.activity = Activity::Checking;
         state.problem = None;
-        let check = cx.background_executor().spawn(async move {
-            update::check_with_mirrors(VERSION, PUBLIC_KEY, &mirrors)
-        });
+        let check = cx
+            .background_executor()
+            .spawn(async move { update::check_with_sources(VERSION, PUBLIC_KEY, &sources) });
         cx.spawn(async move |cx| {
             let result = check.await;
             cx.update(|cx| {
@@ -325,7 +486,7 @@ impl Center {
     }
 
     fn start_download(cx: &mut App) {
-        let mirrors = cx.global::<Self>().active_mirrors();
+        let sources = cx.global::<Self>().active_sources();
         let state = cx.global_mut::<Self>();
         if !state.in_place || state.busy() || state.package.is_some() {
             return;
@@ -333,63 +494,78 @@ impl Center {
         let Some(offer) = state.offer.clone() else {
             return;
         };
+        let mut resume = std::mem::take(&mut state.resume);
         let cancel = Arc::new(AtomicBool::new(false));
         state.activity = Activity::Downloading {
-            bytes: 0,
+            progress: DownloadProgress {
+                source: sources
+                    .iter()
+                    .next()
+                    .flatten()
+                    .map_or("GitHub".into(), |mirror| mirror.name.clone()),
+                bytes: resume.len() as u64,
+                attempt: 1,
+            },
             cancel: cancel.clone(),
         };
         state.problem = None;
-        let (tx, rx) = async_channel::bounded::<u64>(1);
-        let worker_cancel = cancel.clone();
+        let (tx, rx) = async_channel::bounded(1);
         let worker = cx.background_executor().spawn(async move {
-            let dir = tempfile::Builder::new()
+            let result = tempfile::Builder::new()
                 .prefix("KunTerminal-update-")
                 .tempdir()
-                .map_err(|e| e.to_string())?;
-            let path = update::download_with_mirrors(
-                &offer,
-                PUBLIC_KEY,
-                dir.path(),
-                &worker_cancel,
-                &mirrors,
-                |bytes| {
-                    let _ = tx.try_send(bytes);
-                },
-            )?;
-            Ok::<_, String>(Package {
-                _directory: dir,
-                path,
-            })
+                .map_err(|e| format!("无法创建更新临时目录：{e}"))
+                .and_then(|dir| {
+                    let path = update::download_resumable(
+                        &offer,
+                        PUBLIC_KEY,
+                        dir.path(),
+                        &cancel,
+                        &sources,
+                        &mut resume,
+                        |progress| {
+                            let _ = tx.force_send(progress);
+                        },
+                    )?;
+                    Ok(Package {
+                        _directory: dir,
+                        path,
+                    })
+                });
+            (result, resume)
         });
         cx.spawn(async move |cx| {
-            let mut last = None;
-            while let Ok(progress) = rx.recv().await {
-                if last.is_some_and(|at: Instant| at.elapsed() < Duration::from_millis(100)) {
-                    continue;
-                }
-                last = Some(Instant::now());
+            while let Ok(latest) = rx.recv().await {
                 cx.update(|cx| {
-                    if let Activity::Downloading { bytes, .. } =
+                    if let Activity::Downloading { progress, .. } =
                         &mut cx.global_mut::<Self>().activity
                     {
-                        *bytes = progress;
+                        *progress = latest;
                     }
                 });
             }
-            let result = worker.await;
-            cx.update(|cx| {
-                let center = cx.global_mut::<Self>();
-                center.activity = Activity::Idle;
-                if cancel.load(Ordering::Acquire) {
-                    return;
-                }
-                match result {
-                    Ok(package) => center.package = Some(Arc::new(package)),
-                    Err(error) => center.problem = Some(error),
-                }
-            });
+            let (result, resume) = worker.await;
+            cx.update(|cx| cx.global_mut::<Self>().finish_download(result, resume));
         })
         .detach();
+    }
+
+    fn finish_download(&mut self, result: Result<Package, String>, resume: DownloadResume) {
+        let Activity::Downloading { cancel, .. } = &self.activity else {
+            return;
+        };
+        let cancelled = cancel.load(Ordering::Acquire);
+        self.activity = Activity::Idle;
+        if cancelled {
+            return;
+        }
+        match result {
+            Ok(package) => self.package = Some(Arc::new(package)),
+            Err(error) => {
+                self.resume = resume;
+                self.problem = Some(error);
+            }
+        }
     }
 
     fn cancel(&self) {

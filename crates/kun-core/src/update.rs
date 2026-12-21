@@ -1,19 +1,20 @@
 //! Signed stable releases. Both entry points block and belong on a worker.
 //! Authenticate the exact manifest bytes before trusting any of its fields.
+pub mod mirrors;
 #[cfg(test)]
 mod tests;
-pub mod mirrors;
 mod transport;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, VerifyingKey};
-use mirrors::Mirror;
+use mirrors::{Mirror, Sources};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -28,7 +29,7 @@ const CANCELLED: &str = "已取消下载";
 const INVALID_KEY: &str = "未配置有效的更新公钥，已禁用在线更新。";
 const CHECK_LIMIT: Duration = Duration::from_secs(45);
 // One candidate (manifest + signature) must finish inside this budget so a
-// black-holed GitHub connection leaves room for every configured mirror.
+// stalled source leaves room for the remaining candidates.
 const CHECK_ATTEMPT: Duration = Duration::from_secs(10);
 const CHECK_IDLE: Duration = Duration::from_secs(10);
 const DOWNLOAD_IDLE: Duration = Duration::from_secs(15);
@@ -208,49 +209,67 @@ pub fn check_with_mirrors(
     public_key: &str,
     mirrors: &[Mirror],
 ) -> Result<Option<Update>, String> {
+    check_with_sources(current, public_key, &Sources::github_first(mirrors))
+}
+
+/// Check each source in the order selected by the user.
+pub fn check_with_sources(
+    current: &str,
+    public_key: &str,
+    sources: &Sources,
+) -> Result<Option<Update>, String> {
     key(public_key)?;
     platform()?;
-    let manifest = format!("{RELEASES}/latest/download/latest.json");
-    let signature = format!("{manifest}.sig");
-    transport::run(CHECK_LIMIT, async {
+    let extra = sources
+        .mirror_count()
+        .saturating_sub(mirrors::builtin().len())
+        .min(mirrors::MAX_CUSTOM);
+    transport::run(CHECK_LIMIT + CHECK_ATTEMPT * extra as u32, async {
         let client = transport::Client::new()?;
-        let primary = timeout(
-            CHECK_ATTEMPT,
-            fetch_manifest(
-                &client,
-                &manifest,
-                &signature,
-                transport::Access::GitHub,
-                current,
-                public_key,
-            ),
-        )
-        .await;
-        let primary_error = match primary {
+        check_candidates(sources, async |mirror| {
+            fetch_manifest(&client, mirror, current, public_key).await
+        })
+        .await
+    })
+}
+
+async fn check_candidates(
+    sources: &Sources,
+    mut fetch: impl AsyncFnMut(Option<&Mirror>) -> Result<CheckedManifest, transport::Failure>,
+) -> Result<Option<Update>, String> {
+    use transport::Failure;
+    let mut github_error = transport::TIMEOUT.to_owned();
+    for mirror in sources.iter() {
+        match timeout(CHECK_ATTEMPT, fetch(mirror)).await {
             Ok(Ok(CheckedManifest::Verified(update))) => return Ok(update),
+            // A missing file or invalid response from a mirror is never
+            // authoritative, including when the mirror was ranked first.
+            _ if mirror.is_some() => continue,
             Ok(Ok(CheckedManifest::Missing)) => return Ok(None),
-            Ok(Err(transport::Failure::Stop(message))) => return Err(message),
-            Ok(Err(transport::Failure::Retry(message))) => message,
-            Err(_) => transport::TIMEOUT.to_owned(),
-        };
-        for mirror in mirrors {
-            let attempt = timeout(
-                CHECK_ATTEMPT,
-                fetch_manifest(
-                    &client,
-                    &mirror.url_for(&manifest),
-                    &mirror.url_for(&signature),
-                    transport::Access::mirror(mirror),
-                    current,
-                    public_key,
-                ),
-            )
-            .await;
-            if let Ok(Ok(CheckedManifest::Verified(update))) = attempt {
-                return Ok(update);
-            }
+            Ok(Err(Failure::Stop(message) | Failure::Restart(message))) => return Err(message),
+            Ok(Err(Failure::Retry(message))) => github_error = message,
+            Err(_) => {}
         }
-        Err(mirrors_failed(primary_error, mirrors.len()))
+    }
+    Err(mirrors_failed(github_error, sources.mirror_count()))
+}
+
+/// Test exactly one source, with the same proxy, redirect, timeout and
+/// signature checks used by the updater. No fallback or installer download.
+pub fn test_source(public_key: &str, mirror: Option<&Mirror>) -> Result<Duration, String> {
+    key(public_key)?;
+    let start = Instant::now();
+    transport::run(CHECK_ATTEMPT, async {
+        let client = transport::Client::new()?;
+        match fetch_manifest(&client, mirror, "0.0.0", public_key).await {
+            Ok(CheckedManifest::Verified(_)) => Ok(start.elapsed()),
+            Ok(CheckedManifest::Missing) => Err("该更新源没有提供更新清单。".into()),
+            Err(
+                transport::Failure::Stop(message)
+                | transport::Failure::Retry(message)
+                | transport::Failure::Restart(message),
+            ) => Err(message),
+        }
     })
 }
 
@@ -261,20 +280,27 @@ enum CheckedManifest {
 
 async fn fetch_manifest(
     client: &transport::Client,
-    manifest_url: &str,
-    signature_url: &str,
-    access: transport::Access,
+    mirror: Option<&Mirror>,
     current: &str,
     public_key: &str,
 ) -> Result<CheckedManifest, transport::Failure> {
+    let canonical = format!("{RELEASES}/latest/download/latest.json");
+    let (manifest_url, access) = match mirror {
+        Some(mirror) => (
+            mirror.url_for(&canonical),
+            transport::Access::mirror(mirror),
+        ),
+        None => (canonical, transport::Access::GitHub),
+    };
+    let signature_url = format!("{manifest_url}.sig");
     let Some(bytes) = client
-        .get(manifest_url, access, MANIFEST_LIMIT, CHECK_IDLE, |_| {})
+        .get(&manifest_url, access, MANIFEST_LIMIT, CHECK_IDLE, |_| {})
         .await?
     else {
         return Ok(CheckedManifest::Missing);
     };
     let signature = client
-        .get(signature_url, access, 256, CHECK_IDLE, |_| {})
+        .get(&signature_url, access, 256, CHECK_IDLE, |_| {})
         .await?
         .ok_or_else(|| transport::Failure::Stop("GitHub 缺少更新清单签名。".into()))?;
     let signature = std::str::from_utf8(&signature)
@@ -313,102 +339,209 @@ pub fn download_with_mirrors(
     mirrors: &[Mirror],
     progress: impl Fn(u64),
 ) -> Result<PathBuf, String> {
+    download_resumable(
+        update,
+        public_key,
+        directory,
+        cancelled,
+        &Sources::github_first(mirrors),
+        &mut DownloadResume::default(),
+        |event| progress(event.bytes),
+    )
+}
+
+/// Only public source labels reach the UI. Redirects can contain credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub source: Cow<'static, str>,
+    pub bytes: u64,
+    pub attempt: usize,
+}
+
+/// Unverified bytes, kept in memory for retries of one specific signed asset.
+/// No partial file or redirected URL is persisted.
+#[derive(Default)]
+pub struct DownloadResume {
+    identity: Option<(String, String, u64)>,
+    bytes: Vec<u8>,
+}
+
+impl DownloadResume {
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    fn prepare(&mut self, update: &Update) {
+        let identity = (update.version.clone(), update.sha256.clone(), update.size);
+        if self.identity.as_ref() != Some(&identity) || self.len() as u64 >= update.size {
+            self.bytes = Vec::new();
+            self.identity = Some(identity);
+        }
+    }
+}
+
+/// Restart a failed download using the in-memory prefix, even across mirrors.
+/// A complete package must always pass the original manifest's checks before
+/// it reaches the installer.
+pub fn download_resumable(
+    update: &Update,
+    public_key: &str,
+    directory: &Path,
+    cancelled: &AtomicBool,
+    sources: &Sources,
+    resume: &mut DownloadResume,
+    progress: impl Fn(DownloadProgress),
+) -> Result<PathBuf, String> {
     key(public_key)?;
-    if cancelled.load(Ordering::Relaxed) {
+    if !(1..=PACKAGE_LIMIT).contains(&update.size) {
+        return Err("更新包格式或大小不受支持。".into());
+    }
+    resume.prepare(update);
+    if cancelled.load(Ordering::Acquire) {
+        *resume = DownloadResume::default();
         return Err(CANCELLED.into());
     }
-    let bytes = transport::run(DOWNLOAD_LIMIT, async {
+    let result = transport::run(DOWNLOAD_LIMIT, async {
         let client = transport::Client::new()?;
-        let primary = download_attempt(
-            &client,
-            &update.url,
-            transport::Access::GitHub,
+        let download = download_candidates(
             update,
-            cancelled,
-            &progress,
-        )
-        .await;
-        let primary_error = match primary {
-            Attempt::Ready(bytes) => match verify_package(update, public_key, &bytes) {
-                Ok(()) => return Ok(bytes),
-                Err(message) => return Err(message),
+            public_key,
+            sources,
+            &mut resume.bytes,
+            progress,
+            async |url, access, bytes, report| {
+                client
+                    .get_package(url, access, update.size, DOWNLOAD_IDLE, bytes, report)
+                    .await
             },
-            Attempt::NotFound => return Err("GitHub 上找不到该版本的更新包。".into()),
-            Attempt::Cancelled => return Err(CANCELLED.into()),
-            Attempt::Fatal(message) => return Err(message),
-            Attempt::Retry(message) => message,
+        );
+        tokio::select! {
+            result = download => result,
+            _ = async {
+                while !cancelled.load(Ordering::Acquire) {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            } => Err(CANCELLED.into()),
+        }
+    });
+    if cancelled.load(Ordering::Acquire) {
+        *resume = DownloadResume::default();
+        return Err(CANCELLED.into());
+    }
+    if let Err(error) = result {
+        if resume.is_empty() || resume.len() as u64 >= update.size {
+            *resume = DownloadResume::default();
+        }
+        return Err(error);
+    }
+    let verified = std::mem::take(resume);
+    write_verified(&verified.bytes, directory, cancelled)
+}
+
+async fn download_candidates(
+    update: &Update,
+    public_key: &str,
+    sources: &Sources,
+    bytes: &mut Vec<u8>,
+    progress: impl Fn(DownloadProgress),
+    mut get: impl AsyncFnMut(
+        &str,
+        transport::Access<'_>,
+        &mut Vec<u8>,
+        &dyn Fn(u64),
+    ) -> Result<bool, transport::Failure>,
+) -> Result<(), String> {
+    use transport::{Access, Failure, INTERRUPTED};
+    // A broken connection gets two more attempts only if it made progress.
+    // Also bound servers that serve arbitrarily small but valid 206 slices.
+    const MAX_INTERRUPTS: usize = 3;
+    const MAX_REQUESTS: usize = 64;
+    const MISSING: &str = "GitHub 上找不到该版本的更新包。";
+    let mut github_error = None;
+    let mut candidates = sources.iter();
+    while let Some(mirror) = candidates.next() {
+        let (source, url, access) = match mirror {
+            Some(m) => (m.name.clone(), m.url_for(&update.url), Access::mirror(m)),
+            None => (Cow::Borrowed("GitHub"), update.url.clone(), Access::GitHub),
         };
-        for mirror in mirrors {
-            if cancelled.load(Ordering::Relaxed) {
-                return Err(CANCELLED.into());
+        let direct = mirror.is_none();
+        let mut interrupts = 0;
+        let mut restarted = false;
+        let mut requests = 0;
+        let failure = loop {
+            requests += 1;
+            if requests > MAX_REQUESTS {
+                break INTERRUPTED.to_owned();
             }
-            // Progress belongs to the current candidate; restart it for a mirror.
-            progress(0);
-            let attempt = download_attempt(
-                &client,
-                &mirror.url_for(&update.url),
-                transport::Access::mirror(mirror),
-                update,
-                cancelled,
-                &progress,
-            )
-            .await;
-            match attempt {
-                Attempt::Ready(bytes) => {
-                    if verify_package(update, public_key, &bytes).is_ok() {
-                        return Ok(bytes);
+            let before = bytes.len();
+            let report = |bytes| {
+                progress(DownloadProgress {
+                    source: source.clone(),
+                    bytes,
+                    // A normal sequence of bounded 206 responses is one attempt.
+                    attempt: 1 + interrupts + usize::from(restarted),
+                })
+            };
+            report(before as u64);
+            let result = get(&url, access, bytes, &report).await;
+            let complete = bytes.len() as u64 == update.size;
+            let failure = match result {
+                Ok(false) if direct => return Err(MISSING.into()),
+                Ok(false) => break MISSING.into(),
+                Err(Failure::Stop(message)) if direct => return Err(message),
+                Err(Failure::Stop(message)) => break message,
+                // A rejected range says nothing about the prefix. Give the next
+                // source a chance to continue it before starting over.
+                Err(Failure::Restart(message)) if before > 0 && candidates.len() > 0 => {
+                    break message;
+                }
+                Err(Failure::Restart(message)) => message,
+                Err(Failure::Retry(message)) if !complete => {
+                    interrupts += 1;
+                    if bytes.len() > before && interrupts < MAX_INTERRUPTS {
+                        continue;
+                    }
+                    break message;
+                }
+                Ok(true) if !complete => {
+                    if bytes.len() <= before {
+                        break INTERRUPTED.to_owned();
+                    }
+                    continue;
+                }
+                // Some servers close the stream just after the final byte.
+                // Only the signed size, hash and signature can make this usable.
+                Ok(true) | Err(Failure::Retry(_)) => {
+                    match verify_package(update, public_key, bytes) {
+                        Ok(()) => return Ok(()),
+                        Err(message) => message,
                     }
                 }
-                Attempt::Cancelled => return Err(CANCELLED.into()),
-                Attempt::NotFound | Attempt::Retry(_) | Attempt::Fatal(_) => {}
+            };
+            // Invalid range, or a corrupt prefix from a different connection:
+            // try this source once from zero, never propagate bad bytes.
+            bytes.clear();
+            if before > 0 && !restarted {
+                restarted = true;
+                continue;
             }
+            if direct {
+                return Err(failure);
+            }
+            break failure;
+        };
+        if direct {
+            github_error = Some(failure);
         }
-        Err(mirrors_failed(primary_error, mirrors.len()))
-    })?;
-    write_verified(&bytes, directory, cancelled)
-}
-
-enum Attempt {
-    Ready(Vec<u8>),
-    NotFound,
-    Cancelled,
-    /// Transient transport failure: safe to try the next candidate.
-    Retry(String),
-    /// Request rejected or protocol violation: do not fall back.
-    Fatal(String),
-}
-
-async fn download_attempt(
-    client: &transport::Client,
-    url: &str,
-    access: transport::Access,
-    update: &Update,
-    cancelled: &AtomicBool,
-    progress: &impl Fn(u64),
-) -> Attempt {
-    if cancelled.load(Ordering::Relaxed) {
-        return Attempt::Cancelled;
     }
-    let fetched = tokio::select! {
-        result = client.get(
-            url,
-            access,
-            update.size.min(PACKAGE_LIMIT),
-            DOWNLOAD_IDLE,
-            progress,
-        ) => result,
-        _ = async {
-            while !cancelled.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        } => return Attempt::Cancelled,
-    };
-    match fetched {
-        Ok(Some(bytes)) => Attempt::Ready(bytes),
-        Ok(None) => Attempt::NotFound,
-        Err(transport::Failure::Retry(message)) => Attempt::Retry(message),
-        Err(transport::Failure::Stop(message)) => Attempt::Fatal(message),
-    }
+    Err(mirrors_failed(
+        github_error.unwrap_or_else(|| INTERRUPTED.into()),
+        sources.mirror_count(),
+    ))
 }
 
 /// Check the asset's signed length and SHA-256, then its detached signature.

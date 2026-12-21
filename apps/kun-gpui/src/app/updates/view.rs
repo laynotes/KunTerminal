@@ -2,10 +2,11 @@ use super::*;
 use crate::theme::KunTheme;
 use crate::views::controls::{Button, compact_button, enter_panel, icon_button};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, Sizable};
-use gpui_kit::{AnyElement, FontWeight, SharedString, Window, div, prelude::*, px, relative};
+use gpui_kit::{AnyElement, FontWeight, Role, SharedString, Window, div, prelude::*, px, relative};
 
 const CURRENT_NOTES: &str = include_str!("../../../../../packaging/release-notes.md");
 const CURRENT_NOTES_EN: &str = include_str!("../../../../../packaging/release-notes.en.md");
@@ -24,6 +25,39 @@ fn localized_notes(update: &Update) -> &str {
 
 fn bytes(n: u64) -> String {
     format!("{:.1} MB", n as f64 / 1_048_576.)
+}
+
+fn download_label(progress: &DownloadProgress, total: u64, cancelling: bool) -> String {
+    if cancelling {
+        return t("正在取消下载…", "Cancelling download…").into();
+    }
+    if progress.bytes >= total {
+        return t("正在验证更新包…", "Verifying package…").into();
+    }
+    format!(
+        "{} · {}% · {:.1} / {}",
+        progress.source,
+        progress.bytes.saturating_mul(100) / total,
+        progress.bytes as f64 / 1_048_576.,
+        bytes(total)
+    )
+}
+
+fn download_bar(received: u64, total: u64, theme: &KunTheme) -> gpui_kit::Div {
+    let fraction = (received as f32 / total.max(1) as f32).clamp(0., 1.);
+    div()
+        .w_full()
+        .h(px(5.))
+        .rounded_full()
+        .bg(theme.line_soft)
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(fraction))
+                .rounded_full()
+                .bg(theme.primary),
+        )
 }
 
 fn platform() -> String {
@@ -85,95 +119,6 @@ fn preference(
         .child(toggle)
 }
 
-fn mirror_order(state: &Center, theme: &KunTheme) -> impl IntoElement {
-    let mirrors = update::mirrors::resolve_order(&state.prefs.mirror_order);
-    let customized = mirrors
-        .iter()
-        .map(|mirror| mirror.id)
-        .ne(update::mirrors::builtin().iter().map(|mirror| mirror.id));
-    let total = mirrors.len();
-    let secondary = theme.secondary_text();
-    let rows = mirrors.into_iter().enumerate().map(move |(index, mirror)| {
-        let up = SharedString::from(format!("update-mirror-up-{}", mirror.id));
-        let down = SharedString::from(format!("update-mirror-down-{}", mirror.id));
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .py(px(5.))
-            .child(
-                div()
-                    .w(px(16.))
-                    .flex_shrink_0()
-                    .text_color(secondary)
-                    .child(format!("{}", index + 1)),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(mirror.name))
-            .child(
-                icon_button(up, IconName::ChevronUp, t("上移", "Move up"))
-                    .w(px(24.))
-                    .h(px(24.))
-                    .disabled(index == 0)
-                    .on_click(move |_, _, cx| {
-                        if cx.global_mut::<Center>().configure(|prefs| {
-                            prefs.move_mirror(index, -1);
-                        }) {
-                            cx.refresh_windows();
-                        }
-                    }),
-            )
-            .child(
-                icon_button(down, IconName::ChevronDown, t("下移", "Move down"))
-                    .w(px(24.))
-                    .h(px(24.))
-                    .disabled(index + 1 >= total)
-                    .on_click(move |_, _, cx| {
-                        if cx.global_mut::<Center>().configure(|prefs| {
-                            prefs.move_mirror(index, 1);
-                        }) {
-                            cx.refresh_windows();
-                        }
-                    }),
-            )
-    });
-    div()
-        .pt(px(4.))
-        .pb(px(10.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .pb(px(4.))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(t("加速镜像顺序", "Mirror order")),
-                )
-                .when(customized, |el| {
-                    el.child(
-                        compact_button(
-                            "update-mirrors-reset",
-                            t("恢复默认顺序", "Restore default order"),
-                        )
-                        .ghost()
-                        .icon(IconName::RotateCw)
-                        .on_click(|_, _, cx| {
-                            if cx
-                                .global_mut::<Center>()
-                                .configure(|prefs| prefs.mirror_order.clear())
-                            {
-                                cx.refresh_windows();
-                            }
-                        }),
-                    )
-                }),
-        )
-        .children(rows)
-}
-
 fn last_check(stamp: u64) -> Option<String> {
     let time = jiff::Timestamp::from_second(i64::try_from(stamp).ok()?).ok()?;
     (stamp != 0).then(|| {
@@ -192,24 +137,9 @@ fn status(state: &Center, theme: &KunTheme) -> (IconName, gpui_kit::Hsla, String
             accent,
             t("正在检查更新…", "Checking for updates…").into(),
         ),
-        Activity::Downloading {
-            bytes: received,
-            cancel,
-        } => {
+        Activity::Downloading { progress, cancel } => {
             let size = state.offer.as_ref().map_or(0, |release| release.size);
-            let label = if cancel.load(Ordering::Acquire) {
-                t("正在取消下载…", "Cancelling download…").into()
-            } else if *received >= size {
-                t("正在验证更新包…", "Verifying package…").into()
-            } else {
-                format!(
-                    "{}  {} / {}  ·  {}%",
-                    t("正在下载", "Downloading"),
-                    bytes(*received),
-                    bytes(size),
-                    received.saturating_mul(100) / size.max(1)
-                )
-            };
+            let label = download_label(progress, size, cancel.load(Ordering::Acquire));
             (IconName::Download, accent, label)
         }
         Activity::Confirming => (
@@ -230,7 +160,7 @@ fn status(state: &Center, theme: &KunTheme) -> (IconName, gpui_kit::Hsla, String
         Activity::Idle if state.problem.is_some() => (
             IconName::CircleAlert,
             theme.error_text(),
-            state.problem.clone().unwrap_or_default(),
+            state.localized_problem().unwrap_or_default(),
         ),
         Activity::Idle if state.package.is_some() => (
             IconName::CircleCheck,
@@ -314,7 +244,9 @@ fn primary(state: &Center) -> Button {
         }
         _ if state.offer.is_some() => action(
             "update-download",
-            if state.problem.is_some() {
+            if !state.resume.is_empty() {
+                t("继续下载", "Resume download")
+            } else if state.problem.is_some() {
                 t("重新下载", "Retry download")
             } else {
                 t("下载更新", "Download update")
@@ -427,7 +359,16 @@ fn heading(state: &Center, theme: &KunTheme) -> impl IntoElement {
                         .text_color(color)
                         .gap(px(6.))
                         .child(Icon::new(icon).size(px(14.)).flex_shrink_0())
-                        .child(div().min_w_0().child(label)),
+                        .child(
+                            div()
+                                .id("update-status")
+                                .test_support()
+                                .role(Role::Status)
+                                .aria_label(label.clone())
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(label),
+                        ),
                 )
                 .when(show_offer && !state.busy(), |row| {
                     row.child(
@@ -457,23 +398,9 @@ fn heading(state: &Center, theme: &KunTheme) -> impl IntoElement {
                     })
                 }),
         );
-    if let Activity::Downloading { bytes, .. } = state.activity {
-        let total = state.offer.as_ref().map_or(1, |r| r.size.max(1));
-        content = content.child(
-            div()
-                .w_full()
-                .h(px(5.))
-                .rounded_full()
-                .bg(theme.line_soft)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative((bytes as f32 / total as f32).clamp(0., 1.)))
-                        .rounded_full()
-                        .bg(theme.primary),
-                ),
-        );
+    if let Activity::Downloading { progress, .. } = &state.activity {
+        let total = state.offer.as_ref().map_or(0, |release| release.size);
+        content = content.child(download_bar(progress.bytes, total, theme));
     }
     content
 }
@@ -491,6 +418,8 @@ pub(crate) fn render(theme: &KunTheme, window: &mut Window, cx: &mut App) -> Any
     // Key by version so collapsing the installed notes never hides a new release.
     let collapsed = window.use_keyed_state(key, cx, |_, _| false);
     let closed = *collapsed.read(cx);
+    let editor = mirror_form::editor(window, cx);
+    let toggle_editor = editor.clone();
     let state = cx.global::<Center>();
     let offer = state.offer.as_ref();
     let notes: &str = match offer {
@@ -618,22 +547,23 @@ pub(crate) fn render(theme: &KunTheme, window: &mut Window, cx: &mut App) -> Any
         ))
         .child(div().h(px(1.)).bg(theme.line_soft))
         .child(preference(
-            t("国内加速镜像", "Release mirrors"),
+            t("更新镜像", "Release mirrors"),
             t(
-                "GitHub 直连失败时按下方顺序尝试加速镜像；镜像仅作传输加速，更新清单与安装包仍校验签名。",
-                "Try these mirrors in order when GitHub is unreachable. Mirrors only accelerate transport; manifests and packages are still signature-verified.",
+                "开启后按下方顺序检查和下载更新，镜像可移到 GitHub 前面。关闭后仅直连 GitHub。所有来源均验证签名。",
+                "Check for and download updates in the order shown. You can move mirrors above GitHub. Turn off to use GitHub only. All sources require valid signatures.",
             ),
             Switch::new("update-use-mirrors")
                 .small()
                 .checked(mirrors_enabled)
-                .on_change(|value, _, cx| {
-                    cx.global_mut::<Center>()
-                        .configure(|p| p.use_mirrors = Some(*value));
+                .on_change(move |value, window, cx| {
+                    if cx.global_mut::<Center>().configure(|p| p.use_mirrors = Some(*value)) && !*value {
+                        mirror_form::close(&toggle_editor, window, cx);
+                    }
                     cx.refresh_windows();
                 }),
             theme,
         ))
-        .when(mirrors_enabled, |card| card.child(mirror_order(state, theme)));
+        .child(mirror_list::render(state, &editor, theme, cx));
     div()
         .w_full()
         .min_w_0()
@@ -672,9 +602,10 @@ pub(crate) fn render_popup(
             return None;
         }
         let downloading = match &state.activity {
-            Activity::Downloading { bytes, .. } => Some((
-                *bytes,
-                state.offer.as_ref().map_or(1, |release| release.size.max(1)),
+            Activity::Downloading { progress, cancel } => Some((
+                progress.clone(),
+                state.offer.as_ref().map_or(0, |release| release.size),
+                cancel.load(Ordering::Acquire),
             )),
             _ => None,
         };
@@ -684,7 +615,7 @@ pub(crate) fn render_popup(
             downloading,
             state.in_place,
             state.package.is_some(),
-            state.problem.clone(),
+            state.localized_problem(),
             state.checked,
             state.prefs.skipped.clone(),
             state.offer.is_some(),
@@ -710,20 +641,11 @@ pub(crate) fn render_popup(
             ),
             String::new(),
         )
-    } else if let Some((received, total)) = downloading {
+    } else if let Some((ref progress, total, cancelling)) = downloading {
         (
             t("正在下载更新", "Downloading update"),
-            format!(
-                "KunTerminal v{version} · {}",
-                t("正在下载…", "Downloading…")
-            ),
-            format!(
-                "{}  {} / {}  ·  {}%",
-                t("正在下载", "Downloading"),
-                bytes(received),
-                bytes(total),
-                received.saturating_mul(100) / total.max(1)
-            ),
+            format!("KunTerminal v{version}"),
+            download_label(progress, total, cancelling),
         )
     } else if let Some(problem) = problem {
         (
@@ -830,29 +752,20 @@ pub(crate) fn render_popup(
     if !detail.is_empty() {
         body = body.child(
             div()
+                .id("update-popup-detail")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(detail.clone())
+                .min_w_0()
+                .whitespace_normal()
                 .text_xs()
                 .line_height(px(18.))
                 .text_color(theme.secondary_text())
                 .child(detail),
         );
     }
-    if let Some((received, total)) = downloading {
-        body = body.child(
-            div()
-                .w_full()
-                .h(px(5.))
-                .mt(px(6.))
-                .rounded_full()
-                .bg(theme.line_soft)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative((received as f32 / total as f32).clamp(0., 1.)))
-                        .rounded_full()
-                        .bg(theme.primary),
-                ),
-        );
+    if let Some((progress, total, _)) = downloading {
+        body = body.child(download_bar(progress.bytes, total, theme).mt(px(6.)));
     }
 
     let notes_section = if notes.is_empty() {
