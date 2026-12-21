@@ -371,6 +371,7 @@ impl KunTerminalApp {
                     connection.marks.favorite = false;
                     connection.marks.pinned = false;
                     connection.login_command_id.clear();
+                    connection.mcp_allowed = false;
                     connection.name.push_str(tr(" 副本"));
                     connection.last_connected.clear();
                     connection.status = "disconnected".into();
@@ -516,6 +517,7 @@ impl KunTerminalApp {
                 {
                     Ok(group_jump_hosts) => {
                         self.config_info.state.group_jump_hosts = group_jump_hosts;
+                        self.refresh_after_route_edit(cx);
                         self.config_info.loaded_from_disk = true;
                         self.config_info.warning = None;
                         if !group.is_empty()
@@ -1176,6 +1178,7 @@ impl KunTerminalApp {
         self.config_info.warning = None;
         self.connection_ui.editor = None;
         self.connection_ui.undo_move = None;
+        self.refresh_after_route_edit(cx);
         self.reset_missing_connection_group();
         self.restore_connection_focus(window, cx);
         self.report_connection_result(true, message, false, cx);

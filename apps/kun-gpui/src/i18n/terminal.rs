@@ -242,6 +242,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "已停用" => "Disabled",
         "注入预览" => "Injection preview",
         "应用到当前会话" => "Apply to current session",
+        "未确认新 Shell，请在空闲提示符下点击「应用到当前会话」" => {
+            "Could not confirm the new shell. At an idle prompt, click “Apply to current session”."
+        }
         "别名，例如 ll" => "Alias, e.g. ll",
         "展开为，例如 ls -l" => "Expands to, e.g. ls -l",
         "为常用命令创建别名，例如 ll → ls -l" => {
@@ -257,11 +260,11 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "填写有效的别名、展开内容并选择 Shell 后显示注入命令。" => {
             "Enter a valid alias and expansion and pick a shell to preview the injected command."
         }
-        "启用后，别名会同步到本窗口中匹配的会话和后续新会话。不会修改 Shell 启动文件或注册表。" => {
-            "Enabled aliases sync to matching sessions in this window and future matching sessions. Shell profiles and the registry stay unchanged."
+        "别名会同步到匹配的会话。切换用户后，确认新 Shell 就绪时会重新检查冲突并应用别名。若未生效，请在空闲提示符下点击「应用到当前会话」。" => {
+            "Aliases sync to matching sessions. After you switch users, KunTerminal checks for conflicts and applies aliases once the new shell is ready. If needed, click “Apply to current session” at an idle prompt."
         }
-        "不会修改 Shell 启动文件或注册表。嵌套 Shell 不继承别名。" => {
-            "Shell profiles and the registry stay unchanged. Nested shells do not inherit aliases."
+        "别名仅在当前 Shell 中定义，不会修改 Shell 启动文件或注册表。" => {
+            "Aliases are defined only in the current shell. Shell profiles and the registry stay unchanged."
         }
         "命令别名" => "Command aliases",
         "自动应用已关闭。可手动应用到当前会话，或在「快捷操作」中开启自动应用。" => {

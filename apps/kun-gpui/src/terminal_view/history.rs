@@ -10,6 +10,7 @@ use kun_core::sftp::RemotePath;
 use uuid::Uuid;
 use vte::{Parser, Perform};
 
+use super::aliases::syntax::{self, Transition};
 use super::{TerminalSessionStatus, TerminalView};
 pub(crate) use store::{Block, History};
 
@@ -42,6 +43,12 @@ struct Stream {
     cwd: Option<RemotePath>,
     user: Option<String>,
     switched_session: Option<String>,
+    // A submit only arms the next echo. Never interpret a password or a
+    // command from raw input, even when command history is disabled.
+    watch_switch: bool,
+    switch_origin: Option<String>,
+    shell_change: Option<(Transition, Option<String>)>,
+    switch_exit: Option<String>,
     line: String,
     overflow: bool,
     carriage: bool,
@@ -171,7 +178,36 @@ impl Stream {
         self.dirty = true;
     }
 
+    fn inspect_switch_echo(&mut self) {
+        if !std::mem::take(&mut self.watch_switch) || self.alt || self.overflow {
+            return;
+        }
+        let echoed = self
+            .prompt
+            .as_deref()
+            .filter(|prompt| !prompt.trim().is_empty())
+            .and_then(|prompt| {
+                self.line
+                    .strip_prefix(prompt)
+                    .map(|command| (prompt, command))
+            })
+            .or_else(|| syntax::prompt_command(&self.line));
+        if let Some((prompt, command)) = echoed
+            && let Some(change) = syntax::transition(command)
+        {
+            let from = self
+                .switch_origin
+                .take()
+                .or_else(|| syntax::prompt_user(prompt).map(str::to_owned));
+            self.shell_change = Some((change, from));
+            // A login shell will normally not have the original OSC hooks.
+            // Its own prompt markers, if present, will re-enable integration.
+            self.integrated = false;
+        }
+    }
+
     fn newline(&mut self) {
+        self.inspect_switch_echo();
         if self.submitted.is_some() {
             self.begin(None);
         } else if let Some(run) = &mut self.running {
@@ -215,6 +251,7 @@ impl Perform for Stream {
     fn csi_dispatch(&mut self, params: &vte::Params, intermediate: &[u8], _: bool, action: char) {
         if intermediate == b"?" && matches!(params.iter().next(), Some([1049] | [1047] | [47])) {
             self.alt = action == 'h';
+            self.watch_switch = false;
             self.reset_line();
             self.prompt = None;
             self.submitted = None;
@@ -228,7 +265,13 @@ impl Perform for Stream {
         }
     }
 
-    fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
+    fn osc_dispatch(&mut self, params: &[&[u8]], bell: bool) {
+        if bell
+            && let [b"777", b"KunSu", nonce, b"X"] = params
+            && nonce.len() == 32
+        {
+            self.switch_exit = std::str::from_utf8(nonce).ok().map(str::to_owned);
+        }
         // A login shell started under another account will not inherit the
         // previous prompt hooks or working directory. Do not reuse either.
         if let [b"777", b"KunSu", nonce, phase] = params
@@ -273,6 +316,7 @@ impl Perform for Stream {
         }
         match *marker {
             b"A" => {
+                self.watch_switch = false;
                 self.integrated = true;
                 self.user = None;
                 self.finish(None);
@@ -303,6 +347,7 @@ impl Perform for Stream {
                 }
             }
             b"C" => {
+                self.inspect_switch_echo();
                 self.begin(None);
                 if let Some(run) = &mut self.running {
                     run.output.clear();
@@ -397,6 +442,23 @@ impl TerminalView {
 
     pub(super) fn track_history_input(&mut self, data: &[u8], cx: &mut Context<Self>) {
         let enabled = self.command_history.sync(cx.try_global::<History>());
+        if data == b"\x03" || data == b"\x04" {
+            self.command_history.stream.watch_switch = false;
+        } else if matches!(data.last(), Some(b'\r' | b'\n')) {
+            let stream = &mut self.command_history.stream;
+            stream.watch_switch = self.shell == "posix"
+                && (stream.prompt.is_some() || syntax::prompt_command(&stream.line).is_some())
+                && self.capture.is_none()
+                && self.command_run.is_none()
+                && self.alias_inject.is_none()
+                && !self.engine.is_alt_screen()
+                && !data[..data.len() - 1]
+                    .iter()
+                    .any(|b| matches!(b, b'\r' | b'\n'));
+            if stream.watch_switch {
+                stream.switch_origin = stream.user.clone();
+            }
+        }
         self.command_history.stream.input(
             data == b"\r" || data == b"\n",
             data == b"\x03" || data == b"\x04" || self.capture.is_some(),
@@ -415,6 +477,22 @@ impl TerminalView {
             self.command_history.stream.forget();
         }
         self.command_history.feed(bytes);
+        if let Some((change, from)) = self.command_history.stream.shell_change.take() {
+            self.begin_alias_change(change, from, None, cx);
+        }
+        if let Some(nonce) = self.command_history.stream.switch_exit.take() {
+            self.alias_switch_exited(nonce, cx);
+        }
+        let stream = &self.command_history.stream;
+        if stream.idle()
+            && let Some(account) = stream
+                .user
+                .as_deref()
+                .or_else(|| stream.prompt.as_deref().and_then(syntax::prompt_user))
+            && self.alias_owner_changed(account)
+        {
+            self.invalidate_alias_owner(true, cx);
+        }
         if running != self.command_history.stream.running.is_some() {
             cx.emit(HistoryActivity);
         }
@@ -479,7 +557,9 @@ impl TerminalView {
     }
 
     pub(super) fn replay_history_metadata(&mut self, bytes: &[u8], restored: bool) {
+        self.command_history.stream.watch_switch = false;
         self.command_history.feed(bytes);
+        self.command_history.stream.switch_exit = None;
         self.command_history.stream.forget();
         // A restored session may have received other input while detached.
         // Its last archived prompt is not authorization to send anything.

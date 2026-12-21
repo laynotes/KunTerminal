@@ -12,6 +12,7 @@ use kun_proto::{CommandStep, CustomCommand};
 use kun_terminal::TerminalEngine;
 use vte::{Parser, Perform};
 
+use super::aliases::syntax::{self, Transition};
 use super::{KunTheme, TerminalSessionStatus, TerminalView};
 use crate::i18n::tr;
 use crate::persistence::DesktopRuntime;
@@ -190,6 +191,7 @@ pub(super) struct CommandRun {
     plain: bool,
     prompt: Prompt,
     switch: Option<Handshake>,
+    alias_origin: Option<String>,
     deadline: Instant,
     // Dropping the run (including manual input, disconnect and reconnect)
     // cancels both tasks. Neither task owns a command or a transport.
@@ -258,6 +260,7 @@ impl CommandRun {
             plain,
             prompt: Prompt::default(),
             switch,
+            alias_origin: None,
             deadline: Instant::now() + STEP_TIMEOUT,
             timeout: None,
             settle: None,
@@ -330,7 +333,7 @@ impl TerminalView {
             self.notice(tr(UNEXPECTED), cx);
             return;
         }
-        let run = match CommandRun::new(command, login) {
+        let mut run = match CommandRun::new(command, login) {
             Ok(run) => run,
             Err(reason) => {
                 self.notice(tr(reason), cx);
@@ -347,6 +350,9 @@ impl TerminalView {
         }
         // For a switch we can send the non-secret bootstrap as soon as SSH
         // opens the shell. Only live bytes can unlock the password write.
+        if run.switch.is_some() {
+            run.alias_origin = self.alias_prompt_user();
+        }
         if run.switch.is_some() || (!login && run.remaining[0].wait_for.trim().is_empty()) {
             self.dispatch_step(run, cx);
         } else {
@@ -399,6 +405,7 @@ impl TerminalView {
         let Some(switch) = self.command_run.take().and_then(|run| run.switch) else {
             return false;
         };
+        self.unknown_alias_shell(cx);
         let _ = self.transport.write(b"\x03");
         self.show_switch_feedback("已中断切换，请核对当前用户", switch.target, false, cx);
         true
@@ -478,16 +485,26 @@ impl TerminalView {
                 if run.settle.is_some() {
                     return;
                 }
+                let Some(switch) = &run.switch else { return };
+                let target = switch.target.clone();
+                let nonce = switch.nonce().to_owned();
+                let from = run.alias_origin.take();
                 let timer = cx.background_executor().timer(SETTLE);
                 run.settle = Some(cx.spawn(async move |this, cx| {
                     timer.await;
                     let _ = this.update(cx, |view, cx| {
-                        if let Some(switch) = view.command_run.take().and_then(|run| run.switch) {
+                        if let Some(run) = view.command_run.take()
+                            && let Some(switch) = run.switch
+                        {
                             view.set_switch_identity(switch.target.clone());
                             view.show_switch_feedback("已切换到", switch.target, true, cx);
+                            view.observe_shell_change(cx);
                         }
                     });
                 }));
+                // Block parent-shell edits as soon as the child is live, even
+                // if manual input cancels the command during the settle timer.
+                self.begin_alias_change(Transition::Enter(target), from, Some(nonce), cx);
             }
             Match::Stop(reason) => {
                 self.cancel_command_run();
@@ -541,11 +558,21 @@ impl TerminalView {
         self.selection = None;
         // Passwords must bypass bracketed paste and all command capture paths.
         // Write the response and Enter together, preserving spaces verbatim.
+        let change = if !step.secret && run.switch.is_none() {
+            syntax::transition(&step.send)
+        } else {
+            None
+        };
         step.send.push('\r');
         if self.transport.write(step.send.as_bytes()).is_err() {
             self.notice(tr("发送失败，快捷命令已停止"), cx);
-        } else if !run.remaining.is_empty() || run.switch.is_some() {
-            self.wait_for_step(run, cx);
+        } else {
+            if let Some(change) = change {
+                self.begin_alias_change(change, self.alias_prompt_user(), None, cx);
+            }
+            if !run.remaining.is_empty() || run.switch.is_some() {
+                self.wait_for_step(run, cx);
+            }
         }
     }
 

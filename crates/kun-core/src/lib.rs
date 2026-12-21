@@ -1,10 +1,12 @@
 pub mod ai;
 pub mod alias_echo;
+mod command_safety;
 pub mod config;
 pub mod daemon;
 pub mod forward;
 pub mod jump;
 pub mod known_hosts;
+pub mod mcp;
 pub mod secrets;
 pub mod session;
 pub mod sftp;
@@ -12,6 +14,7 @@ pub mod ssh;
 pub mod update;
 
 pub use config::{ConfigLoadResult, ConfigStore, ConnectionChange, GroupMutationResult};
+pub use command_safety::{mcp_command_eligible, sensitive_command};
 pub use jump::{
     BastionDependents, JumpChainError, JumpConnectStage, ResolvedJumpChain, bastion_dependents,
     direct_jump_host_id, is_ssh_capable, resolve_jump_chain, would_create_cycle_for_connection,

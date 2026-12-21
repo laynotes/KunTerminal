@@ -140,6 +140,10 @@ impl Handshake {
         &self.echo
     }
 
+    pub(super) fn nonce(&self) -> &str {
+        &self.nonce
+    }
+
     pub(super) fn awaiting_reader(&self) -> bool {
         self.phase == Phase::Start
     }

@@ -450,3 +450,37 @@ fn expiring_move_notice_keeps_the_move_and_open_form(cx: &mut TestAppContext) {
         assert_eq!(f.groups()[0], "Lab");
     });
 }
+
+#[gpui_kit::test]
+fn mcp_grant_requires_confirmation_and_revocation_is_immediate(cx: &mut TestAppContext) {
+    let (f, cx) = Fixture::setup(cx);
+    let change = |ids: Vec<String>, enabled, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            f.app.update(cx, |app, cx| {
+                app.run_batch(ids, BatchAction::Mcp(enabled), window, cx)
+            });
+        });
+    };
+    let access = || {
+        f.store
+            .load_readonly()
+            .state
+            .connections
+            .iter()
+            .map(|c| c.mcp_allowed)
+            .collect::<Vec<_>>()
+    };
+    let selection = vec!["a".to_owned(), "b".to_owned()];
+    change(selection.clone(), true, cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(tr("取消"));
+    cx.run_until_parked();
+    assert_eq!(access(), [false; 4]);
+    change(selection, true, cx);
+    cx.simulate_prompt_answer(tr("保存"));
+    cx.run_until_parked();
+    assert_eq!(access(), [true, true, false, false]);
+    change(vec!["a".into()], false, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(access(), [false, true, false, false]);
+}

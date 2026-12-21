@@ -135,3 +135,5 @@ PTY / SSH reader thread (continuously draining, never blocking)
 - Connection credentials are encrypted locally with AES-256-GCM (`enc:v1:`); data structures returned to the UI are redacted first.
 - Host fingerprints are verified via `known_hosts`; jump host chains confirm fingerprints hop by hop.
 - The background session service only listens on loopback and relies on file permissions, a random token, and protocol version handshake to prevent accidental connections from other local processes.
+
+The [MCP server](08-mcp-design.md) uses a separate local interface for checks on shared connections and requests to run approved quick commands. The desktop app handles SSH authentication and confirms each action.

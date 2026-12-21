@@ -542,6 +542,48 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn mcp_settings_toggle_and_copy_stdio_config(cx: &mut TestAppContext) {
+        use crate::app::mcp::State;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let (app, cx) = preferences_window(cx, &store);
+        let endpoint = dir.path().join("run/mcp.json");
+        cx.update(|window, cx| {
+            assert!(!cx.global::<State>().enabled);
+            assert!(!endpoint.exists());
+            window.render_frame(cx);
+            window.click("settings-tab-5", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings_tab, crate::views::settings::SettingsTab::Mcp);
+            window.click("mcp-copy", cx);
+            let text = cx.read_from_clipboard().unwrap().text().unwrap();
+            let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let entry = &config["mcpServers"]["kunterminal"];
+            assert_eq!(entry["args"], serde_json::json!(["--mcp-stdio"]));
+            assert!(std::path::Path::new(entry["command"].as_str().unwrap()).is_absolute());
+            assert_eq!(entry.as_object().unwrap().len(), 2);
+            window.click("mcp-copy-codex", cx);
+            let toml = cx.read_from_clipboard().unwrap().text().unwrap();
+            assert!(toml.starts_with("[mcp_servers.kunterminal]"));
+            assert!(toml.contains(&format!("command = {}", entry["command"])));
+            assert!(toml.contains(r#"args = ["--mcp-stdio"]"#));
+            window.click("mcp-enabled", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(store.load_readonly().state.settings.mcp_enabled);
+            assert!(cx.global::<State>().service.is_some());
+            assert!(endpoint.exists());
+            assert!(!dir.path().join("run/core.json").exists());
+            window.render_frame(cx);
+            window.click("mcp-enabled", cx);
+        });
+        cx.run_until_parked();
+        assert!(!endpoint.exists());
+        assert!(!store.load_readonly().state.settings.mcp_enabled);
+    }
+
+    #[gpui_kit::test]
     fn settings_header_stays_compact_across_window_sizes(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::at(dir.path().join("config.json"));

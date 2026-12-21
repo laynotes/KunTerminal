@@ -206,56 +206,7 @@ impl History {
     }
 }
 
-// Prefer dropping a command over retaining a partially redacted credential
-// which might later be pasted back into a different shell.
-pub(super) fn sensitive(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    [
-        "password",
-        "passwd",
-        "passphrase",
-        "--pass",
-        "--auth",
-        "--proxy-user",
-        "--from-literal",
-        "--header",
-        "access_key",
-        "access-key",
-        "secret",
-        "token",
-        "api_key",
-        "apikey",
-        "api-key",
-        "authorization",
-        "bearer ",
-        "cookie",
-        "private key",
-        "id_rsa",
-        "id_ed25519",
-        ".env",
-        "-----begin",
-        "ghp_",
-        "github_pat_",
-        "sk-",
-        "xoxb-",
-        "密码",
-        "口令",
-        "验证码",
-        "密钥",
-        "kun:",
-        "kunsu",
-        "__kun_",
-        "enc:v1:",
-    ]
-    .iter()
-    .any(|hint| lower.contains(hint))
-        || lower.split_whitespace().any(|w| {
-            (w.contains("://") && w.contains('@'))
-                || (w.len() >= 32
-                    && w.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b)))
-        })
-}
+pub(super) use kun_core::sensitive_command as sensitive;
 
 pub(super) fn allowed(command: &str, exclude: &str) -> bool {
     if command.is_empty()

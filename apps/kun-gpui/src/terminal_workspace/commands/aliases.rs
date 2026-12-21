@@ -10,8 +10,8 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 use kun_proto::{
-    ALIAS_SHELLS, CommandAlias, alias_injection, alias_sync_injection, shell_label,
-    shell_supported, validate_command_aliases,
+    ALIAS_SHELLS, CommandAlias, alias_injection, shell_label, shell_supported,
+    validate_command_aliases,
 };
 use uuid::Uuid;
 
@@ -337,13 +337,13 @@ impl TerminalWorkspace {
         edit: impl FnOnce(&mut Vec<CommandAlias>),
         cx: &mut Context<Self>,
     ) -> bool {
-        if !auto_apply_aliases(cx) {
-            return self.change_commands(|state| edit(&mut state.aliases), cx);
-        }
+        let automatic = auto_apply_aliases(cx);
         let mut before = Vec::new();
         if !self.change_commands(
             |state| {
-                before = state.aliases.clone();
+                if automatic {
+                    before = state.aliases.clone();
+                }
                 edit(&mut state.aliases);
             },
             cx,
@@ -351,15 +351,22 @@ impl TerminalWorkspace {
             return false;
         }
         let after = &self.command_panel.state.aliases;
-        for family in ALIAS_SHELLS {
-            if enabled_definitions(&before, family).eq(enabled_definitions(after, family)) {
-                continue;
-            }
-            for pane in self.panes.values() {
-                if pane.read(cx).shell_family() == family {
-                    pane.update(cx, |view, cx| view.sync_aliases(after, cx));
+        // Future switches need the latest definitions even if auto-apply was
+        // off during the edit. Keep live writes scoped to matching panes.
+        for pane in self.panes.values() {
+            pane.update(cx, |view, cx| {
+                let family = view.shell_family();
+                if automatic
+                    && enabled_definitions(&before, family).ne(enabled_definitions(after, family))
+                {
+                    view.sync_aliases(after, cx);
+                } else {
+                    view.set_alias_definitions(after);
                 }
-            }
+            });
+        }
+        if let Ok(Some(terminal)) = self.app.read_with(cx, |app, _| app.ide_terminal()) {
+            terminal.update(cx, |view, _| view.set_alias_definitions(after));
         }
         true
     }
@@ -419,13 +426,7 @@ impl TerminalWorkspace {
     fn can_apply_aliases(&self, cx: &App) -> bool {
         self.focused_pane_entity().is_some_and(|pane| {
             let view = pane.read(cx);
-            view.alias_ready().is_ok()
-                && alias_sync_injection(
-                    &self.command_panel.state.aliases,
-                    view.shell_family(),
-                    view.applied_alias_names(),
-                )
-                .is_some()
+            view.alias_ready().is_ok() && view.alias_script(self.command_panel.aliases()).is_some()
         })
     }
 
@@ -437,34 +438,11 @@ impl TerminalWorkspace {
             );
             return;
         };
-        let sync = {
-            let view = pane.read(cx);
-            if let Err(reason) = view.alias_ready() {
-                window.push_notification(warning_notification(tr(reason), cx), cx);
-                return;
-            }
-            let family = view.shell_family().to_owned();
-            let applied = view.applied_alias_names().to_vec();
-            match alias_sync_injection(&self.command_panel.state.aliases, &family, &applied) {
-                Some(sync) => sync,
-                None => {
-                    let count = alias_injection(&self.command_panel.state.aliases, &family)
-                        .map(|injection| injection.count)
-                        .unwrap_or(0);
-                    if count == 0 {
-                        window.push_notification(
-                            warning_notification(tr("当前 Shell 没有可用的命令别名"), cx),
-                            cx,
-                        );
-                    } else {
-                        pane.update(cx, |view, cx| view.notify_aliases_applied(count, cx));
-                    }
-                    return;
-                }
-            }
-        };
         let result = pane.update(cx, |view, cx| {
-            view.apply_alias_script(sync.line, sync.count, sync.names, cx)
+            let script = view
+                .alias_script(self.command_panel.aliases())
+                .ok_or("当前 Shell 没有可用的命令别名")?;
+            view.apply_alias_script(script, cx)
         });
         if let Err(reason) = result {
             window.push_notification(warning_notification(tr(reason), cx), cx);
@@ -896,7 +874,7 @@ impl TerminalWorkspace {
                 .text_size(px(10.0))
                 .text_color(theme.secondary_text())
                 .child(if automatic {
-                    tr("启用后，别名会同步到本窗口中匹配的会话和后续新会话。不会修改 Shell 启动文件或注册表。")
+                    tr("别名会同步到匹配的会话。切换用户后，确认新 Shell 就绪时会重新检查冲突并应用别名。若未生效，请在空闲提示符下点击「应用到当前会话」。")
                 } else {
                     tr(MANUAL_HINT)
                 }),
@@ -1147,7 +1125,7 @@ impl TerminalWorkspace {
                     .text_size(px(10.0))
                     .text_color(theme.secondary_text())
                     .child(tr(
-                        "不会修改 Shell 启动文件或注册表。嵌套 Shell 不继承别名。",
+                        "别名仅在当前 Shell 中定义，不会修改 Shell 启动文件或注册表。",
                     )),
             );
         let editor = div()

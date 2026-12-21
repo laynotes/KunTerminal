@@ -23,6 +23,7 @@ pub(crate) enum BatchAction {
     Jump(JumpHostMode, String),
     Login(String),
     Reconnect(Option<bool>),
+    Mcp(bool),
 }
 
 struct ListChanged(gpui_kit::EntityId);
@@ -206,6 +207,21 @@ impl KunTerminalApp {
         cx.notify();
     }
 
+    /// Editing a bastion can revoke MCP access on dependent profiles too.
+    pub(super) fn refresh_after_route_edit(&mut self, cx: &mut Context<Self>) {
+        if self
+            .config_info
+            .state
+            .connections
+            .iter()
+            .any(|c| c.mcp_allowed)
+        {
+            self.refresh_list(cx);
+        }
+        let origin = cx.entity_id();
+        cx.set_global(ListChanged(origin));
+    }
+
     fn commit_organization(
         &mut self,
         change: ConnectionChange,
@@ -339,6 +355,7 @@ impl KunTerminalApp {
             BatchAction::Jump(mode, host) => Some(ConnectionChange::Jump(ids.clone(), mode, host)),
             BatchAction::Login(command) => Some(ConnectionChange::Login(ids.clone(), command)),
             BatchAction::Reconnect(value) => Some(ConnectionChange::Reconnect(ids.clone(), value)),
+            BatchAction::Mcp(enabled) => Some(ConnectionChange::Mcp(ids.clone(), enabled)),
             BatchAction::Connect => None,
         };
         let targets: Vec<_> = ids
@@ -393,6 +410,28 @@ impl KunTerminalApp {
                 } else {
                     format!("将 {} 台服务器的跳板机设为「{jump}」？", ids.len())
                 }
+            }
+            Some(ConnectionChange::Mcp(_, true)) => {
+                if english() {
+                    format!(
+                        "Allow MCP clients to see aliases and check the health of {} servers? Actions still require confirmation.",
+                        ids.len()
+                    )
+                } else {
+                    format!(
+                        "允许 MCP 客户端查看 {} 台服务器的别名并查询运行状态？执行操作仍需确认。",
+                        ids.len()
+                    )
+                }
+            }
+            Some(ConnectionChange::Mcp(_, false)) => {
+                if self.commit_organization(change.unwrap(), &expected, cx) {
+                    window.push_notification(
+                        notice_notification(t("已撤销 MCP 访问", "MCP access revoked"), cx),
+                        cx,
+                    );
+                }
+                return;
             }
             Some(ConnectionChange::Reconnect(..)) => {
                 if self.commit_organization(change.unwrap(), &expected, cx) {

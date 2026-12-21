@@ -319,6 +319,10 @@ impl KunTerminalApp {
         cx.notify();
     }
 
+    pub(crate) fn ide_terminal(&self) -> Option<Entity<TerminalView>> {
+        self.ide.terminal.clone()
+    }
+
     pub(super) fn set_ide_terminal(
         &mut self,
         info: SessionInfo,
@@ -333,14 +337,10 @@ impl KunTerminalApp {
         let theme = self.active_skin;
         // Read the live alias list so aliases created in this session apply to
         // a newly opened IDE terminal on the server too.
-        let injection = if crate::persistence::auto_apply_aliases(cx) {
-            cx.try_global::<crate::persistence::DesktopRuntime>().and_then(|runtime| {
-                let aliases = runtime.config.load_readonly().state.commands.aliases;
-                kun_proto::alias_injection(&aliases, &info.shell)
-            })
-        } else {
-            None
-        };
+        let aliases = cx
+            .try_global::<crate::persistence::DesktopRuntime>()
+            .map(|runtime| runtime.config.load_readonly().state.commands.aliases)
+            .unwrap_or_default();
         let terminal = cx.new(|cx| {
             let mut terminal = TerminalView::new(
                 info.id,
@@ -356,15 +356,7 @@ impl KunTerminalApp {
             terminal.shell = info.shell;
             terminal.start_output(rx, false, cx);
             terminal.set_font_family(&font, cx);
-            if let Some(injection) = injection {
-                terminal.start_alias_injection(
-                    injection.line,
-                    injection.count,
-                    injection.names,
-                    None,
-                    cx,
-                );
-            }
+            terminal.start_session_aliases(&aliases, None, cx);
             if !backend.is_daemon() {
                 terminal.set_close_on_drop(Arc::clone(&backend));
             }

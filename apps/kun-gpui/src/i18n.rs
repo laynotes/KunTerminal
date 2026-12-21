@@ -77,8 +77,8 @@ pub fn tr(label: &str) -> &str {
         "命令历史读写失败，请检查配置目录及加密密钥。" => {
             "History file unavailable. Check the config directory and encryption key."
         }
-        "新建或重连时自动应用已启用的别名，编辑后同步到匹配的会话。关闭后仍可在「快捷命令 → 别名」中手动应用。" => {
-            "Apply enabled aliases when sessions start or reconnect, and sync edits to matching sessions. When off, you can still apply aliases manually under Commands → Aliases."
+        "新建、重连或确认切换用户后自动应用别名，编辑后同步到匹配的会话。关闭后仍可在「快捷命令 → 别名」中手动应用。" => {
+            "Apply aliases on connection, reconnection or a confirmed user switch. Edits sync to matching sessions. When off, you can still apply aliases manually under Commands → Aliases."
         }
         "SSH 心跳间隔和最大并行传输数必须为正整数。" => {
             "The SSH keepalive interval and transfer limit must be positive integers."
@@ -606,6 +606,10 @@ mod tests {
             ("创建并启动", "Create & Start"),
             ("新建别名", "New alias"),
             ("应用到当前会话", "Apply to current session"),
+            (
+                "未确认新 Shell，请在空闲提示符下点击「应用到当前会话」",
+                "Could not confirm the new shell. At an idle prompt, click “Apply to current session”.",
+            ),
             ("不适用于当前 Shell", "Not used by this shell"),
             ("当前 Shell 没有适用的别名", "No aliases for this shell"),
             ("检测到已存在", "Already exists"),

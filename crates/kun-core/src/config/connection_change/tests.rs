@@ -317,3 +317,119 @@ fn moved_bastion_must_leave_valid_routes_for_existing_dependents() {
         .apply_connection_change(&Move(vec![(end, "".into(), "plain".into())]))
         .unwrap();
 }
+
+#[test]
+fn mcp_grants_are_explicit_atomic_and_bound_to_the_saved_target() {
+    let (_dir, store) = fixture(json!({"connections":[
+        {"id":"a","name":"A","host":"host-a","port":22,"username":"ops","protocol":"ssh",
+            "authType":"password","password":"enc:v1:opaque","unknown":true},
+        {"id":"b","host":"host-b","port":22,"username":"ops"},
+        {"id":"ftp","protocol":"ftp","port":21}
+    ]}));
+    let before = store.load_readonly().state;
+    assert!(before.connections.iter().all(|c| !c.mcp_allowed));
+    unchanged(&store, Mcp(vec!["a".into(), "ftp".into()], true));
+    unchanged(&store, Mcp(vec!["a".into(), "gone".into()], true));
+    let allow = Mcp(vec!["a".into(), "b".into()], true);
+    store
+        .apply_connection_change_checked(&allow, &before)
+        .unwrap();
+    let mut granted = store.load_readonly().state.connections.remove(0);
+    assert!(granted.mcp_allowed);
+    assert_eq!(disk(&store)["connections"][1]["mcpAllowed"], true);
+    assert_eq!(disk(&store)["connections"][0]["unknown"], true);
+    assert_eq!(disk(&store)["connections"][0]["password"], "enc:v1:opaque");
+    granted.name = "Renamed".into();
+    assert!(store.save_connection(granted.clone()).unwrap().mcp_allowed);
+    let mut copy = granted.clone();
+    copy.id.clear();
+    assert!(!store.save_connection(copy).unwrap().mcp_allowed);
+    store
+        .apply_connection_change(&Mcp(vec!["a".into()], false))
+        .unwrap();
+    // A second window opened the editor before access was revoked.
+    assert!(!store.save_connection(granted.clone()).unwrap().mcp_allowed);
+    store.apply_connection_change(&allow).unwrap();
+    granted.host = "another-host".into();
+    assert!(!store.save_connection(granted).unwrap().mcp_allowed);
+    assert!(
+        store
+            .apply_connection_change_checked(&allow, &before)
+            .is_err()
+    );
+}
+
+#[test]
+fn mcp_commands_require_review_after_editing() {
+    let (_dir, store) = fixture(json!({"commands":{"commands":[
+        {"id":"action","title":"Nginx","command":"systemctl restart nginx.service"}
+    ]}}));
+    let command = || store.load_readonly().state.commands.commands.remove(0);
+    assert!(!command().mcp_allowed);
+    let allow = || {
+        store
+            .update_commands(|s| s.commands[0].mcp_allowed = true)
+            .unwrap()
+    };
+    allow();
+    assert!(command().mcp_allowed);
+    store
+        .update_commands(|s| s.commands[0].command = "uptime".into())
+        .unwrap();
+    assert!(!command().mcp_allowed);
+    allow();
+    assert!(command().mcp_allowed);
+    store
+        .update_commands(|s| s.commands[0].title = "Updated".into())
+        .unwrap();
+    assert!(!command().mcp_allowed);
+    store
+        .update_commands(|s| s.commands[0].command = "echo $TOKEN".into())
+        .unwrap();
+    allow();
+    assert!(!command().mcp_allowed);
+}
+
+#[test]
+fn mcp_rechecks_inherited_and_transitive_jump_routes_after_edits() {
+    let (_dir, store) = fixture(json!({
+        "connections":[
+            {"id":"app","group":"dev","host":"app"},
+            {"id":"gateway","jumpMode":"custom","jumpHostId":"outer"},
+            {"id":"outer","name":"Outer","host":"first","port":22,"username":"ops","protocol":"ssh","authType":"password"},
+            {"id":"other","host":"other"}
+        ],
+        "groupJumpHosts":{"dev":"gateway"}
+    }));
+    let allow = Mcp(vec!["app".into(), "other".into()], true);
+    let shared = || {
+        store
+            .load_readonly()
+            .state
+            .connections
+            .iter()
+            .filter(|c| c.mcp_allowed)
+            .map(|c| c.id.clone())
+            .collect::<Vec<_>>()
+    };
+    store.apply_connection_change(&allow).unwrap();
+    let mut outer = store.load_readonly().state.connections.remove(2);
+    outer.name = "Display only".into();
+    store.save_connection(outer.clone()).unwrap();
+    assert_eq!(shared(), ["app", "other"]);
+    outer.host = "replacement".into();
+    store.save_connection(outer).unwrap();
+    assert_eq!(shared(), ["other"]);
+    store.apply_connection_change(&allow).unwrap();
+    store.set_group_jump_host("dev", None).unwrap();
+    assert_eq!(shared(), ["other"]);
+    store.apply_connection_change(&allow).unwrap();
+    store
+        .apply_connection_change(&Jump(
+            vec!["app".into()],
+            JumpHostMode::Custom,
+            "outer".into(),
+        ))
+        .unwrap();
+    assert_eq!(shared(), ["other"]);
+}

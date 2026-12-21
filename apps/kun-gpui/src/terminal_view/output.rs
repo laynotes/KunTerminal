@@ -157,7 +157,9 @@ impl TerminalView {
                         } else {
                             view.respond_to_pty();
                         }
-                        view.observe_alias_output(cx);
+                        if !restored {
+                            view.observe_alias_output(cx);
+                        }
                         cx.notify();
                     }),
                     PtyEvent::Data(mut bytes) => {

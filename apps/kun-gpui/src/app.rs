@@ -3,6 +3,7 @@ mod actions;
 pub(crate) mod connections;
 pub(crate) mod diagnostics;
 pub(crate) mod ide;
+pub(crate) mod mcp;
 pub(crate) mod preferences;
 mod quick_open;
 mod menu_bar;
@@ -177,6 +178,7 @@ impl KunTerminalApp {
     pub fn new(initial_connection: Option<String>, saved: Option<SavedWindow>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let config_store = cx.global::<DesktopRuntime>().config.clone();
         let mut config_info = config_store.load_readonly();
+        mcp::register_window(config_info.state.settings.mcp_enabled, cx);
         if let Some(setting) = cx.try_global::<AutoApplyAliases>() {
             config_info.state.settings.auto_apply_aliases = setting.0;
         } else {

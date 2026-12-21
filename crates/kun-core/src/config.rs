@@ -227,7 +227,15 @@ impl ConfigStore {
         expected: &Connection,
         auto_retry: bool,
     ) -> Result<SavedSshRoute, CoreError> {
-        let disk = self.ssh_snapshot()?;
+        self.saved_route_from_snapshot(expected, auto_retry, self.ssh_snapshot()?)
+    }
+
+    pub(crate) fn saved_route_from_snapshot(
+        &self,
+        expected: &Connection,
+        auto_retry: bool,
+        disk: LegacyConfigState,
+    ) -> Result<SavedSshRoute, CoreError> {
         let mut target = disk.connections.iter().find(|c| {
             !expected.id.is_empty() && c.id == expected.id && is_ssh_capable(c)
                 && c.host == expected.host && c.port == expected.port && c.username == expected.username
@@ -247,7 +255,7 @@ impl ConfigStore {
         })
     }
 
-    fn ssh_snapshot(&self) -> Result<LegacyConfigState, CoreError> {
+    pub(crate) fn ssh_snapshot(&self) -> Result<LegacyConfigState, CoreError> {
         match fs::read_to_string(&self.path) {
             Ok(raw) => serde_json::from_str(&raw)
                 .map_err(|err| CoreError::Internal(format!("解析配置文件失败: {err}"))),
@@ -422,6 +430,16 @@ impl ConfigStore {
         }
         commands.validate_aliases().map_err(CoreError::Validation)?;
         for command in &mut commands.commands {
+            // Action consent is tied to the exact saved name and body. It may
+            // only be granted to an existing command, never a new copy.
+            if command.mcp_allowed {
+                command.mcp_allowed = crate::mcp_command_eligible(command)
+                    && stored.commands.iter().any(|old| {
+                        old.id == command.id && old.command == command.command
+                            && old.title == command.title && old.name == command.name
+                            && old.steps.is_empty()
+                    });
+            }
             if command.steps.is_empty() {
                 continue;
             }
@@ -577,6 +595,10 @@ impl ConfigStore {
             conn.id = format!("conn-{}", Uuid::new_v4());
         }
         let existing_conns = parse_raw_connections(&state)?;
+        // Only ConnectionChange::Mcp can grant access. An editor opened before
+        // revocation must not restore it, nor can a copy inherit a grant.
+        conn.mcp_allowed = is_ssh_capable(&conn)
+            && existing_conns.iter().any(|old| old.id == conn.id && old.mcp_allowed);
         let group_jumps = read_group_jump_hosts(&state);
         if !conn.login_command_id.is_empty()
             && !parse_commands(&state)?
@@ -693,7 +715,9 @@ impl ConfigStore {
             connections.push(Value::Object(fields));
         }
 
-        self.write_raw_state(&state)?;
+        if self.write_route_change(&mut state)?.contains(&conn.id) {
+            conn.mcp_allowed = false;
+        }
         Ok(redact_connection(conn))
     }
 
@@ -737,7 +761,7 @@ impl ConfigStore {
         }
 
         write_group_jump_hosts(&mut state, &group_jumps);
-        self.write_raw_state(&state)?;
+        self.write_route_change(&mut state)?;
         Ok(group_jumps)
     }
 
@@ -811,7 +835,7 @@ impl ConfigStore {
             write_group_jump_hosts(&mut state, &group_jumps);
         }
 
-        self.write_raw_state(&state)?;
+        self.write_route_change(&mut state)?;
         let parsed: LegacyConfigState = serde_json::from_value(Value::Object(state))
             .map_err(|err| CoreError::Internal(format!("读取分组变更失败: {err}")))?;
         Ok(GroupMutationResult {
@@ -856,7 +880,7 @@ impl ConfigStore {
             write_group_jump_hosts(&mut state, &group_jumps);
         }
 
-        self.write_raw_state(&state)?;
+        self.write_route_change(&mut state)?;
         let parsed: LegacyConfigState = serde_json::from_value(Value::Object(state))
             .map_err(|err| CoreError::Internal(format!("读取分组变更失败: {err}")))?;
         Ok(GroupMutationResult {
@@ -875,7 +899,7 @@ impl ConfigStore {
         }
         let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
-        let updated = {
+        let mut updated = {
             let connections = raw_connections(&mut state)?;
             let Some(entry) = connections
                 .iter_mut()
@@ -888,7 +912,9 @@ impl ConfigStore {
             serde_json::from_value::<Connection>(Value::Object(entry.clone()))
                 .map_err(|err| CoreError::Internal(format!("读取连接配置失败: {err}")))?
         };
-        self.write_raw_state(&state)?;
+        if self.write_route_change(&mut state)?.contains(id) {
+            updated.mcp_allowed = false;
+        }
         Ok(redact_connection(updated))
     }
 
@@ -935,7 +961,7 @@ impl ConfigStore {
             }
         }
         if changed {
-            self.write_raw_state(&state)?;
+            self.write_route_change(&mut state)?;
         }
         let groups = read_connection_groups(&state);
         let parsed: LegacyConfigState = serde_json::from_value(Value::Object(state))

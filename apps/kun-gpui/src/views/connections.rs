@@ -2301,6 +2301,9 @@ fn render_connection_row(
                                         theme,
                                     ))
                                 })
+                                .when(conn.mcp_allowed && !is_ftp(conn), |el| {
+                                    el.child(crate::views::controls::mcp_badge(theme))
+                                })
                                 .child(
                                     div()
                                         .min_w_0()

@@ -133,7 +133,11 @@ fn errors_take_precedence_over_a_matching_prompt() {
 }
 
 #[derive(Default)]
-struct Writes(Mutex<Vec<Vec<u8>>>, std::sync::atomic::AtomicUsize);
+struct Writes(
+    Mutex<Vec<Vec<u8>>>,
+    std::sync::atomic::AtomicUsize,
+    std::sync::atomic::AtomicBool,
+);
 
 impl TerminalTransport for Writes {
     fn write(&self, bytes: &[u8]) -> Result<(), PtyError> {
@@ -141,6 +145,9 @@ impl TerminalTransport for Writes {
         Ok(())
     }
     fn write_alias(&self, bytes: &[u8]) -> Result<(), PtyError> {
+        if self.2.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Err(PtyError::Write("test failure".into()));
+        }
         self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.write(bytes)
     }
@@ -195,6 +202,12 @@ impl Session {
             *writes,
             expected.iter().map(|s| s.as_bytes()).collect::<Vec<_>>()
         );
+    }
+
+    fn fail_next_alias_write(&self) {
+        self.writes
+            .2
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn assert_alias_writes(&self, expected: usize) {
@@ -709,6 +722,14 @@ exec /bin/bash -c "$3"
     }
 }
 
+fn ll_script(line: impl Into<String>) -> kun_proto::AliasInjection {
+    kun_proto::AliasInjection {
+        line: line.into(),
+        count: 1,
+        names: vec!["ll".into()],
+    }
+}
+
 #[gpui_kit::test]
 fn alias_injection_waits_for_prompt_write_once_and_skips_history(cx: &mut TestAppContext) {
     let (s, cx) = Session::new(cx, false);
@@ -716,7 +737,7 @@ fn alias_injection_waits_for_prompt_write_once_and_skips_history(cx: &mut TestAp
     let expected = format!("{line}\r");
     s.pane.update(cx, |view, cx| {
         view.shell = "posix".into();
-        view.start_alias_injection(line.clone(), 1, vec!["ll".into()], None, cx);
+        view.start_alias_injection(ll_script(line.clone()), None, cx);
     });
     s.output("Last login: today\r\n", cx);
     cx.executor().advance_clock(Duration::from_secs(1));
@@ -752,7 +773,7 @@ fn alias_injection_is_cancelled_by_manual_input_or_timeout(cx: &mut TestAppConte
     let line = "alias ll='ls -l'".to_string();
     s.pane.update(cx, |view, cx| {
         view.shell = "posix".into();
-        view.start_alias_injection(line.clone(), 1, vec!["ll".into()], None, cx);
+        view.start_alias_injection(ll_script(line.clone()), None, cx);
     });
     s.output("user@host ~ % ", cx);
     cx.executor().advance_clock(Duration::from_millis(100));
@@ -768,7 +789,7 @@ fn alias_injection_is_cancelled_by_manual_input_or_timeout(cx: &mut TestAppConte
     s.output("\x1b[2J\x1b[H", cx);
     s.pane.update(cx, |view, cx| {
         view.shell = "posix".into();
-        view.start_alias_injection(line, 1, vec!["ll".into()], None, cx);
+        view.start_alias_injection(ll_script(line), None, cx);
     });
     cx.executor().advance_clock(Duration::from_secs(9));
     s.pane.read_with(cx, |view, _| assert!(view.alias_inject.is_none()));
@@ -781,7 +802,7 @@ fn alias_injection_respects_alt_screen_and_works_for_cmd_prompts(cx: &mut TestAp
     let line = "alias ll='ls -l'".to_string();
     s.pane.update(cx, |view, cx| {
         view.shell = "posix".into();
-        view.start_alias_injection(line, 1, vec!["ll".into()], None, cx);
+        view.start_alias_injection(ll_script(line), None, cx);
     });
     s.output("\x1b[?1049h", cx);
     s.output("user@host ~ % ", cx);
@@ -807,7 +828,7 @@ fn alias_injection_respects_alt_screen_and_works_for_cmd_prompts(cx: &mut TestAp
     let cmd_line = format!("{}\r", injection.line);
     s.pane.update(cx, |view, cx| {
         view.shell = "cmd".into();
-        view.start_alias_injection(injection.line, injection.count, injection.names, None, cx);
+        view.start_alias_injection(injection, None, cx);
     });
     s.output("\r\nC:\\Users\\tester> ", cx);
     cx.executor().advance_clock(Duration::from_millis(300));
@@ -826,9 +847,7 @@ fn deferred_login_command_runs_after_alias_injection_completes(cx: &mut TestAppC
     s.pane.update(cx, |view, cx| {
         view.shell = "posix".into();
         view.start_alias_injection(
-            line,
-            1,
-            vec!["ll".into()],
+            ll_script(line),
             Some(crate::terminal_view::AfterInject::Login(command)),
             cx,
         );
@@ -864,17 +883,20 @@ fn manual_alias_apply_requires_idle_supported_shell_and_reports_feedback(
     s.pane.update(cx, |view, cx| {
         view.shell = "fish".into();
         assert!(view.alias_ready().is_err());
-        assert!(view.apply_alias_script("x".into(), 1, vec!["ll".into()], cx).is_err());
+        assert!(view.apply_alias_script(ll_script("x"), cx).is_err());
         view.shell = "posix".into();
         // Not available while a full-screen program is running.
         view.engine.feed(b"\x1b[?1049h");
-        assert!(view.apply_alias_script("alias ll='ls -l'".into(), 1, vec!["ll".into()], cx).is_err());
+        assert!(
+            view.apply_alias_script(ll_script("alias ll='ls -l'"), cx)
+                .is_err()
+        );
         view.engine.feed(b"\x1b[?1049l");
     });
     s.output("user@host ~ % ", cx);
     s.pane.update(cx, |view, cx| {
         assert!(view.alias_ready().is_ok());
-        view.apply_alias_script("alias ll='ls -l'".into(), 1, vec!["ll".into()], cx)
+        view.apply_alias_script(ll_script("alias ll='ls -l'"), cx)
             .unwrap();
         assert!(view.alias_feedback.is_none());
     });
@@ -896,9 +918,7 @@ fn alias_auto_apply_off_keeps_directory_action_and_manual_apply(cx: &mut TestApp
         view.shell = "posix".into();
         view.pending_directory = Some("/srv".into());
         view.start_alias_injection(
-            definition.into(),
-            1,
-            vec!["ll".into()],
+            ll_script(definition),
             Some(crate::terminal_view::AfterInject::Directory),
             cx,
         );
@@ -910,14 +930,13 @@ fn alias_auto_apply_off_keeps_directory_action_and_manual_apply(cx: &mut TestApp
     s.assert_input(&["cd -- '/srv'", "\r"]);
     s.output("\r\nuser@host /srv % ", cx);
     s.pane.update(cx, |view, cx| {
-        view.apply_alias_script(definition.into(), 1, vec!["ll".into()], cx)
-            .unwrap();
+        view.apply_alias_script(ll_script(definition), cx).unwrap();
     });
     s.output("\r\nuser@host /srv % ", cx);
     s.pane.update(cx, |view, cx| {
         view.sync_aliases(&[], cx);
         assert_eq!(view.applied_alias_names(), &["ll"]);
-        assert!(view.pending_alias_sync.is_none());
+        assert!(!view.pending_alias_sync);
     });
     s.assert_input(&["cd -- '/srv'", "\r", "alias ll='ls -l'\r"]);
 }
@@ -932,9 +951,7 @@ fn alias_disable_during_settle_preserves_the_first_login_prompt(cx: &mut TestApp
             ..Default::default()
         };
         view.start_alias_injection(
-            "alias ll='ls -l'".into(),
-            1,
-            vec!["ll".into()],
+            ll_script("alias ll='ls -l'"),
             Some(crate::terminal_view::AfterInject::Login(command)),
             cx,
         );
@@ -959,7 +976,7 @@ fn alias_reenable_does_not_resume_stale_edits(cx: &mut TestAppContext) {
     s.pane.update(cx, |view, cx| {
         view.shell = "posix".into();
         view.sync_aliases(&aliases, cx);
-        assert!(view.pending_alias_sync.is_some());
+        assert!(view.pending_alias_sync);
     });
     cx.update(|_, app| app.set_global(AutoApplyAliases(false)));
     cx.run_until_parked();
@@ -1001,7 +1018,7 @@ fn alias_sync_updates_existing_shell_overwrites_edits_and_removes_disabled(cx: &
     s.output("\r\nuser@host ~ % ", cx);
     s.pane.read_with(cx, |view, _| {
         assert!(view.alias_inject.is_none());
-        assert_eq!(view.applied_aliases, vec!["ll".to_string()]);
+        assert_eq!(view.applied_alias_names(), &["ll"]);
         assert!(view.alias_feedback.is_some());
     });
 
@@ -1027,7 +1044,7 @@ fn alias_sync_updates_existing_shell_overwrites_edits_and_removes_disabled(cx: &
     s.assert_alias_writes(3);
     s.output("\r\nuser@host ~ % ", cx);
     s.pane.read_with(cx, |view, _| {
-        assert!(view.applied_aliases.is_empty());
+        assert!(view.applied_alias_names().is_empty());
         assert!(view.alias_inject.is_none());
     });
 }
@@ -1116,13 +1133,7 @@ fn alias_injection_detects_windows_shell_prompt_after_cursor_sequences(cx: &mut 
     let expected = format!("{}\r", injection.line);
     s.pane.update(cx, |view, cx| {
         view.shell = "powershell".into();
-        view.start_alias_injection(
-            injection.line,
-            injection.count,
-            injection.names,
-            None,
-            cx,
-        );
+        view.start_alias_injection(injection, None, cx);
     });
     // Clear-screen + cursor-home/visibility sequences make the history line
     // parser mark the line as unreliable, but the terminal grid still shows
@@ -1149,13 +1160,7 @@ fn hidden_alias_echo_leaves_only_the_original_prompt_on_screen(cx: &mut TestAppC
     let line = "alias ll='ls -l'";
     s.pane.update(cx, |view, cx| {
         view.shell = "posix".into();
-        view.start_alias_injection(
-            line.into(),
-            1,
-            vec!["ll".into()],
-            None,
-            cx,
-        );
+        view.start_alias_injection(ll_script(line), None, cx);
     });
     s.output("user@host ~ % ", cx);
     cx.executor().advance_clock(Duration::from_millis(300));
@@ -1179,4 +1184,455 @@ fn hidden_alias_echo_leaves_only_the_original_prompt_on_screen(cx: &mut TestAppC
         assert!(!screen.contains("alias"), "{screen:?}");
         assert_eq!(screen.matches("user@host ~ %").count(), 1, "{screen:?}");
     });
+}
+
+impl Session {
+    fn switch_aliases(&self, cx: &mut VisualTestContext) -> [kun_proto::CommandAlias; 2] {
+        let aliases = [("ll", "ls -l"), ("tde", "cd /capaa/svc-tde/")].map(|(name, expansion)| {
+            kun_proto::CommandAlias {
+                name: name.into(),
+                expansion: expansion.into(),
+                ..Default::default()
+            }
+        });
+        self.pane.update(cx, |view, _| {
+            view.shell_os = "linux".into();
+            view.shell = "posix".into();
+            view.set_alias_definitions(&aliases);
+        });
+        aliases
+    }
+
+    fn submit_echoed(&self, text: &str, cx: &mut VisualTestContext) {
+        self.pane
+            .update(cx, |view, cx| view.write_bytes(text.as_bytes(), cx));
+        self.output(text, cx);
+        self.pane.update(cx, |view, cx| view.write_bytes(b"\r", cx));
+    }
+}
+
+#[gpui_kit::test]
+fn manual_su_rechecks_alias_conflicts_once_and_exit_restores_parent(cx: &mut TestAppContext) {
+    // No history recorder is enabled in this window.
+    let (s, cx) = Session::new(cx, false);
+    let aliases = s.switch_aliases(cx);
+    let guarded = kun_proto::alias_injection(&aliases, "posix").unwrap();
+    let script = format!("{}\r", guarded.line);
+    s.output("[root@MCDCAP ~]# ", cx);
+    s.pane
+        .update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.output("\r\n__KUN_ALIAS_EXISTS__ ll\r\n[root@MCDCAP ~]# ", cx);
+    s.pane.read_with(cx, |view, _| {
+        assert_eq!(view.applied_alias_names(), &["tde"]);
+        assert_eq!(view.alias_conflicts(), &["ll"]);
+    });
+
+    s.submit_echoed("su - capaa", cx);
+    s.output("\r\nLast login: today on pts/0\r\n[capaa@MCD", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(1);
+    s.output("CAP ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    // Even tde, owned by the parent, must go through the new shell's guard.
+    s.assert_input(&[&script, "su - capaa", "\r", &script]);
+    s.assert_alias_writes(2);
+    s.output(
+        &format!("{script}\n__KUN_ALIAS_EXISTS__ tde\r\n[capaa@MCDCAP ~]$ "),
+        cx,
+    );
+    s.output("\r\n[capaa@MCDCAP ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(2);
+    s.pane.read_with(cx, |view, _| {
+        assert_eq!(view.applied_alias_names(), &["ll"]);
+        assert_eq!(view.alias_conflicts(), &["tde"]);
+        assert!(!view.ai_context().contains("__KUN_ALIAS_EXISTS__"));
+    });
+
+    s.submit_echoed("exit", cx);
+    s.output("\r\nlogout\r\n[root@MCDCAP ~]# ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.pane.read_with(cx, |view, _| {
+        assert_eq!(view.applied_alias_names(), &["tde"]);
+        assert_eq!(view.alias_conflicts(), &["ll"]);
+    });
+}
+
+#[gpui_kit::test]
+fn switch_aliases_ignore_password_failure_and_unverified_prompts(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    s.switch_aliases(cx);
+    s.output("[capaa@MCDCAP ~]$ ", cx);
+    s.submit_echoed("sudo -i", cx);
+    s.output("\r\n[sudo] password for capaa: ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_input(&["sudo -i", "\r"]);
+    s.output("\r\nsudo: authentication failure\r\n[capaa@MCDCAP ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_input(&["sudo -i", "\r"]);
+    s.submit_echoed("su - root", cx);
+    s.output("\r\n# ", cx);
+    cx.executor().advance_clock(STEP_TIMEOUT);
+    s.assert_input(&["sudo -i", "\r", "su - root", "\r"]);
+}
+
+#[gpui_kit::test]
+fn switch_aliases_respect_disabled_auto_apply(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    cx.update(|_, app| app.set_global(AutoApplyAliases(false)));
+    let aliases = s.switch_aliases(cx);
+    let guarded = kun_proto::alias_injection(&aliases, "posix").unwrap();
+    let script = format!("{}\r", guarded.line);
+    s.output("[root@MCDCAP ~]# ", cx);
+    s.pane.update(cx, |view, cx| {
+        view.apply_alias_script(guarded, cx).unwrap();
+    });
+    s.output("\r\n__KUN_ALIAS_EXISTS__ ll\r\n[root@MCDCAP ~]# ", cx);
+    s.pane.read_with(cx, |view, _| {
+        assert_eq!(view.applied_alias_names(), &["tde"]);
+        assert_eq!(view.alias_conflicts(), &["ll"]);
+    });
+    s.submit_echoed("su - capaa", cx);
+    s.output("\r\n[capaa@MCDCAP ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_input(&[&script, "su - capaa", "\r"]);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.alias_ready().is_ok());
+        assert!(view.applied_alias_names().is_empty());
+        assert!(view.alias_conflicts().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn login_switch_waits_for_verified_account_and_idle_prompt_before_aliases(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let aliases = s.switch_aliases(cx);
+    let (_, ready) = s.start_switch(true, cx);
+    let marker = |state: &str| ready.replace(";R\x07", &format!(";{state}\x07"));
+    s.output(&marker("A"), cx);
+    s.output(&marker("V;capaa"), cx);
+    s.output("Last login: today\r\n", cx);
+    cx.executor().advance_clock(SETTLE);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_input(&[]);
+    s.output("[capaa@MCDCAP ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    let guarded = kun_proto::alias_injection(&aliases, "posix").unwrap();
+    s.assert_input(&[&format!("{}\r", guarded.line)]);
+    s.assert_alias_writes(1);
+}
+
+#[gpui_kit::test]
+fn sudo_login_waits_through_password_and_applies_after_root_prompt(cx: &mut TestAppContext) {
+    use crate::terminal_view::history::History;
+    cx.update(History::init);
+    let (s, cx) = Session::new(cx, false);
+    let aliases = s.switch_aliases(cx);
+    s.output("[capaa@MCDCAP ~]$ ", cx);
+    s.submit_echoed("sudo -i", cx);
+    s.output("\r\n[sudo] password for capaa: ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(0);
+    s.pane.update(cx, |view, cx| {
+        view.write_bytes(b"test-answer", cx);
+        view.write_bytes(b"\r", cx);
+    });
+    s.output("\r\nLast login: today\r\n", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(0);
+    s.output("[root@MCDCAP ~]# ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(1);
+    let guarded = kun_proto::alias_injection(&aliases, "posix").unwrap();
+    s.output(&format!("{}\r\n[root@MCDCAP ~]# ", guarded.line), cx);
+    cx.update(|_, app| {
+        for entry in &app.global::<History>().entries {
+            assert!(!entry.command.contains("test-answer"));
+            assert!(!entry.command.contains("alias "));
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn alias_switch_ignores_replay_and_yields_to_typing_before_echo(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, true);
+    s.switch_aliases(cx);
+    s.replay("[root@MCDCAP ~]# su - capaa\r\n[capaa@MCDCAP ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_input(&[]);
+    s.output("\r\n[capaa@MCDCAP ~]$ ", cx);
+    s.submit_echoed("su - root", cx);
+    s.output("\r\n[root@MCDCAP ~]# ", cx);
+    // The remote prompt still appears idle until the user's text is echoed.
+    s.pane.update(cx, |view, cx| view.write_bytes(b"pwd", cx));
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_input(&["su - root", "\r", "pwd"]);
+}
+
+#[gpui_kit::test]
+fn plain_login_switch_and_nested_user_reconcile_edits_on_return(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let mut aliases = s.switch_aliases(cx);
+    let script = kun_proto::alias_injection(&aliases, "posix").unwrap();
+    s.pane.update(cx, |view, cx| {
+        view.start_alias_injection(
+            script,
+            Some(crate::terminal_view::AfterInject::Login(CustomCommand {
+                command: "su - root".into(),
+                ..Default::default()
+            })),
+            cx,
+        );
+    });
+    s.output("[login@host ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_alias_writes(1);
+    s.output("\r\n[login@host ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    assert_eq!(
+        &s.writes.0.lock().unwrap()[1..],
+        &[b"su - root".to_vec(), b"\r".to_vec()]
+    );
+    s.output("su - root\r\n[root@host ~]# ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_alias_writes(2);
+    s.output("\r\n__KUN_ALIAS_EXISTS__ ll\r\n[root@host ~]# ", cx);
+    s.submit_echoed("su - capaa", cx);
+    s.output("\r\n[capaa@host ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_alias_writes(3);
+    s.output("\r\n[capaa@host ~]$ ", cx);
+
+    aliases[1].enabled = false;
+    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.assert_alias_writes(4);
+    s.output("\r\n[capaa@host ~]$ ", cx);
+    s.submit_echoed("exit", cx);
+    s.output("\r\nlogout\r\n[root@host ~]# ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_alias_writes(5);
+    let sync = kun_proto::alias_sync_injection(&aliases, "posix", &["tde".into()]).unwrap();
+    assert_eq!(
+        s.writes.0.lock().unwrap().last().unwrap(),
+        format!("{}\r", sync.line).as_bytes()
+    );
+    s.output("\r\n__KUN_ALIAS_EXISTS__ ll\r\n[root@host ~]# ", cx);
+    s.submit_echoed("logout", cx);
+    s.output("\r\n[login@host ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_alias_writes(6);
+    let sync =
+        kun_proto::alias_sync_injection(&aliases, "posix", &["ll".into(), "tde".into()]).unwrap();
+    assert_eq!(
+        s.writes.0.lock().unwrap().last().unwrap(),
+        format!("{}\r", sync.line).as_bytes()
+    );
+}
+
+#[gpui_kit::test]
+fn unconfirmed_alias_switch_prompts_for_manual_apply_without_cross_account_writes(
+    cx: &mut TestAppContext,
+) {
+    let (s, cx) = Session::new(cx, false);
+    let aliases = s.switch_aliases(cx);
+    s.output("[root@host ~]# ", cx);
+    s.submit_echoed("su - capaa", cx);
+    s.output("\r\n$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.pane.update(cx, |view, cx| {
+        assert!(view.alias_feedback.is_some());
+        assert!(view.alias_ready().is_ok());
+        view.sync_aliases(&aliases, cx);
+    });
+    s.assert_alias_writes(0);
+    let script = kun_proto::alias_injection(&aliases, "posix").unwrap();
+    s.pane.update(cx, |view, cx| {
+        view.apply_alias_script(script, cx).unwrap();
+    });
+    s.assert_alias_writes(1);
+}
+
+#[gpui_kit::test]
+fn alias_switch_rejects_unsolicited_echo_and_cancelled_or_replayed_transitions(
+    cx: &mut TestAppContext,
+) {
+    let (s, cx) = Session::new(cx, false);
+    s.switch_aliases(cx);
+    s.output("[root@host ~]# su - capaa\r\n[capaa@host ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(0);
+    s.submit_echoed("sudo -i", cx);
+    s.output("\r\nPassword: ", cx);
+    s.pane.update(cx, |view, cx| view.write_bytes(b"\x03", cx));
+    s.output("\r\n[root@host ~]# ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(0);
+    s.submit_echoed("su - capaa", cx);
+    s.output("\r\n[capaa@host ~]$ ", cx);
+    cx.update(|_, app| app.set_global(AutoApplyAliases(false)));
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(0);
+}
+
+#[gpui_kit::test]
+fn alias_switch_uses_prompt_integration_and_restores_parent_on_eof(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let aliases = s.switch_aliases(cx);
+    let root = "\x1b]133;A\x07\x1b]777;KunUser;root\x07# \x1b]133;B\x07";
+    s.output(root, cx);
+    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.output(&format!("\r\n__KUN_ALIAS_EXISTS__ ll\r\n{root}"), cx);
+    s.submit_echoed("su - capaa", cx);
+    s.output("\r\n\x1b]133;C\x07\x1b[32m[capaa@host ~]$ \x1b[0m", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_alias_writes(2);
+    s.output("\r\n[capaa@host ~]$ ", cx);
+    s.pane.update(cx, |view, cx| view.write_bytes(b"\x04", cx));
+    s.output(&format!("logout\r\n{root}"), cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_alias_writes(2);
+    s.pane.read_with(cx, |view, _| {
+        assert_eq!(view.applied_alias_names(), &["tde"]);
+        assert_eq!(view.alias_conflicts(), &["ll"]);
+    });
+}
+
+#[gpui_kit::test]
+fn verified_alias_switch_restores_parent_only_for_matching_exit_marker(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let aliases = s.switch_aliases(cx);
+    s.output("[root@host ~]# ", cx);
+    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.output("\r\n__KUN_ALIAS_EXISTS__ ll\r\n[root@host ~]# ", cx);
+    s.writes.0.lock().unwrap().clear();
+    let (_, ready) = s.start_switch(false, cx);
+    let marker = |phase: &str| ready.replace(";R\x07", &format!(";{phase}\x07"));
+    s.output(
+        &format!("{}{}\r\n[capaa@host ~]$ ", marker("A"), marker("V;capaa")),
+        cx,
+    );
+    cx.executor().advance_clock(SETTLE);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_alias_writes(2);
+    s.output("\r\n__KUN_ALIAS_EXISTS__ tde\r\n[capaa@host ~]$ ", cx);
+    s.output("\x1b]777;KunSu;00000000000000000000000000000000;X\x07", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.pane
+        .read_with(cx, |view, _| assert_eq!(view.alias_conflicts(), &["tde"]));
+    s.output(&format!("\r\n{}[root@host ~]# ", marker("X")), cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.pane
+        .read_with(cx, |view, _| assert_eq!(view.alias_conflicts(), &["ll"]));
+    s.assert_alias_writes(2);
+}
+
+#[gpui_kit::test]
+fn alias_owner_never_follows_an_unrecognized_switch_or_interrupted_handshake(
+    cx: &mut TestAppContext,
+) {
+    let (s, cx) = Session::new(cx, false);
+    let aliases = s.switch_aliases(cx);
+    s.output("[root@host ~]# ", cx);
+    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.output("\r\n[root@host ~]# ", cx);
+    s.submit_echoed("su - 'capaa'", cx);
+    s.output("\r\n[capaa@host ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    s.assert_alias_writes(1);
+    s.pane.update(cx, |view, cx| {
+        assert!(view.applied_alias_names().is_empty());
+        assert!(view.alias_feedback.is_some());
+        let script =
+            kun_proto::alias_sync_injection(&aliases, "posix", view.applied_alias_names()).unwrap();
+        assert!(script.line.contains("if type tde"));
+        view.apply_alias_script(script, cx).unwrap();
+    });
+    s.output("\r\n[capaa@host ~]$ ", cx);
+    s.writes.0.lock().unwrap().clear();
+    let (_, ready) = s.start_switch(false, cx);
+    let marker = |phase: &str| ready.replace(";R\x07", &format!(";{phase}\x07"));
+    s.output(
+        &format!("{}{}\r\n[capaa@host ~]$ ", marker("A"), marker("V;capaa")),
+        cx,
+    );
+    s.pane.update(cx, |view, cx| {
+        assert!(view.alias_ready().is_err());
+        view.write_bytes(b"\x03", cx);
+        assert!(view.applied_alias_names().is_empty());
+    });
+    s.output("\r\n[capaa@host ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(2);
+}
+
+#[gpui_kit::test]
+fn alias_revision_tracks_the_sent_script_and_coalesces_later_edits(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let mut aliases = s.switch_aliases(cx);
+    s.pane.update(cx, |view, cx| {
+        view.start_session_aliases(&aliases, None, cx)
+    });
+    s.output("[root@host ~]# ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_alias_writes(1);
+    for command in ["cd /intermediate", "cd /latest"] {
+        aliases[1].expansion = command.into();
+        s.pane
+            .update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    }
+    s.assert_alias_writes(1);
+    s.output("\r\n__KUN_ALIAS_EXISTS__ ll\r\n[root@host ~]# ", cx);
+    s.assert_alias_writes(2);
+    let expected = kun_proto::alias_sync_injection(&aliases, "posix", &["tde".into()]).unwrap();
+    assert_eq!(
+        s.writes.0.lock().unwrap().last().unwrap(),
+        format!("{}\r", expected.line).as_bytes()
+    );
+    s.output("\r\n__KUN_ALIAS_EXISTS__ ll\r\n[root@host ~]# ", cx);
+    s.submit_echoed("su - capaa", cx);
+    s.output("\r\n[capaa@host ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_alias_writes(3);
+    s.output("\r\n[capaa@host ~]$ ", cx);
+    s.submit_echoed("exit", cx);
+    s.output("\r\n[root@host ~]# ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_alias_writes(3);
+    s.pane
+        .read_with(cx, |view, _| assert_eq!(view.alias_conflicts(), &["ll"]));
+}
+
+#[gpui_kit::test]
+fn alias_write_failures_preserve_followups_and_retry_only_queued_edits(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let aliases = s.switch_aliases(cx);
+    s.fail_next_alias_write();
+    s.pane.update(cx, |view, cx| {
+        view.pending_directory = Some("/srv".into());
+        view.start_session_aliases(
+            &aliases,
+            Some(crate::terminal_view::AfterInject::Directory),
+            cx,
+        );
+    });
+    s.output("user@host ~ % ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.pane
+        .read_with(cx, |view, _| assert!(view.awaiting_login_prompt()));
+    s.output("\r\nuser@host ~ % ", cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    s.assert_input(&["cd -- '/srv'", "\r"]);
+    s.output("\r\nuser@host /srv % ", cx);
+    s.fail_next_alias_write();
+    s.pane.update(cx, |view, cx| {
+        let script = view.alias_script(&aliases).unwrap();
+        assert!(view.apply_alias_script(script, cx).is_err());
+    });
+    s.output("\r\nuser@host /srv % ", cx);
+    s.assert_alias_writes(0);
+    s.fail_next_alias_write();
+    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.assert_alias_writes(0);
+    s.output("\r\nuser@host /srv % ", cx);
+    s.assert_alias_writes(1);
 }

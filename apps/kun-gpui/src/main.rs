@@ -33,7 +33,15 @@ const UI_ACTIVATE_FILE: &str = "ui.activate";
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == "--core-daemon") {
+    let mode = args.next();
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--mcp-stdio")) {
+        // No UI activation, diagnostics, daemon token or saved profile access.
+        if kun_core::mcp::serve_stdio().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--core-daemon")) {
         let dir = args
             .next()
             .map(std::path::PathBuf::from)
@@ -92,6 +100,7 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &TrayOpenWindow, cx| show_main_window(cx));
         cx.on_app_quit(|cx| {
+            app::mcp::stop(cx);
             let (backend, port_forwards, run_dir, daemon) = {
                 let runtime = cx.global_mut::<persistence::DesktopRuntime>();
                 runtime.quitting = true;

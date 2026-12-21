@@ -16,6 +16,7 @@ struct Selection {
     groups: Vec<String>,
     current: Option<String>,
     ssh: bool,
+    mcp_access: Option<bool>,
     marks: kun_proto::ConnectionMarks,
     busy: bool,
 }
@@ -42,6 +43,10 @@ impl Selection {
             groups,
             current,
             ssh: rows.iter().all(|row| !is_ftp(row)),
+            mcp_access: rows
+                .first()
+                .map(|c| c.mcp_allowed)
+                .filter(|allowed| rows.iter().all(|c| c.mcp_allowed == *allowed)),
             marks,
             busy,
         }
@@ -97,6 +102,34 @@ impl Selection {
         )
     }
 
+    fn mcp_menu(
+        &self,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        if !self.ssh || self.busy {
+            return menu;
+        }
+        let selection = self.clone();
+        menu.submenu(
+            t("MCP 访问", "MCP access"),
+            window,
+            cx,
+            move |sub, _, _| {
+                let choice = |label: &'static str, enabled| {
+                    let same = selection.mcp_access == Some(enabled);
+                    selection
+                        .batch(label, BatchAction::Mcp(enabled))
+                        .checked(same)
+                        .disabled(same)
+                };
+                sub.item(choice(t("允许", "Allow"), true))
+                    .item(choice(t("禁止", "Deny"), false))
+            },
+        )
+    }
+
     fn more(&self, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         let menu = menu.item(self.mark(Mark::Production));
         if !self.ssh || self.busy {
@@ -105,7 +138,8 @@ impl Selection {
         let jump = self.clone();
         let login = self.clone();
         let retry = self.clone();
-        menu.separator()
+        self.mcp_menu(menu, window, cx)
+            .separator()
             .submenu(
                 t("设置跳板机", "Set jump host"),
                 window,
@@ -400,6 +434,7 @@ pub(super) fn context_menu(
     for mark in Mark::ALL {
         menu = menu.item(selection.mark(mark));
     }
+    menu = selection.mcp_menu(menu, window, cx);
     menu = menu.separator().item(item(
         t("复制 IP / 主机名", "Copy IP / hostname"),
         IconName::Copy,

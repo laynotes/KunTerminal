@@ -25,6 +25,7 @@ pub enum ConnectionChange {
     Jump(Vec<String>, JumpHostMode, String),
     Login(Vec<String>, String),
     Reconnect(Vec<String>, Option<bool>),
+    Mcp(Vec<String>, bool),
 }
 
 fn stale() -> CoreError {
@@ -60,8 +61,68 @@ impl ConfigStore {
         }
         let raw = json.as_object_mut().ok_or_else(stale)?;
         change.apply(raw, &disk)?;
-        self.write_raw_state(raw)
+        if matches!(
+            change,
+            ConnectionChange::Jump(..) | ConnectionChange::Move(..)
+        ) {
+            self.write_route_change(raw).map(|_| ())
+        } else {
+            self.write_raw_state(raw)
+        }
     }
+
+    /// A saved jump host may itself be edited, removed or changed via group
+    /// inheritance. Revoke affected grants in the same transaction as the edit.
+    /// Called under the config write lock, never for an explicit grant.
+    pub(super) fn write_route_change(
+        &self,
+        raw: &mut Map<String, Value>,
+    ) -> Result<HashSet<String>, CoreError> {
+        let mut revoked = HashSet::new();
+        if raw
+            .get("connections")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows.iter().any(|row| row["mcpAllowed"] == true))
+        {
+            let old = self.ssh_snapshot()?;
+            let updated = parse_raw_connections(raw)?;
+            let groups = read_group_jump_hosts(raw);
+            let rows = raw_connections(raw)?;
+            for (i, profile) in updated.iter().enumerate().filter(|(_, c)| c.mcp_allowed) {
+                let unchanged = old
+                    .connections
+                    .iter()
+                    .find(|c| c.id == profile.id)
+                    .is_some_and(|prior| {
+                        if !prior.mcp_allowed || !same_login(prior, profile) {
+                            return false;
+                        }
+                        let before =
+                            resolve_jump_chain(prior, &old.connections, &old.group_jump_hosts);
+                        let after = resolve_jump_chain(profile, &updated, &groups);
+                        matches!((before, after), (Ok(a), Ok(b)) if a.hops.len() == b.hops.len()
+                            && a.hops.iter().zip(&b.hops).all(|(a, b)| same_login(a, b)))
+                    });
+                if !unchanged {
+                    rows[i]["mcpAllowed"] = Value::Bool(false);
+                    revoked.insert(profile.id.clone());
+                }
+            }
+        }
+        self.write_raw_state(raw)?;
+        Ok(revoked)
+    }
+}
+
+fn same_login(a: &Connection, b: &Connection) -> bool {
+    a.id == b.id
+        && a.host == b.host
+        && a.port == b.port
+        && a.username == b.username
+        && a.protocol == b.protocol
+        && a.auth_type == b.auth_type
+        && a.private_key_path == b.private_key_path
+        && a.private_key_name == b.private_key_name
 }
 
 impl ConnectionChange {
@@ -128,8 +189,10 @@ impl ConnectionChange {
             if !touched.insert(i) {
                 return Err(stale());
             }
-            if matches!(self, Self::Jump(..) | Self::Login(..) | Self::Reconnect(..))
-                && !is_ssh_capable(&disk.connections[i])
+            if matches!(
+                self,
+                Self::Jump(..) | Self::Login(..) | Self::Reconnect(..) | Self::Mcp(..)
+            ) && !is_ssh_capable(&disk.connections[i])
             {
                 return Err(CoreError::Validation("此设置仅适用于 SSH 连接。".into()));
             }
@@ -215,6 +278,20 @@ impl ConnectionChange {
                     } else {
                         fields.insert("loginCommandId".into(), Value::String(id.into()));
                     }
+                }
+            }
+            Self::Mcp(ids, allowed) => {
+                for id in ids {
+                    let i = locate(id)?;
+                    let conn = &disk.connections[i];
+                    let protocol = conn.protocol.trim();
+                    if *allowed
+                        && (conn.demo
+                            || (!protocol.is_empty() && !protocol.eq_ignore_ascii_case("ssh")))
+                    {
+                        return Err(CoreError::Validation("此设置仅适用于 SSH 连接。".into()));
+                    }
+                    rows[i]["mcpAllowed"] = Value::Bool(*allowed);
                 }
             }
             Self::Reconnect(ids, value) => {

@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>KunTerminal · MCP 访问演示</title>
+<style>
+:root {
+  --ink:#1b2536; --muted:#657186; --line:#e0e5ed; --blue:#254b9e;
+  --wash:#eff4ff; --light:#f7f9fc; --green:#08795d; --red:#ae3440;
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;
+  color:var(--ink); background:#e9eef5;
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+}
+* {box-sizing:border-box}
+body {margin:0; min-height:100vh; display:grid; place-items:center; padding:clamp(12px,3vw,48px)}
+h1,h2,p,pre {margin:0}
+h1 {font-size:23px; letter-spacing:-.5px}
+h2 {font-size:15px; font-weight:600}
+button,select {font:inherit; color:inherit; cursor:pointer; border:1px solid var(--line); border-radius:7px; background:white; padding:7px 13px}
+button {display:inline-flex; align-items:center; justify-content:center; gap:6px; font-weight:500}
+button:hover:enabled,select:hover:enabled {border-color:#a7b3c5; background:#f5f7fb}
+button:disabled {opacity:.5; cursor:default}
+button:focus-visible,select:focus-visible {outline:3px solid #739bf1; outline-offset:2px}
+button.primary {color:white; background:var(--blue); border-color:var(--blue)}
+button.primary:hover:enabled {background:#183776}
+button.danger {color:var(--red)}
+[hidden] {display:none !important}
+svg {width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; flex:none}
+.line {display:flex; align-items:center; gap:9px}
+.between {justify-content:space-between}
+.muted,small {color:var(--muted); font-size:13px}
+.mono,time,code {font-family:var(--mono)}
+.window {width:min(1140px,100%); border-radius:14px; background:white; border:1px solid #ccd4e0; overflow:hidden; box-shadow:0 26px 80px #2d406222,0 3px 8px #283c5910}
+header {padding:12px 22px; background:var(--light); border-bottom:1px solid var(--line)}
+.lights {gap:7px; margin-right:16px}
+.lights i {width:11px; height:11px; background:#fa6863; border-radius:50%}
+.lights i:nth-child(2) {background:#f6bd4e}
+.lights i:nth-child(3) {background:#52c65b}
+.logo {font-size:15px; font-weight:650; letter-spacing:-.3px}
+.logo svg {background:var(--blue); border-radius:5px; color:white; width:22px; height:22px; padding:2px}
+#reset {padding:3px 8px; background:transparent; border-color:transparent; color:var(--blue); font-size:13px}
+#reset svg {width:15px}
+main {display:grid; grid-template-columns:minmax(0,1.48fr) minmax(360px,1fr)}
+section,aside {padding:28px 30px; min-width:0}
+section {display:flex; flex-direction:column; gap:21px}
+.blue {color:var(--blue)}
+.badge {display:inline-flex; align-items:center; gap:6px; padding:3px 9px; font-size:12px; font-weight:500; border-radius:20px; color:#8a5005; background:#fff4da}
+.badge::before,.dot {content:""; width:6px; height:6px; border-radius:50%; background:currentColor; flex:none}
+.badge.live {color:var(--green); background:#dff7ef}
+.badge.off {color:#586578; background:#edeff3}
+#pair {border:1px solid #d8e4fb; background:var(--wash); border-radius:9px; padding:13px 16px}
+#pair p {font-size:13px; color:#465c85; margin-top:2px}
+#pair strong {font-size:16px; font-family:var(--mono); color:var(--blue); letter-spacing:1px; white-space:nowrap}
+#pair svg {width:22px; height:22px; margin-right:4px; color:var(--blue)}
+#targets {margin-top:10px; border-radius:9px; border:1px solid var(--line)}
+.target {padding:12px 15px; gap:10px}
+.target + .target {border-top:1px solid var(--line)}
+.server {width:34px; height:34px; display:grid; place-items:center; background:#f0f3f8; color:#56657b; border-radius:8px; flex:none}
+.target.shared .server {color:var(--blue); background:var(--wash)}
+.identity {flex:1; min-width:0}
+.identity b {font-weight:570}
+.identity small {display:block; font-size:12px; margin-top:2px}
+.prod {font-size:11px; color:#9a4e10; background:#fff1de; padding:2px 5px; margin-left:6px; border-radius:4px}
+.target select {width:154px; font-size:13px; padding:6px 9px; color:#576376}
+.target.shared select {color:var(--blue); border-color:#c2d0ed}
+.target select:disabled {opacity:1; cursor:default; -webkit-text-fill-color:currentColor; appearance:none; border-color:transparent; text-align:right}
+#hint {margin-top:10px; font-size:12px; align-items:flex-start; gap:6px}
+#hint svg {width:15px; height:17px}
+#actions {display:flex; flex-wrap:wrap; gap:9px; justify-content:flex-end}
+#review {background:#a54d0b; color:white; border-color:#a54d0b}
+#audit {padding-top:16px; border-top:1px solid var(--line); margin-top:auto}
+#events {list-style:none; padding:0; margin:9px 0 0; height:80px; overflow:auto}
+#events li {display:flex; gap:12px; padding:4px 0; font-size:12px; color:#4d5c71}
+time {color:var(--muted); letter-spacing:.2px}
+aside {background:#151c2b; color:#f3f6ff; display:flex; flex-direction:column; gap:20px; --muted:#a6b4cd; --line:#303d55; color-scheme:dark}
+aside h2 {font-size:17px}
+aside .dot {color:#f7c478}
+aside .dot.live {color:#70dfbd}
+aside .dot.off {color:#8c9ab1}
+aside p {font-size:13px; color:#b8c5d9}
+aside .paircode {border:1px dashed #485775; padding:11px 14px; border-radius:7px}
+.paircode code {color:#d7e5ff; letter-spacing:1px; font-size:16px}
+aside .task {background:#212d44; color:#e0eaff; border-radius:4px 10px 10px; padding:13px 15px; line-height:1.75}
+aside button,aside select {background:#222f47; border-color:#394a67; font-size:13px; padding:7px 10px}
+aside button:hover:enabled,aside select:hover:enabled {background:#304263; border-color:#6986b2}
+aside select {width:100%; margin:6px 0 10px}
+#tools {display:flex; flex-wrap:wrap; gap:8px}
+#restart {color:#ffd39a}
+#console {background:#0e1522; border:1px solid #2c394f; border-radius:8px; overflow:hidden}
+#console .bar {padding:10px 13px; border-bottom:1px solid #243047; font:12px var(--mono); color:#aac9ff}
+#console .bar svg {width:15px}
+pre {padding:14px; font:12.5px/1.75 var(--mono); color:#9ce6cf; white-space:pre-wrap; overflow-wrap:anywhere; min-height:116px; max-height:204px; overflow:auto}
+#explanation {color:#d3dded; line-height:1.8}
+.foot {border-top:1px solid #303d55; padding-top:15px; margin-top:auto; font-size:12px; color:var(--muted)}
+dialog {width:min(440px,92%); padding:25px; border-radius:13px; border:1px solid var(--line); box-shadow:0 25px 90px #03081855; color:var(--ink)}
+dialog::backdrop {background:#0c142a66}
+dialog h2 {font-size:19px}
+dialog p {margin:12px 0}
+dialog code {display:block; font-size:12px; background:var(--light); padding:12px; border-radius:6px; overflow-wrap:anywhere}
+dialog .warning {color:#945412; font-size:13px; margin-bottom:21px}
+@media (max-width:950px) {
+  section,aside {padding:20px}
+  main {grid-template-columns:minmax(0,1.4fr) minmax(310px,1fr)}
+  .server {display:none}
+  .target {padding:10px}
+}
+@media (max-width:790px) {
+  main {grid-template-columns:minmax(0,1fr)}
+  header {padding:11px 14px}
+  .lights {display:none}
+  #events {height:53px}
+  section,aside {gap:16px}
+}
+@media (max-width:510px) {
+  body {padding:0}
+  .window {border:0; border-radius:0}
+  section,aside {padding:17px 15px}
+  #pair {padding:12px; flex-wrap:wrap}
+  #pair svg {display:none}
+  .target select {width:125px; padding:5px 2px; font-size:12px}
+  .identity small {font-size:11px}
+  header .muted {font-size:11px}
+  #reset {font-size:12px; padding:0}
+  #reset svg {display:none}
+  .logo {font-size:13px}
+  .logo svg {width:18px; height:18px}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;width:0;height:0" aria-hidden="true">
+  <symbol id="term" viewBox="0 0 24 24"><path d="m5 6 6 6-6 6m8 0h6"/></symbol>
+  <symbol id="reload" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="m9 15 6-6m-4-3 2.5-2.5a5 5 0 0 1 7 7L18 13m-5 5-2.5 2.5a5 5 0 0 1-7-7L6 11"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5zM8.5 12l2.5 2.5 4.5-5"/></symbol>
+  <symbol id="machine" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.1M7 17.5h.1M11 6.5h6M11 17.5h6"/></symbol>
+  <symbol id="spark" viewBox="0 0 24 24"><path d="m10 4 2.4 7.6L20 14l-7.6 2.4L10 24l-2.4-7.6L0 14l7.6-2.4zM19 1v7m-3.5-3.5h7"/></symbol>
+</svg>
+<div class="window">
+  <header class="line between">
+    <div class="line logo"><span class="line lights"><i></i><i></i><i></i></span><svg><use href="#term"/></svg>KunTerminal</div>
+    <div class="line"><span class="muted">旧版设计草案 · 仅模拟</span><button id="reset"><svg><use href="#reload"/></svg>重新演示</button></div>
+  </header>
+  <main>
+    <section aria-label="KunTerminal 本机控制">
+      <div class="line between"><h1>MCP 访问</h1><span class="badge" id="badge"></span></div>
+      <div class="line between" id="pair">
+        <div class="line"><svg><use href="#link"/></svg><div><b id="title"></b><p id="sub"></p></div></div>
+        <strong id="timer"></strong>
+      </div>
+      <div>
+        <div class="line between"><h2>共享范围</h2><span id="count" class="muted"></span></div>
+        <div id="targets"></div>
+        <p class="line muted" id="hint"><svg><use href="#shield"/></svg>KunTerminal 负责 SSH 登录，MCP 不返回密码、私钥或登录地址。</p>
+      </div>
+      <div id="actions">
+        <button id="decline">拒绝接入</button>
+        <button id="grant" class="primary">允许访问 15 分钟</button>
+        <button id="revoke" class="danger" hidden>撤销访问</button>
+        <button id="review" hidden>查看重启申请</button>
+        <button id="again" class="primary" hidden>重新配对</button>
+      </div>
+      <div id="audit">
+        <div class="line between"><h2>本机操作记录</h2><small>仅本页保留</small></div>
+        <ol id="events" aria-live="polite"></ol>
+      </div>
+    </section>
+    <aside aria-label="AI 客户端模拟">
+      <div class="line between">
+        <h2 class="line"><svg><use href="#spark"/></svg>AI 客户端</h2>
+        <small class="line"><span class="dot" id="dot"></span><span id="connection"></span></small>
+      </div>
+      <div class="task" id="task">查一下预发布网关，如果 Nginx 挂了就申请重启。</div>
+      <div class="line between paircode" id="compare"><p>本次配对码</p><code id="code"></code></div>
+      <div id="choices" hidden>
+        <label class="muted" for="target">AI 可见的服务器</label>
+        <select id="target"></select>
+        <div id="tools">
+          <button id="list">列出授权</button>
+          <button id="health">主机健康</button>
+          <button id="status">服务状态</button>
+          <button id="restart">申请重启</button>
+        </div>
+      </div>
+      <div id="console" aria-live="polite">
+        <div class="bar line"><svg><use href="#term"/></svg><span id="tool"></span></div>
+        <pre id="result"></pre>
+      </div>
+      <p id="explanation"></p>
+      <p class="foot">这是早期配对方案的离线演示。当前版本采用连接授权，实际配置与工具请参阅 MCP 接入指南。</p>
+    </aside>
+  </main>
+</div>
+<dialog id="confirm" aria-labelledby="question">
+  <h2 id="question">允许重启 Nginx 吗？</h2>
+  <p id="real"></p>
+  <code>/usr/bin/systemctl --no-ask-password restart nginx.service</code>
+  <p class="warning">重启可能短暂中断访问。批准后将执行一次并复查状态。此演示不会连接服务器。</p>
+  <div class="line between">
+    <small id="expiry"></small>
+    <div class="line"><button id="reject" autofocus>拒绝</button><button class="primary" id="approve">仅执行一次</button></div>
+  </div>
+</dialog>
+<script>
+// All data and transitions are local to this page. No SSH or MCP transport.
+const $ = id => document.getElementById(id);
+const hosts = [
+  {name:'预发布网关', env:'预发布', endpoint:'ops@192.0.2.20', initial:'ask', state:'failed'},
+  {name:'测试网关', env:'测试', endpoint:'ops@192.0.2.21', initial:'none', state:'active'},
+  {name:'生产网关', env:'生产', endpoint:'monitor@192.0.2.22', initial:'none', state:'active', prod:true}
+];
+let mode, deadline, pending, shared, pairCode;
+const now = () => new Date().toISOString();
+// Short display identifiers for the demo only.
+const ref = () => Array.from(crypto.getRandomValues(new Uint8Array(6)),
+  byte => '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'[byte % 32]).join('');
+function log(text) {
+  const li = document.createElement('li');
+  const time = document.createElement('time');
+  time.textContent = new Date().toTimeString().slice(0,8);
+  li.append(time, text);
+  $('events').prepend(li);
+  $('events').scrollTop = 0;
+}
+function result(tool, data, explanation) {
+  $('tool').textContent = 'kun_' + tool;
+  $('result').textContent = JSON.stringify(data, null, 2);
+  $('result').scrollTop = 0;
+  $('explanation').textContent = explanation;
+}
+function scope() {
+  shared = [];
+  for (const host of hosts) {
+    const select = host.select;
+    host.access = mode === 'off' ? 'none' : select.value;
+    if (host.access !== 'none') shared.push(host);
+    select.disabled = mode !== 'pair';
+    select.closest('.target').classList.toggle('shared', host.access !== 'none');
+  }
+  $('count').textContent = (mode === 'pair' ? '已选择 ' : '已共享 ') + shared.length + ' / ' + hosts.length;
+  $('grant').disabled = shared.length === 0;
+}
+function view(next, title, subtitle) {
+  mode = next;
+  $('title').textContent = title;
+  $('sub').textContent = subtitle;
+  $('badge').textContent = {pair:'待授权', live:'访问中', off:'未共享'}[mode];
+  $('badge').className = 'badge ' + mode;
+  $('connection').textContent = {pair:'等待配对', live:'已连接', off:'已断开'}[mode];
+  $('dot').className = 'dot ' + mode;
+  $('grant').hidden = $('decline').hidden = $('compare').hidden = mode !== 'pair';
+  $('revoke').hidden = $('choices').hidden = mode !== 'live';
+  $('review').hidden = !pending;
+  $('again').hidden = mode !== 'off';
+  $('timer').textContent = mode === 'pair' ? pairCode : '';
+  scope();
+}
+function start(reset) {
+  $('confirm').close();
+  pending = null;
+  if (reset) $('events').replaceChildren();
+  for (const host of hosts) {
+    host.id = 't_' + ref();
+    host.service = 's_' + ref();
+    host.select.value = reset ? host.initial : 'none';
+  }
+  if (reset) hosts[0].state = 'failed';
+  pairCode = ref();
+  deadline = Date.now() + 120000;
+  $('code').textContent = pairCode;
+  view('pair', '核对 AI 客户端的配对码', '配对码 2 分钟内有效。请核对后再授权。');
+  result('list_targets', {error:'PAIRING_REQUIRED', pairingCode:pairCode}, '等待 KunTerminal 授权。当前无法查看服务器列表。');
+  log('收到本机客户端的配对请求');
+}
+function end(reason) {
+  if (pending) log(pending.host.name + ' · 待批申请已失效');
+  pending = null;
+  $('confirm').close();
+  for (const host of hosts) host.select.value = 'none';
+  $('target').replaceChildren();
+  view('off', reason, '之前的授权和临时标识均已失效。');
+  result('list_targets', {error:'NOT_AVAILABLE'}, '本次接入已结束，客户端无法再通过这次授权访问服务器。');
+  log(reason);
+}
+function current() {
+  return shared.find(host => host.id === $('target').value);
+}
+function canUse() {
+  tick();
+  return mode === 'live' && !!current();
+}
+function syncControls() {
+  $('restart').disabled = pending !== null || current()?.access !== 'ask';
+  $('review').hidden = !pending;
+  $('target').disabled = !!pending || shared.length === 1;
+}
+function listTargets() {
+  if (!canUse()) return;
+  result('list_targets', {targets:shared.map(h => ({
+    targetId:h.id, alias:h.name, environment:h.env, checks:['health'],
+    services:[{serviceId:h.service, alias:'Nginx', actions:h.access === 'ask' ? ['status','request_restart'] : ['status']}]
+  }))}, '客户端只会收到获准的目标和服务，无法获取登录地址或用户名。');
+}
+function service() {
+  if (!canUse()) return;
+  const h = current();
+  const message = h.access === 'ask' ? '可以申请重启，须由你在 KunTerminal 确认。' : '此目标仅允许查询，无法申请重启。';
+  result('service_status', {state:h.state, observedAt:now()}, h.name + '的 Nginx ' + (h.state === 'active' ? '正在运行。' : '运行失败。') + message);
+  log(h.name + ' · 查询 Nginx 状态');
+}
+function grant() {
+  tick();
+  if (mode !== 'pair' || !shared.length) return;
+  deadline = Date.now() + 900000;
+  view('live','本机客户端已获授权','如需调整权限，请先撤销再重新配对。');
+  $('target').replaceChildren(...shared.map(h => new Option(h.name + ' · Nginx', h.id)));
+  log('已授权 ' + shared.length + ' 台服务器，限时 15 分钟');
+  syncControls();
+  tick();
+  if (shared.includes(hosts[0])) service();
+  else listTargets();
+}
+function request() {
+  if (!canUse() || pending || current().access !== 'ask') return;
+  const h = current();
+  pending = {host:h, id:'op_' + ref(), deadline:Math.min(deadline, Date.now() + 120000)};
+  result('request_restart', {operationId:pending.id, phase:'pending', expiresAt:new Date(pending.deadline).toISOString()}, '已提交申请，尚未执行。请在 KunTerminal 中查看重启申请。');
+  log(h.name + ' · 申请重启 Nginx');
+  syncControls();
+  review();
+}
+function review() {
+  tick();
+  if (!pending) return;
+  const h = pending.host;
+  $('real').textContent = h.name + '（' + h.env + '） · ' + h.endpoint;
+  $('confirm').showModal();
+}
+function decide(phase) {
+  if (mode !== 'live' || !pending) return;
+  if (Date.now() >= deadline) return end('授权已到期');
+  if (Date.now() >= pending.deadline) phase = 'expired';
+  const h = pending.host;
+  if (h !== current() || h.prod || h.access !== 'ask') return end('授权范围已变化');
+  pending = null;
+  $('confirm').close();
+  syncControls();
+  const data = {phase, completedAt:now()};
+  if (phase === 'succeeded') {
+    log(h.name + ' · 已批准本次重启');
+    h.state = data.state = 'active';
+  }
+  const message = {succeeded:'已重启 Nginx，复查状态为 active。', denied:'重启申请已拒绝，未执行。', expired:'重启申请已过期，未执行。'}[phase];
+  log(h.name + ' · ' + message);
+  result('operation_status', data, h.name + ' · ' + message);
+}
+function countdown(ms) {
+  const sec = Math.max(0,Math.ceil(ms / 1000));
+  return [Math.floor(sec/60), sec%60].map(v => String(v).padStart(2,'0')).join(':');
+}
+function tick() {
+  if (mode === 'pair' && Date.now() >= deadline) return end('配对码已过期');
+  if (mode !== 'live') return;
+  const left = deadline - Date.now();
+  if (left <= 0) return end('授权已到期');
+  $('timer').textContent = countdown(left);
+  if (pending) {
+    const rest = pending.deadline - Date.now();
+    if (rest <= 0) return decide('expired');
+    $('expiry').textContent = countdown(rest) + ' 后过期';
+  }
+}
+for (const host of hosts) {
+  const row = document.createElement('div');
+  row.className = 'line target';
+  row.innerHTML = '<div class="server"><svg><use href="#machine"/></svg></div><div class="identity"><b></b><small></small></div><select></select>';
+  row.querySelector('b').textContent = host.name;
+  if (host.prod) row.querySelector('b').insertAdjacentHTML('afterend','<span class="prod">生产</span>');
+  row.querySelector('small').textContent = host.endpoint + ' · Nginx';
+  const select = host.select = row.querySelector('select');
+  select.setAttribute('aria-label', host.name + '权限');
+  select.add(new Option('不共享','none'));
+  select.add(new Option('仅查询','read'));
+  if (!host.prod) select.add(new Option('查询 + 申请重启','ask'));
+  select.onchange = () => {if (mode === 'pair') scope()};
+  $('targets').append(row);
+}
+$('reset').onclick = () => start(true);
+$('again').onclick = () => start(false);
+$('grant').onclick = grant;
+$('decline').onclick = () => end('已拒绝接入');
+$('revoke').onclick = () => end('已撤销访问');
+$('target').onchange = () => {syncControls(); service()};
+$('list').onclick = listTargets;
+$('health').onclick = () => {
+  if (!canUse()) return;
+  const h = current();
+  result('host_health', {observedAt:now(), load1m:0.42, availableMemoryPct:62, rootDiskUsedPct:48}, h.name + ' · 过去 1 分钟平均负载为 0.42，可用内存占 62%，根分区已使用 48%。');
+  log(h.name + ' · 查询主机健康');
+};
+$('status').onclick = service;
+$('restart').onclick = request;
+$('review').onclick = review;
+$('reject').onclick = () => decide('denied');
+$('approve').onclick = () => decide('succeeded');
+start(true);
+setInterval(tick, 500);
+</script>
+</body>
+</html>

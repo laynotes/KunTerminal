@@ -1,4 +1,5 @@
 mod aliases;
+mod mcp;
 mod steps;
 #[cfg(test)]
 mod scroll_tests;
@@ -207,6 +208,7 @@ struct CommandItem {
     description: String,
     builtin: bool,
     interactive: bool,
+    mcp_allowed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,6 +231,7 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
             description: String::new(),
             builtin: true,
             interactive: false,
+            mcp_allowed: false,
         })
         .collect();
     let mut groups = vec![CommandGroupView {
@@ -298,6 +301,7 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
             description: command.description.clone(),
             builtin: false,
             interactive: !command.steps.is_empty(),
+            mcp_allowed: command.mcp_allowed,
         });
     }
     for group in &mut groups {
@@ -676,6 +680,9 @@ impl TerminalWorkspace {
                         state.commands.iter_mut().find(|item| item.id == command.id)
                     {
                         saved_item = Some(format!("item-{}", command.id));
+                        // Retain consent only for an unchanged action. ConfigStore
+                        // checks the body and name against the on-disk version.
+                        command.mcp_allowed = previous.mcp_allowed;
                         *previous = command;
                     }
                 } else {
@@ -1603,6 +1610,7 @@ impl TerminalWorkspace {
         let id = item.id.clone();
         let item_title = item.title.clone();
         let builtin = item.builtin;
+        let mcp_allowed = item.mcp_allowed;
         let confirming_delete = !builtin
             && matches!(
                 &self.command_panel.pending_delete,
@@ -1640,6 +1648,18 @@ impl TerminalWorkspace {
                                     {
                                         workspace.open_command_draft(Some(cmd), None, window, cx);
                                     }
+                                });
+                            }),
+                    )
+                });
+                let menu = menu.when(!builtin && !interactive, |menu| {
+                    let owner = workspace.clone();
+                    let command_id = id.clone();
+                    menu.item(
+                        PopupMenuItem::new(mcp::access_label(mcp_allowed))
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |ws, cx| {
+                                    ws.toggle_mcp_command(&command_id, !mcp_allowed, window, cx)
                                 });
                             }),
                     )
@@ -1747,7 +1767,8 @@ impl TerminalWorkspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .when(!session_active, |el| el.text_color(theme.secondary_text()))
                             .child(item.title),
-                    ),
+                    )
+                    .when(mcp_allowed, |el| el.child(crate::views::controls::mcp_badge(theme))),
             )
             .when(!item.description.is_empty(), |el| {
                 el.child(
@@ -1941,6 +1962,7 @@ mod tests {
                     title: "Status".into(),
                     description: String::new(),
                     steps: Vec::new(),
+                    mcp_allowed: false,
                     command: "systemctl status app".into(),
                     group_id: "g1".into(),
                 },
@@ -1950,6 +1972,7 @@ mod tests {
                     title: "Logs".into(),
                     description: String::new(),
                     steps: Vec::new(),
+                    mcp_allowed: false,
                     command: "journalctl -u app".into(),
                     group_id: "g1".into(),
                 },
@@ -1959,6 +1982,7 @@ mod tests {
                     title: "Release".into(),
                     description: String::new(),
                     steps: Vec::new(),
+                    mcp_allowed: false,
                     command: "./deploy.sh".into(),
                     group_id: "g2".into(),
                 },
@@ -1999,6 +2023,7 @@ mod tests {
                     title: "Orphan".into(),
                     description: String::new(),
                     steps: Vec::new(),
+                    mcp_allowed: false,
                     command: "echo orphan".into(),
                     group_id: "missing-group".into(),
                 },
@@ -2008,6 +2033,7 @@ mod tests {
                     title: "Check Cluster".into(),
                     description: String::new(),
                     steps: Vec::new(),
+                    mcp_allowed: false,
                     command: "kubectl get pods".into(),
                     group_id: "dsc".into(),
                 },
@@ -2017,6 +2043,7 @@ mod tests {
                     title: "Tail Logs".into(),
                     description: String::new(),
                     steps: Vec::new(),
+                    mcp_allowed: false,
                     command: "kubectl logs -f app".into(),
                     group_id: "dsc".into(),
                 },

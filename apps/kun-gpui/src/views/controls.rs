@@ -16,6 +16,20 @@ use gpui_kit::{
 use crate::brand::Brand;
 use crate::theme::KunTheme;
 
+/// Marks resources that can be requested by an external client.
+pub(crate) fn mcp_badge(theme: &KunTheme) -> Div {
+    div()
+        .flex_shrink_0()
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded(px(4.0))
+        .text_size(px(10.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.accent_text())
+        .bg(theme.primary_soft)
+        .child("MCP")
+}
+
 /// An icon a control can paint: either a bundled Lucide icon or a brand mark.
 #[derive(Clone, Copy)]
 pub(crate) enum UiIcon {

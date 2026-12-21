@@ -626,11 +626,7 @@ impl TerminalWorkspace {
         *session_id = Some(info.id.clone());
         self.recovery.attached(pane_id, &info);
         let is_ssh = connection.is_some();
-        let injection = if crate::persistence::auto_apply_aliases(cx) {
-            kun_proto::alias_injection(self.command_panel.aliases(), &info.shell)
-        } else {
-            None
-        };
+        let aliases = self.command_panel.aliases();
         pane.update(cx, |view, cx| {
             view.attach_session(info.id, info.os_type, info.shell, transport, rx, cx);
             let after = if is_ssh {
@@ -645,18 +641,7 @@ impl TerminalWorkspace {
             } else {
                 None
             };
-            if let Some(injection) = injection {
-                view.start_alias_injection(injection.line, injection.count, injection.names, after, cx);
-            } else if let Some(after) = after {
-                match after {
-                    crate::terminal_view::AfterInject::Login(command) => {
-                        view.start_login_command(command, cx)
-                    }
-                    crate::terminal_view::AfterInject::Directory => {
-                        view.start_pending_directory(cx)
-                    }
-                }
-            }
+            view.start_session_aliases(aliases, after, cx);
         });
         cx.notify();
         true
@@ -749,12 +734,15 @@ impl TerminalWorkspace {
                 font_size,
                 cx,
             );
-            if let Some(rx) = rx {
-                view.start_output(rx, true, cx);
-            }
             view.set_font_family(&self.font_family, cx);
             view.shell_os = info.os_type;
             view.shell = info.shell;
+            if let Some(rx) = rx {
+                // A restored shell is already running. Remember definitions
+                // for future user switches without writing into its replay.
+                view.set_alias_definitions(self.command_panel.aliases());
+                view.start_output(rx, true, cx);
+            }
             if !self.backend.is_daemon() {
                 view.set_close_on_drop(Arc::clone(&self.backend));
             }

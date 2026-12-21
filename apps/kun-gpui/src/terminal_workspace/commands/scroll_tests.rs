@@ -465,3 +465,38 @@ fn drawer_resize_switch_escape_and_scroll_are_independent(cx: &mut TestAppContex
         assert_eq!(ws.read(cx).widths.commands_width, original);
     });
 }
+
+#[gpui_kit::test]
+fn mcp_command_grant_is_confirmed_checked_for_staleness_and_revocable(cx: &mut TestAppContext) {
+    let (ws, _dir, cx) = command_panel(cx, 1, 1);
+    let store = cx.update(|_, cx| cx.global::<DesktopRuntime>().config.clone());
+    let allowed = || store.load_readonly().state.commands.commands[0].mcp_allowed;
+    let toggle = |allow, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            ws.update(cx, |view, cx| {
+                view.toggle_mcp_command("c0", allow, window, cx)
+            });
+        });
+    };
+    let confirm = if crate::i18n::english() {
+        "Allow"
+    } else {
+        "允许"
+    };
+    toggle(true, cx);
+    assert!(cx.has_pending_prompt());
+    assert!(!allowed());
+    store
+        .update_commands(|s| s.commands[0].command = "uptime".into())
+        .unwrap();
+    cx.simulate_prompt_answer(confirm);
+    cx.run_until_parked();
+    assert!(!allowed());
+    toggle(true, cx);
+    cx.simulate_prompt_answer(confirm);
+    cx.run_until_parked();
+    assert!(allowed());
+    toggle(false, cx);
+    assert!(!allowed());
+    assert!(!cx.has_pending_prompt());
+}

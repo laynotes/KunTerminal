@@ -112,15 +112,10 @@ pub struct TerminalView {
     pub(crate) shell_os: String,
     /// Shell family used for command alias injection: posix | powershell | cmd.
     pub(crate) shell: String,
+    alias_shells: aliases::Shells,
     alias_inject: Option<aliases::AliasInject>,
     alias_feedback: Option<aliases::AliasFeedback>,
-    alias_echo: Option<aliases::AliasEcho>,
-    /// Names injected into the current shell; used to reconcile edits.
-    applied_aliases: Vec<String>,
-    /// Names skipped because the shell already defines them.
-    alias_conflicts: Vec<String>,
-    pending_alias_conflicts: Vec<String>,
-    pending_alias_sync: Option<Vec<kun_proto::CommandAlias>>,
+    pending_alias_sync: bool,
 }
 
 impl Focusable for TerminalView {
@@ -243,13 +238,10 @@ impl TerminalView {
             command_history: history::Recorder::default(),
             shell_os: String::new(),
             shell: String::new(),
+            alias_shells: aliases::Shells::default(),
             alias_inject: None,
             alias_feedback: None,
-            alias_echo: None,
-            applied_aliases: Vec::new(),
-            alias_conflicts: Vec::new(),
-            pending_alias_conflicts: Vec::new(),
-            pending_alias_sync: None,
+            pending_alias_sync: false,
         }
     }
 
@@ -363,6 +355,7 @@ impl TerminalView {
             return;
         }
         // Manual input always takes control, including paste and Ctrl+C.
+        self.alias_switch_input(bytes, cx);
         self.cancel_pending_alias_inject(cx);
         if self.cancel_command_with_feedback(cx) && bytes == b"\x03" {
             cx.notify();

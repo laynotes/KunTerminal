@@ -21,6 +21,8 @@ use crate::known_hosts::{
 };
 use crate::session::{CoreError, HopProgressCallback, HostKeyConflict, HostKeyConflictKind};
 
+pub(crate) mod mcp;
+
 static SSH_RUNTIME: OnceLock<Runtime> = OnceLock::new();
 pub(crate) const SSH_SETUP_TIMEOUT: Duration = Duration::from_secs(12);
 

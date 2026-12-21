@@ -4,12 +4,14 @@
 //! history tracking or bracketed paste, so they produce no command block.
 //! New sessions get an initial guarded script; later config edits are
 //! reconciled into already-open shells as soon as they are idle at a prompt.
+mod shells;
+pub(super) mod syntax;
+pub(super) use shells::Shells;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AnyElement, Context, EventEmitter, Task, div, prelude::*, px, relative};
-pub(super) use kun_core::alias_echo::AliasEcho;
-use kun_core::alias_echo::DONE_FALLBACK;
-use kun_proto::{CommandAlias, CustomCommand};
+use kun_core::alias_echo::{AliasEcho, DONE_FALLBACK};
+use kun_proto::{AliasInjection, CommandAlias, CustomCommand};
 use kun_terminal::TerminalEngine;
 
 use super::{KunTheme, TerminalSessionStatus, TerminalView};
@@ -28,26 +30,25 @@ pub(crate) enum AfterInject {
     Directory,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    /// Waiting for an idle shell prompt that is safe to type at.
-    Waiting,
-    /// The line was written; waiting for the prompt to return.
-    Sent,
+pub(super) struct AliasInject {
+    after: Option<AfterInject>,
+    revision: u64,
+    phase: Phase,
+    _timeout: Task<()>,
 }
 
-pub(super) struct AliasInject {
-    line: String,
-    names: Vec<String>,
-    after: Option<AfterInject>,
-    phase: Phase,
-    deadline: Instant,
-    settle: Option<Task<()>>,
-    // Dropping the task cancels the deadline timer.
-    _timeout: Option<Task<()>>,
-    fallback: Option<Task<()>>,
-    /// Reconcile writes that only remove aliases do not show a toast.
-    silent: bool,
+enum Phase {
+    Waiting {
+        script: AliasInjection,
+        deadline: Instant,
+        settle: Option<Task<()>>,
+    },
+    Sent {
+        names: Vec<String>,
+        conflicts: Vec<String>,
+        echo: Box<AliasEcho>,
+        silent: bool,
+    },
 }
 
 pub(super) struct AliasFeedback {
@@ -56,7 +57,7 @@ pub(super) struct AliasFeedback {
     _timer: Task<()>,
 }
 
-pub(crate) fn applied_message(count: usize) -> String {
+fn applied_message(count: usize) -> String {
     if crate::i18n::english() {
         format!(
             "Applied {count} command alias{} for this session",
@@ -72,184 +73,173 @@ impl TerminalView {
         &self.shell
     }
 
-    /// Names this client has injected into the current shell, so later edits
-    /// can overwrite or remove only our own definitions.
+    /// Only edit or remove definitions that belong to this shell.
     pub(crate) fn applied_alias_names(&self) -> &[String] {
-        &self.applied_aliases
-    }
-
-    /// Alias names that already existed in this shell and were left untouched.
-    pub(crate) fn alias_conflicts(&self) -> &[String] {
-        &self.alias_conflicts
-    }
-
-    /// Filter output before it reaches the terminal grid. Returns `None` when
-    /// no alias echo filter is active.
-    pub(super) fn hide_alias_echo(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
-        let filter = self.alias_echo.as_mut()?;
-        let output = filter.feed(bytes);
-        // Commit each completed marker immediately. The fallback may fire
-        // between the conflict response and a delayed or missing prompt.
-        for name in filter.drain_conflicts() {
-            if self
-                .alias_inject
+        let shells = &self.alias_shells;
+        if shells.waiting()
+            || shells
+                .current
+                .account
                 .as_ref()
-                .is_some_and(|inject| inject.names.contains(&name))
-                && !self.pending_alias_conflicts.contains(&name)
-            {
-                self.pending_alias_conflicts.push(name);
-            }
+                .is_some_and(|owner| self.alias_prompt_user().is_some_and(|user| user != *owner))
+        {
+            &[]
+        } else {
+            &shells.current.applied
         }
-        if filter.is_done() {
-            self.alias_echo = None;
+    }
+
+    pub(crate) fn alias_conflicts(&self) -> &[String] {
+        &self.alias_shells.current.conflicts
+    }
+
+    pub(super) fn hide_alias_echo(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let Phase::Sent {
+            echo,
+            names,
+            conflicts,
+            ..
+        } = &mut self.alias_inject.as_mut()?.phase
+        else {
+            return None;
+        };
+        let output = echo.feed(bytes);
+        // A timeout may occur between a conflict marker and the next prompt.
+        for name in echo.drain_conflicts() {
+            if names.contains(&name) && !conflicts.contains(&name) {
+                conflicts.push(name);
+            }
         }
         Some(output)
     }
 
-    fn inject_fallback_task(cx: &mut Context<Self>) -> Task<()> {
-        let timer = cx.background_executor().timer(DONE_FALLBACK);
+    fn alias_timer(delay: Duration, cx: &mut Context<Self>) -> Task<()> {
+        let timer = cx.background_executor().timer(delay);
         cx.spawn(async move |this, cx| {
             timer.await;
-            let _ = this.update(cx, |view, cx| {
-                if view
-                    .alias_inject
-                    .as_ref()
-                    .is_some_and(|inject| inject.phase == Phase::Sent)
-                {
-                    view.finish_alias_inject(cx);
-                }
-            });
+            let _ = this.update(cx, |view, cx| view.finish_alias_inject(cx));
         })
     }
 
-    /// Queue aliases for a freshly attached session. `after` runs once the
-    /// injection finished (or was skipped/cancelled), so login commands never
-    /// share a line with alias declarations.
+    /// Cache only the current shell's enabled commands. Updating the cache
+    /// alone (including on replay) must never schedule a PTY write.
+    pub(crate) fn set_alias_definitions(&mut self, aliases: &[CommandAlias]) {
+        self.alias_shells.definitions = aliases
+            .iter()
+            .filter(|a| a.enabled && a.shells.contains(&self.shell))
+            .cloned()
+            .collect();
+    }
+
+    pub(crate) fn start_session_aliases(
+        &mut self,
+        aliases: &[CommandAlias],
+        after: Option<AfterInject>,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_alias_definitions(aliases);
+        if let Some(script) = kun_proto::alias_injection(aliases, &self.shell) {
+            self.start_alias_injection(script, after, cx);
+        } else {
+            self.continue_after_alias(after, cx);
+        }
+    }
+
+    /// Login commands and directory changes follow the initial script.
     pub(crate) fn start_alias_injection(
         &mut self,
-        line: String,
-        count: usize,
-        names: Vec<String>,
+        script: AliasInjection,
         after: Option<AfterInject>,
         cx: &mut Context<Self>,
     ) {
         self.alias_inject = None;
-        if !auto_apply_aliases(cx) || line.is_empty() || count == 0 {
+        if !auto_apply_aliases(cx) || script.line.is_empty() || script.count == 0 {
             self.continue_after_alias(after, cx);
             return;
         }
-        let timer = cx.background_executor().timer(TIMEOUT);
-        let timeout = cx.spawn(async move |this, cx| {
-            timer.await;
-            let _ = this.update(cx, |view, cx| {
-                if view
-                    .alias_inject
-                    .as_ref()
-                    .is_some_and(|inject| inject.phase == Phase::Waiting)
-                {
-                    view.finish_alias_inject(cx);
-                }
-            });
-        });
         self.alias_inject = Some(AliasInject {
-            line,
-            names,
             after,
-            phase: Phase::Waiting,
-            deadline: Instant::now() + TIMEOUT,
-            settle: None,
-            _timeout: Some(timeout),
-            fallback: None,
-            silent: false,
+            revision: self.alias_shells.revision,
+            phase: Phase::Waiting {
+                script,
+                deadline: Instant::now() + TIMEOUT,
+                settle: None,
+            },
+            _timeout: Self::alias_timer(TIMEOUT, cx),
         });
     }
 
-    /// Reconcile the current shell with an edited alias list. Applies now when
-    /// the shell is idle at a prompt, otherwise waits for the next prompt.
+    /// The workspace calls this for changes to enabled definitions. Each
+    /// suspended shell compares its own last confirmed revision on return.
     pub(crate) fn sync_aliases(&mut self, aliases: &[CommandAlias], cx: &mut Context<Self>) {
+        self.set_alias_definitions(aliases);
         if !auto_apply_aliases(cx)
             || self.status != TerminalSessionStatus::Active
             || !kun_proto::shell_supported(&self.shell)
         {
             return;
         }
-        self.pending_alias_sync = Some(aliases.to_vec());
+        self.alias_shells.revision += 1;
+        self.pending_alias_sync = !self.alias_shells.current.unconfirmed;
         self.try_flush_alias_sync(cx);
     }
 
     fn try_flush_alias_sync(&mut self, cx: &mut Context<Self>) {
-        if self.alias_inject.is_some() || self.pending_alias_sync.is_none() {
+        if !self.pending_alias_sync {
             return;
         }
         if !auto_apply_aliases(cx) {
-            self.pending_alias_sync = None;
-            return;
+            self.pending_alias_sync = false;
+        } else if self.alias_ready().is_ok() {
+            self.reconcile_aliases(false, cx);
         }
-        if self.alias_ready().is_err() {
-            return;
-        }
-        let Some(desired) = self.pending_alias_sync.clone() else {
-            return;
-        };
-        let Some(sync) =
-            kun_proto::alias_sync_injection(&desired, &self.shell, &self.applied_aliases)
-        else {
-            self.pending_alias_sync = None;
-            if !self.alias_conflicts.is_empty() {
-                self.alias_conflicts.clear();
-                cx.emit(AliasStateChanged);
-            }
-            return;
-        };
-        let payload = format!("{}\r", sync.line);
-        if self.transport.write_alias(payload.as_bytes()).is_err() {
-            return;
-        }
-        self.pending_alias_conflicts.clear();
-        self.alias_echo = Some(AliasEcho::new());
-        self.command_history.forget();
-        let fallback = Self::inject_fallback_task(cx);
-        self.alias_inject = Some(AliasInject {
-            line: sync.line,
-            names: sync.names,
-            after: None,
-            phase: Phase::Sent,
-            deadline: Instant::now() + TIMEOUT,
-            settle: None,
-            _timeout: None,
-            fallback: Some(fallback),
-            silent: sync.count == 0,
-        });
-        self.pending_alias_sync = None;
     }
 
-    /// Manual input takes priority over a still-pending injection. A deferred
-    /// login command/directory continues exactly as it would without aliases.
+    pub(crate) fn alias_script(&self, aliases: &[CommandAlias]) -> Option<AliasInjection> {
+        kun_proto::alias_sync_injection(aliases, &self.shell, self.applied_alias_names())
+    }
+
+    fn reconcile_aliases(&mut self, silent: bool, cx: &mut Context<Self>) {
+        let shells = &self.alias_shells;
+        if let Some(script) = self.alias_script(&shells.definitions) {
+            // Only a queued edit is retried on write failure.
+            if self
+                .send_alias_script(script, None, shells.revision, silent, cx)
+                .is_err()
+            {
+                return;
+            }
+        } else if !shells.current.conflicts.is_empty() {
+            self.alias_shells.current.conflicts.clear();
+            cx.emit(AliasStateChanged);
+        }
+        self.pending_alias_sync = false;
+    }
+
     pub(super) fn cancel_pending_alias_inject(&mut self, cx: &mut Context<Self>) {
-        if self
+        if let Some(inject) = self
             .alias_inject
-            .as_ref()
-            .is_some_and(|inject| inject.phase == Phase::Waiting)
-            && let Some(inject) = self.alias_inject.take()
+            .take_if(|i| matches!(i.phase, Phase::Waiting { .. }))
         {
             self.continue_after_alias(inject.after, cx);
         }
     }
 
-    /// Stop only pending automatic writes. Already sent scripts still need
-    /// their echo filtered and ownership/conflict information collected.
     pub(super) fn stop_automatic_aliases(&mut self, cx: &mut Context<Self>) {
-        self.pending_alias_sync = None;
-        let had_prompt = self.alias_inject.as_ref().is_some_and(|inject| {
-            inject.phase == Phase::Waiting && inject.settle.is_some()
-        });
+        if let Some(pending) = &mut self.alias_shells.pending {
+            pending.automatic = false;
+        }
+        self.pending_alias_sync = false;
+        let had_prompt = matches!(
+            self.alias_inject.as_ref().map(|i| &i.phase),
+            Some(Phase::Waiting {
+                settle: Some(_),
+                ..
+            })
+        );
         self.cancel_pending_alias_inject(cx);
-        // If the prompt already arrived, there will be no alias echo or
-        // second prompt to wake the deferred login/directory action.
-        if had_prompt && self.awaiting_login_prompt()
-            && let Some(line) = self.prompt_at_cursor()
-        {
-            self.observe_command_output(line.as_bytes(), cx);
+        if had_prompt {
+            self.resume_login_at_prompt(cx);
         }
     }
 
@@ -296,73 +286,85 @@ impl TerminalView {
 
     /// Called after history observation for every output chunk.
     pub(super) fn observe_alias_output(&mut self, cx: &mut Context<Self>) {
-        let phase = self.alias_inject.as_ref().map(|inject| inject.phase);
-        match phase {
-            Some(Phase::Waiting) => {
-                let ready = self.alias_prompt_ready();
-                let Some(inject) = self.alias_inject.as_mut() else {
-                    return;
-                };
-                if !ready {
-                    inject.settle = None;
-                    return;
-                }
-                if inject.settle.is_none() {
-                    let timer = cx.background_executor().timer(SETTLE);
-                    inject.settle = Some(cx.spawn(async move |this, cx| {
-                        timer.await;
-                        let _ = this.update(cx, |view, cx| view.send_alias_inject(cx));
-                    }));
-                }
-            }
-            Some(Phase::Sent) => {
-                // While hiding the echo, completion comes from the raw prompt
-                // probe; the visible grid still shows the old prompt.
-                let completed = match &self.alias_echo {
-                    Some(filter) => filter.is_done(),
-                    None => self.alias_prompt_ready(),
-                };
-                if completed {
-                    self.finish_alias_inject(cx);
-                }
-            }
-            None => {}
+        if self.alias_shells.waiting() {
+            self.observe_shell_change(cx);
+            return;
         }
-        if self.alias_inject.is_none() {
-            self.try_flush_alias_sync(cx);
-        }
-    }
-
-    fn send_alias_inject(&mut self, cx: &mut Context<Self>) {
-        if !auto_apply_aliases(cx) {
-            self.stop_automatic_aliases(cx);
+        let Some(inject) = &self.alias_inject else {
+            return self.try_flush_alias_sync(cx);
+        };
+        if let Phase::Sent { echo, .. } = &inject.phase {
+            if echo.is_done() && self.alias_prompt_ready() {
+                self.finish_alias_inject(cx);
+            }
             return;
         }
         let ready = self.alias_prompt_ready();
-        let Some(mut inject) = self.alias_inject.take() else {
+        if let Some(Phase::Waiting { settle, .. }) =
+            self.alias_inject.as_mut().map(|i| &mut i.phase)
+        {
+            if !ready {
+                *settle = None;
+            } else if settle.is_none() {
+                let timer = cx.background_executor().timer(SETTLE);
+                *settle = Some(cx.spawn(async move |this, cx| {
+                    timer.await;
+                    let _ = this.update(cx, |view, cx| view.send_initial_aliases(cx));
+                }));
+            }
+        }
+    }
+
+    fn send_initial_aliases(&mut self, cx: &mut Context<Self>) {
+        if !auto_apply_aliases(cx) {
+            return self.stop_automatic_aliases(cx);
+        }
+        let ready = !self.alias_shells.waiting() && self.alias_prompt_ready();
+        let Some(inject) = self.alias_inject.take_if(|i| {
+            let Phase::Waiting {
+                settle, deadline, ..
+            } = &mut i.phase
+            else {
+                return false;
+            };
+            *settle = None;
+            ready && Instant::now() < *deadline
+        }) else {
             return;
         };
-        inject.settle = None;
-        if inject.phase != Phase::Waiting
-            || !ready
-            || Instant::now() >= inject.deadline
-        {
-            self.alias_inject = Some(inject);
-            return;
+        if let Phase::Waiting { script, .. } = inject.phase {
+            let _ = self.send_alias_script(script, inject.after, inject.revision, false, cx);
         }
-        let mut payload = Vec::with_capacity(inject.line.len() + 1);
-        payload.extend_from_slice(inject.line.as_bytes());
-        payload.push(b'\r');
-        if self.transport.write_alias(&payload).is_err() {
-            self.continue_after_alias(inject.after, cx);
-            return;
+    }
+
+    /// Every alias write uses the internal transport (including daemon replay
+    /// filtering). Bind confirmation to the version that produced the script.
+    fn send_alias_script(
+        &mut self,
+        mut script: AliasInjection,
+        after: Option<AfterInject>,
+        revision: u64,
+        silent: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        script.line.push('\r');
+        if self.transport.write_alias(script.line.as_bytes()).is_err() {
+            self.continue_after_alias(after, cx);
+            return Err("发送失败，快捷命令已停止");
         }
-        inject.phase = Phase::Sent;
-        self.pending_alias_conflicts.clear();
-        self.alias_echo = Some(AliasEcho::new());
         self.command_history.forget();
-        inject.fallback = Some(Self::inject_fallback_task(cx));
-        self.alias_inject = Some(inject);
+        self.alias_inject = Some(AliasInject {
+            after,
+            revision,
+            phase: Phase::Sent {
+                names: script.names,
+                conflicts: Vec::new(),
+                echo: Box::default(),
+                silent: silent || script.count == 0,
+            },
+            _timeout: Self::alias_timer(DONE_FALLBACK, cx),
+        });
+        Ok(())
     }
 
     fn finish_alias_inject(&mut self, cx: &mut Context<Self>) {
@@ -370,22 +372,35 @@ impl TerminalView {
             return;
         };
         self.command_history.forget();
-        // An active echo filter means the fallback fired before the prompt.
-        let confirmed = self.alias_echo.take().is_none();
-        if inject.phase == Phase::Sent {
-            let conflicts = std::mem::take(&mut self.pending_alias_conflicts);
-            // Never claim new names on timeout. A later edit must probe
-            // them again instead of overwriting or deleting user aliases.
-            self.applied_aliases = inject
-                .names
+        let mut login_switch = false;
+        if let Phase::Sent {
+            names,
+            conflicts,
+            echo,
+            silent,
+        } = inject.phase
+        {
+            let confirmed = echo.is_done();
+            if confirmed
+                && self.shell == "posix"
+                && let Some(user) = self.alias_prompt_user()
+            {
+                self.alias_shells.current.account = Some(user);
+            }
+            let state = &mut self.alias_shells.current;
+            if confirmed {
+                state.revision = Some(inject.revision);
+            }
+            // Never claim new names on timeout. Recheck them on the next edit.
+            state.applied = names
                 .into_iter()
-                .filter(|name| confirmed || self.applied_aliases.contains(name))
+                .filter(|name| confirmed || state.applied.contains(name))
                 .filter(|name| !conflicts.contains(name))
                 .collect();
-            let applied = self.applied_aliases.len();
-            self.alias_conflicts = conflicts;
+            state.conflicts = conflicts;
+            let applied = state.applied.len();
             cx.emit(AliasStateChanged);
-            if !inject.silent {
+            if !silent {
                 if !confirmed {
                     self.show_alias_feedback(
                         crate::i18n::tr("等待提示超时，未确认别名是否生效").to_owned(),
@@ -394,17 +409,28 @@ impl TerminalView {
                     );
                 } else if applied > 0 {
                     self.show_alias_feedback(applied_message(applied), true, cx);
-                } else if !self.alias_conflicts.is_empty() {
-                    self.show_alias_feedback(
-                        crate::i18n::tr("检测到已存在").to_owned(),
-                        false,
-                        cx,
-                    );
+                } else if !state.conflicts.is_empty() {
+                    self.show_alias_feedback(crate::i18n::tr("检测到已存在").to_owned(), false, cx);
                 }
             }
+            // A plain login switch may never receive another prompt.
+            login_switch = confirmed
+                && matches!(&inject.after, Some(AfterInject::Login(cmd))
+                if cmd.steps.is_empty() && matches!(syntax::transition(&cmd.command), Some(syntax::Transition::Enter(_))));
         }
         self.continue_after_alias(inject.after, cx);
+        if login_switch {
+            self.resume_login_at_prompt(cx);
+        }
         self.try_flush_alias_sync(cx);
+    }
+
+    fn resume_login_at_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.awaiting_login_prompt()
+            && let Some(prompt) = self.prompt_at_cursor()
+        {
+            self.observe_command_output(prompt.as_bytes(), cx);
+        }
     }
 
     fn continue_after_alias(&mut self, after: Option<AfterInject>, cx: &mut Context<Self>) {
@@ -416,66 +442,34 @@ impl TerminalView {
     }
 
     pub(super) fn clear_alias_inject(&mut self) {
+        self.alias_shells = Shells::default();
         self.alias_inject = None;
         self.alias_feedback = None;
-        self.alias_echo = None;
-        self.applied_aliases.clear();
-        self.alias_conflicts.clear();
-        self.pending_alias_conflicts.clear();
-        self.pending_alias_sync = None;
+        self.pending_alias_sync = false;
     }
 
     pub(crate) fn alias_ready(&self) -> Result<(), &'static str> {
         if !kun_proto::shell_supported(&self.shell) {
             return Err("当前 Shell 暂不支持自动注入");
         }
-        if self.alias_inject.is_some() || !self.alias_prompt_ready() {
+        if self.alias_inject.is_some() || self.alias_shells.waiting() || !self.alias_prompt_ready()
+        {
             return Err("请先回到空闲的命令提示符");
         }
         Ok(())
     }
 
-    /// Write the alias line now (manual "apply to current session" action).
-    /// Reuses the post-send state so feedback, prompt tracking and any deferred
-    /// login command behave the same as for automatic injection.
+    /// Manual application is allowed even when automation is disabled.
     pub(crate) fn apply_alias_script(
         &mut self,
-        line: String,
-        count: usize,
-        names: Vec<String>,
+        script: AliasInjection,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         self.alias_ready()?;
-        let after = self
-            .alias_inject
-            .take()
-            .and_then(|inject| inject.after);
-        let payload = format!("{line}\r");
-        if self.transport.write_alias(payload.as_bytes()).is_err() {
-            self.continue_after_alias(after, cx);
-            return Err("发送失败，快捷命令已停止");
-        }
-        self.pending_alias_conflicts.clear();
-        self.alias_echo = Some(AliasEcho::new());
-        self.command_history.forget();
-        let fallback = Self::inject_fallback_task(cx);
-        self.alias_inject = Some(AliasInject {
-            line,
-            names,
-            after,
-            phase: Phase::Sent,
-            deadline: Instant::now() + TIMEOUT,
-            settle: None,
-            _timeout: None,
-            fallback: Some(fallback),
-            silent: count == 0,
-        });
-        self.pending_alias_sync = None;
+        self.send_alias_script(script, None, self.alias_shells.revision, false, cx)?;
+        self.alias_shells.current.unconfirmed = false;
+        self.pending_alias_sync = false;
         Ok(())
-    }
-
-    pub(crate) fn notify_aliases_applied(&mut self, count: usize, cx: &mut Context<Self>) {
-        self.show_alias_feedback(applied_message(count), true, cx);
     }
 
     fn show_alias_feedback(&mut self, text: String, success: bool, cx: &mut Context<Self>) {

@@ -133,6 +133,8 @@ pub struct Connection {
     /// None follows the global SSH preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_reconnect: Option<bool>,
+    #[serde(default)]
+    pub mcp_allowed: bool,
 }
 
 fn default_ssh_port() -> i32 {
@@ -176,6 +178,8 @@ pub struct CustomCommand {
     pub group_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<CommandStep>,
+    #[serde(default)]
+    pub mcp_allowed: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,6 +357,8 @@ pub struct Settings {
     pub language: String,
     #[serde(default)]
     pub background_session_service: bool,
+    #[serde(default)]
+    pub mcp_enabled: bool,
     /// Shortcut overrides keyed by shortcut id, e.g. `{"findInTerminal": "ctrl-alt-f"}`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keybindings: BTreeMap<String, String>,
@@ -376,6 +382,7 @@ impl Default for Settings {
             dark_skin: String::new(),
             language: default_language(),
             background_session_service: false,
+            mcp_enabled: false,
             keybindings: BTreeMap::new(),
             ai: AIProviderSettings::default(),
         }

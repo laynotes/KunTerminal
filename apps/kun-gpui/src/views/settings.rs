@@ -1,3 +1,5 @@
+mod mcp;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{TestSupportExt, motion};
 use gpui_kit::component::Icon;
@@ -27,6 +29,7 @@ pub enum SettingsTab {
     QuickActions,
     Ai,
     Diagnostics,
+    Mcp,
     About,
 }
 
@@ -53,7 +56,8 @@ pub fn render_settings_view(
         SettingsTab::QuickActions => 2,
         SettingsTab::Ai => 3,
         SettingsTab::Diagnostics => 4,
-        SettingsTab::About => 5,
+        SettingsTab::Mcp => 5,
+        SettingsTab::About => 6,
     };
     let (indicator_duration, indicator_easing) = {
         let motion = cx.theme().motion_tokens();
@@ -96,6 +100,12 @@ pub fn render_settings_view(
             tr("诊断中心"),
             tr("崩溃记录、连接事件与诊断报告"),
             IconName::Activity,
+        ),
+        (
+            SettingsTab::Mcp,
+            crate::app::mcp::t("MCP 服务", "MCP server"),
+            crate::app::mcp::t("本机 AI 客户端接入与操作记录", "Local AI clients and activity"),
+            IconName::Link,
         ),
         (
             SettingsTab::About,
@@ -276,6 +286,7 @@ pub fn render_settings_view(
                                 SettingsTab::Diagnostics => {
                                     preferences.diagnostics.render(theme, app, window)
                                 }
+                                SettingsTab::Mcp => mcp::render(theme, app, cx),
                                 SettingsTab::About => div()
                                     .flex()
                                     .flex_col()
@@ -360,7 +371,7 @@ fn render_automation(
             .child(div().h(px(1.)).bg(theme.line_soft))
             .child(row(
                 aliases,
-                tr("新建或重连时自动应用已启用的别名，编辑后同步到匹配的会话。关闭后仍可在「快捷命令 → 别名」中手动应用。"),
+                tr("新建、重连或确认切换用户后自动应用别名，编辑后同步到匹配的会话。关闭后仍可在「快捷命令 → 别名」中手动应用。"),
                 Switch::new("settings-auto-apply-aliases")
                     .small()
                     .accessibility_label(aliases)
