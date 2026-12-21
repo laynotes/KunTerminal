@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod alias_echo;
 pub mod config;
 pub mod daemon;
 pub mod forward;

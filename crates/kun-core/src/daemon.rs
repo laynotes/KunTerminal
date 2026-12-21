@@ -15,7 +15,9 @@ use kun_proto::{Connection, ConnectionTestResult, SessionInfo};
 use kun_terminal::{PtyError, PtyEvent, ReplayChunk, TerminalTransport};
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+use crate::alias_echo::{AliasEcho, DONE_FALLBACK};
 use crate::session::{AttachedTerminal, HopProgressCallback};
 use crate::sftp::SftpConnection;
 use crate::{
@@ -53,6 +55,10 @@ pub struct DaemonStatus {
 struct Envelope {
     token: String,
     request: Request,
+    // Only Attach and internal alias writes carry this ID. An older v1 daemon
+    // can ignore the extra JSON field without dropping or repeating input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alias_stream: Option<Uuid>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -159,7 +165,7 @@ impl DaemonBackend {
         let client = Self {
             endpoint: Arc::new(endpoint),
         };
-        expect_ok(client.rpc(Request::Hello(PROTOCOL_VERSION), None)?)?;
+        expect_ok(client.rpc(Request::Hello(PROTOCOL_VERSION))?)?;
         Ok(client)
     }
 
@@ -177,7 +183,7 @@ impl DaemonBackend {
         let Ok(client) = Self::connect(dir) else {
             return Ok(false);
         };
-        match client.rpc(Request::Shutdown, None) {
+        match client.rpc(Request::Shutdown) {
             Ok(Reply::Ok) => {
                 let deadline = Instant::now() + Duration::from_millis(1500);
                 while Instant::now() < deadline {
@@ -219,34 +225,52 @@ impl DaemonBackend {
         Ok(stream)
     }
 
-    fn request(&self, stream: &mut TcpStream, request: Request) -> Result<(), CoreError> {
+    fn request(
+        &self,
+        stream: &mut TcpStream,
+        request: Request,
+        alias_stream: Option<Uuid>,
+    ) -> Result<(), CoreError> {
         write_json(
             stream,
             &Envelope {
                 token: self.endpoint.token.clone(),
                 request,
+                alias_stream,
             },
         )
     }
 
-    fn rpc(&self, request: Request, bytes: Option<(&str, &[u8])>) -> Result<Reply, CoreError> {
+    fn rpc(&self, request: Request) -> Result<Reply, CoreError> {
         let mut stream = self.socket()?;
-        self.request(&mut stream, request)?;
-        if let Some((id, data)) = bytes {
+        self.request(&mut stream, request, None)?;
+        read_reply(&mut stream)
+    }
+
+    fn send_input(
+        &self,
+        id: &str,
+        data: &[u8],
+        alias_stream: Option<Uuid>,
+    ) -> Result<(), CoreError> {
+        for chunk in data.chunks(64 * 1024) {
+            let mut stream = self.socket()?;
+            self.request(&mut stream, Request::Input(id.into()), alias_stream)?;
             write_frame(
                 &mut stream,
                 &Frame::TerminalBytes {
                     session_id: id.to_owned(),
                     seq: 0,
-                    data: data.to_vec(),
+                    data: chunk.to_vec(),
                 },
             )?;
+            expect_ok(read_reply(&mut stream)?)?;
         }
-        read_reply(&mut stream)
+        Ok(())
     }
 
     fn create(&self, request: Request) -> Result<AttachedTerminal, CoreError> {
-        let Reply::Session(info) = self.rpc(request, None)? else {
+        let Reply::Session(info) = self.rpc(request)? else {
             return Err(unexpected());
         };
         match self.attach_terminal(&info.id) {
@@ -264,7 +288,8 @@ impl SessionBackend for DaemonBackend {
         // Older daemons don't understand the optional request.
         let mut stream = self.socket().ok()?;
         stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-        self.request(&mut stream, Request::RoundTrip(id.into())).ok()?;
+        self.request(&mut stream, Request::RoundTrip(id.into()), None)
+            .ok()?;
         match read_reply(&mut stream).ok()? {
             Reply::RoundTrip(result) => result,
             _ => None,
@@ -307,7 +332,7 @@ impl SessionBackend for DaemonBackend {
         } else {
             Request::TestWithHops(conn.clone(), hops.to_vec())
         };
-        match self.rpc(req, None)? {
+        match self.rpc(req)? {
             Reply::Test(result) => Ok(result),
             _ => Err(unexpected()),
         }
@@ -323,9 +348,14 @@ impl SessionBackend for DaemonBackend {
         let req = if hops.is_empty() && hop_index.is_none() {
             Request::AcceptHost(conn.clone(), fingerprint.to_owned())
         } else {
-            Request::AcceptHostWithHops(conn.clone(), hops.to_vec(), hop_index, fingerprint.to_owned())
+            Request::AcceptHostWithHops(
+                conn.clone(),
+                hops.to_vec(),
+                hop_index,
+                fingerprint.to_owned(),
+            )
         };
-        expect_ok(self.rpc(req, None)?)
+        expect_ok(self.rpc(req)?)
     }
 
     fn open_sftp_with_hops(
@@ -338,22 +368,19 @@ impl SessionBackend for DaemonBackend {
     }
 
     fn write_terminal(&self, session_id: &str, data: &[u8]) -> Result<(), CoreError> {
-        for chunk in data.chunks(64 * 1024) {
-            expect_ok(self.rpc(Request::Input(session_id.into()), Some((session_id, chunk)))?)?;
-        }
-        Ok(())
+        self.send_input(session_id, data, None)
     }
 
     fn resize_terminal(&self, session_id: &str, cols: u16, rows: u16) -> Result<(), CoreError> {
-        expect_ok(self.rpc(Request::Resize(session_id.into(), cols, rows), None)?)
+        expect_ok(self.rpc(Request::Resize(session_id.into(), cols, rows))?)
     }
 
     fn close_session(&self, session_id: &str) -> Result<(), CoreError> {
-        expect_ok(self.rpc(Request::Close(session_id.into()), None)?)
+        expect_ok(self.rpc(Request::Close(session_id.into()))?)
     }
 
     fn close_by_connection_id(&self, connection_id: &str) -> usize {
-        match self.rpc(Request::CloseProfile(connection_id.into()), None) {
+        match self.rpc(Request::CloseProfile(connection_id.into())) {
             Ok(Reply::Count(count)) => count,
             _ => 0,
         }
@@ -373,7 +400,7 @@ impl SessionBackend for DaemonBackend {
     }
 
     fn list_sessions(&self) -> Vec<SessionInfo> {
-        match self.rpc(Request::List, None) {
+        match self.rpc(Request::List) {
             Ok(Reply::Sessions(sessions)) => sessions,
             _ => Vec::new(),
         }
@@ -385,7 +412,12 @@ impl SessionBackend for DaemonBackend {
 
     fn attach_terminal(&self, id: &str) -> Result<AttachedTerminal, CoreError> {
         let mut stream = self.socket()?;
-        self.request(&mut stream, Request::Attach(id.into(), 0))?;
+        let alias_stream = Uuid::new_v4();
+        self.request(
+            &mut stream,
+            Request::Attach(id.into(), 0),
+            Some(alias_stream),
+        )?;
         let Reply::Session(info) = read_reply(&mut stream)? else {
             return Err(unexpected());
         };
@@ -401,6 +433,9 @@ impl SessionBackend for DaemonBackend {
                 while let Ok(command) = commands.recv() {
                     let result = match command {
                         TerminalCommand::Write(data) => client.write_terminal(&transport_id, &data),
+                        TerminalCommand::Alias(data) => {
+                            client.send_input(&transport_id, &data, Some(alias_stream))
+                        }
                         TerminalCommand::Resize(cols, rows) => {
                             client.resize_terminal(&transport_id, cols, rows)
                         }
@@ -427,6 +462,7 @@ impl SessionBackend for DaemonBackend {
 
 enum TerminalCommand {
     Write(Vec<u8>),
+    Alias(Vec<u8>),
     Resize(u16, u16),
     Close,
 }
@@ -440,6 +476,11 @@ impl TerminalTransport for DaemonTransport {
     fn write(&self, data: &[u8]) -> Result<(), PtyError> {
         self.input
             .send(TerminalCommand::Write(data.to_vec()))
+            .map_err(|_| PtyError::Write("会话服务连接已关闭".into()))
+    }
+    fn write_alias(&self, data: &[u8]) -> Result<(), PtyError> {
+        self.input
+            .send(TerminalCommand::Alias(data.to_vec()))
             .map_err(|_| PtyError::Write("会话服务连接已关闭".into()))
     }
     fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
@@ -526,6 +567,15 @@ struct OutputChunk {
     seq: u64,
     size: (u16, u16),
     data: Arc<[u8]>,
+    // The injecting view still needs the raw response for conflict detection.
+    // Other views, including later attachments to this session, must skip it.
+    live_only: Option<Uuid>,
+}
+
+struct AliasCapture {
+    owner: Uuid,
+    deadline: Instant,
+    echo: AliasEcho,
 }
 
 #[derive(Default)]
@@ -535,10 +585,40 @@ struct History {
     bytes: usize,
     seq: u64,
     exit: Option<String>,
+    alias: Option<Box<AliasCapture>>,
 }
 
 impl History {
+    fn begin_input(&mut self, alias_stream: Option<Uuid>) {
+        // Ordinary input also ends an unfinished capture, e.g. when the shell
+        // changed its prompt. Never infer private writes from their contents.
+        self.alias = alias_stream.map(|owner| {
+            Box::new(AliasCapture {
+                owner,
+                deadline: Instant::now() + DONE_FALLBACK,
+                echo: AliasEcho::new(),
+            })
+        });
+    }
+
+    fn echo_owner(&mut self, data: &[u8]) -> Option<Uuid> {
+        let capture = self.alias.as_mut()?;
+        if Instant::now() >= capture.deadline {
+            self.alias = None;
+            return None;
+        }
+        let owner = capture.owner;
+        capture.echo.feed(data);
+        // The live consumer processes conflicts. Do not retain duplicate names here.
+        drop(capture.echo.drain_conflicts());
+        if capture.echo.is_done() {
+            self.alias = None;
+        }
+        Some(owner)
+    }
+
     fn push(&mut self, data: &[u8]) {
+        let live_only = self.echo_owner(data);
         for part in data.chunks(64 * 1024) {
             self.seq += 1;
             self.bytes += part.len();
@@ -546,6 +626,7 @@ impl History {
                 seq: self.seq,
                 size: self.size,
                 data: Arc::from(part),
+                live_only,
             });
             while self.bytes > HISTORY_LIMIT || self.chunks.len() > HISTORY_CHUNK_LIMIT {
                 let dropped = self.chunks.pop_front().expect("history exceeds its limit");
@@ -592,6 +673,7 @@ impl OutputHub {
         stream: &mut impl Write,
         session_id: &str,
         mut seq: u64,
+        alias_stream: Option<Uuid>,
     ) -> Result<(), CoreError> {
         let mut initial = true;
         loop {
@@ -614,9 +696,13 @@ impl OutputHub {
             }
             let mut previous_size = None;
             for chunk in chunks {
+                seq = chunk.seq;
                 if initial && previous_size != Some(chunk.size) {
                     write_json(stream, &Reply::ReplaySize(chunk.size.0, chunk.size.1))?;
                     previous_size = Some(chunk.size);
+                }
+                if chunk.live_only.is_some() && (initial || chunk.live_only != alias_stream) {
+                    continue;
                 }
                 write_frame(
                     stream,
@@ -626,7 +712,6 @@ impl OutputHub {
                         data: chunk.data.to_vec(),
                     },
                 )?;
-                seq = chunk.seq;
             }
             if initial {
                 if previous_size != Some(size) {
@@ -695,7 +780,12 @@ impl Server {
         self.backend.close_session(id)
     }
 
-    fn process(&self, request: Request, stream: &mut TcpStream) -> Result<Reply, CoreError> {
+    fn process(
+        &self,
+        request: Request,
+        stream: &mut TcpStream,
+        alias_stream: Option<Uuid>,
+    ) -> Result<Reply, CoreError> {
         match request {
             Request::Hello(version) if version == PROTOCOL_VERSION => Ok(Reply::Ok),
             Request::Hello(_) => Err(unexpected()),
@@ -737,7 +827,27 @@ impl Server {
                 if session_id != id {
                     return Err(unexpected());
                 }
-                self.backend.write_terminal(&id, &data).map(|()| Reply::Ok)
+                let hub = self
+                    .hubs
+                    .lock()
+                    .map_err(ipc_error)?
+                    .get(&id)
+                    .map(|(_, hub)| hub.clone())
+                    .ok_or_else(|| CoreError::NotFound(id.clone()))?;
+                // Arm before the PTY can echo, without holding the output lock
+                // during a potentially blocking write.
+                hub.history
+                    .lock()
+                    .map_err(ipc_error)?
+                    .begin_input(alias_stream);
+                if let Err(err) = self.backend.write_terminal(&id, &data) {
+                    let mut history = hub.history.lock().map_err(ipc_error)?;
+                    if history.alias.as_ref().map(|a| a.owner) == alias_stream {
+                        history.alias = None;
+                    }
+                    return Err(err);
+                }
+                Ok(Reply::Ok)
             }
             Request::Resize(id, cols, rows) => {
                 let hub = self
@@ -784,7 +894,11 @@ impl Server {
         let Frame::Json(bytes) = read_frame(&mut stream)? else {
             return Err(unexpected());
         };
-        let Envelope { token, request } = serde_json::from_slice(&bytes).map_err(ipc_error)?;
+        let Envelope {
+            token,
+            request,
+            alias_stream,
+        } = serde_json::from_slice(&bytes).map_err(ipc_error)?;
         if token != self.token {
             return Err(CoreError::Auth("会话服务令牌无效".into()));
         }
@@ -792,8 +906,8 @@ impl Server {
             self.shutdown.store(true, Ordering::SeqCst);
             self.close_all();
             let _ = fs::remove_file(&self.endpoint_file);
-            let reply_result =
-                write_json(&mut stream, &Reply::Ok).and_then(|()| stream.flush().map_err(ipc_error));
+            let reply_result = write_json(&mut stream, &Reply::Ok)
+                .and_then(|()| stream.flush().map_err(ipc_error));
             let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(200));
             return reply_result;
         }
@@ -806,14 +920,14 @@ impl Server {
                 .cloned();
             if let Some((info, hub)) = record {
                 write_json(&mut stream, &Reply::Session(info))?;
-                return hub.stream(&mut stream, &session_id, seq);
+                return hub.stream(&mut stream, &session_id, seq, alias_stream);
             }
             return write_json(
                 &mut stream,
                 &Reply::Error(format!("会话不存在：{session_id}")),
             );
         }
-        let reply = match self.process(request, &mut stream) {
+        let reply = match self.process(request, &mut stream, alias_stream) {
             Ok(reply) => reply,
             Err(CoreError::HostKeyConflict(conflict)) => Reply::HostKey(conflict),
             Err(err) => Reply::Error(err.to_string()),
@@ -1060,6 +1174,133 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reattaching_during_alias_setup_hides_the_tail_and_preserves_the_grid() {
+        // The first view disappears after a partial echo. The rest of the
+        // script and prompt arrive as live data during the new view's replay.
+        struct Reattach<'a> {
+            hub: &'a OutputHub,
+            bytes: Vec<u8>,
+        }
+        impl Write for Reattach<'_> {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                if self.bytes.is_empty() {
+                    self.hub.publish(PtyEvent::Data(
+                        b" ll; else alias ll='ls -l'; fi\r\n__KUN_ALIAS_EXISTS__ ll\r\n".to_vec(),
+                    ));
+                    self.hub.publish(PtyEvent::Data(b"user@host ~ % ".to_vec()));
+                    self.hub
+                        .publish(PtyEvent::Data(b"echo visible\r\nvisible\r\n".to_vec()));
+                    self.hub.publish(PtyEvent::Exit("done".into()));
+                }
+                self.bytes.extend_from_slice(data);
+                Ok(data.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let hub = OutputHub::new(80, 24);
+        let owner = Uuid::new_v4();
+        let prompt = b"user@host ~ % ";
+        hub.publish(PtyEvent::Data(prompt.to_vec()));
+        hub.history.lock().unwrap().begin_input(Some(owner));
+        hub.publish(PtyEvent::Data(
+            b" if type ll >/dev/null 2>&1; then echo __KUN".to_vec(),
+        ));
+        hub.history.lock().unwrap().size = (120, 36);
+        hub.publish(PtyEvent::Data(b"_ALIAS_EXISTS__".to_vec()));
+        let mut sink = Reattach {
+            hub: &hub,
+            bytes: Vec::new(),
+        };
+        hub.stream(&mut sink, "s", 0, Some(Uuid::new_v4())).unwrap();
+        let mut stream = sink.bytes.as_slice();
+        let PtyEvent::Replay(replay) = read_event(&mut stream).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            replay,
+            [
+                ReplayChunk {
+                    cols: 80,
+                    rows: 24,
+                    data: prompt.to_vec()
+                },
+                ReplayChunk {
+                    cols: 120,
+                    rows: 36,
+                    data: vec![]
+                },
+            ]
+        );
+        assert!(
+            matches!(read_event(&mut stream).unwrap(), PtyEvent::Data(bytes)
+            if bytes == b"echo visible\r\nvisible\r\n")
+        );
+        assert!(matches!(
+            read_event(&mut stream).unwrap(),
+            PtyEvent::Exit(_)
+        ));
+        assert!(stream.is_empty());
+    }
+
+    #[test]
+    fn replay_hides_internal_writes_only_and_never_matches_script_text() {
+        let hub = OutputHub::new(80, 24);
+        let owner = Uuid::new_v4();
+        let script = b" if type ll >/dev/null 2>&1; then echo __KUN_ALIAS_EXISTS__ ll; else alias ll='ls -l'; fi\r\n";
+        let prompt = b"user@host ~ % ";
+        hub.publish(PtyEvent::Data(prompt.to_vec()));
+        for command in [
+            script.as_slice(),
+            b" alias ll='ls -la'\r\n",
+            b" unalias ll 2>/dev/null\r\n",
+        ] {
+            hub.history.lock().unwrap().begin_input(Some(owner));
+            for chunk in command.chunks(7) {
+                hub.publish(PtyEvent::Data(chunk.to_vec()));
+            }
+            hub.publish(PtyEvent::Data(prompt.to_vec()));
+        }
+        // An ordinary command with exactly the same text must survive.
+        hub.publish(PtyEvent::Data(script.to_vec()));
+        hub.publish(PtyEvent::Data(prompt.to_vec()));
+        hub.publish(PtyEvent::Exit("end".into()));
+        for _ in 0..2 {
+            let mut bytes = Vec::new();
+            hub.stream(&mut bytes, "s", 0, Some(Uuid::new_v4()))
+                .unwrap();
+            let PtyEvent::Replay(replay) = read_event(&mut bytes.as_slice()).unwrap() else {
+                panic!()
+            };
+            assert_eq!(replay.len(), 1);
+            assert_eq!(replay[0].data, [prompt.as_slice(), script, prompt].concat());
+        }
+    }
+
+    #[test]
+    fn interrupted_alias_capture_releases_live_output() {
+        let mut history = History::default();
+        let stream = Uuid::new_v4();
+        history.begin_input(Some(stream));
+        history.push(b"partial");
+        assert_eq!(history.chunks.back().unwrap().live_only, Some(stream));
+        history.begin_input(None);
+        history.push(b"manual");
+        assert!(history.chunks.back().unwrap().live_only.is_none());
+        history.begin_input(Some(stream));
+        history.alias.as_mut().unwrap().deadline = Instant::now();
+        history.push(b"after timeout");
+        assert!(history.chunks.back().unwrap().live_only.is_none());
+        assert!(history.alias.is_none());
+        let old: Envelope =
+            serde_json::from_str(r#"{"token":"test","request":{"Input":"s"}}"#).unwrap();
+        assert_eq!(old.alias_stream, None);
+    }
+
+    #[test]
     fn replay_preserves_grid_changes_and_hands_off_to_live_output_once() {
         // Inject live output during the first write, after the snapshot has
         // been taken but before the reader receives any of its contents.
@@ -1092,7 +1333,7 @@ mod tests {
             hub: &hub,
             bytes: Vec::new(),
         };
-        hub.stream(&mut sink, "s", 0).unwrap();
+        hub.stream(&mut sink, "s", 0, None).unwrap();
 
         let mut input = sink.bytes.as_slice();
         let PtyEvent::Replay(chunks) = read_event(&mut input).unwrap() else {

@@ -4623,6 +4623,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+ "vte",
  "which",
  "windows-sys 0.61.2",
 ]

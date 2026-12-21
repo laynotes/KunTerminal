@@ -7,6 +7,8 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AnyElement, Context, EventEmitter, Task, div, prelude::*, px, relative};
+pub(super) use kun_core::alias_echo::AliasEcho;
+use kun_core::alias_echo::DONE_FALLBACK;
 use kun_proto::{CommandAlias, CustomCommand};
 use kun_terminal::TerminalEngine;
 
@@ -19,7 +21,6 @@ impl EventEmitter<AliasStateChanged> for TerminalView {}
 
 const SETTLE: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(8);
-const DONE_FALLBACK: Duration = Duration::from_millis(1500);
 const FEEDBACK: Duration = Duration::from_secs(3);
 
 pub(crate) enum AfterInject {
@@ -53,120 +54,6 @@ pub(super) struct AliasFeedback {
     text: String,
     success: bool,
     _timer: Task<()>,
-}
-
-/// Swallows all terminal output from the moment an alias line is written
-/// until the next shell prompt appears, so injection never shows the command
-/// or its echo (Windows shells re-render highlighted input with cursor moves,
-/// which makes byte-for-byte echo filtering unreliable).
-pub(super) struct AliasEcho {
-    probe: EchoProbe,
-    done: bool,
-}
-
-#[derive(Default)]
-struct EchoProbe {
-    parser: vte::Parser,
-    state: EchoState,
-}
-
-#[derive(Default)]
-struct EchoState {
-    line: String,
-    carriage: bool,
-    saw_newline: bool,
-    conflicts: Vec<String>,
-}
-
-impl vte::Perform for EchoState {
-    fn print(&mut self, c: char) {
-        if self.carriage {
-            self.carriage = false;
-            self.line.clear();
-        }
-        if self.line.len() < 512 {
-            self.line.push(c);
-        }
-    }
-
-    fn execute(&mut self, byte: u8) {
-        match byte {
-            b'\r' => self.carriage = true,
-            b'\n' => {
-                // Match a complete output line, never the echoed guard
-                // command. VTE keeps split UTF-8/ANSI sequences and CRLF
-                // across reads. cmd.exe can leave a space before "||".
-                if let Some(name) = self
-                    .line
-                    .trim_end()
-                    .strip_prefix(kun_proto::ALIAS_CONFLICT_MARKER)
-                    .and_then(|suffix| suffix.strip_prefix(' '))
-                    && !name.is_empty()
-                    && !name.contains(char::is_whitespace)
-                {
-                    self.conflicts.push(name.to_owned());
-                }
-                self.carriage = false;
-                self.line.clear();
-                self.saw_newline = true;
-            }
-            8 => {
-                self.line.pop();
-            }
-            b'\t' => self.print(' '),
-            _ => {}
-        }
-    }
-
-    fn csi_dispatch(&mut self, params: &vte::Params, _: &[u8], _: bool, action: char) {
-        match action {
-            'K' if params.iter().next() == Some(&[2]) => self.line.clear(),
-            'J' if matches!(params.iter().next(), Some([2] | [3])) => self.line.clear(),
-            'H' | 'f' => {
-                self.line.clear();
-                self.carriage = false;
-            }
-            _ => {}
-        }
-    }
-
-    fn osc_dispatch(&mut self, _: &[&[u8]], _: bool) {}
-}
-
-impl EchoProbe {
-    fn feed(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.state, bytes);
-    }
-
-    /// A prompt is only accepted after a line break following the injected
-    /// command, so prompt text re-rendered while editing cannot end hiding early.
-    fn at_prompt(&self) -> bool {
-        self.state.saw_newline && super::history::looks_like_prompt(&self.state.line)
-    }
-}
-
-impl AliasEcho {
-    fn new() -> Self {
-        Self {
-            probe: EchoProbe::default(),
-            done: false,
-        }
-    }
-
-    fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
-        if self.done {
-            return bytes.to_vec();
-        }
-        self.probe.feed(bytes);
-        if self.probe.at_prompt() {
-            self.done = true;
-        }
-        Vec::new()
-    }
-
-    fn is_done(&self) -> bool {
-        self.done
-    }
 }
 
 pub(crate) fn applied_message(count: usize) -> String {
@@ -203,7 +90,7 @@ impl TerminalView {
         let output = filter.feed(bytes);
         // Commit each completed marker immediately. The fallback may fire
         // between the conflict response and a delayed or missing prompt.
-        for name in filter.probe.state.conflicts.drain(..) {
+        for name in filter.drain_conflicts() {
             if self
                 .alias_inject
                 .as_ref()
@@ -315,7 +202,7 @@ impl TerminalView {
             return;
         };
         let payload = format!("{}\r", sync.line);
-        if self.transport.write(payload.as_bytes()).is_err() {
+        if self.transport.write_alias(payload.as_bytes()).is_err() {
             return;
         }
         self.pending_alias_conflicts.clear();
@@ -466,7 +353,7 @@ impl TerminalView {
         let mut payload = Vec::with_capacity(inject.line.len() + 1);
         payload.extend_from_slice(inject.line.as_bytes());
         payload.push(b'\r');
-        if self.transport.write(&payload).is_err() {
+        if self.transport.write_alias(&payload).is_err() {
             self.continue_after_alias(inject.after, cx);
             return;
         }
@@ -564,7 +451,7 @@ impl TerminalView {
             .take()
             .and_then(|inject| inject.after);
         let payload = format!("{line}\r");
-        if self.transport.write(payload.as_bytes()).is_err() {
+        if self.transport.write_alias(payload.as_bytes()).is_err() {
             self.continue_after_alias(after, cx);
             return Err("发送失败，快捷命令已停止");
         }

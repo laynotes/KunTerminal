@@ -1590,6 +1590,35 @@ sJWR7W+cGvJ/vLsw==
             daemon.close_session(&split.id).unwrap();
             assert_eq!(daemon.list_sessions(), vec![session.clone()]);
 
+            // The loopback shell echoes bytes verbatim. Wait for its greeting
+            // before simulating the alias script, conflict and returning prompt.
+            let echo = b" if type ll; then echo __KUN_ALIAS_EXISTS__ ll; else alias ll='ls -l'; fi\r\n__KUN_ALIAS_EXISTS__ ll\r\nuser@host ~ % ";
+            rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    let mut welcome = Vec::new();
+                    while !welcome.ends_with(b"welcome-kun-ssh\r\n") {
+                        match original_events.recv().await.unwrap() {
+                            PtyEvent::Replay(chunks) => {
+                                for chunk in chunks {
+                                    welcome.extend(chunk.data);
+                                }
+                            }
+                            PtyEvent::Data(bytes) => welcome.extend(bytes),
+                            PtyEvent::Exit(reason) => panic!("SSH exited before greeting: {reason}"),
+                        }
+                    }
+                    original_transport.write_alias(echo).unwrap();
+                    let mut live = Vec::new();
+                    while live.len() < echo.len() {
+                        let PtyEvent::Data(bytes) = original_events.recv().await.unwrap() else {
+                            panic!("expected live alias response");
+                        };
+                        live.extend(bytes);
+                    }
+                    assert_eq!(live, echo);
+                }).await.expect("missing SSH greeting or live alias response");
+            });
+
             drop(original_transport);
             drop(original_events);
             daemon.resize_terminal(&session.id, 136, 39).unwrap();
@@ -1612,6 +1641,7 @@ sJWR7W+cGvJ/vLsw==
                         }
                         if replay.contains("welcome-kun-ssh") && replay.contains("while-detached-ssh") { break; }
                     }
+                    assert_eq!(replay, "welcome-kun-ssh\r\nwhile-detached-ssh");
                 }).await.unwrap();
             });
             daemon.write_terminal(&session.id, b"test-failure").unwrap();

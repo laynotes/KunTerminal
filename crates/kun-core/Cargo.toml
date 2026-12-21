@@ -32,6 +32,7 @@ tempfile = "3"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process"] }
 uuid.workspace = true
+vte = "0.15"
 which = "8"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

@@ -133,12 +133,16 @@ fn errors_take_precedence_over_a_matching_prompt() {
 }
 
 #[derive(Default)]
-struct Writes(Mutex<Vec<Vec<u8>>>);
+struct Writes(Mutex<Vec<Vec<u8>>>, std::sync::atomic::AtomicUsize);
 
 impl TerminalTransport for Writes {
     fn write(&self, bytes: &[u8]) -> Result<(), PtyError> {
         self.0.lock().unwrap().push(bytes.into());
         Ok(())
+    }
+    fn write_alias(&self, bytes: &[u8]) -> Result<(), PtyError> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.write(bytes)
     }
     fn resize(&self, _: u16, _: u16) -> Result<(), PtyError> {
         Ok(())
@@ -191,6 +195,10 @@ impl Session {
             *writes,
             expected.iter().map(|s| s.as_bytes()).collect::<Vec<_>>()
         );
+    }
+
+    fn assert_alias_writes(&self, expected: usize) {
+        assert_eq!(self.writes.1.load(std::sync::atomic::Ordering::Relaxed), expected);
     }
 
     fn replay(&self, text: &str, cx: &mut VisualTestContext) {
@@ -735,6 +743,7 @@ fn alias_injection_waits_for_prompt_write_once_and_skips_history(cx: &mut TestAp
     cx.executor().advance_clock(Duration::from_secs(4));
     s.pane.read_with(cx, |view, _| assert!(view.alias_feedback.is_none()));
     s.assert_input(&[expected.as_str()]);
+    s.assert_alias_writes(1);
 }
 
 #[gpui_kit::test]
@@ -870,6 +879,7 @@ fn manual_alias_apply_requires_idle_supported_shell_and_reports_feedback(
         assert!(view.alias_feedback.is_none());
     });
     s.assert_input(&["alias ll='ls -l'\r"]);
+    s.assert_alias_writes(1);
     s.output("\r\nuser@host ~ % ", cx);
     s.pane.update(cx, |view, _| {
         assert!(view.alias_inject.is_none());
@@ -1014,6 +1024,7 @@ fn alias_sync_updates_existing_shell_overwrites_edits_and_removes_disabled(cx: &
         " alias ll='ls -la'\r",
         " unalias ll 2>/dev/null\r",
     ]);
+    s.assert_alias_writes(3);
     s.output("\r\nuser@host ~ % ", cx);
     s.pane.read_with(cx, |view, _| {
         assert!(view.applied_aliases.is_empty());

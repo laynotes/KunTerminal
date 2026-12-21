@@ -5,6 +5,7 @@ mod store;
 use std::time::Instant;
 
 use gpui_kit::{Context, EventEmitter};
+pub(super) use kun_core::alias_echo::looks_like_prompt;
 use kun_core::sftp::RemotePath;
 use uuid::Uuid;
 use vte::{Parser, Perform};
@@ -60,21 +61,6 @@ struct Running {
     hidden: bool,
     truncated: bool,
     exit: Option<i32>,
-}
-
-pub(super) fn looks_like_prompt(line: &str) -> bool {
-    let text = line.trim_end();
-    if text.is_empty() || text.len() > 512 || text.contains("://") {
-        return false;
-    }
-    (text.ends_with(['$', '%', '#', '❯'])
-        && (text.chars().count() == 1 || text.contains('@') || line.ends_with(' ')))
-        || (text.starts_with("PS ") && text.ends_with('>'))
-        // cmd.exe prompt such as `C:\Users\name>`.
-        || (text.ends_with('>')
-            && text.as_bytes().len() >= 3
-            && text.as_bytes()[0].is_ascii_alphabetic()
-            && text.as_bytes()[1] == b':')
 }
 
 impl Running {
