@@ -1,13 +1,14 @@
 mod local_cli;
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
-use hyper::{Request, Uri, header};
+use hyper::{HeaderMap, Request, Uri, header};
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
-use kun_proto::AIProviderSettings;
+use kun_proto::{AIProviderSettings, AiApiProvider};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -72,13 +73,17 @@ pub struct ChatRequest {
 }
 
 pub async fn chat(provider: AIProviderSettings, request: ChatRequest) -> Result<Reply, CoreError> {
-    let body = tokio::time::timeout(TIMEOUT, async {
-        if provider.mode.trim().eq_ignore_ascii_case("openai") {
-            call_api(provider, request).await
-        } else {
-            call_cli(provider, request).await
-        }
-    }).await.map_err(|_| ai_error("AI 请求超过 90 秒。"))??;
+    let body = if provider.mode.trim().eq_ignore_ascii_case("openai") {
+        let api = active_api(&provider);
+        let timeout = request_timeout(&api, TIMEOUT)?;
+        tokio::time::timeout(timeout, call_api(&provider, &api, request))
+            .await
+            .map_err(|_| ai_error("AI 请求超时。"))??
+    } else {
+        tokio::time::timeout(TIMEOUT, call_cli(provider, request))
+            .await
+            .map_err(|_| ai_error("AI 请求超过 90 秒。"))??
+    };
     let mut reply = parse_reply(&body);
     reply.text = redact(&reply.text);
     Ok(reply)
@@ -111,22 +116,27 @@ fn messages(request: ChatRequest) -> Vec<Value> {
     messages
 }
 
-pub fn resolve_api_endpoint(provider: &AIProviderSettings) -> (String, String, bool) {
+fn active_api(provider: &AIProviderSettings) -> Cow<'_, AiApiProvider> {
     let active_id = provider.active_provider_id.trim();
     if !active_id.is_empty()
-        && let Some(entry) = provider.providers.iter().find(|entry| entry.id == active_id)
+        && let Some(entry) = provider
+            .providers
+            .iter()
+            .find(|entry| entry.id == active_id)
     {
-        return (
-            entry.base_url.clone(),
-            entry.api_key.clone(),
-            entry.multi_modal,
-        );
+        return Cow::Borrowed(entry);
     }
-    (
-        provider.openai_base_url.clone(),
-        provider.openai_api_key.clone(),
-        provider.openai_multi_modal,
-    )
+    Cow::Owned(AiApiProvider {
+        base_url: provider.openai_base_url.clone(),
+        api_key: provider.openai_api_key.clone(),
+        multi_modal: provider.openai_multi_modal,
+        ..Default::default()
+    })
+}
+
+pub fn resolve_api_endpoint(provider: &AIProviderSettings) -> (String, String, bool) {
+    let api = active_api(provider);
+    (api.base_url.clone(), api.api_key.clone(), api.multi_modal)
 }
 
 pub fn normalize_reasoning_effort(raw: &str) -> Option<&'static str> {
@@ -140,7 +150,7 @@ pub fn normalize_reasoning_effort(raw: &str) -> Option<&'static str> {
     }
 }
 
-fn normalized_base_url(base_url: &str) -> &str {
+pub(crate) fn normalized_base_url(base_url: &str) -> &str {
     let trimmed = base_url.trim();
     if trimmed.is_empty() {
         "https://api.openai.com"
@@ -166,6 +176,10 @@ pub fn models_endpoint_url(base_url: &str) -> String {
 
 fn chat_completions_url(base_url: &str) -> String {
     let base = normalized_base_url(base_url);
+    let base = base
+        .strip_suffix("/models")
+        .unwrap_or(base)
+        .trim_end_matches('/');
     if base.ends_with("/chat/completions") {
         base.to_owned()
     } else if base.ends_with("/v1") || base.ends_with("/v1beta/openai") {
@@ -180,11 +194,119 @@ fn parse_http_uri(url: &str) -> Result<Uri, CoreError> {
     if !matches!(uri.scheme_str(), Some("http" | "https")) || uri.host().is_none() {
         return Err(ai_error("请使用 HTTP 或 HTTPS 的 OpenAI 地址。"));
     }
+    if url.contains(['?', '#'])
+        || uri.authority().is_none_or(|authority| {
+            authority.as_str().contains('@')
+                || authority.host().is_empty()
+                || (authority.as_str() != authority.host()
+                    && authority.port_u16().unwrap_or(0) == 0)
+        })
+    {
+        return Err(ai_error("OpenAI 地址无效。"));
+    }
     Ok(uri)
 }
 
 fn is_local_host(uri: &Uri) -> bool {
-    matches!(uri.host(), Some("localhost" | "127.0.0.1" | "::1"))
+    uri.host().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "[::1]" | "::1")
+    })
+}
+
+pub fn provider_requires_api_key(base_url: &str) -> bool {
+    !parse_http_uri(base_url.trim()).is_ok_and(|uri| is_local_host(&uri))
+}
+
+fn request_timeout(provider: &AiApiProvider, default: Duration) -> Result<Duration, CoreError> {
+    match provider.timeout_seconds {
+        0 => Ok(default),
+        secs @ 1..=600 => Ok(Duration::from_secs(secs)),
+        _ => Err(ai_error("请求超时须为 1–600 秒，留空使用默认值。")),
+    }
+}
+
+fn custom_headers(provider: &AiApiProvider, allow_redacted: bool) -> Result<HeaderMap, CoreError> {
+    if provider.custom_headers.len() > 16 {
+        return Err(ai_error("自定义请求头不能超过 16 个。"));
+    }
+    let mut headers = HeaderMap::new();
+    for (name, value) in &provider.custom_headers {
+        let name = header::HeaderName::from_bytes(name.as_bytes())
+            .ok()
+            .filter(|key| key.as_str().len() <= 128 && !headers.contains_key(key))
+            .ok_or_else(|| ai_error("自定义请求头名称无效或重复。"))?;
+        match name.as_str() {
+            "authorization"
+            | "host"
+            | "accept"
+            | "accept-encoding"
+            | "content-type"
+            | "content-length"
+            | "content-encoding"
+            | "connection"
+            | "keep-alive"
+            | "transfer-encoding"
+            | "proxy-authorization"
+            | "proxy-connection"
+            | "te"
+            | "trailer"
+            | "upgrade"
+            | "expect" => {
+                return Err(ai_error("不能覆盖系统请求头。"));
+            }
+            _ => {}
+        }
+        if value.len() > 4096
+            || value.chars().any(char::is_control)
+            || (value.trim().is_empty() && !(allow_redacted && value.is_empty()))
+        {
+            return Err(ai_error("自定义请求头值无效。"));
+        }
+        let mut value =
+            header::HeaderValue::from_str(value).map_err(|_| ai_error("自定义请求头值无效。"))?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
+    }
+    Ok(headers)
+}
+
+/// Saved secrets may be represented by empty fields in the editor. Requests
+/// validate the resolved credentials separately before contacting the provider.
+pub fn validate_api_provider(provider: &AiApiProvider) -> Result<(), CoreError> {
+    if provider.base_url.trim().is_empty() {
+        return Err(ai_error("请填写服务地址。"));
+    }
+    let uri = parse_http_uri(provider.base_url.trim())?;
+    if !provider.api_key.trim().is_empty() {
+        optional_auth_header(&uri, &provider.api_key)?;
+    }
+    request_timeout(provider, TIMEOUT)?;
+    custom_headers(provider, true)?;
+    Ok(())
+}
+
+fn request_headers(uri: &Uri, provider: &AiApiProvider) -> Result<HeaderMap, CoreError> {
+    let mut headers = custom_headers(provider, false)?;
+    if let Some(auth) = optional_auth_header(uri, &provider.api_key)? {
+        headers.insert(header::AUTHORIZATION, auth);
+    }
+    Ok(headers)
+}
+
+fn provider_error_detail(provider: &AiApiProvider, parsed: &Value) -> String {
+    let Some(message) = parsed.pointer("/error/message").and_then(Value::as_str) else {
+        return String::new();
+    };
+    // Gateways sometimes echo a rejected token without identifying it as a
+    // credential. In that case report only the HTTP status.
+    if std::iter::once(&provider.api_key)
+        .chain(provider.custom_headers.values())
+        .map(|value| value.trim())
+        .any(|value| !value.is_empty() && message.contains(value))
+    {
+        return String::new();
+    }
+    redact(message)
 }
 
 fn optional_auth_header(uri: &Uri, api_key: &str) -> Result<Option<header::HeaderValue>, CoreError> {
@@ -215,17 +337,21 @@ fn build_http_client()
     Ok(Client::builder(TokioExecutor::new()).build(transport))
 }
 
-async fn call_api(provider: AIProviderSettings, request: ChatRequest) -> Result<String, CoreError> {
-    let (base_url, api_key, multi_modal) = resolve_api_endpoint(&provider);
-    if !request.attachments.is_empty() && !multi_modal {
-        return Err(ai_error("当前 OpenAI 模型的图片输入尚未启用。"));
+async fn call_api(
+    provider: &AIProviderSettings,
+    api: &AiApiProvider,
+    request: ChatRequest,
+) -> Result<String, CoreError> {
+    if !request.attachments.is_empty() && !api.multi_modal {
+        return Err(ai_error("请先在当前提供商设置中开启「多模态」再发送图片。"));
     }
     if provider.openai_model.trim().is_empty() {
         return Err(ai_error("请在 AI 设置填写模型和 API Key。"));
     }
-    let url = chat_completions_url(&base_url);
+    let url = chat_completions_url(&api.base_url);
     let uri = parse_http_uri(&url)?;
-    let authorization = optional_auth_header(&uri, &api_key)?;
+    let mut headers = request_headers(&uri, api)?;
+    headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/json"));
     let client = build_http_client()?;
     let mut payload = serde_json::Map::new();
     payload.insert("model".into(), json!(provider.openai_model.trim()));
@@ -238,20 +364,17 @@ async fn call_api(provider: AIProviderSettings, request: ChatRequest) -> Result<
         payload.insert("reasoning_effort".into(), json!(api_effort));
     }
     let body = Value::Object(payload).to_string();
-    let mut builder = Request::post(uri).header(header::CONTENT_TYPE, "application/json");
-    if let Some(auth) = authorization {
-        builder = builder.header(header::AUTHORIZATION, auth);
-    }
-    let request = builder
+    let mut request = Request::post(uri)
         .body(Full::new(Bytes::from(body)))
         .map_err(|_| ai_error("无法创建 AI 请求。"))?;
+    *request.headers_mut() = headers;
     let response = client.request(request).await.map_err(|err| ai_error(format!("连接 AI 服务失败：{err}")))?;
     let status = response.status();
     let body = Limited::new(response.into_body(), RESPONSE_LIMIT).collect().await
         .map_err(|_| ai_error("读取 AI 回复失败或回复超限。"))?.to_bytes();
     let parsed: Value = serde_json::from_slice(&body).map_err(|_| ai_error(format!("AI 服务返回无效数据（HTTP {status}）。")))?;
     if !status.is_success() {
-        let error = parsed.pointer("/error/message").and_then(Value::as_str).map(redact).unwrap_or_default();
+        let error = provider_error_detail(api, &parsed);
         return Err(ai_error(format!("AI 请求失败（HTTP {status}）。{error}")));
     }
     let content = parsed.pointer("/choices/0/message/content").ok_or_else(|| ai_error("AI 服务未返回消息。"))?;
@@ -285,25 +408,40 @@ pub fn parse_models_response(body: &[u8]) -> Result<Vec<String>, CoreError> {
     Ok(models)
 }
 
-pub async fn fetch_openai_models(base_url: String, api_key: String) -> Result<Vec<String>, CoreError> {
-    let url = models_endpoint_url(&base_url);
+pub async fn fetch_openai_models(
+    base_url: String,
+    api_key: String,
+) -> Result<Vec<String>, CoreError> {
+    fetch_provider_models(AiApiProvider {
+        base_url,
+        api_key,
+        ..Default::default()
+    })
+    .await
+}
+
+async fn fetch_provider_models(provider: AiApiProvider) -> Result<Vec<String>, CoreError> {
+    let timeout = request_timeout(&provider, FETCH_MODELS_TIMEOUT)?;
+    let url = models_endpoint_url(&provider.base_url);
     let uri = parse_http_uri(&url)?;
-    let authorization = optional_auth_header(&uri, &api_key)?;
+    let mut headers = request_headers(&uri, &provider)?;
+    headers.insert(
+        header::ACCEPT,
+        header::HeaderValue::from_static("application/json"),
+    );
     let client = build_http_client()?;
-    let mut builder = Request::get(uri).header(header::ACCEPT, "application/json");
-    if let Some(auth) = authorization {
-        builder = builder.header(header::AUTHORIZATION, auth);
-    }
-    let request = builder
+    let mut request = Request::get(uri)
         .body(Full::new(Bytes::new()))
         .map_err(|_| ai_error("无法创建 AI 请求。"))?;
-    let response = tokio::time::timeout(FETCH_MODELS_TIMEOUT, client.request(request))
+    *request.headers_mut() = headers;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let response = tokio::time::timeout_at(deadline, client.request(request))
         .await
         .map_err(|_| ai_error("拉取模型列表超时。"))?
         .map_err(|err| ai_error(format!("连接 AI 服务失败：{err}")))?;
     let status = response.status();
-    let body = tokio::time::timeout(
-        FETCH_MODELS_TIMEOUT,
+    let body = tokio::time::timeout_at(
+        deadline,
         Limited::new(response.into_body(), RESPONSE_LIMIT).collect(),
     )
     .await
@@ -313,9 +451,11 @@ pub async fn fetch_openai_models(base_url: String, api_key: String) -> Result<Ve
     if !status.is_success() {
         let message = serde_json::from_slice::<Value>(&body)
             .ok()
-            .and_then(|value| value.pointer("/error/message").and_then(Value::as_str).map(redact))
+            .map(|value| provider_error_detail(&provider, &value))
             .unwrap_or_default();
-        return Err(ai_error(format!("拉取模型失败（HTTP {status}）。{message}")));
+        return Err(ai_error(format!(
+            "拉取模型失败（HTTP {status}）。{message}"
+        )));
     }
     parse_models_response(&body)
 }
@@ -325,6 +465,17 @@ pub fn start_fetch_models(
     api_key: String,
 ) -> Result<tokio::task::JoinHandle<Result<Vec<String>, CoreError>>, CoreError> {
     Ok(crate::ssh::ssh_runtime()?.spawn(fetch_openai_models(base_url, api_key)))
+}
+
+pub fn start_provider_models(
+    mut provider: AiApiProvider,
+) -> Result<tokio::task::JoinHandle<Result<Vec<String>, CoreError>>, CoreError> {
+    // Legacy single-provider configs could omit OpenAI's default URL.
+    if provider.id == "default-openai" && provider.base_url.trim().is_empty() {
+        provider.base_url = normalized_base_url("").to_owned();
+    }
+    validate_api_provider(&provider)?;
+    Ok(crate::ssh::ssh_runtime()?.spawn(fetch_provider_models(provider)))
 }
 
 fn parse_reply(body: &str) -> Reply {
@@ -396,6 +547,10 @@ mod tests {
             "https://api.openai.com/v1/models"
         );
         assert_eq!(
+            chat_completions_url("https://api.openai.com/v1/models"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
             models_endpoint_url("https://generativelanguage.googleapis.com/v1beta/openai"),
             "https://generativelanguage.googleapis.com/v1beta/openai/models"
         );
@@ -408,6 +563,169 @@ mod tests {
             parse_models_response(br#"{"models":[{"name":"qwen2.5:7b"}]}"#).unwrap(),
             vec!["qwen2.5:7b"]
         );
+    }
+
+    #[test]
+    fn provider_validation_checks_urls_timeouts_and_local_key_rules() {
+        let mut provider = AiApiProvider::default();
+        for url in [
+            "",
+            "ftp://host",
+            "/relative",
+            "https://host:70000",
+            "https://user:pass@host",
+            "https://host/path?k=secret",
+            "https://host/#fragment",
+        ] {
+            provider.base_url = url.into();
+            assert!(validate_api_provider(&provider).is_err(), "{url}");
+        }
+        for url in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1",
+            "http://[::1]:8080",
+        ] {
+            provider.base_url = url.into();
+            assert!(validate_api_provider(&provider).is_ok(), "{url}");
+            assert!(!provider_requires_api_key(url));
+            assert!(
+                request_headers(&url.parse().unwrap(), &provider)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        provider.base_url = "https://localhost.example.com".into();
+        assert!(provider_requires_api_key(&provider.base_url));
+        assert!(request_headers(&provider.base_url.parse().unwrap(), &provider).is_err());
+        assert_eq!(request_timeout(&provider, TIMEOUT).unwrap(), TIMEOUT);
+        assert_eq!(
+            request_timeout(&provider, FETCH_MODELS_TIMEOUT).unwrap(),
+            FETCH_MODELS_TIMEOUT
+        );
+        provider.timeout_seconds = 600;
+        assert_eq!(
+            request_timeout(&provider, TIMEOUT).unwrap(),
+            Duration::from_secs(600)
+        );
+        provider.timeout_seconds = 601;
+        assert!(validate_api_provider(&provider).is_err());
+    }
+
+    #[test]
+    fn custom_headers_are_validated_and_secrets_never_echo_in_errors() {
+        let mut provider = AiApiProvider {
+            base_url: "https://example.com".into(),
+            api_key: "private-api-credential".into(),
+            ..Default::default()
+        };
+        let uri = provider.base_url.parse().unwrap();
+        for name in [
+            "AUTHORIZATION",
+            "Host",
+            "Content-Length",
+            "Transfer-Encoding",
+            "bad name",
+        ] {
+            provider.custom_headers = [(name.to_owned(), "test".into())].into();
+            assert!(validate_api_provider(&provider).is_err(), "{name}");
+        }
+        let name = "X-Organization".to_owned();
+        for value in ["bad\r\nvalue", "tab\tvalue", &"x".repeat(4097)] {
+            provider.custom_headers = [(name.clone(), value.to_owned())].into();
+            assert!(validate_api_provider(&provider).is_err());
+        }
+        provider.custom_headers = [(name.clone(), String::new())].into();
+        assert!(validate_api_provider(&provider).is_ok());
+        assert!(request_headers(&uri, &provider).is_err());
+        provider
+            .custom_headers
+            .insert(name, "private-header-value".into());
+        let headers = request_headers(&uri, &provider).unwrap();
+        assert_eq!(headers["x-organization"], "private-header-value");
+        assert!(headers["x-organization"].is_sensitive());
+        assert!(headers[header::AUTHORIZATION].is_sensitive());
+        for message in [
+            "Unknown private-header-value",
+            "Rejected private-api-credential",
+        ] {
+            let parsed = json!({"error": {"message": message}});
+            assert!(provider_error_detail(&provider, &parsed).is_empty());
+        }
+        provider
+            .custom_headers
+            .insert("x-organization".into(), "other".into());
+        assert!(validate_api_provider(&provider).is_err());
+    }
+
+    #[tokio::test]
+    async fn models_and_chat_send_the_same_provider_headers() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = AiApiProvider {
+            id: "test".into(),
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            api_key: "test-api-key".into(),
+            custom_headers: [("X-Organization".into(), "demo".into())].into(),
+            timeout_seconds: 5,
+            ..Default::default()
+        };
+        let server = tokio::spawn(async move {
+            for (path, body) in [
+                ("GET /v1/models", r#"{"data":[{"id":"demo"}]}"#),
+                (
+                    "POST /v1/chat/completions",
+                    r#"{"choices":[{"message":{"content":"ok"}}]}"#,
+                ),
+            ] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                assert!(headers.starts_with(path));
+                let headers = headers.to_ascii_lowercase();
+                assert!(headers.contains("\r\nauthorization: bearer test-api-key\r\n"));
+                assert!(headers.contains("\r\nx-organization: demo\r\n"));
+                if let Some(size) = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                {
+                    let mut payload = vec![0; size.parse().unwrap()];
+                    reader.read_exact(&mut payload).await.unwrap();
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                reader
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        assert_eq!(
+            fetch_provider_models(provider.clone()).await.unwrap(),
+            ["demo"]
+        );
+        let settings = AIProviderSettings {
+            mode: "openai".into(),
+            openai_model: "demo".into(),
+            active_provider_id: provider.id.clone(),
+            providers: vec![provider],
+            ..Default::default()
+        };
+        let request = ChatRequest {
+            history: Vec::new(),
+            prompt: "hello".into(),
+            context: String::new(),
+            instructions: String::new(),
+            attachments: Vec::new(),
+        };
+        assert_eq!(chat(settings, request).await.unwrap().text, "ok");
+        server.await.unwrap();
     }
 
     #[test]
@@ -424,14 +742,27 @@ mod tests {
                 api_key: "ds-key".into(),
                 models: vec!["deepseek-chat".into()],
                 multi_modal: true,
+                timeout_seconds: 42,
+                custom_headers: [("X-Organization".into(), "demo".into())].into(),
+                ..Default::default()
             }],
             ..Default::default()
         };
         assert_eq!(
             resolve_api_endpoint(&settings),
-            ("https://legacy.example.com".into(), "legacy-key".into(), false)
+            (
+                "https://legacy.example.com".into(),
+                "legacy-key".into(),
+                false
+            )
         );
         settings.active_provider_id = "ds".into();
+        let active = active_api(&settings);
+        assert_eq!(
+            request_timeout(&active, FETCH_MODELS_TIMEOUT).unwrap(),
+            Duration::from_secs(42)
+        );
+        assert_eq!(active.custom_headers["X-Organization"], "demo");
         assert_eq!(
             resolve_api_endpoint(&settings),
             ("https://api.deepseek.com".into(), "ds-key".into(), true)

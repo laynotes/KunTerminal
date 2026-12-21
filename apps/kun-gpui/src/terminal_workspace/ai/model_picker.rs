@@ -1325,6 +1325,7 @@ mod tests {
             api_key: String::new(),
             models: vec!["deepseek-chat".into()],
             multi_modal: false,
+            ..Default::default()
         }];
         let providers = picker_providers(&catalog);
         assert_eq!(providers.len(), 3);
@@ -1389,6 +1390,7 @@ mod tests {
                 api_key: String::new(),
                 models: vec!["gpt-4o".into(), "o4-mini".into()],
                 multi_modal: true,
+                ..Default::default()
             },
             AiApiProvider {
                 id: "p-ds".into(),
@@ -1398,6 +1400,7 @@ mod tests {
                 api_key: String::new(),
                 models: vec!["deepseek-chat".into()],
                 multi_modal: false,
+                ..Default::default()
             },
         ];
         let providers = picker_providers(&catalog);

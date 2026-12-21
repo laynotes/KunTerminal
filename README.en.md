@@ -70,7 +70,9 @@ KunTerminal is a pure-Rust cross-platform desktop tool that combines a local ter
 ### AI Copilot
 
 - Model access: open AI Copilot from the right drawer, sharing the right space with port forwarding, command history, and quick commands while each remembers its width and scroll position.
-  - OpenAI-compatible API: supports multiple provider configs (custom Base URL, API Key, model list, and model fetching), reasoning effort selection, and multimodal / image references.
+  - Manage OpenAI-compatible providers under **Settings → AI → Providers → API providers**. Only the first provider defaults to active. Search fetched models or enter a model name manually. Adjust reasoning effort or enable **Multimodal** to send images to compatible models.
+  - **Test connection** requests the model list and shows latency without sending a chat message. You can enter a model manually if the service does not expose a model list. Advanced settings include a request timeout (1–600 seconds) and custom headers.
+  - API keys and custom header values are encrypted on disk. A blank key keeps the saved key only for the same provider, type and service address. Duplicating a provider omits keys and headers.
   - Local CLI: built-in presets for Codex, Claude, Antigravity, Gemini, and Ollama; scans local install paths and config files at startup and loads model lists on demand when opening the model picker or AI settings; supports custom commands; app-launched Antigravity CLI does not trigger its auto-update window on Windows.
 - Agents and assets: select Agent, Skill, and Playbook; maintain custom skills, knowledge docs, and per-connection host memory.
 - Task execution and security: AI-suggested commands are confirmed one by one, executed in the terminal, and their results collected; tasks support pause, resume, and cancel (choosing pause while running takes effect after the current command finishes); context sent to the model is redacted; command execution results can be recorded and exported as Markdown task reports; supports stopping generation and removing individual attachments.

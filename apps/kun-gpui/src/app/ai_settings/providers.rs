@@ -3,7 +3,7 @@ use gpui_kit::{App, AppContext, AsyncApp, BorrowAppContext, Context, Global, Win
 use kun_core::ConfigLoadResult;
 use kun_core::ai::{
     LOCAL_CLI_PRESETS, LocalCliOption, local_cli_supports_images, normalize_reasoning_effort,
-    preferred_local_cli, start_cli_model_enrichment, start_fast_cli_discovery, start_fetch_models,
+    preferred_local_cli, start_cli_model_enrichment, start_fast_cli_discovery, start_provider_models,
 };
 use kun_proto::{AIProviderSettings, AiApiProvider};
 
@@ -19,6 +19,8 @@ pub(crate) const DEFAULT_PROVIDER_ID: &str = "default-openai";
 #[derive(Default)]
 pub(crate) struct AiProviders {
     pub current: AIProviderSettings,
+    // Redacted values compare equal even after replacing a key or a header.
+    pub(super) edits: std::collections::HashMap<String, u64>,
     pub local: Vec<LocalCliOption>,
     pub scanning: bool,
     pub(super) scan_failed: bool,
@@ -141,6 +143,10 @@ pub(crate) fn local_model_display_name<'a>(
 }
 
 impl AiProviders {
+    pub(super) fn revision(&self, id: &str) -> u64 {
+        self.edits.get(id).copied().unwrap_or_default()
+    }
+
     // Discovery and API refresh are shared by all windows. Their detailed
     // messages expire independently, without changing discovery status.
     fn timeout(cx: &mut App, clear: fn(&mut Self)) -> gpui_kit::Task<()> {
@@ -356,12 +362,14 @@ impl AiProviders {
             api_key: String::new(),
             models,
             multi_modal: self.current.openai_multi_modal,
+            has_api_key: self.current.has_openai_api_key,
+            ..Default::default()
         }
     }
 
     pub(crate) fn has_configured_api(&self) -> bool {
         !self.current.providers.is_empty()
-            || self.using_openai()
+            || self.current.has_openai_api_key
             || !self.current.openai_base_url.trim().is_empty()
             || !self.current.openai_model.trim().is_empty()
             || !self.current.openai_models.is_empty()
@@ -379,16 +387,25 @@ impl AiProviders {
     }
 
     pub(crate) fn provider_by_id(&self, id: &str) -> Option<AiApiProvider> {
-        self.api_providers()
-            .into_iter()
+        if self.current.providers.is_empty() {
+            return (id == DEFAULT_PROVIDER_ID).then(|| self.legacy_provider());
+        }
+        self.current
+            .providers
+            .iter()
             .find(|entry| entry.id == id)
+            .cloned()
     }
 
     pub(crate) fn active_api_id(&self) -> Option<String> {
         let active = self.current.active_provider_id.trim();
         if !active.is_empty() {
-            let providers = self.api_providers();
-            if providers.iter().any(|entry| entry.id == active) {
+            if self
+                .current
+                .providers
+                .iter()
+                .any(|entry| entry.id == active)
+            {
                 return Some(active.to_owned());
             }
         }
@@ -601,8 +618,6 @@ impl KunTerminalApp {
             ProviderChoice::Api { provider_id, model } => {
                 let provider = cx.global::<AiProviders>().provider_by_id(&provider_id);
                 form.mode_openai = true;
-                form.model
-                    .update(cx, |input, cx| input.set_value(model.clone(), window, cx));
                 next.mode = "openai".into();
                 next.openai_model = model.clone();
                 next.active_provider_id = provider_id.clone();
@@ -627,19 +642,20 @@ impl KunTerminalApp {
                 }
             }
         }
-        self.persist_provider(next, false, window, cx);
+        self.persist_provider(next, None, window, cx);
     }
 
     pub(super) fn persist_provider(
         &mut self,
         next: AIProviderSettings,
-        full_form: bool,
+        edited_id: Option<String>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         if cx.global::<AiProviders>().saving {
             return;
         }
+        let close_editor = edited_id.is_some();
         cx.global_mut::<AiProviders>().saving = true;
         self.ai_settings.message = None;
         let store = self.config_store.clone();
@@ -650,25 +666,42 @@ impl KunTerminalApp {
             AsyncApp::update_global::<AiProviders, _>(cx, |providers, _| {
                 providers.saving = false;
                 if let Ok(saved) = &result {
+                    if let Some(id) = edited_id {
+                        *providers.edits.entry(id).or_default() += 1;
+                    }
+                    providers
+                        .edits
+                        .retain(|id, _| saved.providers.iter().any(|p| p.id == *id));
                     providers.current = saved.clone();
                 }
             });
             let _ = app.update_in(cx, |app, window, cx| {
-                let form = &mut app.ai_settings;
+                if close_editor && let Some(draft) = &mut app.ai_settings.provider {
+                    draft.saving = false;
+                }
                 match result {
                     Ok(_) => {
-                        if full_form {
-                            form.key.update(cx, |key, cx| key.set_value("", window, cx));
+                        if close_editor {
+                            app.dismiss_provider_dialog(window, cx);
                         }
-                        if form.show_provider {
-                            form.show_result(AiFeedback::Success("模型服务已保存"), cx);
+                        if app.ai_settings.show_provider {
+                            app.ai_settings
+                                .show_result(AiFeedback::Success("模型服务已保存"), cx);
                         }
                         app.config_info.loaded_from_disk = true;
                     }
                     Err(err) => {
-                        form.show_result(AiFeedback::Error(err.to_string()), cx);
+                        if close_editor && let Some(draft) = &mut app.ai_settings.provider {
+                            draft.feedback = Some(AiFeedback::Error(err.to_string()));
+                        } else {
+                            app.ai_settings
+                                .show_result(AiFeedback::Error(err.to_string()), cx);
+                        }
                         window.push_notification(
-                            crate::views::controls::error_notification(crate::i18n::error(&err), cx),
+                            crate::views::controls::error_notification(
+                                crate::i18n::error(&err),
+                                cx,
+                            ),
                             cx,
                         );
                     }
@@ -725,36 +758,37 @@ impl KunTerminalApp {
             AiProviders::refresh(cx);
             return;
         };
-        if cx.global::<AiProviders>().fetching_models {
+        let catalog = cx.global::<AiProviders>();
+        if catalog.fetching_models || catalog.saving {
             return;
         }
-        let Some(provider) = cx.global::<AiProviders>().provider_by_id(&provider_id) else {
+        let Some(provider) = catalog.provider_by_id(&provider_id) else {
             return;
         };
-        let stored = self
+        let revision = catalog.revision(&provider_id);
+        let task = self
             .config_store
             .load_api_provider_by_id(&provider_id)
-            .ok()
-            .flatten();
-        let api_key = stored
-            .as_ref()
-            .map(|entry| entry.api_key.clone())
-            .unwrap_or_default();
-        let base_url = provider.base_url.clone();
-        let job = match start_fetch_models(base_url, api_key) {
+            .and_then(|stored| {
+                let stored = stored
+                    .filter(|entry| kun_core::config::same_api_endpoint(entry, &provider))
+                    .ok_or_else(|| {
+                        kun_core::CoreError::Validation("提供商配置已变化，请重新打开。".into())
+                    })?;
+                start_provider_models(stored)
+            });
+        let job = match task {
             Ok(job) => job,
             Err(err) => {
                 cx.update_global::<AiProviders, _>(|catalog, cx| {
-                    catalog.fetch_failure(err.to_string(), cx);
+                    catalog.fetch_failure(err.to_string(), cx)
                 });
-                cx.notify();
                 return;
             }
         };
-        cx.global_mut::<AiProviders>().fetching_models = true;
-        cx.global_mut::<AiProviders>().clear_fetch_error();
-        cx.notify();
-        let target_id = provider_id.clone();
+        let catalog = cx.global_mut::<AiProviders>();
+        catalog.fetching_models = true;
+        catalog.clear_fetch_error();
         let store = self.config_store.clone();
         cx.spawn_in(window, async move |app, cx| {
             let result = job
@@ -762,61 +796,58 @@ impl KunTerminalApp {
                 .map_err(|err| err.to_string())
                 .and_then(|result| result.map_err(|err| err.to_string()));
             let mut next = None;
-            AsyncApp::update_global::<AiProviders, _>(cx, |providers, cx| {
-                providers.fetching_models = false;
-                match &result {
-                    Ok(models) => {
-                        providers.clear_fetch_error();
-                        let mut current = providers.current.clone();
-                        if let Some(entry) = current
-                            .providers
-                            .iter_mut()
-                            .find(|entry| entry.id == provider_id)
-                        {
-                            entry.models = models.clone();
-                        } else if provider_id == DEFAULT_PROVIDER_ID {
-                            current.openai_models = models.clone();
-                        }
-                        providers.current = current.clone();
-                        next = Some(current);
+            AsyncApp::update_global::<AiProviders, _>(cx, |catalog, cx| {
+                catalog.fetching_models = false;
+                if catalog.saving
+                    || catalog.revision(&provider_id) != revision
+                    || catalog.provider_by_id(&provider_id).as_ref() != Some(&provider)
+                {
+                    return;
+                }
+                let models = match &result {
+                    Ok(models) => models,
+                    Err(message) => {
+                        catalog.fetch_failure(message.clone(), cx);
+                        return;
                     }
-                    Err(message) => providers.fetch_failure(message.clone(), cx),
+                };
+                // Keep the saved default at the front when refreshing discovery.
+                let default = provider
+                    .models
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                let mut current = catalog.current.clone();
+                if let Some(entry) = current.providers.iter_mut().find(|p| p.id == provider_id) {
+                    entry.models = super::models_with_default(models, default);
+                }
+                if catalog.active_api_id().as_deref() == Some(&provider_id) {
+                    current.openai_models =
+                        super::models_with_default(models, &current.openai_model);
+                }
+                catalog.saving = true;
+                next = Some(current);
+            });
+            let Some(next) = next else { return };
+            let saved = cx
+                .background_executor()
+                .spawn(async move { store.save_ai_provider(next) })
+                .await;
+            AsyncApp::update_global::<AiProviders, _>(cx, |catalog, cx| {
+                catalog.saving = false;
+                match saved {
+                    Ok(saved) => catalog.current = saved,
+                    Err(err) => catalog.fetch_failure(err.to_string(), cx),
                 }
             });
-            if let Some(next) = next {
-                let saved = cx
-                    .background_executor()
-                    .spawn(async move { store.save_ai_provider(next) })
-                    .await;
-                AsyncApp::update_global::<AiProviders, _>(cx, |providers, _| {
-                    if let Ok(saved) = saved {
-                        providers.current = saved;
-                    }
-                });
-            }
-            let _ = app.update_in(cx, |app, window, cx| {
-                let form = &mut app.ai_settings;
-                match result {
-                    Ok(models) => {
-                        form.fetching_models = false;
-                        if form.provider_id == target_id {
-                            form.provider_models = models.clone();
-                            if let Some(model) = form.provider_models.first() {
-                                if form.model.read(cx).value().trim().is_empty() {
-                                    form.model.update(cx, |input, cx| {
-                                        input.set_value(model.clone(), window, cx)
-                                    });
-                                }
-                            }
-                        }
-                        if form.show_provider {
-                            form.show_result(AiFeedback::Fetched(models.len()), cx);
-                        }
-                        app.config_info.loaded_from_disk = true;
-                    }
-                    Err(message) => {
-                        form.fetching_models = false;
-                        form.show_result(AiFeedback::Error(message), cx);
+            let _ = app.update(cx, |app, cx| {
+                if let Ok(models) = result
+                    && cx.global::<AiProviders>().fetch_error.is_none()
+                {
+                    app.config_info.loaded_from_disk = true;
+                    if app.ai_settings.show_provider {
+                        app.ai_settings
+                            .show_result(AiFeedback::Fetched(models.len()), cx);
                     }
                 }
                 cx.notify();
@@ -826,38 +857,28 @@ impl KunTerminalApp {
     }
 
     pub(in crate::app) fn sync_ai_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = &mut self.ai_settings.provider {
+            draft.check_revision(cx);
+        }
         let saved = cx.global::<AiProviders>().current.clone();
         let old = self.config_info.state.settings.ai.clone();
         if old != saved {
             let form = &mut self.ai_settings;
-            for (input, previous, value) in [
-                (&form.command, &old.local_command, &saved.local_command),
-                (&form.model, &old.openai_model, &saved.openai_model),
-                (&form.base_url, &old.openai_base_url, &saved.openai_base_url),
-            ] {
-                if previous != value && input.read(cx).value().trim() == previous.trim() {
-                    input.update(cx, |input, cx| input.set_value(value.clone(), window, cx));
-                }
-            }
-            if old.mode != saved.mode {
-                form.mode_openai = saved.mode.trim().eq_ignore_ascii_case("openai");
-            }
-            if old.openai_multi_modal != saved.openai_multi_modal
-                && form.images == old.openai_multi_modal
+            if old.local_command != saved.local_command
+                && form.command.read(cx).value().trim() == old.local_command.trim()
             {
-                form.images = saved.openai_multi_modal;
+                form.command.update(cx, |input, cx| {
+                    input.set_value(saved.local_command.clone(), window, cx)
+                });
             }
-            if old.active_provider_id != saved.active_provider_id {
-                let catalog = AiProviders {
-                    current: saved.clone(),
-                    ..Default::default()
-                };
-                if let Some(provider) = catalog.active_api() {
-                    let active = catalog.active_api_id().as_deref() == Some(provider.id.as_str());
-                    form.load_provider_fields(&provider, active, &saved.openai_model, window, cx);
-                }
-            } else if old.providers != saved.providers {
-                form.sync_provider_editor(false, window, cx);
+            // A separate window may change the active service while a draft is open.
+            // Never replace its fields or credentials with the newly active provider.
+            if form.provider.is_none()
+                && old.mode != saved.mode
+                && !(self.current_tab == crate::app::MainTab::Settings
+                    && self.settings_tab == crate::views::settings::SettingsTab::Ai)
+            {
+                form.mode_openai = saved.mode.trim().eq_ignore_ascii_case("openai");
             }
             self.config_info.state.settings.ai = saved;
         }
@@ -889,9 +910,9 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.ai_settings.provider_models = vec!["keep".into()];
+                app.new_provider_draft(window, cx);
                 app.ai_settings.show_result(AiFeedback::Fetched(1), cx);
             });
         });
@@ -912,7 +933,7 @@ mod tests {
         cx.update(|_, cx| {
             let form = &app.read(cx).ai_settings;
             assert!(form.message.is_none());
-            assert_eq!(form.provider_models, ["keep"]);
+            assert!(form.provider_editor_open());
         });
     }
 
@@ -1023,6 +1044,7 @@ mod tests {
                 api_key: String::new(),
                 models: vec!["deepseek-chat".into()],
                 multi_modal: false,
+                ..Default::default()
             },
             AiApiProvider {
                 id: "p-openai".into(),
@@ -1032,6 +1054,7 @@ mod tests {
                 api_key: String::new(),
                 models: vec!["gpt-4o".into()],
                 multi_modal: true,
+                ..Default::default()
             },
         ];
         providers.current.active_provider_id = "p-ds".into();

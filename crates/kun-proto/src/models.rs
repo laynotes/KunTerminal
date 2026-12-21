@@ -227,7 +227,7 @@ pub struct CommandState {
     pub collapsed_groups: CommandCollapseState,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiApiProvider {
     #[serde(default)]
@@ -240,13 +240,38 @@ pub struct AiApiProvider {
     pub base_url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub api_key: String,
+    /// UI metadata, never persisted in place of the credential.
+    #[serde(skip)]
+    pub has_api_key: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
     #[serde(default)]
     pub multi_modal: bool,
+    /// Zero uses the default timeout for each operation.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub timeout_seconds: u64,
+    /// Values are encrypted at rest and blank in the settings UI.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_headers: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+impl std::fmt::Debug for AiApiProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiApiProvider")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("models", &self.models)
+            .field("timeout_seconds", &self.timeout_seconds)
+            .field("custom_header_count", &self.custom_headers.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AIProviderSettings {
     #[serde(default)]
@@ -266,6 +291,8 @@ pub struct AIProviderSettings {
         skip_serializing_if = "String::is_empty"
     )]
     pub openai_api_key: String,
+    #[serde(skip)]
+    pub has_openai_api_key: bool,
     #[serde(default, rename = "openAIModel", alias = "openaiModel")]
     pub openai_model: String,
     #[serde(
@@ -285,6 +312,16 @@ pub struct AIProviderSettings {
     pub providers: Vec<AiApiProvider>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active_provider_id: String,
+}
+
+impl std::fmt::Debug for AIProviderSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AIProviderSettings")
+            .field("mode", &self.mode)
+            .field("active_provider_id", &self.active_provider_id)
+            .field("providers", &self.providers)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -692,12 +729,23 @@ mod tests {
                 api_key: "secret".into(),
                 models: vec!["deepseek-chat".into(), "deepseek-reasoner".into()],
                 multi_modal: false,
+                timeout_seconds: 45,
+                custom_headers: BTreeMap::from([("X-Client".into(), "private-value".into())]),
+                ..Default::default()
             }],
             active_provider_id: "p-deepseek".into(),
+            ..Default::default()
         };
         let encoded = serde_json::to_string(&ai).unwrap();
         let decoded: AIProviderSettings = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, ai);
+        assert!(encoded.contains("timeoutSeconds"));
+        assert!(encoded.contains("customHeaders"));
+        assert!(!format!("{ai:?}").contains("private-value"));
+        assert!(!format!("{ai:?}").contains("secret"));
+        let legacy: AiApiProvider = serde_json::from_str(r#"{"id":"old"}"#).unwrap();
+        assert_eq!(legacy.timeout_seconds, 0);
+        assert!(legacy.custom_headers.is_empty());
     }
 
     #[test]

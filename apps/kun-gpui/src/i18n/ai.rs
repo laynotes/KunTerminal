@@ -4,7 +4,26 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "AI 模型服务" => "AI provider",
         "API 提供商" => "API providers",
         "新增提供商" => "Add provider",
-        "提供商设置" => "Provider settings",
+        "请输入 API 密钥" => "Enter an API key",
+        "输入模型名称" => "Enter a model name",
+        "请选择或输入一个默认模型。" => "Select or enter one default model.",
+        "请填写服务地址。" => "Enter the service URL.",
+        "请求头名称" => "Header name",
+        "请求头值" => "Header value",
+        "留空保留原值" => "Leave blank to keep the saved value",
+        "留空使用默认超时" => "Leave blank for the default timeout",
+        "请求超时须为 1–600 秒，留空使用默认值。" => {
+            "Enter a timeout of 1–600 seconds or leave it blank for the default."
+        }
+        "自定义请求头不能超过 16 个。" => "Use up to 16 custom headers.",
+        "自定义请求头名称无效或重复。" => "Invalid or duplicate header name.",
+        "不能覆盖系统请求头。" => "System headers cannot be overridden.",
+        "自定义请求头值无效。" => "Invalid custom header value.",
+        "请填写自定义请求头的值。" => "Enter a value for the custom header.",
+        "无法读取已保存的自定义请求头。" => "Could not read the saved custom headers.",
+        "提供商标识重复。" => "Duplicate provider ID.",
+        "提供商配置已变化，请重新打开。" => "Provider settings changed. Reopen the editor to continue.",
+        "AI 请求超时。" => "AI request timed out.",
         "提供商类型" => "Provider type",
         "提供商名称" => "Provider name",
         "默认模型" => "Default model",
@@ -56,7 +75,8 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "OpenAI API 密钥" => "OpenAI API key",
         "API 密钥（留空保留已保存的密钥）" => "Leave blank to keep the saved API key",
         "名称或连接 ID" => "Name or connection ID",
-        "图片输入" => "Image input",
+        "多模态" => "Multimodal",
+        "支持发送图片" => "Allow image attachments",
         "命令" => "Command",
         "新建" => "New",
         "暂无条目" => "No entries yet",
@@ -146,8 +166,8 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
             "The CLI returned no content. Check its arguments and model settings."
         }
         "AI 请求超过 90 秒。" => "The AI request timed out after 90 seconds.",
-        "当前 OpenAI 模型的图片输入尚未启用。" => {
-            "Image input is disabled for this OpenAI model."
+        "请先在当前提供商设置中开启「多模态」再发送图片。" => {
+            "Enable Multimodal in the current provider settings before sending images."
         }
         "请在 AI 设置填写模型和 API Key。" => {
             "Enter the model and API key in AI settings."

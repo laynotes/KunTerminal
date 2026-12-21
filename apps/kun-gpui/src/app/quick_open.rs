@@ -311,7 +311,8 @@ impl QuickOpen {
 
 impl KunTerminalApp {
     fn quick_open_blocked(&self, cx: &App) -> bool {
-        self.connection_ui.confirmation.is_some()
+        self.ai_settings.provider_editor_open()
+            || self.connection_ui.confirmation.is_some()
             || self.connection_ui.editor.is_some()
             || self.connection_ui.group_editor.is_some()
             || self.connection_ui.progress.is_some()

@@ -627,7 +627,7 @@ impl KunTerminalApp {
     pub(crate) fn open_ai_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_tab = SettingsTab::Ai;
         self.ai_settings.show_provider = true;
-        self.reload_ai_provider_form(window, cx);
+        self.reload_ai_provider_form(cx);
         self.switch_tab(MainTab::Settings, window, cx);
     }
 
@@ -1284,7 +1284,9 @@ impl Render for KunTerminalApp {
             .text_color(theme.text)
             .overflow_hidden()
             .track_focus(&self.root_focus)
-            .on_action(cx.listener(Self::on_new_local_tab))
+            .when(!self.ai_settings.provider_editor_open(), |el| {
+                el.on_action(cx.listener(Self::on_new_local_tab))
+            })
             .on_action(cx.listener(Self::on_quick_open))
             // Native macOS menus validate items through action availability,
             // so listeners for disabled commands must not be registered.
@@ -1310,8 +1312,10 @@ impl Render for KunTerminalApp {
                     .on_action(cx.listener(Self::on_reset_font_size))
             })
             .on_action(cx.listener(Self::on_check_updates))
-            .on_action(cx.listener(Self::on_open_diagnostics))
-            .on_action(cx.listener(Self::on_open_about));
+            .when(!self.ai_settings.provider_editor_open(), |el| {
+                el.on_action(cx.listener(Self::on_open_diagnostics))
+                    .on_action(cx.listener(Self::on_open_about))
+            });
         root
             .children(self.render_titlebar(window, &theme))
             .child(
@@ -1372,6 +1376,7 @@ impl Render for KunTerminalApp {
                 el.children(render_file_operation(&self.sftp, &theme, cx))
                     .children(render_shortcut_editor(&self.sftp, &theme, cx))
             })
+            .children(self.render_provider_dialog(&theme, window, cx))
             .children(self.render_quick_open(&theme, window, cx))
             .children(updates::render_popup(self, &theme, window, cx))
     }

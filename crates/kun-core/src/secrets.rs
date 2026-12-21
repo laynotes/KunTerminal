@@ -5,7 +5,7 @@ use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use kun_proto::{CommandState, Connection, Settings};
+use kun_proto::{AIProviderSettings, CommandState, Connection, Settings};
 use rand::RngCore;
 use thiserror::Error;
 
@@ -142,11 +142,20 @@ pub(crate) fn redact_command_secrets(state: &mut CommandState) {
 }
 
 pub fn redact_settings(mut settings: Settings) -> Settings {
-    settings.ai.openai_api_key.clear();
-    for entry in &mut settings.ai.providers {
-        entry.api_key.clear();
-    }
+    redact_ai_settings(&mut settings.ai);
     settings
+}
+
+pub(crate) fn redact_ai_settings(ai: &mut AIProviderSettings) {
+    ai.has_openai_api_key |= !ai.openai_api_key.trim().is_empty();
+    ai.openai_api_key.clear();
+    for entry in &mut ai.providers {
+        entry.has_api_key |= !entry.api_key.trim().is_empty();
+        entry.api_key.clear();
+        for value in entry.custom_headers.values_mut() {
+            value.clear();
+        }
+    }
 }
 
 pub fn resolve_connection_secrets(mut conn: Connection, stored: Option<&Connection>) -> Connection {
