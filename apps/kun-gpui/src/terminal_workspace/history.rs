@@ -177,6 +177,39 @@ fn frequency_title(classes: usize, uses: usize) -> String {
     }
 }
 
+fn minimum_label(count: usize) -> String {
+    if crate::i18n::english() {
+        if count == 1 {
+            "At least 1 use".into()
+        } else {
+            format!("At least {count} uses")
+        }
+    } else {
+        format!("至少 {count} 次")
+    }
+}
+
+fn minimum_menu(minimum: usize, read_only: bool) -> impl IntoElement {
+    micro_button("history-frequency-min", minimum_label(minimum))
+        .dropdown_caret(true)
+        .disabled(read_only)
+        .dropdown_menu(move |menu, _, _| {
+            let mut choices = vec![1, 3, History::DEFAULT_FREQUENCY_MIN, 10, 20, 50];
+            if let Err(index) = choices.binary_search(&minimum) {
+                choices.insert(index, minimum);
+            }
+            choices.into_iter().fold(menu, |menu, count| {
+                menu.item(
+                    PopupMenuItem::new(minimum_label(count))
+                        .checked(count == minimum)
+                        .on_click(move |_, _, cx| {
+                            cx.global_mut::<History>().set_frequency_min(count);
+                        }),
+                )
+            })
+        })
+}
+
 fn frequency_scope_text(current_host: bool, host: Option<&str>) -> String {
     if crate::i18n::english() {
         match (current_host, host) {
@@ -295,7 +328,15 @@ pub(super) struct HistoryPanel {
 impl HistoryPanel {
     pub(super) fn new(window: &mut Window, cx: &mut Context<TerminalWorkspace>) -> Self {
         History::init(cx);
-        cx.observe_global::<History>(|ws, cx| {
+        let mut previous_min = cx.global::<History>().frequency_min;
+        cx.observe_global::<History>(move |ws, cx| {
+            let minimum = cx.global::<History>().frequency_min;
+            if previous_min != minimum {
+                previous_min = minimum;
+                if ws.history.view == HistoryView::Frequency {
+                    ws.history.reset();
+                }
+            }
             // Never keep a deleted command in the drill-down header.
             if let Some(key) = ws.history.view.exact_command()
                 && !cx
@@ -578,22 +619,23 @@ impl TerminalWorkspace {
         let matches = state.matching_entries(log, &query, host.as_ref(), now);
         let frequency = state.view == HistoryView::Frequency;
         let mut cache = state.frequency_cache.borrow_mut();
-        let stats = if frequency {
+        let groups = if frequency {
             cache.rows(&matches, state.sort)
         } else {
             &[]
         };
-        let row_count = if frequency {
-            stats.len()
+        // Keep the full grouping cached. Filter before counting, ranking and
+        // paginating so both sort orders use the same qualifying commands.
+        let stats = groups.iter().filter(|stat| stat.count >= log.frequency_min);
+        let (row_count, header_title) = if frequency {
+            let (classes, uses) = stats.clone().fold((0, 0), |(classes, uses), stat| {
+                (classes + 1, uses + stat.count)
+            });
+            (classes, frequency_title(classes, uses))
         } else {
-            matches.len()
+            (matches.len(), format!("{} · {}", title(), matches.len()))
         };
         let has_more = row_count > state.limit;
-        let header_title = if frequency {
-            frequency_title(stats.len(), matches.len())
-        } else {
-            format!("{} · {}", title(), matches.len())
-        };
         let result = state.result;
         let days = state.recent_days;
         let ws = cx.weak_entity();
@@ -797,7 +839,8 @@ impl TerminalWorkspace {
                                     }),
                                 )
                             }),
-                        ),
+                        )
+                        .child(minimum_menu(log.frequency_min, log.read_only)),
                 )
             })
             .when_some(state.view.exact_command(), |el, key| {
@@ -825,23 +868,35 @@ impl TerminalWorkspace {
             });
         let active = pane
             .as_ref()
-            .filter(|_| state.view.exact_command().is_none())
+            .filter(|_| state.view == HistoryView::Detail)
             .and_then(|pane| pane.read(cx).running_history_command(log));
-        let empty = if !enabled {
+        let empty: SharedString = if !enabled {
             t(
                 "记录已关闭。开启后在所有窗口加密保存最近 500 条命令。以空格开头可跳过记录。",
                 "Recording is off. Enable to encrypt up to 500 commands across windows. Start with a space to skip a command.",
-            )
+            ).into()
         } else if log.entries.is_empty() {
             t(
                 "请在终端执行命令。设置中可启用 Bash / Zsh 分块以获取退出码。",
                 "Run a command. Enable Bash / Zsh integration in options for exit codes.",
             )
+            .into()
+        } else if frequency && !matches.is_empty() && row_count == 0 {
+            let minimum = log.frequency_min;
+            if crate::i18n::english() {
+                format!(
+                    "No command reached {minimum} uses with these filters. Try a lower minimum."
+                )
+                .into()
+            } else {
+                format!("当前筛选范围内还没有命令使用满 {minimum} 次。可调低上方的最低次数。")
+                    .into()
+            }
         } else {
-            t("没有匹配的命令", "No matching commands")
+            t("没有匹配的命令", "No matching commands").into()
         };
         let mut list_rows: Vec<AnyElement> = Vec::new();
-        if frequency && !matches.is_empty() {
+        if frequency && row_count > 0 {
             let host = matches.first().map(|entry| entry.host.as_str());
             list_rows.push(
                 div()
@@ -869,15 +924,9 @@ impl TerminalWorkspace {
             );
         }
         if frequency {
-            list_rows.extend(
-                stats
-                    .iter()
-                    .take(state.limit)
-                    .enumerate()
-                    .map(|(index, stat)| {
-                        self.render_history_stat(index + 1, stat, matches[stat.latest], theme, cx)
-                    }),
-            );
+            list_rows.extend(stats.take(state.limit).enumerate().map(|(index, stat)| {
+                self.render_history_stat(index + 1, stat, matches[stat.latest], theme, cx)
+            }));
         } else {
             list_rows.extend(
                 matches
@@ -903,7 +952,7 @@ impl TerminalWorkspace {
                         .child(format!("{} · {command}", t("正在执行", "Running"))),
                 )
             })
-            .when(!enabled || matches.is_empty(), |el| {
+            .when(!enabled || row_count == 0, |el| {
                 el.child(
                     div()
                         .p(px(10.))

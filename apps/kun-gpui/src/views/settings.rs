@@ -3,7 +3,7 @@ use gpui_kit::base::{TestSupportExt, motion};
 use gpui_kit::component::Icon;
 use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, NumberInput};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::spinner::Spinner;
@@ -258,7 +258,7 @@ pub fn render_settings_view(
                                     .flex()
                                     .flex_col()
                                     .gap(px(12.0))
-                                    .child(render_automation(theme, app.clone(), cx))
+                                    .child(render_automation(theme, preferences, app.clone(), cx))
                                     .child(preferences.shortcuts.render(
                                         theme,
                                         &config_info.state.settings,
@@ -291,11 +291,17 @@ pub fn render_settings_view(
         .into_any_element()
 }
 
-fn render_automation(theme: &KunTheme, app: WeakEntity<KunTerminalApp>, cx: &App) -> AnyElement {
+fn render_automation(
+    theme: &KunTheme,
+    inputs: &PreferenceInputs,
+    app: WeakEntity<KunTerminalApp>,
+    cx: &App,
+) -> AnyElement {
     let history = cx.global::<History>();
     let record = tr("自动记录历史命令");
     let aliases = tr("自动应用别名");
-    let row = |title: &'static str, hint: &'static str, control: Switch| {
+    let frequency = tr("高频统计最低次数");
+    let row = |title: &'static str, hint: &'static str, control: AnyElement| {
         div()
             .flex()
             .items_center()
@@ -311,7 +317,7 @@ fn render_automation(theme: &KunTheme, app: WeakEntity<KunTerminalApp>, cx: &App
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(div().text_color(theme.secondary_text()).child(hint)),
             )
-            .child(control.small().accessibility_label(title))
+            .child(control)
     };
     setting_card(
         theme,
@@ -324,11 +330,25 @@ fn render_automation(theme: &KunTheme, app: WeakEntity<KunTerminalApp>, cx: &App
                 record,
                 tr("所有窗口共享最近 500 条命令，加密保存在本机。命令前加空格可跳过记录。"),
                 Switch::new("settings-record-history")
+                    .small()
+                    .accessibility_label(record)
                     .checked(history.enabled)
                     .disabled(history.read_only)
                     .on_change(|enabled, _, cx| {
                         cx.global_mut::<History>().set_enabled(*enabled);
-                    }),
+                    })
+                    .into_any_element(),
+            ))
+            .child(div().h(px(1.)).bg(theme.line_soft))
+            .child(row(
+                frequency,
+                tr("按当前筛选范围计数，达到此次数的命令才会显示。可设置 1–500 次。"),
+                NumberInput::new(&inputs.frequency_min)
+                    .small()
+                    .w(px(110.))
+                    .accessibility_label(frequency)
+                    .disabled(history.read_only)
+                    .into_any_element(),
             ))
             .when(history.failed, |el| {
                 el.child(
@@ -341,12 +361,15 @@ fn render_automation(theme: &KunTheme, app: WeakEntity<KunTerminalApp>, cx: &App
                 aliases,
                 tr("新建或重连时自动应用已启用的别名，编辑后同步到匹配的会话。关闭后仍可在「快捷命令 → 别名」中手动应用。"),
                 Switch::new("settings-auto-apply-aliases")
+                    .small()
+                    .accessibility_label(aliases)
                     .checked(crate::persistence::auto_apply_aliases(cx))
                     .on_change(move |enabled, window, cx| {
                         let _ = app.update(cx, |app, cx| {
                             app.set_auto_apply_aliases(*enabled, window, cx);
                         });
-                    }),
+                    })
+                    .into_any_element(),
             ))
             .into_any_element(),
     )

@@ -266,6 +266,14 @@ fn panel_collects_echoed_commands_and_fills_without_an_enter(cx: &mut TestAppCon
         window.click("history-frequency", app);
         window.render_frame(app);
         assert_eq!(ws.read(app).history.view, HistoryView::Frequency);
+        assert!(window.try_find("history-stat-1-records").is_none());
+        assert!(window.try_find("history-frequency-min").is_some());
+        window.click("history-frequency-min", app);
+        window.render_frame(app);
+        window.press("down", app);
+        window.press("enter", app);
+        window.render_frame(app);
+        assert_eq!(app.global::<History>().frequency_min, 1);
         window.click("history-stat-1-records", app);
         window.render_frame(app);
         assert_eq!(ws.read(app).history.view.exact_command(), Some("echo test"));
@@ -316,6 +324,7 @@ fn frequency_records_keep_search_scope_and_support_multiline_commands(cx: &mut T
     cx.update(|window, app| {
         let log = app.global_mut::<History>();
         log.enabled = true;
+        log.set_frequency_min(1);
         log.entries = vec![
             block(multiline, "prod", 6),
             block("ls", "dev", 5),
@@ -363,5 +372,70 @@ fn frequency_records_keep_search_scope_and_support_multiline_commands(cx: &mut T
         assert_eq!(state.sort, FrequencySort::Recent);
         assert_eq!(state.expanded, Some(id));
         assert_eq!(state.search.read(app).value(), "prod");
+    });
+}
+
+#[gpui_kit::test]
+fn frequency_min_applies_after_filters_before_ranking_and_pagination(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        gpui_kit::init(app);
+        app.set_reduce_motion(true);
+    });
+    let mut fixture = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let ws = cx.new(|cx| {
+            TerminalWorkspace::new(
+                Arc::new(kun_core::InProcessBackend::new()),
+                crate::theme::ThemeMode::Light,
+                14.,
+                Default::default(),
+                WeakEntity::new_invalid(),
+                window,
+                cx,
+            )
+        });
+        ws.update(cx, |ws, cx| {
+            ws.set_drawer(Some(super::super::Drawer::History), window, cx);
+            ws.history
+                .search
+                .update(cx, |i, cx| i.set_value("prod", window, cx));
+        });
+        fixture = Some(ws.clone());
+        Root::new(ws, window, cx)
+    });
+    let ws = fixture.unwrap();
+    cx.update(|window, app| {
+        let log = app.global_mut::<History>();
+        assert_eq!(log.frequency_min, 5);
+        for (command, count, started) in [("pwd", 4, 30), ("ls", 5, 20), ("date", 6, 10)] {
+            log.entries
+                .extend((0..count).map(|_| block(command, "prod", started)));
+        }
+        // The fifth pwd is outside the current search. Singletons must not add pages.
+        log.entries.push(block("pwd", "dev", 31));
+        log.entries
+            .extend((0..35).map(|i| block(&format!("echo {i}"), "prod", 40)));
+        window.render_frame(app);
+        window.click("history-frequency", app);
+        window.render_frame(app);
+        assert!(window.try_find("history-stat-2-records").is_some());
+        assert!(window.try_find("history-stat-3-records").is_none());
+        assert!(window.try_find("history-more").is_none());
+        window.click("history-sort-recent", app);
+        window.render_frame(app);
+        window.click("history-stat-1-records", app);
+        assert_eq!(ws.read(app).history.view.exact_command(), Some("ls"));
+        window.click("history-back", app);
+        app.global_mut::<History>().set_frequency_min(6);
+        window.render_frame(app);
+        assert!(window.try_find("history-stat-1-records").is_some());
+        assert!(window.try_find("history-stat-2-records").is_none());
+        app.global_mut::<History>().set_frequency_min(7);
+        window.render_frame(app);
+        assert!(window.try_find("history-stat-1-records").is_none());
+        window.click("history-frequency", app);
+        window.render_frame(app);
+        assert!(window.try_find("history-more").is_some());
+        assert_eq!(app.global::<History>().entries.len(), 51);
     });
 }

@@ -9,7 +9,6 @@ use uuid::Uuid;
 
 use crate::persistence::DesktopRuntime;
 
-const MAX_ENTRIES: usize = 500;
 const MAX_DISK_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -36,6 +35,7 @@ pub(crate) struct Block {
 pub(crate) struct History {
     pub enabled: bool,
     pub exclude: String,
+    pub frequency_min: usize,
     pub entries: Vec<Block>,
     #[serde(skip)]
     pub failed: bool,
@@ -54,6 +54,7 @@ impl Default for History {
         Self {
             enabled: true,
             exclude: String::new(),
+            frequency_min: Self::DEFAULT_FREQUENCY_MIN,
             entries: Vec::new(),
             failed: false,
             read_only: false,
@@ -64,6 +65,9 @@ impl Default for History {
 }
 
 impl History {
+    pub(crate) const MAX_ENTRIES: usize = 500;
+    pub(crate) const DEFAULT_FREQUENCY_MIN: usize = 5;
+
     pub fn init(cx: &mut App) {
         if cx.has_global::<Self>() {
             return;
@@ -100,7 +104,10 @@ impl History {
         } else {
             Self::default()
         };
-        data.entries.truncate(MAX_ENTRIES);
+        data.entries.truncate(Self::MAX_ENTRIES);
+        if !(1..=Self::MAX_ENTRIES).contains(&data.frequency_min) {
+            data.frequency_min = Self::DEFAULT_FREQUENCY_MIN;
+        }
         data.directory = Some(dir);
         data
     }
@@ -155,6 +162,22 @@ impl History {
         self.save();
     }
 
+    pub(crate) fn set_frequency_min(&mut self, minimum: usize) {
+        if self.read_only
+            || !(1..=Self::MAX_ENTRIES).contains(&minimum)
+            || (self.frequency_min == minimum && !self.failed)
+        {
+            return;
+        }
+        // This display preference must not invalidate a command being recorded.
+        let previous = self.frequency_min;
+        self.frequency_min = minimum;
+        self.save();
+        if self.failed {
+            self.frequency_min = previous;
+        }
+    }
+
     pub fn clear(&mut self) {
         self.generation += 1;
         self.entries.clear();
@@ -178,7 +201,7 @@ impl History {
             return;
         }
         self.entries.insert(0, block);
-        self.entries.truncate(MAX_ENTRIES);
+        self.entries.truncate(Self::MAX_ENTRIES);
         self.save();
     }
 }
@@ -382,6 +405,56 @@ mod tests {
     }
 
     #[test]
+    fn frequency_min_defaults_for_legacy_logs_and_persists_without_changing_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("command-history.enc");
+        let load = || History::load(Some(dir.path().to_owned()));
+        assert_eq!(load().frequency_min, 5);
+        let legacy = serde_json::json!({
+            "enabled": false,
+            "exclude": "private",
+            "entries": [entry("pwd")],
+        });
+        let encrypted = encrypt_secret(dir.path(), &legacy.to_string()).unwrap();
+        fs::write(&path, encrypted).unwrap();
+        let mut log = load();
+        assert_eq!(log.frequency_min, 5);
+        assert!(!log.read_only);
+        let generation = log.generation;
+        for minimum in [1, History::MAX_ENTRIES, 12] {
+            log.set_frequency_min(minimum);
+            assert_eq!(log.generation, generation);
+            let reopened = load();
+            assert_eq!(reopened.frequency_min, minimum);
+            assert!(!reopened.enabled);
+            assert_eq!(reopened.exclude, "private");
+            assert_eq!(reopened.entries[0].command, "pwd");
+        }
+        let stored = fs::read_to_string(&path).unwrap();
+        assert!(stored.starts_with(ENCRYPTED_SECRET_PREFIX));
+        assert!(!stored.contains("frequency_min"));
+        log.set_frequency_min(0);
+        log.set_frequency_min(History::MAX_ENTRIES + 1);
+        assert_eq!(log.frequency_min, 12);
+        assert_eq!(fs::read_to_string(&path).unwrap(), stored);
+    }
+
+    #[test]
+    fn failed_frequency_save_restores_the_previous_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = History::load(Some(dir.path().to_owned()));
+        let path = dir.path().join("command-history.enc");
+        fs::create_dir(&path).unwrap();
+        log.set_frequency_min(10);
+        assert!(log.failed && log.enabled);
+        assert_eq!(log.frequency_min, 5);
+        fs::remove_dir(&path).unwrap();
+        log.set_frequency_min(10);
+        assert!(!log.failed);
+        assert_eq!(log.frequency_min, 10);
+    }
+
+    #[test]
     fn legacy_history_does_not_guess_a_shell() {
         let mut legacy = serde_json::to_value(entry("pwd")).unwrap();
         legacy.as_object_mut().unwrap().remove("shell");
@@ -397,6 +470,8 @@ mod tests {
         fs::write(&path, "enc:v1:invalid-data").unwrap();
         let mut history = History::load(Some(dir.path().to_owned()));
         history.set_enabled(true);
+        history.set_frequency_min(10);
+        assert_eq!(history.frequency_min, 5);
         history.clear();
         assert!(history.failed && history.read_only && !history.enabled);
         assert_eq!(fs::read_to_string(path).unwrap(), "enc:v1:invalid-data");
@@ -406,10 +481,10 @@ mod tests {
     #[test]
     fn history_retains_only_the_latest_commands() {
         let mut log = History::default();
-        for i in 0..MAX_ENTRIES + 2 {
+        for i in 0..History::MAX_ENTRIES + 2 {
             log.push(entry(&format!("echo {i}")));
         }
-        assert_eq!(log.entries.len(), MAX_ENTRIES);
+        assert_eq!(log.entries.len(), History::MAX_ENTRIES);
         assert_eq!(log.entries.last().unwrap().command, "echo 2");
     }
 }

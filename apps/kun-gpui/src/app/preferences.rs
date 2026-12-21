@@ -10,6 +10,7 @@ use std::time::Duration;
 use super::connections::ConnectedProfiles;
 use super::{Appearance, KunTerminalApp};
 use crate::feedback::{FormError, Timed};
+use crate::terminal_view::history::History;
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(350);
 
@@ -52,6 +53,8 @@ pub(crate) struct PreferenceInputs {
     pub initial_delay: Entity<InputState>,
     pub max_delay: Entity<InputState>,
     pub transfers: Entity<InputState>,
+    pub frequency_min: Entity<InputState>,
+    frequency_autosave: Option<Task<()>>,
     connection_autosave: Option<Task<()>>,
     pub connection_error: Option<&'static str>,
     pub font: Option<fonts::FontPicker>,
@@ -125,6 +128,39 @@ impl PreferenceInputs {
         let attempts = input(settings.ssh_reconnect.attempts.to_string());
         let initial_delay = input(settings.ssh_reconnect.initial_seconds.to_string());
         let max_delay = input(settings.ssh_reconnect.max_seconds.to_string());
+        let mut minimum = cx.global::<History>().frequency_min;
+        let frequency_min = cx.new(|cx| {
+            cx.observe_global_in::<History>(window, move |input: &mut InputState, window, cx| {
+                let saved = cx.global::<History>().frequency_min;
+                if saved != minimum {
+                    // Sync the drawer and other windows without replacing an in-progress edit.
+                    if input.value().parse::<usize>() == Ok(minimum) {
+                        input.set_value(saved.to_string(), window, cx);
+                    }
+                    minimum = saved;
+                }
+            })
+            .detach();
+            InputState::new(window, cx)
+                .default_value(minimum.to_string())
+                .min(1.)
+                .max(History::MAX_ENTRIES as f64)
+                .step(1.)
+                .validate(|text, _| text.is_empty() || text.bytes().all(|b| b.is_ascii_digit()))
+        });
+        cx.subscribe_in(&frequency_min, window, |app, input, event, window, cx| {
+            match event {
+                InputEvent::Change => {
+                    app.preferences.frequency_autosave = (!input.read(cx).value().is_empty())
+                        .then(|| delayed_save(window, cx, KunTerminalApp::save_frequency_min));
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    app.save_frequency_min(window, cx);
+                }
+                _ => {}
+            }
+        })
+        .detach();
         for field in [
             &keepalive,
             &transfers,
@@ -158,6 +194,8 @@ impl PreferenceInputs {
             initial_delay,
             max_delay,
             transfers,
+            frequency_min,
+            frequency_autosave: None,
             connection_autosave: None,
             connection_error: None,
             font: None,
@@ -239,6 +277,9 @@ impl KunTerminalApp {
 
     // Closing the window or quitting can drop a pending timer before Blur.
     fn flush_preference_edits(&mut self, cx: &mut App) {
+        if self.preferences.frequency_autosave.take().is_some() {
+            self.persist_frequency_min(cx);
+        }
         if self.preferences.connection_autosave.take().is_some() {
             let (settings, fields, _) = self.connection_edits(cx);
             if !fields.is_empty()
@@ -256,6 +297,25 @@ impl KunTerminalApp {
             let _ = self
                 .config_store
                 .save_preferences(&settings, &["terminalFontFamily"]);
+        }
+    }
+
+    fn persist_frequency_min(&self, cx: &mut App) {
+        let value = self.preferences.frequency_min.read(cx).value();
+        if let Ok(minimum) = value.parse::<usize>()
+            && minimum != cx.global::<History>().frequency_min
+        {
+            cx.global_mut::<History>().set_frequency_min(minimum);
+        }
+    }
+
+    fn save_frequency_min(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preferences.frequency_autosave = None;
+        let input = &self.preferences.frequency_min;
+        self.persist_frequency_min(cx);
+        let saved = cx.global::<History>().frequency_min.to_string();
+        if input.read(cx).value() != saved {
+            input.update(cx, |input, cx| input.set_value(saved, window, cx));
         }
     }
 

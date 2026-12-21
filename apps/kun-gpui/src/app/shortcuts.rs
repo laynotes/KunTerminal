@@ -430,6 +430,45 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn quick_actions_frequency_min_saves_and_tracks_other_windows(cx: &mut TestAppContext) {
+        use crate::terminal_view::history::History;
+        use gpui_kit::component::input::InputEvent;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        init_store(cx, &store);
+        let (other, _) = quick_actions_window(cx);
+        let (app, cx) = quick_actions_window(cx);
+        let input = cx.update(|window, cx| {
+            window.render_frame(cx);
+            let input = app.read(cx).preferences.frequency_min.clone();
+            assert_eq!(input.read(cx).value(), "5");
+            window.click("increment", cx);
+            input
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(400));
+        cx.update(|window, cx| {
+            assert_eq!(cx.global::<History>().frequency_min, 6);
+            assert_eq!(other.read(cx).preferences.frequency_min.read(cx).value(), "6");
+            input.update(cx, |i, cx| {
+                i.replace_all("17", window, cx);
+                cx.emit(InputEvent::Blur);
+            });
+        });
+        cx.update(|window, cx| {
+            assert_eq!(cx.global::<History>().frequency_min, 17);
+            input.update(cx, |i, cx| {
+                i.replace_all("", window, cx);
+                cx.emit(InputEvent::Blur);
+            });
+        });
+        cx.update(|_, cx| {
+            assert_eq!(input.read(cx).value(), "17");
+            cx.global_mut::<History>().set_frequency_min(3);
+        });
+        cx.update(|_, cx| assert_eq!(input.read(cx).value(), "3"));
+    }
+
+    #[gpui_kit::test]
     fn quick_actions_share_settings_and_keep_the_history_drawer_in_sync(cx: &mut TestAppContext) {
         use crate::terminal_view::history::History;
         let dir = tempfile::tempdir().unwrap();

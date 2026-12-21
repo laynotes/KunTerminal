@@ -66,6 +66,10 @@ pub fn tr(label: &str) -> &str {
         "命令历史、别名与键盘快捷键" => "Command history, aliases and keyboard shortcuts",
         "全局设置" => "Global settings",
         "自动记录历史命令" => "Record command history automatically",
+        "高频统计最低次数" => "Minimum uses for frequency statistics",
+        "按当前筛选范围计数，达到此次数的命令才会显示。可设置 1–500 次。" => {
+            "Show commands used at least this many times within the current filters. Choose 1–500."
+        }
         "自动应用别名" => "Apply aliases automatically",
         "所有窗口共享最近 500 条命令，加密保存在本机。命令前加空格可跳过记录。" => {
             "All windows share the last 500 commands, encrypted on this device. Start a command with a space to skip it."
