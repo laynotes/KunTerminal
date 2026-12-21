@@ -1,6 +1,7 @@
 //! Alias tab of the Quick Commands panel: list, editor, validation and the
 //! "apply to current session" action.
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
@@ -16,38 +17,30 @@ use uuid::Uuid;
 
 use super::{CommandItem, PanelTab, PendingDelete, render_delete_confirm};
 use crate::i18n::tr;
+use crate::persistence::auto_apply_aliases;
+use crate::terminal_view::TerminalSessionStatus;
 use crate::terminal_workspace::TerminalWorkspace;
-use crate::terminal_view::TerminalView;
 use crate::theme::KunTheme;
 use crate::views::controls::{
     action_button, compact_button, micro_button, notice_notification, small_icon_button,
     toggle_button, warning_notification,
 };
 
+const MANUAL_HINT: &str =
+    "自动应用已关闭。可手动应用到当前会话，或在「快捷操作」中开启自动应用。";
+
 pub(in crate::terminal_workspace) struct AliasDraft {
     id: String,
-    name: Entity<InputState>,
+    pub(super) name: Entity<InputState>,
     expansion: Entity<InputState>,
     description: Entity<InputState>,
     shells: Vec<String>,
     enabled: bool,
+    from_history: bool,
 }
 
 impl AliasDraft {
-    fn new(
-        existing: Option<&CommandAlias>,
-        initial_shell: &str,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self {
-        let source = existing.cloned().unwrap_or_else(|| CommandAlias {
-            shells: vec![if shell_supported(initial_shell) {
-                initial_shell.to_owned()
-            } else {
-                "posix".into()
-            }],
-            ..Default::default()
-        });
+    fn new(source: CommandAlias, from_history: bool, window: &mut Window, cx: &mut App) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).default_value(source.name));
         crate::i18n::placeholder(&name, "别名，例如 ll", window, cx);
         let expansion =
@@ -63,6 +56,7 @@ impl AliasDraft {
             description,
             shells: source.shells,
             enabled: source.enabled,
+            from_history,
         }
     }
 
@@ -70,7 +64,7 @@ impl AliasDraft {
         CommandAlias {
             id: self.id.clone(),
             name: self.name.read(cx).value().trim().to_owned(),
-            expansion: self.expansion.read(cx).value().trim().to_owned(),
+            expansion: self.expansion.read(cx).value().to_string(),
             description: self.description.read(cx).value().trim().to_owned(),
             shells: ALIAS_SHELLS
                 .iter()
@@ -126,6 +120,34 @@ fn alias_applies_to(alias: &CommandAlias, family: &str) -> bool {
     family.is_empty() || alias.shells.iter().any(|shell| shell == family)
 }
 
+fn alias_matches_query(alias: &CommandAlias, query: &str) -> bool {
+    query.is_empty()
+        || [&alias.name, &alias.expansion, &alias.description]
+            .iter()
+            .any(|s| s.to_lowercase().contains(query))
+}
+
+fn upsert_alias(aliases: &mut Vec<CommandAlias>, alias: CommandAlias) {
+    if let Some(existing) = aliases
+        .iter_mut()
+        .find(|a| !alias.id.is_empty() && a.id == alias.id)
+    {
+        *existing = alias;
+    } else {
+        aliases.push(alias);
+    }
+}
+
+fn enabled_definitions<'a>(
+    aliases: &'a [CommandAlias],
+    family: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    aliases
+        .iter()
+        .filter(move |a| a.enabled && alias_applies_to(a, family))
+        .map(|a| (a.name.as_str(), a.expansion.as_str()))
+}
+
 fn hidden_aliases_hint(count: usize) -> String {
     if crate::i18n::english() {
         format!(
@@ -144,14 +166,25 @@ impl TerminalWorkspace {
             .unwrap_or_default()
     }
 
-    /// Number of aliases usable in the focused terminal and how many of them
-    /// are enabled. Returns all aliases when no terminal shell is known.
+    fn matching_alias_sessions(&self, alias: &CommandAlias, cx: &App) -> usize {
+        self.panes
+            .values()
+            .filter(|pane| {
+                let view = pane.read(cx);
+                view.status == TerminalSessionStatus::Active
+                    && shell_supported(view.shell_family())
+                    && alias_applies_to(alias, view.shell_family())
+            })
+            .count()
+    }
+
+    /// Count enabled and total aliases for the selected shell filter.
     pub(super) fn alias_counts(&self, cx: &App) -> (usize, usize) {
         let family = self.focused_shell_family(cx);
         let mut total = 0usize;
         let mut enabled = 0usize;
         for alias in &self.command_panel.state.aliases {
-            if alias_applies_to(alias, &family) {
+            if self.command_panel.show_all_aliases || alias_applies_to(alias, &family) {
                 total += 1;
                 if alias.enabled {
                     enabled += 1;
@@ -164,11 +197,12 @@ impl TerminalWorkspace {
     pub(crate) fn new_alias_from_history(
         &mut self,
         command: String,
+        source_shell: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_drawer(Some(super::super::Drawer::Commands), window, cx);
-        if self.command_panel.draft.is_some() || self.command_panel.alias_draft.is_some() {
+        if self.command_panel.has_draft() {
+            self.set_drawer(Some(super::super::Drawer::Commands), window, cx);
             window.push_notification(
                 warning_notification(tr("请先完成或取消当前编辑。"), cx),
                 cx,
@@ -182,14 +216,16 @@ impl TerminalWorkspace {
             );
             return;
         }
-        self.open_alias_draft(None, window, cx);
-        if let Some(draft) = self.command_panel.alias_draft.as_ref() {
-            draft
-                .expansion
-                .update(cx, |input, cx| input.set_value(command, window, cx));
-            cx.focus_view(&draft.name, window);
-        }
-        cx.notify();
+        let alias = CommandAlias {
+            expansion: command,
+            shells: source_shell
+                .filter(|s| shell_supported(s))
+                .into_iter()
+                .collect(),
+            enabled: false,
+            ..Default::default()
+        };
+        self.begin_alias_draft(alias, true, window, cx);
     }
 
     pub(super) fn open_alias_draft(
@@ -198,9 +234,26 @@ impl TerminalWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let alias = existing.unwrap_or_else(|| {
+            let mut alias = CommandAlias::default();
+            let family = self.focused_shell_family(cx);
+            if shell_supported(&family) {
+                alias.shells = vec![family];
+            }
+            alias
+        });
+        self.begin_alias_draft(alias, false, window, cx);
+    }
+
+    fn begin_alias_draft(
+        &mut self,
+        alias: CommandAlias,
+        from_history: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.set_drawer(Some(super::super::Drawer::Commands), window, cx);
-        let initial_shell = self.focused_shell_family(cx);
-        let draft = AliasDraft::new(existing.as_ref(), &initial_shell, window, cx);
+        let draft = AliasDraft::new(alias, from_history, window, cx);
         for input in [&draft.name, &draft.expansion, &draft.description] {
             cx.subscribe_in(input, window, |workspace, _, event, window, cx| match event {
                 InputEvent::Change => {
@@ -233,56 +286,82 @@ impl TerminalWorkspace {
         if alias.id.is_empty() {
             alias.id = Uuid::new_v4().to_string();
         }
-        let mut prospective = self.command_panel.state.aliases.clone();
-        if let Some(existing) = prospective.iter_mut().find(|item| item.id == alias.id) {
-            *existing = alias.clone();
-        } else {
-            prospective.push(alias.clone());
-        }
-        if let Err(message) = validate_command_aliases(&prospective) {
+        if let Err(message) = self.validate_alias_draft(&alias) {
             self.command_panel.error = Some(crate::feedback::FormError::Validation(message));
             cx.notify();
             return;
         }
-        let saved = alias.clone();
-        if self.change_commands(
-            move |state| {
-                if let Some(existing) = state.aliases.iter_mut().find(|item| item.id == saved.id) {
-                    *existing = saved;
-                } else {
-                    state.aliases.push(saved);
-                }
-            },
-            cx,
-        ) {
+        let id = alias.id.clone();
+        if self.change_aliases(move |aliases| upsert_alias(aliases, alias), cx) {
             self.command_panel.alias_draft = None;
-            self.sync_aliases_to_sessions(cx);
+            let family = self.focused_shell_family(cx);
+            let panel = &mut self.command_panel;
+            if let Some(saved) = panel.state.aliases.iter().find(|item| item.id == id) {
+                panel.show_all_aliases |= !alias_applies_to(saved, &family);
+                let query = panel.search.read(cx).value().trim().to_lowercase();
+                if !alias_matches_query(saved, &query) {
+                    panel
+                        .search
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                panel.scroll.request(format!("alias-item-{id}"));
+            }
             self.focus_command_search(window, cx);
             cx.notify();
         }
     }
 
+    fn validate_alias_draft(&self, alias: &CommandAlias) -> Result<(), String> {
+        let mut prospective = self.command_panel.state.aliases.clone();
+        upsert_alias(&mut prospective, alias.clone());
+        validate_command_aliases(&prospective)
+    }
+
     fn set_alias_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
         let id = id.to_owned();
         self.command_panel.error = None;
-        if self.change_commands(
-            move |state| {
-                if let Some(alias) = state.aliases.iter_mut().find(|item| item.id == id) {
+        self.change_aliases(
+            move |aliases| {
+                if let Some(alias) = aliases.iter_mut().find(|item| item.id == id) {
                     alias.enabled = enabled;
                 }
             },
             cx,
-        ) {
-            self.sync_aliases_to_sessions(cx);
-        }
+        );
     }
 
-    fn sync_aliases_to_sessions(&mut self, cx: &mut Context<Self>) {
-        let aliases = self.command_panel.state.aliases.clone();
-        let panes: Vec<Entity<TerminalView>> = self.panes.values().cloned().collect();
-        for pane in panes {
-            pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    // Compare against the same on-disk snapshot we edit. Saving an inactive
+    // alias or changing a description should not write anything to a PTY.
+    fn change_aliases(
+        &mut self,
+        edit: impl FnOnce(&mut Vec<CommandAlias>),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !auto_apply_aliases(cx) {
+            return self.change_commands(|state| edit(&mut state.aliases), cx);
         }
+        let mut before = Vec::new();
+        if !self.change_commands(
+            |state| {
+                before = state.aliases.clone();
+                edit(&mut state.aliases);
+            },
+            cx,
+        ) {
+            return false;
+        }
+        let after = &self.command_panel.state.aliases;
+        for family in ALIAS_SHELLS {
+            if enabled_definitions(&before, family).eq(enabled_definitions(after, family)) {
+                continue;
+            }
+            for pane in self.panes.values() {
+                if pane.read(cx).shell_family() == family {
+                    pane.update(cx, |view, cx| view.sync_aliases(after, cx));
+                }
+            }
+        }
+        true
     }
 
     fn duplicate_alias(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -302,14 +381,8 @@ impl TerminalWorkspace {
         // enable it without a duplicate-alias conflict.
         copy.enabled = false;
         let saved = copy.id.clone();
-        if self.change_commands(
-            move |state| {
-                state.aliases.push(copy);
-            },
-            cx,
-        ) {
+        if self.change_aliases(move |aliases| aliases.push(copy), cx) {
             self.command_panel.scroll.request(format!("alias-item-{saved}"));
-            self.sync_aliases_to_sessions(cx);
             window.push_notification(
                 notice_notification(
                     crate::i18n::Message::Named("已复制别名", source.name).text(),
@@ -329,15 +402,9 @@ impl TerminalWorkspace {
         cx: &mut Context<Self>,
     ) {
         let id = alias_id.to_owned();
-        if self.change_commands(
-            move |state| {
-                state.aliases.retain(|alias| alias.id != id);
-            },
-            cx,
-        ) {
+        if self.change_aliases(move |aliases| aliases.retain(|alias| alias.id != id), cx) {
             self.command_panel.pending_delete = None;
             self.command_panel.alias_draft = None;
-            self.sync_aliases_to_sessions(cx);
             window.push_notification(
                 notice_notification(
                     crate::i18n::Message::Named("已删除别名", alias_name.to_owned()).text(),
@@ -353,7 +420,12 @@ impl TerminalWorkspace {
         self.focused_pane_entity().is_some_and(|pane| {
             let view = pane.read(cx);
             view.alias_ready().is_ok()
-                && alias_injection(&self.command_panel.state.aliases, view.shell_family()).is_some()
+                && alias_sync_injection(
+                    &self.command_panel.state.aliases,
+                    view.shell_family(),
+                    view.applied_alias_names(),
+                )
+                .is_some()
         })
     }
 
@@ -476,6 +548,7 @@ impl TerminalWorkspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let panel = &self.command_panel;
+        let automatic = auto_apply_aliases(cx);
         let focused_family = self.focused_shell_family(cx);
         let focused_conflicts: Vec<String> = self
             .focused_pane_entity()
@@ -486,21 +559,43 @@ impl TerminalWorkspace {
             .iter()
             .filter(|alias| alias_applies_to(alias, &focused_family))
             .count();
-        let hidden_for_shell = all_aliases.len() - scoped_count;
+        let other_shells = all_aliases.len() - scoped_count;
+        let show_all = panel.show_all_aliases;
         let aliases: Vec<CommandAlias> = all_aliases
             .iter()
-            .filter(|alias| alias_applies_to(alias, &focused_family))
-            .filter(|alias| {
-                query.is_empty()
-                    || alias.name.to_lowercase().contains(query)
-                    || alias.expansion.to_lowercase().contains(query)
-                    || alias.description.to_lowercase().contains(query)
-            })
+            .filter(|alias| show_all || alias_applies_to(alias, &focused_family))
+            .filter(|alias| alias_matches_query(alias, query))
             .cloned()
             .collect();
         let empty = all_aliases.is_empty();
-        let none_for_shell = !empty && scoped_count == 0;
+        let none_for_shell = !show_all && !empty && scoped_count == 0;
         let mut list = div().flex().flex_col().gap(px(6.0)).px(px(12.0)).pb(px(12.0));
+        if other_shells > 0 {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        toggle_button("aliases-show-all", tr("全部 Shell"), show_all, theme)
+                            .on_click(cx.listener(|ws, _, _, cx| {
+                                ws.command_panel.dismiss_delete();
+                                ws.command_panel.show_all_aliases =
+                                    !ws.command_panel.show_all_aliases;
+                                cx.notify();
+                            })),
+                    )
+                    .when(!show_all, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(theme.secondary_text())
+                                .child(hidden_aliases_hint(other_shells)),
+                        )
+                    }),
+            );
+        }
         if let Some(err) = panel.error.as_deref() {
             list = list.child(
                 div()
@@ -537,14 +632,6 @@ impl TerminalWorkspace {
                             .text_center()
                             .child(message),
                     )
-                    .when(none_for_shell, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(10.0))
-                                .text_color(theme.muted_strong)
-                                .child(hidden_aliases_hint(hidden_for_shell)),
-                        )
-                    })
                     .when(empty, |el| {
                         el.child(
                             micro_button("aliases-empty-new", tr("新建别名")).on_click(
@@ -650,7 +737,8 @@ impl TerminalWorkspace {
                                         .shells
                                         .iter()
                                         .filter(|shell| {
-                                            focused_family.is_empty()
+                                            show_all
+                                                || focused_family.is_empty()
                                                 || shell.as_str() == focused_family
                                         })
                                         .map(|shell| {
@@ -756,12 +844,11 @@ impl TerminalWorkspace {
                         .child(
                             Switch::new(SharedString::from(format!("alias-enabled-{}", alias.id)))
                                 .small()
-                                .checked(alias.enabled && !conflict)
-                                .disabled(conflict)
-                                .tooltip(if conflict {
-                                    tr("检测到已存在")
+                                .checked(alias.enabled)
+                                .tooltip(if automatic {
+                                    tr("在所有匹配的会话中启用或停用")
                                 } else {
-                                    tr("启用别名")
+                                    tr(MANUAL_HINT)
                                 })
                                 .on_change(cx.listener(move |this, enabled, _, cx| {
                                     this.set_alias_enabled(&toggle_id, *enabled, cx);
@@ -775,7 +862,7 @@ impl TerminalWorkspace {
                                     .text_size(px(10.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.error_text())
-                                    .child(tr("检测到已存在")),
+                                    .child(tr("当前会话冲突")),
                             )
                         }),
                 );
@@ -808,9 +895,11 @@ impl TerminalWorkspace {
                 .pt(px(2.0))
                 .text_size(px(10.0))
                 .text_color(theme.secondary_text())
-                .child(tr(
-                    "别名仅注入当前会话的 Shell，不修改 ~/.zshrc、$PROFILE 或注册表；嵌套 Shell 不继承。",
-                )),
+                .child(if automatic {
+                    tr("启用后，别名会同步到本窗口中匹配的会话和后续新会话。不会修改 Shell 启动文件或注册表。")
+                } else {
+                    tr(MANUAL_HINT)
+                }),
         )
         .into_any_element()
     }
@@ -825,29 +914,39 @@ impl TerminalWorkspace {
         };
         let alias = draft.read(cx);
         let editing = !draft.id.is_empty();
-        let mut prospective = self.command_panel.state.aliases.clone();
-        if let Some(position) = prospective
-            .iter()
-            .position(|item| !alias.id.is_empty() && item.id == alias.id)
-        {
-            prospective[position] = alias.clone();
-        } else {
-            prospective.push(alias.clone());
-        }
-        let live_error = if alias.name.is_empty() && alias.expansion.is_empty() {
+        let live_error = if !alias.name.is_empty() {
+            self.validate_alias_draft(&alias).err()
+        } else if alias.expansion.is_empty() {
             None
         } else {
-            validate_command_aliases(&prospective).err()
+            CommandAlias::validate_expansion(&alias.expansion, &alias.shells).err()
         };
         let can_save = !alias.name.is_empty()
             && !alias.expansion.is_empty()
             && live_error.is_none()
             && !alias.shells.is_empty();
-        let previews: Vec<(String, String)> = alias
+        let automatic = auto_apply_aliases(cx);
+        let matching = self.matching_alias_sessions(&alias, cx);
+        let scope = if !automatic {
+            tr(MANUAL_HINT).to_owned()
+        } else if crate::i18n::english() {
+            let noun = if matching == 1 { "session" } else { "sessions" };
+            format!(
+                "When enabled, syncs to {matching} matching {noun} in this window and future matching sessions."
+            )
+        } else {
+            format!("启用后将同步到本窗口中 {matching} 个匹配的会话，以及后续匹配的新会话。")
+        };
+        // A disabled draft should still preview exactly what enabling it will send.
+        let preview = CommandAlias {
+            enabled: true,
+            ..alias
+        };
+        let previews: Vec<(String, String)> = preview
             .shells
             .iter()
             .filter_map(|shell| {
-                alias_injection(std::slice::from_ref(&alias), shell)
+                alias_injection(std::slice::from_ref(&preview), shell)
                     .map(|injection| (shell_label(shell).to_owned(), injection.line))
             })
             .collect();
@@ -870,6 +969,16 @@ impl TerminalWorkspace {
                         tr("新建别名")
                     }),
             )
+            .when(draft.from_history, |el| {
+                el.child(
+                    div()
+                        .id("alias-history-notice")
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(super::super::history_save_notice())
+                        .test_support(),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -904,6 +1013,16 @@ impl TerminalWorkspace {
                             .aria_label(tr("展开为")),
                     ),
             )
+            .when_some(live_error, |el, message| {
+                el.child(
+                    div()
+                        .id("alias-live-error")
+                        .text_xs()
+                        .text_color(theme.error_text())
+                        .child(crate::i18n::error(&message))
+                        .test_support(),
+                )
+            })
             .child(Input::new(&draft.description).small().aria_label(tr("说明（可选）")))
             .child(
                 div()
@@ -956,7 +1075,7 @@ impl TerminalWorkspace {
                         div()
                             .text_size(px(10.0))
                             .text_color(theme.secondary_text())
-                            .child(tr("启用")),
+                            .child(if automatic { tr("启用并同步") } else { tr("启用") }),
                     )
                     .child(
                         Switch::new("alias-draft-enabled")
@@ -970,14 +1089,12 @@ impl TerminalWorkspace {
                             })),
                     ),
             )
-            .when_some(live_error, |el, message| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.error_text())
-                        .child(message),
-                )
-            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.secondary_text())
+                    .child(scope),
+            )
             .child(
                 div()
                     .flex_shrink_0()
@@ -1030,7 +1147,7 @@ impl TerminalWorkspace {
                     .text_size(px(10.0))
                     .text_color(theme.secondary_text())
                     .child(tr(
-                        "别名仅注入当前会话的 Shell，不修改 ~/.zshrc、$PROFILE 或注册表；嵌套 Shell 不继承。",
+                        "不会修改 Shell 启动文件或注册表。嵌套 Shell 不继承别名。",
                     )),
             );
         let editor = div()
@@ -1222,11 +1339,11 @@ mod tests {
         let (ws, _dir, cx) = alias_workspace(cx);
         cx.update(|window, cx| {
             ws.update(cx, |ws, cx| {
-                ws.new_command_from_history("git status -sb".into(), "Demo", window, cx)
+                ws.new_command_from_history("git status -sb".into(), "Demo", 1, window, cx)
             });
             let ws = ws.read(cx);
             let draft = ws.command_panel.draft.as_ref().expect("command draft");
-            assert_eq!(draft.title.read(cx).value(), "git status -sb");
+            assert_eq!(draft.title.read(cx).value(), "git");
             let command = draft.command.as_ref().expect("plain command");
             assert_eq!(command.body.read(cx).value(), "git status -sb");
             assert_eq!(command.description.read(cx).value(), "来自 Demo 的历史命令");
@@ -1235,13 +1352,15 @@ mod tests {
         cx.update(|window, cx| {
             ws.update(cx, |ws, _| ws.command_panel.draft = None);
             ws.update(cx, |ws, cx| {
-                ws.new_alias_from_history("ls -la".into(), window, cx)
+                ws.new_alias_from_history("ls -la".into(), Some("posix".into()), window, cx)
             });
             let ws = ws.read(cx);
             let draft = ws.command_panel.alias_draft.as_ref().expect("alias draft");
             assert_eq!(draft.name.read(cx).value(), "");
             assert_eq!(draft.expansion.read(cx).value(), "ls -la");
             assert_eq!(draft.shells, vec!["posix".to_string()]);
+            assert!(!draft.enabled);
+            assert!(draft.from_history);
             assert!(ws.command_panel.draft.is_none());
         });
 
@@ -1249,9 +1368,185 @@ mod tests {
         cx.update(|window, cx| {
             ws.update(cx, |ws, _| ws.command_panel.alias_draft = None);
             ws.update(cx, |ws, cx| {
-                ws.new_alias_from_history("echo a\necho b".into(), window, cx)
+                ws.new_alias_from_history("echo a\necho b".into(), None, window, cx)
             });
             assert!(ws.read(cx).command_panel.alias_draft.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn history_alias_preflights_expansion_before_naming(cx: &mut TestAppContext) {
+        let (ws, _dir, cx) = alias_workspace(cx);
+        cx.update(|window, app| {
+            ws.update(app, |ws, cx| {
+                ws.new_alias_from_history("dir | more".into(), None, window, cx);
+                ws.new_alias_from_history("pwd".into(), Some("posix".into()), window, cx);
+            });
+            draw(window, app);
+            let draft = ws.read(app).command_panel.alias_draft.as_ref().unwrap();
+            assert!(draft.shells.is_empty());
+            assert_eq!(draft.expansion.read(app).value(), "dir | more");
+            let expansion = draft.expansion.clone();
+            assert!(window.try_find("alias-history-notice").is_some());
+            assert!(window.try_find("alias-live-error").is_some());
+            ws.update(app, |ws, _| {
+                ws.command_panel.alias_draft.as_mut().unwrap().shells = vec!["cmd".into()];
+            });
+            draw(window, app);
+            assert!(window.try_find("alias-live-error").is_some());
+            for (text, invalid) in [("x".repeat(513), true), ("dir /a".into(), false)] {
+                expansion.update(app, |input, cx| input.set_value(text, window, cx));
+                draw(window, app);
+                assert_eq!(window.try_find("alias-live-error").is_some(), invalid);
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn history_alias_requires_opt_in_and_syncs_only_to_matching_shells(cx: &mut TestAppContext) {
+        use crate::terminal_view::TerminalView;
+        use kun_terminal::{PtyError, PtyEvent, TerminalTransport};
+
+        struct Sink(async_channel::Sender<Vec<u8>>);
+        impl TerminalTransport for Sink {
+            fn write(&self, bytes: &[u8]) -> Result<(), PtyError> {
+                self.0.try_send(bytes.to_vec()).unwrap();
+                Ok(())
+            }
+            fn resize(&self, _: u16, _: u16) -> Result<(), PtyError> {
+                Ok(())
+            }
+            fn close(&self) {}
+        }
+
+        let (ws, _dir, cx) = alias_workspace(cx);
+        let mut sessions = Vec::new();
+        for (name, family) in [("a", "posix"), ("b", "posix"), ("c", "powershell")] {
+            let (input, writes) = async_channel::unbounded();
+            let (output, events) = async_channel::unbounded();
+            cx.update(|window, app| {
+                let pane = app.new(|cx| {
+                    let mut view = TerminalView::new(
+                        name.into(),
+                        name.into(),
+                        name,
+                        Some(name.into()),
+                        Arc::new(Sink(input)),
+                        crate::theme::ThemeMode::Light,
+                        14.,
+                        cx,
+                    );
+                    view.shell = family.into();
+                    view.start_output(events, false, cx);
+                    view
+                });
+                ws.update(app, |ws, cx| {
+                    ws.insert_tab(name.into(), pane, name.into(), window, cx)
+                });
+            });
+            output
+                .try_send(PtyEvent::Data(b"u@host ~ % ".to_vec()))
+                .unwrap();
+            cx.run_until_parked();
+            sessions.push((output, writes));
+        }
+        cx.update(|window, app| {
+            ws.update(app, |ws, cx| {
+                assert_eq!(ws.focused_shell_family(cx), "powershell");
+                ws.command_panel
+                    .search
+                    .update(cx, |i, cx| i.set_value("docker", window, cx));
+                ws.new_alias_from_history("git status".into(), Some("posix".into()), window, cx);
+                let draft = ws.command_panel.alias_draft.as_ref().unwrap();
+                assert_eq!(draft.shells, ["posix"]);
+                assert_eq!(ws.matching_alias_sessions(&draft.read(cx), cx), 2);
+                draft.name.update(cx, |i, cx| i.set_value("gs", window, cx));
+                ws.save_alias_draft(window, cx);
+            });
+            draw(window, app);
+            let panel = &ws.read(app).command_panel;
+            assert!(panel.search.read(app).value().is_empty());
+            assert!(panel.show_all_aliases);
+            let alias = panel.state.aliases.last().unwrap();
+            assert_eq!(alias.name, "gs");
+            assert!(!alias.enabled);
+            let id = alias.id.clone();
+            let row = SharedString::from(format!("alias-enabled-{id}"));
+            assert!(window.try_find(row.clone()).is_some());
+            assert!(sessions.iter().all(|(_, writes)| writes.is_empty()));
+            ws.update(app, |ws, cx| ws.set_alias_enabled(&id, true, cx));
+            for (_, writes) in &sessions[..2] {
+                let line = writes.try_recv().unwrap();
+                assert!(String::from_utf8_lossy(&line).contains("alias gs='git status'"));
+                assert!(writes.is_empty());
+            }
+            assert!(sessions[2].1.is_empty());
+            window.click("aliases-show-all", app);
+            draw(window, app);
+            assert!(window.try_find(row).is_none());
+        });
+        // A conflict in one of the matching sessions must not disable the
+        // global switch. Turning it off must only remove our own definition.
+        for (index, response) in [
+            "\r\n__KUN_ALIAS_EXISTS__ gs\r\nu@host ~ % ",
+            "\r\nu@host ~ % ",
+        ]
+        .iter()
+        .enumerate()
+        {
+            sessions[index]
+                .0
+                .try_send(PtyEvent::Data(response.as_bytes().to_vec()))
+                .unwrap();
+        }
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            ws.update(app, |ws, cx| {
+                ws.select_tab(Some(ws.tabs[0].id.clone()), cx);
+                assert_eq!(
+                    ws.focused_pane_entity().unwrap().read(cx).alias_conflicts(),
+                    &["gs"]
+                );
+            });
+            draw(window, app);
+            let alias = ws.read(app).command_panel.state.aliases.last().unwrap();
+            let toggle = SharedString::from(format!("alias-enabled-{}", alias.id));
+            assert_eq!(window.find(toggle.clone()).checked(), Some(true));
+            window.click(toggle, app);
+            assert!(
+                !ws.read(app)
+                    .command_panel
+                    .state
+                    .aliases
+                    .last()
+                    .unwrap()
+                    .enabled
+            );
+            let first = sessions[0].1.try_recv().unwrap();
+            let second = sessions[1].1.try_recv().unwrap();
+            assert!(!String::from_utf8_lossy(&first).contains("unalias gs"));
+            assert!(String::from_utf8_lossy(&second).contains("unalias gs"));
+            assert!(sessions[2].1.is_empty());
+        });
+
+        // With automatic application off, editing only updates the saved
+        // configuration. Manual application can also remove the last alias.
+        for (output, _) in &sessions[..2] {
+            output
+                .try_send(PtyEvent::Data(b"\r\nu@host ~ % ".to_vec()))
+                .unwrap();
+        }
+        cx.run_until_parked();
+        cx.update(|_, app| app.set_global(crate::persistence::AutoApplyAliases(false)));
+        cx.update(|window, app| {
+            ws.update(app, |ws, cx| ws.set_alias_enabled("a1", false, cx));
+            assert!(sessions.iter().all(|(_, writes)| writes.is_empty()));
+            assert!(ws.read(app).can_apply_aliases(app));
+            draw(window, app);
+            window.click("aliases-apply", app);
+            let line = sessions[0].1.try_recv().unwrap();
+            assert!(String::from_utf8_lossy(&line).contains("unalias ll"));
+            assert!(sessions.iter().all(|(_, writes)| writes.is_empty()));
         });
     }
 }

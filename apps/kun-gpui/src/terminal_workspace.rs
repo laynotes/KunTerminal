@@ -50,6 +50,10 @@ use panel_scroll::PanelScroll;
 use picker::TerminalPicker;
 use port_forward::PortForwardPanel;
 
+fn history_save_notice() -> &'static str {
+    crate::i18n::tr("命令将以明文保存到配置文件，清空历史不会删除它。请先移除敏感信息。")
+}
+
 pub struct TerminalTab {
     pub id: String,
     pub title: String,
@@ -217,6 +221,12 @@ impl TerminalWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let workspace = cx.weak_entity();
+        cx.observe_global::<crate::persistence::AutoApplyAliases>(|ws, cx| {
+            if ws.drawer == Some(Drawer::Commands) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             status: cx.new(|_| status::StatusBar::new(workspace)),
             recent_switch: HashMap::new(),
@@ -616,8 +626,11 @@ impl TerminalWorkspace {
         *session_id = Some(info.id.clone());
         self.recovery.attached(pane_id, &info);
         let is_ssh = connection.is_some();
-        let injection =
-            kun_proto::alias_injection(self.command_panel.aliases(), &info.shell);
+        let injection = if crate::persistence::auto_apply_aliases(cx) {
+            kun_proto::alias_injection(self.command_panel.aliases(), &info.shell)
+        } else {
+            None
+        };
         pane.update(cx, |view, cx| {
             view.attach_session(info.id, info.os_type, info.shell, transport, rx, cx);
             let after = if is_ssh {

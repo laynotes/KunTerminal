@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::views::connections::columns::Columns;
-use gpui_kit::{Global, WindowId};
+use gpui_kit::{App, Global, WindowId};
 use kun_core::{ConfigStore, InProcessBackend, SessionBackend, daemon::DaemonBackend};
 use kun_layout::LayoutNode;
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,13 @@ pub(crate) struct DesktopRuntime {
 }
 
 impl Global for DesktopRuntime {}
+
+pub(crate) struct AutoApplyAliases(pub bool);
+impl Global for AutoApplyAliases {}
+
+pub(crate) fn auto_apply_aliases(cx: &App) -> bool {
+    cx.try_global::<AutoApplyAliases>().is_none_or(|setting| setting.0)
+}
 
 impl DesktopRuntime {
     pub fn new() -> Self {

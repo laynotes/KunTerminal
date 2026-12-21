@@ -196,6 +196,12 @@ impl TerminalView {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let engine = AlacrittyEngine::new(100, 30);
+        cx.observe_global::<crate::persistence::AutoApplyAliases>(|view, cx| {
+            if !crate::persistence::auto_apply_aliases(cx) {
+                view.stop_automatic_aliases(cx);
+            }
+        })
+        .detach();
         // Keystrokes immediately after opening a local tab can precede the
         // first frame. Never queue input across SSH handshakes or reconnects.
         let pending_local_input =

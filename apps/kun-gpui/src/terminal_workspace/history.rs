@@ -1,13 +1,17 @@
-//! A window-local filter over the application-wide, opt-in command log.
+//! A window-local filter over the application-wide command log.
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, PromptLevel,
-    SharedString, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, Pixels,
+    PromptLevel, SharedString, Window, div, prelude::*, px,
 };
+use kun_proto::command_key;
 use uuid::Uuid;
 
 use super::{KunTheme, PanelScroll, TerminalWorkspace};
@@ -54,59 +58,111 @@ impl ResultFilter {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 enum HistoryView {
     #[default]
     Detail,
     Frequency,
+    Records {
+        command: String,
+        limit: usize,
+        expanded: Option<Uuid>,
+        offset: Pixels,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CommandStat {
-    command: String,
-    count: usize,
-    last_started: i64,
-    hosts: Vec<String>,
-}
-
-/// Merge identical commands (trimmed, exact match) across the selected
-/// entries and count how often each occurred, most frequent first.
-fn aggregate_history<'a>(entries: impl IntoIterator<Item = &'a Block>) -> Vec<CommandStat> {
-    let mut stats: Vec<CommandStat> = Vec::new();
-    for entry in entries {
-        let command = entry.command.trim();
-        if command.is_empty() {
-            continue;
-        }
-        let host = entry.host.trim();
-        if let Some(stat) = stats.iter_mut().find(|stat| stat.command == command) {
-            stat.count += 1;
-            if entry.started > stat.last_started {
-                stat.last_started = entry.started;
-            }
-            if !host.is_empty() && !stat.hosts.iter().any(|item| item == host) {
-                stat.hosts.push(host.to_owned());
-                stat.hosts.sort();
-            }
-        } else {
-            stats.push(CommandStat {
-                command: command.to_owned(),
-                count: 1,
-                last_started: entry.started,
-                hosts: (!host.is_empty())
-                    .then(|| host.to_owned())
-                    .into_iter()
-                    .collect(),
-            });
+impl HistoryView {
+    fn exact_command(&self) -> Option<&str> {
+        match self {
+            Self::Records { command, .. } => Some(command),
+            _ => None,
         }
     }
-    stats.sort_by(|a, b| {
-        b.count
-            .cmp(&a.count)
-            .then_with(|| b.last_started.cmp(&a.last_started))
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum FrequencySort {
+    #[default]
+    Count,
+    Recent,
+}
+
+struct CommandStat {
+    latest: usize,
+    count: usize,
+    host_count: usize,
+    shell: Option<&'static str>,
+}
+
+fn source_shell(entry: &Block) -> Option<&'static str> {
+    kun_proto::ALIAS_SHELLS
+        .into_iter()
+        .find(|&shell| shell == entry.shell)
+}
+
+// Blocks are immutable by ID except for the favorite flag, which is filtered
+// before aggregation. Cache indices into the matched list, never commands or output.
+#[derive(Default)]
+struct FrequencyCache {
+    ids: Vec<Uuid>,
+    sort: FrequencySort,
+    rows: Vec<CommandStat>,
+}
+
+impl FrequencyCache {
+    fn rows(&mut self, entries: &[&Block], sort: FrequencySort) -> &[CommandStat] {
+        let ids = entries.iter().map(|entry| entry.id);
+        if !self.ids.iter().copied().eq(ids.clone()) {
+            self.ids.clear();
+            self.ids.extend(ids);
+            self.rows = aggregate_history(entries);
+        } else if sort == self.sort {
+            return &self.rows;
+        }
+        self.sort = sort;
+        self.rows.sort_unstable_by(|a, b| {
+            let count = b.count.cmp(&a.count);
+            let (a, b) = (entries[a.latest], entries[b.latest]);
+            let recent = b.started.cmp(&a.started);
+            match sort {
+                FrequencySort::Count => count.then(recent),
+                FrequencySort::Recent => recent.then(count),
+            }
             .then_with(|| a.command.cmp(&b.command))
-    });
-    stats
+        });
+        &self.rows
+    }
+}
+
+fn aggregate_history(entries: &[&Block]) -> Vec<CommandStat> {
+    let mut groups = HashMap::new();
+    let mut hosts = HashSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let key = command_key(&entry.command);
+        if key.is_empty() {
+            continue;
+        }
+        let shell = source_shell(entry);
+        let stat = groups.entry(key).or_insert(CommandStat {
+            latest: index,
+            count: 0,
+            host_count: 0,
+            shell,
+        });
+        stat.count += 1;
+        // All local sessions share None, regardless of title or UI language.
+        if hosts.insert((key, entry.connection.as_deref())) {
+            stat.host_count += 1;
+        }
+        if stat.shell != shell {
+            stat.shell = None;
+        }
+        // The history store is newest first, including ties within a second.
+        if entry.started > entries[stat.latest].started {
+            stat.latest = index;
+        }
+    }
+    groups.into_values().collect()
 }
 
 fn frequency_title(classes: usize, uses: usize) -> String {
@@ -137,19 +193,12 @@ fn frequency_scope_text(current_host: bool, host: Option<&str>) -> String {
     }
 }
 
-fn stat_hosts_label(stat: &CommandStat, current_host: bool) -> String {
-    if current_host {
-        return stat
-            .hosts
-            .first()
-            .cloned()
-            .unwrap_or_else(|| t("当前主机", "Current host").to_owned());
-    }
-    match stat.hosts.as_slice() {
-        [] => t("未知主机", "Unknown host").to_owned(),
-        [one] => one.clone(),
-        hosts if crate::i18n::english() => format!("{} hosts", hosts.len()),
-        hosts => format!("{} 台主机", hosts.len()),
+fn stat_hosts_label(count: usize, latest: &Block) -> String {
+    match count {
+        1 if latest.host.trim().is_empty() => t("未知主机", "Unknown host").to_owned(),
+        1 => latest.host.clone(),
+        n if crate::i18n::english() => format!("{n} hosts"),
+        n => format!("{n} 台主机"),
     }
 }
 
@@ -166,12 +215,15 @@ fn stamp_text(started: i64) -> String {
 
 fn history_convert_button(
     id: SharedString,
-    command: String,
-    host: String,
+    entry: &Block,
+    host_count: usize,
+    shell: Option<&str>,
     cx: &Context<TerminalWorkspace>,
 ) -> AnyElement {
+    let command = entry.command.clone();
+    let host = entry.host.clone();
+    let shell = shell.map(str::to_owned);
     let alias_ok = !command.chars().any(char::is_control);
-    let command_alias = command.clone();
     let ws_command = cx.weak_entity();
     let ws_alias = cx.weak_entity();
     micro_button(id, t("转换", "Convert"))
@@ -181,7 +233,8 @@ fn history_convert_button(
             let ws_alias = ws_alias.clone();
             let command_item = command.clone();
             let host_item = host.clone();
-            let command_item_alias = command_alias.clone();
+            let command_item_alias = command.clone();
+            let source = shell.clone();
             menu.item(
                 PopupMenuItem::new(t("保存为快捷命令", "Save as quick command"))
                     .icon(Icon::new(IconName::Terminal))
@@ -190,6 +243,7 @@ fn history_convert_button(
                             ws.new_command_from_history(
                                 command_item.clone(),
                                 &host_item,
+                                host_count,
                                 window,
                                 cx,
                             )
@@ -209,7 +263,12 @@ fn history_convert_button(
                 .disabled(!alias_ok)
                 .on_click(move |_, window, cx| {
                     let _ = ws_alias.update(cx, |ws, cx| {
-                        ws.new_alias_from_history(command_item_alias.clone(), window, cx)
+                        ws.new_alias_from_history(
+                            command_item_alias.clone(),
+                            source.clone(),
+                            window,
+                            cx,
+                        )
                     });
                 }),
             )
@@ -226,6 +285,8 @@ pub(super) struct HistoryPanel {
     current_host: bool,
     starred: bool,
     view: HistoryView,
+    sort: FrequencySort,
+    frequency_cache: RefCell<FrequencyCache>,
     limit: usize,
     expanded: Option<Uuid>,
     scroll: PanelScroll,
@@ -235,6 +296,16 @@ impl HistoryPanel {
     pub(super) fn new(window: &mut Window, cx: &mut Context<TerminalWorkspace>) -> Self {
         History::init(cx);
         cx.observe_global::<History>(|ws, cx| {
+            // Never keep a deleted command in the drill-down header.
+            if let Some(key) = ws.history.view.exact_command()
+                && !cx
+                    .global::<History>()
+                    .entries
+                    .iter()
+                    .any(|e| command_key(&e.command) == key)
+            {
+                ws.history.toggle_frequency();
+            }
             if ws.drawer == Some(super::Drawer::History) {
                 cx.notify();
             }
@@ -262,6 +333,8 @@ impl HistoryPanel {
             current_host: false,
             starred: false,
             view: HistoryView::Detail,
+            sort: FrequencySort::default(),
+            frequency_cache: Default::default(),
             limit: 30,
             expanded: None,
             scroll: Default::default(),
@@ -274,6 +347,66 @@ impl HistoryPanel {
         self.expanded = None;
         self.limit = 30;
         self.scroll.handle.set_offset(Default::default());
+    }
+
+    fn show_records(&mut self, command: &str) {
+        self.view = HistoryView::Records {
+            command: command_key(command).to_owned(),
+            limit: self.limit,
+            expanded: self.expanded,
+            offset: self.scroll.handle.offset().y,
+        };
+        self.reset();
+    }
+
+    fn toggle_frequency(&mut self) {
+        match self.view {
+            HistoryView::Records {
+                limit,
+                expanded,
+                offset,
+                ..
+            } => {
+                self.view = HistoryView::Frequency;
+                self.limit = limit;
+                self.expanded = expanded;
+                let mut position = self.scroll.handle.offset();
+                position.y = offset;
+                self.scroll.handle.set_offset(position);
+            }
+            _ => {
+                self.view = if self.view == HistoryView::Frequency {
+                    HistoryView::Detail
+                } else {
+                    HistoryView::Frequency
+                };
+                self.reset();
+            }
+        }
+    }
+
+    fn matching_entries<'a>(
+        &self,
+        log: &'a History,
+        query: &str,
+        host: Option<&Option<String>>,
+        now: i64,
+    ) -> Vec<&'a Block> {
+        let exact = self.view.exact_command();
+        log.entries
+            .iter()
+            .filter(|e| {
+                (!self.current_host || host == Some(&e.connection))
+                    && (!self.starred || e.starred)
+                    && (self.recent_days == 0
+                        || now.saturating_sub(e.started) < self.recent_days * 86400)
+                    && self.result.matches(e.exit)
+                    && exact.is_none_or(|key| command_key(&e.command) == key)
+                    && (query.is_empty()
+                        || e.host.to_lowercase().contains(query)
+                        || e.command.to_lowercase().contains(query))
+            })
+            .collect()
     }
 
     fn set_hints(&self, window: &mut Window, cx: &mut App) {
@@ -442,25 +575,13 @@ impl TerminalWorkspace {
         let pane = self.focused_pane_entity();
         let host = pane.as_ref().map(|p| p.read(cx).connection_id.clone());
         let now = jiff::Timestamp::now().as_second();
-        let matches: Vec<_> = log
-            .entries
-            .iter()
-            .filter(|e| {
-                (!state.current_host || host.as_ref() == Some(&e.connection))
-                    && (!state.starred || e.starred)
-                    && (state.recent_days == 0
-                        || now.saturating_sub(e.started) < state.recent_days * 86400)
-                    && state.result.matches(e.exit)
-                    && (query.is_empty()
-                        || e.host.to_lowercase().contains(&query)
-                        || e.command.to_lowercase().contains(&query))
-            })
-            .collect();
+        let matches = state.matching_entries(log, &query, host.as_ref(), now);
         let frequency = state.view == HistoryView::Frequency;
+        let mut cache = state.frequency_cache.borrow_mut();
         let stats = if frequency {
-            aggregate_history(matches.iter().copied())
+            cache.rows(&matches, state.sort)
         } else {
-            Vec::new()
+            &[]
         };
         let row_count = if frequency {
             stats.len()
@@ -551,9 +672,9 @@ impl TerminalWorkspace {
             .child(
                 toggle_button("history-enabled", record_label, enabled, theme)
                     .disabled(log.read_only)
-                    .on_click(cx.listener(move |_, _, _, cx| {
+                    .on_click(cx.listener(|_, _, _, cx| {
                         let history = cx.global_mut::<History>();
-                        history.configure(!enabled, history.exclude.clone());
+                        history.set_enabled(!history.enabled);
                     })),
             )
             .child(
@@ -617,23 +738,20 @@ impl TerminalWorkspace {
                             cx.notify();
                         })),
                     )
-                    .child(
-                        toggle_button(
-                            "history-frequency",
-                            t("高频统计", "Frequency"),
-                            frequency,
-                            theme,
+                    .when(state.view.exact_command().is_none(), |el| {
+                        el.child(
+                            toggle_button(
+                                "history-frequency",
+                                t("高频统计", "Frequency"),
+                                frequency,
+                                theme,
+                            )
+                            .on_click(cx.listener(|ws, _, _, cx| {
+                                ws.history.toggle_frequency();
+                                cx.notify();
+                            })),
                         )
-                        .on_click(cx.listener(|ws, _, _, cx| {
-                            ws.history.view = if ws.history.view == HistoryView::Frequency {
-                                HistoryView::Detail
-                            } else {
-                                HistoryView::Frequency
-                            };
-                            ws.history.reset();
-                            cx.notify();
-                        })),
-                    )
+                    })
                     .child(
                         small_icon_button(
                             "history-starred",
@@ -646,9 +764,68 @@ impl TerminalWorkspace {
                             cx.notify();
                         })),
                     ),
-            );
+            )
+            .when(frequency, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(5.))
+                        .children(
+                            [
+                                (
+                                    "history-sort-count",
+                                    t("按次数", "Most used"),
+                                    FrequencySort::Count,
+                                ),
+                                (
+                                    "history-sort-recent",
+                                    t("按最近使用", "Most recent"),
+                                    FrequencySort::Recent,
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(id, label, sort)| {
+                                toggle_button(id, label, state.sort == sort, theme).on_click(
+                                    cx.listener(move |ws, _, _, cx| {
+                                        if ws.history.sort != sort {
+                                            ws.history.sort = sort;
+                                            ws.history.reset();
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                            }),
+                        ),
+                )
+            })
+            .when_some(state.view.exact_command(), |el, key| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            micro_button("history-back", t("返回统计", "Back to frequency"))
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.history.toggle_frequency();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family("monospace")
+                                .child(key.replace('\n', " ↵ ")),
+                        ),
+                )
+            });
         let active = pane
             .as_ref()
+            .filter(|_| state.view.exact_command().is_none())
             .and_then(|pane| pane.read(cx).running_history_command(log));
         let empty = if !enabled {
             t(
@@ -664,7 +841,7 @@ impl TerminalWorkspace {
             t("没有匹配的命令", "No matching commands")
         };
         let mut list_rows: Vec<AnyElement> = Vec::new();
-        if frequency && enabled && !matches.is_empty() {
+        if frequency && !matches.is_empty() {
             let host = matches.first().map(|entry| entry.host.as_str());
             list_rows.push(
                 div()
@@ -681,7 +858,13 @@ impl TerminalWorkspace {
                             .size(px(11.0))
                             .text_color(theme.muted_strong),
                     )
-                    .child(frequency_scope_text(state.current_host, host))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .child(frequency_scope_text(state.current_host, host)),
+                    )
                     .into_any_element(),
             );
         }
@@ -692,7 +875,7 @@ impl TerminalWorkspace {
                     .take(state.limit)
                     .enumerate()
                     .map(|(index, stat)| {
-                        self.render_history_stat(index + 1, stat, state.current_host, theme, cx)
+                        self.render_history_stat(index + 1, stat, matches[stat.latest], theme, cx)
                     }),
             );
         } else {
@@ -750,7 +933,11 @@ impl TerminalWorkspace {
             .when(state.settings, |el|el.child(self.render_history_settings(theme,pane.is_some(),cx)))
             .child(filters)
             .child(state.scroll.viewport("history-list",rows));
-        if animate_enter { enter_panel(panel, "history-enter", cx) } else { panel.into_any_element() }
+        if animate_enter {
+            enter_panel(panel, "history-enter", cx)
+        } else {
+            panel.into_any_element()
+        }
     }
 
     fn render_history_settings(
@@ -762,8 +949,7 @@ impl TerminalWorkspace {
         let apply = micro_button("history-apply", t("应用", "Apply")).on_click(cx.listener(
             |ws, _, _, cx| {
                 let value = ws.history.exclude.read(cx).value().to_string();
-                let history = cx.global_mut::<History>();
-                history.configure(history.enabled, value);
+                cx.global_mut::<History>().set_exclude(value);
                 ws.history.settings = false;
                 cx.notify();
             },
@@ -807,29 +993,110 @@ impl TerminalWorkspace {
             .into_any_element()
     }
 
+    fn history_actions(
+        &self,
+        entry: &Block,
+        key: &impl Fn(&str) -> SharedString,
+        host_count: usize,
+        shell: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let id = entry.id;
+        let expanded = self.history.expanded == Some(id);
+        let copy = entry.command.clone();
+        let fill = entry.command.clone();
+        let can_fill =
+            !entry.command.chars().any(char::is_control) && self.focused_pane_entity().is_some();
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(3.))
+            .child(
+                micro_button(
+                    key("expand"),
+                    if expanded {
+                        t("收起", "Collapse")
+                    } else {
+                        t("详情", "Details")
+                    },
+                )
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    ws.history.expanded = if expanded {
+                        ws.history.scroll.restore();
+                        None
+                    } else {
+                        ws.history.scroll.request(id.to_string());
+                        Some(id)
+                    };
+                    cx.notify();
+                })),
+            )
+            .child(
+                micro_button(key("insert"), t("填入终端", "Insert"))
+                    .disabled(!can_fill)
+                    .on_click(cx.listener(move |ws, _, window, cx| {
+                        if let Some(pane) = ws.focused_pane_entity() {
+                            if pane.update(cx, |view, cx| view.insert_history(&fill, cx)) {
+                                ws.focus_active_terminal(window, cx);
+                            } else {
+                                window.push_notification(
+                                    warning_notification(
+                                        t(
+                                            "请先回到空白的 Shell 提示符。",
+                                            "Return to an empty shell prompt first.",
+                                        ),
+                                        cx,
+                                    ),
+                                    cx,
+                                );
+                            }
+                        }
+                    })),
+            )
+            .child(history_convert_button(
+                key("convert"),
+                entry,
+                host_count,
+                shell,
+                cx,
+            ))
+            .child(
+                small_icon_button(key("copy"), IconName::Copy, t("复制命令", "Copy command"))
+                    .on_click(move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        window.push_notification(
+                            notice_notification(t("命令已复制", "Command copied"), cx),
+                            cx,
+                        );
+                    }),
+            )
+    }
+
     fn render_history_stat(
         &self,
         rank: usize,
         stat: &CommandStat,
-        current_host: bool,
+        entry: &Block,
         theme: &KunTheme,
         cx: &Context<Self>,
     ) -> AnyElement {
         let key = |kind: &str| SharedString::from(format!("history-stat-{rank}-{kind}"));
-        let fill = stat.command.clone();
-        let can_fill = !stat.command.chars().any(char::is_control)
-            && self.focused_pane_entity().is_some();
-        let can_view = !stat.command.chars().any(char::is_control);
-        let view_command = stat.command.clone();
-        let stamp = stamp_text(stat.last_started);
-        let host_label = stat_hosts_label(stat, current_host);
-        div()
+        let expanded = self.history.expanded == Some(entry.id);
+        let command = entry.command.clone();
+        let stamp = stamp_text(entry.started);
+        let host_label = stat_hosts_label(stat.host_count, entry);
+        let card = div()
             .id(key("card"))
             .p(px(9.))
             .rounded(px(7.))
             .bg(theme.canvas)
             .border_1()
-            .border_color(theme.line_soft)
+            .border_color(if expanded {
+                theme.primary
+            } else {
+                theme.line_soft
+            })
             .flex()
             .flex_col()
             .gap(px(5.))
@@ -856,7 +1123,15 @@ impl TerminalWorkspace {
                             .text_color(theme.accent_text())
                             .child(format!("×{}", stat.count)),
                     )
-                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(10.))
+                            .text_color(theme.secondary_text())
+                            .child(host_label),
+                    )
                     .child(
                         div()
                             .text_size(px(11.))
@@ -868,68 +1143,26 @@ impl TerminalWorkspace {
                 div()
                     .font_family("monospace")
                     .text_size(px(12.))
-                    .truncate()
-                    .child(stat.command.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(10.))
-                            .text_color(theme.secondary_text())
-                            .child(host_label),
-                    )
-                    .child(
-                        micro_button(key("insert"), t("填入终端", "Insert"))
-                            .disabled(!can_fill)
-                            .on_click(cx.listener(move |ws, _, window, cx| {
-                                if let Some(pane) = ws.focused_pane_entity() {
-                                    if pane.update(cx, |view, cx| view.insert_history(&fill, cx)) {
-                                        ws.focus_active_terminal(window, cx);
-                                    } else {
-                                        window.push_notification(
-                                            warning_notification(
-                                                t(
-                                                    "请先回到空白的 Shell 提示符。",
-                                                    "Return to an empty shell prompt first.",
-                                                ),
-                                                cx,
-                                            ),
-                                            cx,
-                                        );
-                                    }
-                                }
-                            })),
-                    )
-                    .child(history_convert_button(
-                        key("convert"),
-                        stat.command.clone(),
-                        stat.hosts.first().cloned().unwrap_or_default(),
-                        cx,
-                    ))
-                    .when(can_view, |el| {
-                        el.child(
-                            micro_button(key("records"), t("查看记录", "Records")).on_click(
-                                cx.listener(move |ws, _, window, cx| {
-                                    ws.history.view = HistoryView::Detail;
-                                    ws.history.expanded = None;
-                                    ws.history.search.update(cx, |input, cx| {
-                                        input.set_value(view_command.clone(), window, cx);
-                                    });
-                                    ws.history.reset();
-                                    cx.notify();
-                                }),
-                            ),
-                        )
+                    .when(!expanded, |el| el.truncate())
+                    .child(if expanded {
+                        command.clone()
+                    } else {
+                        command.replace('\n', " ↵ ")
                     }),
             )
-            .into_any_element()
+            .child(
+                self.history_actions(entry, &key, stat.host_count, stat.shell, cx)
+                    .child(div().flex_1())
+                    .child(
+                        micro_button(key("records"), t("查看记录", "Records")).on_click(
+                            cx.listener(move |ws, _, _, cx| {
+                                ws.history.show_records(&command);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        self.history.scroll.reveal(&entry.id.to_string(), card)
     }
 
     fn render_history_block(
@@ -952,10 +1185,6 @@ impl TerminalWorkspace {
             format!("{:.1} s", entry.elapsed_ms as f64 / 1000.)
         };
         let key = |kind: &str| SharedString::from(format!("history-{kind}-{id}"));
-        let copy = entry.command.clone();
-        let fill = entry.command.clone();
-        let can_fill =
-            !entry.command.chars().any(char::is_control) && self.focused_pane_entity().is_some();
         let block = div()
             .p(px(9.))
             .rounded(px(7.))
@@ -996,58 +1225,7 @@ impl TerminalWorkspace {
                     .child(entry.command.clone()),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(3.))
-                    .child(
-                        micro_button(
-                            key("expand"),
-                            if expanded {
-                                t("收起", "Collapse")
-                            } else {
-                                t("详情", "Details")
-                            },
-                        )
-                        .on_click(cx.listener(move |ws, _, _, cx| {
-                            ws.history.expanded = if expanded {
-                                ws.history.scroll.restore();
-                                None
-                            } else {
-                                ws.history.scroll.request(id.to_string());
-                                Some(id)
-                            };
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        micro_button(key("insert"), t("填入终端", "Insert"))
-                            .disabled(!can_fill)
-                            .on_click(cx.listener(move |ws, _, window, cx| {
-                                if let Some(pane) = ws.focused_pane_entity() {
-                                    if pane.update(cx, |view, cx| view.insert_history(&fill, cx)) {
-                                        ws.focus_active_terminal(window, cx);
-                                    } else {
-                                        window.push_notification(
-                                            warning_notification(
-                                                t(
-                                                    "请先回到空白的 Shell 提示符。",
-                                                    "Return to an empty shell prompt first.",
-                                                ),
-                                                cx,
-                                            ),
-                                            cx,
-                                        );
-                                    }
-                                }
-                            })),
-                    )
-                    .child(history_convert_button(
-                        key("convert"),
-                        entry.command.clone(),
-                        entry.host.clone(),
-                        cx,
-                    ))
+                self.history_actions(entry, &key, 1, source_shell(entry), cx)
                     .child(div().flex_1())
                     .child(
                         small_icon_button(
@@ -1062,20 +1240,6 @@ impl TerminalWorkspace {
                         .on_click(
                             cx.listener(move |_, _, _, cx| cx.global_mut::<History>().star(id)),
                         ),
-                    )
-                    .child(
-                        small_icon_button(
-                            key("copy"),
-                            IconName::Copy,
-                            t("复制命令", "Copy command"),
-                        )
-                        .on_click(move |_, window, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                            window.push_notification(
-                                notice_notification(t("命令已复制", "Command copied"), cx),
-                                cx,
-                            );
-                        }),
                     )
                     .child(
                         small_icon_button(

@@ -10,7 +10,7 @@ The items below reflect capabilities already implemented in the workspace.
 - [x] Tabs: new, switch, close, drag reorder, rename, pin, color tag, duplicate, bulk close, open in new window, reopen last 10 closed tabs. [Tab management](../../apps/kun-gpui/src/terminal_workspace/tabs.rs)
 - [x] Horizontal / vertical splits, drag dividers to resize, auto-collapse on pane close. [Workspace](../../apps/kun-gpui/src/terminal_workspace.rs)
 - [x] Title-bar menus and shortcuts: every platform shares the same five top-level menus — Session / Terminal / View / Help / About — rendered in the native system menu bar on macOS and embedded in the custom title bar with window controls on Windows / Linux; menus and shortcuts share one set of Actions for new tab, quick connect, close / reopen tab, split, search, clear, drawers, font size, about (opens Settings > About & updates), updates (bottom-right update notification that also pops up after background checks), diagnostics, and quit; terminal-only items are disabled on other pages, View checks the open drawer, and focus falls back to the app root so menu actions stay dispatchable. [App actions](../../apps/kun-gpui/src/app/actions.rs)
-- [x] Shortcut customization: the Settings > Shortcuts tab groups rebindable shortcuts by Session / Terminal / View, supports recording a new chord, conflict checks, and per-item / reset-all defaults; overrides persist to `config.json` and update the keymap immediately. [Shortcut settings](../../apps/kun-gpui/src/app/shortcuts.rs)
+- [x] Shortcut customization: the Settings > Quick Actions tab groups rebindable shortcuts by Session / Terminal / View, supports recording a new chord, conflict checks, and per-item / reset-all defaults; overrides persist to `config.json` and update the keymap immediately. [Shortcut settings](../../apps/kun-gpui/src/app/shortcuts.rs)
 - [x] Terminal buffer search, URL and OSC 8 link click-to-open. [Terminal interaction](../../apps/kun-gpui/src/terminal_view/interaction.rs)
 - [x] Background tab new-output dot, disconnected hollow dot. [Output alerts](../../apps/kun-gpui/src/terminal_view/output.rs)
 - [x] Exit reason classification: idle logout, network interruption, heartbeat timeout, normal exit, non-zero exit code, signal termination, and unknown. [Exit classification](../../crates/kun-terminal/src/exit.rs)
@@ -45,7 +45,7 @@ The items below reflect capabilities already implemented in the workspace.
 - [x] Switch user: controlled Bash command, single password send after echo is disabled, `su --session-command` login environment, login-mode Bash / Zsh. [Switch user](../../apps/kun-gpui/src/terminal_view/command_run/switch_user.rs)
 - [x] Multi-step interaction: wait-for-text matching, password line detection, timeout and cancel, stop on failure / disconnect. [Command execution](../../apps/kun-gpui/src/terminal_view/command_run.rs)
 - [x] Auto-run bound commands after SSH login. [Login commands](../../apps/kun-gpui/src/terminal_workspace/commands.rs)
-- [x] Command aliases: manage name / expansion / shells (Bash/Zsh, PowerShell, cmd) in Commands → Aliases; new sessions inject them into the current shell after the first prompt (without overriding existing definitions, editing startup files, or creating history blocks), and "Apply to current session" writes them on demand. [Aliases](../../crates/kun-proto/src/aliases.rs) · [Injection](../../apps/kun-gpui/src/terminal_view/aliases.rs)
+- [x] Command aliases: manage name / expansion / shells (Bash/Zsh, PowerShell, cmd) in Commands → Aliases; new sessions apply enabled aliases after the first prompt by default and skip existing definitions. Turning off automatic application in Quick Actions keeps “Apply to current session” available. [Aliases](../../crates/kun-proto/src/aliases.rs) · [Injection](../../apps/kun-gpui/src/terminal_view/aliases.rs)
 
 ## Cloud IDE
 
@@ -56,7 +56,7 @@ The items below reflect capabilities already implemented in the workspace.
 
 ## Command History and Blocks
 
-- [x] Global command history, up to 500 entries, filter by host / time / result / favorite, fill into input line without sending. [History view](../../apps/kun-gpui/src/terminal_view/history.rs)
+- [x] Global command history, on by default, shared toggle in Quick Actions and the history drawer, up to 500 entries, filter by host / time / result / favorite, fill into input line without sending. [History view](../../apps/kun-gpui/src/terminal_view/history.rs)
 - [x] Encrypted storage in `command-history.enc`, sensitive command filtering, extra exclusion keywords, skip leading space. [History storage](../../apps/kun-gpui/src/terminal_view/history/store.rs)
 - [x] Command blocks: status, duration, exit code, output preview, and failure highlighting. [Command blocks](../../apps/kun-gpui/src/terminal_view/history.rs)
 

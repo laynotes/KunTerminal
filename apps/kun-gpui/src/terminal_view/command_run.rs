@@ -531,6 +531,9 @@ impl TerminalView {
         };
         if run.plain {
             self.run_command_snippet(&step.send, cx);
+            // Automated login and directory changes use the normal paste path.
+            // Disarm its submit before the shell echoes anything back.
+            self.command_history.forget();
             return;
         }
         self.engine.reset_scroll();

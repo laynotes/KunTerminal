@@ -1,5 +1,5 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::motion;
+use gpui_kit::base::{TestSupportExt, motion};
 use gpui_kit::component::Icon;
 use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::button::ButtonVariants;
@@ -14,16 +14,17 @@ use gpui_kit::{
 };
 use kun_core::ConfigLoadResult;
 
-use super::controls::{action_button, compact_button, icon_button, list_button, toggle_button};
+use super::controls::{compact_button, icon_button, list_button, toggle_button};
 use crate::app::{KunTerminalApp, preferences::PreferenceInputs};
 use crate::i18n::tr;
+use crate::terminal_view::history::History;
 use crate::theme::{AppearanceMode, KunTheme, ThemeChoice, ThemeSkin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Basic,
     Terminal,
-    Shortcuts,
+    QuickActions,
     Ai,
     Diagnostics,
     About,
@@ -49,7 +50,7 @@ pub fn render_settings_view(
     let active_idx = match active_tab {
         SettingsTab::Basic => 0,
         SettingsTab::Terminal => 1,
-        SettingsTab::Shortcuts => 2,
+        SettingsTab::QuickActions => 2,
         SettingsTab::Ai => 3,
         SettingsTab::Diagnostics => 4,
         SettingsTab::About => 5,
@@ -79,10 +80,10 @@ pub fn render_settings_view(
             IconName::Terminal,
         ),
         (
-            SettingsTab::Shortcuts,
-            crate::i18n::tr("快捷键"),
-            crate::i18n::tr("自定义应用与终端快捷键"),
-            IconName::Keyboard,
+            SettingsTab::QuickActions,
+            tr("快捷操作"),
+            tr("命令历史、别名与键盘快捷键"),
+            IconName::Zap,
         ),
         (
             SettingsTab::Ai,
@@ -111,49 +112,29 @@ pub fn render_settings_view(
         .bg(theme.canvas)
         .text_color(theme.text)
         .child(
-            // Header matching SettingsWorkspace.jsx
             div()
+                .id("settings-header")
+                .h(px(40.0))
+                .flex_shrink_0()
                 .px(px(16.0))
-                .py(px(16.0))
                 .bg(theme.surface)
                 .border_b_1()
                 .border_color(theme.line)
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap(px(6.0))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            Icon::new(IconName::Settings)
-                                .size(px(17.0))
-                                .text_color(theme.accent_text()),
-                        )
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui_kit::FontWeight::BOLD)
-                                .child(crate::i18n::tr("系统设置")),
-                        ),
+                    Icon::new(IconName::Settings)
+                        .size(px(16.0))
+                        .text_color(theme.accent_text()),
                 )
                 .child(
                     div()
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .rounded(px(4.0))
-                        .bg(theme.canvas)
-                        .border_1()
-                        .border_color(theme.line_soft)
-                        .text_xs()
-                        .text_color(theme.muted_strong)
-                        .child(if config_info.loaded_from_disk {
-                            crate::i18n::tr("本地 config.json")
-                        } else {
-                            crate::i18n::tr("默认配置")
-                        }),
-                ),
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr("系统设置")),
+                )
+                .test_support(),
         )
         .child(
             div()
@@ -273,12 +254,18 @@ pub fn render_settings_view(
                                         cx,
                                     ))
                                     .into_any_element(),
-                                SettingsTab::Shortcuts => preferences.shortcuts.render(
-                                    theme,
-                                    &config_info.state.settings,
-                                    app,
-                                    cx,
-                                ),
+                                SettingsTab::QuickActions => div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.0))
+                                    .child(render_automation(theme, app.clone(), cx))
+                                    .child(preferences.shortcuts.render(
+                                        theme,
+                                        &config_info.state.settings,
+                                        app,
+                                        cx,
+                                    ))
+                                    .into_any_element(),
                                 SettingsTab::Ai => crate::app::ai_settings::render_ai_settings(
                                     ai_settings,
                                     config_info,
@@ -304,6 +291,67 @@ pub fn render_settings_view(
         .into_any_element()
 }
 
+fn render_automation(theme: &KunTheme, app: WeakEntity<KunTerminalApp>, cx: &App) -> AnyElement {
+    let history = cx.global::<History>();
+    let record = tr("自动记录历史命令");
+    let aliases = tr("自动应用别名");
+    let row = |title: &'static str, hint: &'static str, control: Switch| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .text_xs()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_color(theme.secondary_text()).child(hint)),
+            )
+            .child(control.small().accessibility_label(title))
+    };
+    setting_card(
+        theme,
+        "全局设置",
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(row(
+                record,
+                tr("所有窗口共享最近 500 条命令，加密保存在本机。命令前加空格可跳过记录。"),
+                Switch::new("settings-record-history")
+                    .checked(history.enabled)
+                    .disabled(history.read_only)
+                    .on_change(|enabled, _, cx| {
+                        cx.global_mut::<History>().set_enabled(*enabled);
+                    }),
+            ))
+            .when(history.failed, |el| {
+                el.child(
+                    div().text_xs().text_color(theme.error_text())
+                        .child(tr("命令历史读写失败，请检查配置目录及加密密钥。")),
+                )
+            })
+            .child(div().h(px(1.)).bg(theme.line_soft))
+            .child(row(
+                aliases,
+                tr("新建或重连时自动应用已启用的别名，编辑后同步到匹配的会话。关闭后仍可在「快捷命令 → 别名」中手动应用。"),
+                Switch::new("settings-auto-apply-aliases")
+                    .checked(crate::persistence::auto_apply_aliases(cx))
+                    .on_change(move |enabled, window, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            app.set_auto_apply_aliases(*enabled, window, cx);
+                        });
+                    }),
+            ))
+            .into_any_element(),
+    )
+}
+
 fn render_preferences(
     theme: &KunTheme,
     info: &ConfigLoadResult,
@@ -313,17 +361,10 @@ fn render_preferences(
     cx: &App,
 ) -> AnyElement {
     let saved = &info.state.settings;
-    let keepalive = inputs.keepalive.read(cx).value().trim().parse::<i32>();
-    let transfers = inputs.transfers.read(cx).value().trim().parse::<i32>();
-    let edited = if general {
-        keepalive != Ok(saved.keepalive) || transfers != Ok(saved.max_transfers)
-            || inputs.attempts.read(cx).value().trim().parse() != Ok(saved.ssh_reconnect.attempts)
-            || inputs.initial_delay.read(cx).value().trim().parse()
-                != Ok(saved.ssh_reconnect.initial_seconds)
-            || inputs.max_delay.read(cx).value().trim().parse()
-                != Ok(saved.ssh_reconnect.max_seconds)
+    let error = if general {
+        inputs.connection_error.or(inputs.error.as_deref())
     } else {
-        inputs.font.as_ref().is_some_and(|font| font.value(cx) != saved.terminal_font_family)
+        inputs.error.as_deref()
     };
     let form = if general {
         div()
@@ -473,7 +514,7 @@ fn render_preferences(
         } else {
             tr("终端字体")
         },
-        form.when_some(inputs.error.as_deref(), |el, error| {
+        form.when_some(error, |el, error| {
             el.child(
                 div()
                     .rounded(px(4.0))
@@ -484,43 +525,6 @@ fn render_preferences(
                     .child(crate::i18n::error(&error)),
             )
         })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .pt(px(6.0))
-                .border_t_1()
-                .border_color(theme.line_soft)
-                .when(edited, |el| {
-                    el.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.warning_text())
-                            .child(tr("未保存")),
-                    )
-                })
-                .when(!edited && inputs.saved_group.as_deref() == Some(&general), |el| {
-                    el.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.accent_text())
-                            .child(tr("已保存")),
-                    )
-                })
-                .child(
-                    action_button("save-preferences", tr("保存"))
-                        .primary()
-                        .icon(IconName::Save)
-                        .disabled(!edited)
-                        .on_click(move |_, window, cx| {
-                            let _ = app.update(cx, |app, cx| {
-                                app.save_preference_inputs(general, window, cx)
-                            });
-                        }),
-                ),
-        )
         .into_any_element(),
     )
 }
@@ -1061,7 +1065,7 @@ fn render_terminal_panel(
 ) -> AnyElement {
     let dec_cb = on_set_font_size.clone();
     let inc_cb = on_set_font_size.clone();
-    let font_card = setting_card(
+    setting_card(
         theme,
         "终端字号",
         div()
@@ -1095,24 +1099,7 @@ fn render_terminal_panel(
                     .on_click(move |_, window, cx| on_set_font_size(14.0, window, cx)),
             )
             .into_any_element(),
-    );
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(font_card)
-        .child(setting_card(
-            theme,
-            "命令别名",
-            div()
-                .text_xs()
-                .text_color(theme.secondary_text())
-                .child(tr(
-                    "在终端右侧「快捷命令 → 别名」中管理。新会话启动时会自动注入当前 Shell；不会修改 ~/.zshrc、$PROFILE 或注册表，嵌套 Shell 不继承。",
-                ))
-                .into_any_element(),
-        ))
-        .into_any_element()
+    )
 }
 
 fn render_about_panel(

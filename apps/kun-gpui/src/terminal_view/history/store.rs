@@ -1,5 +1,5 @@
-// History is opt-in. Never persist terminal output, active sessions or PTY
-// input, and keep this data separate from config backups and diagnostics.
+// Never persist terminal output, active sessions or PTY input. Keep history
+// separate from config backups and diagnostics.
 use std::{fs, io::Write, path::PathBuf};
 
 use gpui_kit::{App, Global};
@@ -18,6 +18,9 @@ pub(crate) struct Block {
     pub command: String,
     pub host: String,
     pub connection: Option<String>,
+    // Old entries have no reliable shell. Let the user choose when converting them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shell: String,
     pub started: i64,
     pub elapsed_ms: u64,
     pub exit: Option<i32>,
@@ -28,7 +31,7 @@ pub(crate) struct Block {
     pub output: Option<String>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct History {
     pub enabled: bool,
@@ -45,6 +48,20 @@ pub(crate) struct History {
 }
 
 impl Global for History {}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            exclude: String::new(),
+            entries: Vec::new(),
+            failed: false,
+            read_only: false,
+            generation: 0,
+            directory: None,
+        }
+    }
+}
 
 impl History {
     pub fn init(cx: &mut App) {
@@ -75,6 +92,7 @@ impl History {
                 serde_json::from_str::<Self>(&json).ok()
             })()
             .unwrap_or_else(|| Self {
+                enabled: false,
                 failed: true,
                 read_only: true,
                 ..Self::default()
@@ -114,11 +132,24 @@ impl History {
         .is_none();
     }
 
-    pub fn configure(&mut self, enabled: bool, exclude: String) {
-        if self.read_only {
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        if self.read_only || (self.enabled == enabled && !self.failed) {
             return;
         }
         self.enabled = enabled;
+        self.generation += 1;
+        self.save();
+        // Never continue recording after a failed opt-out, or start recording
+        // when a previous opt-out couldn't be replaced on disk.
+        if self.failed {
+            self.enabled = false;
+        }
+    }
+
+    pub(crate) fn set_exclude(&mut self, exclude: String) {
+        if self.read_only {
+            return;
+        }
         self.exclude = exclude;
         self.generation += 1;
         self.save();
@@ -273,6 +304,7 @@ mod tests {
             command: command.into(),
             host: "Demo".into(),
             connection: Some("demo".into()),
+            shell: "posix".into(),
             started: 10,
             elapsed_ms: 420,
             exit: Some(0),
@@ -283,14 +315,13 @@ mod tests {
     }
 
     #[test]
-    fn starts_disabled_and_persists_only_encrypted_metadata() {
+    fn starts_enabled_and_persists_only_encrypted_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let load = || History::load(Some(dir.path().to_owned()));
         let mut log = load();
-        assert!(!log.enabled);
-        log.push(entry("pwd"));
+        assert!(log.enabled);
         assert!(dir.path().read_dir().unwrap().next().is_none());
-        log.configure(true, "private".into());
+        log.set_exclude("private".into());
         for command in ["echo good", "echo private", "ls .env"] {
             log.push(entry(command));
         }
@@ -306,6 +337,7 @@ mod tests {
         let block = &reopened.entries[0];
         assert!(block.starred && block.output.is_none() && block.session.is_empty());
         assert_eq!(block.command, "echo good");
+        assert_eq!(block.shell, "posix");
         reopened.remove(id);
         assert!(load().entries.is_empty());
         reopened.push(entry("pwd"));
@@ -314,12 +346,57 @@ mod tests {
     }
 
     #[test]
+    fn explicit_opt_out_survives_restart_and_preserves_filters_and_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = || History::load(Some(dir.path().to_owned()));
+        let mut log = load();
+        log.push(entry("pwd"));
+        log.set_exclude("private".into());
+        log.set_enabled(false);
+        let mut reopened = load();
+        assert!(!reopened.enabled);
+        reopened.push(entry("ls"));
+        reopened.set_enabled(true);
+        let mut resumed = load();
+        assert!(resumed.enabled);
+        assert_eq!(resumed.exclude, "private");
+        resumed.push(entry("echo private"));
+        assert_eq!(resumed.entries.len(), 1);
+        assert_eq!(resumed.entries[0].command, "pwd");
+    }
+
+    #[test]
+    fn failed_toggle_leaves_recording_off_and_allows_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("command-history.enc");
+        let mut log = History::load(Some(dir.path().to_owned()));
+        fs::create_dir(&path).unwrap();
+        log.set_enabled(false);
+        assert!(log.failed && !log.enabled);
+        log.set_enabled(true);
+        assert!(log.failed && !log.enabled);
+        fs::remove_dir(&path).unwrap();
+        log.set_enabled(false);
+        assert!(!log.failed && !log.enabled);
+        assert!(!History::load(Some(dir.path().to_owned())).enabled);
+    }
+
+    #[test]
+    fn legacy_history_does_not_guess_a_shell() {
+        let mut legacy = serde_json::to_value(entry("pwd")).unwrap();
+        legacy.as_object_mut().unwrap().remove("shell");
+        let block: Block = serde_json::from_value(legacy).unwrap();
+        assert!(block.shell.is_empty());
+        assert_eq!(block.command, "pwd");
+    }
+
+    #[test]
     fn unreadable_logs_cannot_be_replaced_with_a_fresh_key() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("command-history.enc");
         fs::write(&path, "enc:v1:invalid-data").unwrap();
         let mut history = History::load(Some(dir.path().to_owned()));
-        history.configure(true, String::new());
+        history.set_enabled(true);
         history.clear();
         assert!(history.failed && history.read_only && !history.enabled);
         assert_eq!(fs::read_to_string(path).unwrap(), "enc:v1:invalid-data");
@@ -329,7 +406,6 @@ mod tests {
     #[test]
     fn history_retains_only_the_latest_commands() {
         let mut log = History::default();
-        log.configure(true, String::new());
         for i in 0..MAX_ENTRIES + 2 {
             log.push(entry(&format!("echo {i}")));
         }

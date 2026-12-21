@@ -11,6 +11,7 @@ use kun_proto::{CommandAlias, CustomCommand};
 use kun_terminal::TerminalEngine;
 
 use super::{KunTheme, TerminalSessionStatus, TerminalView};
+use crate::persistence::auto_apply_aliases;
 
 /// Emitted when injected aliases or conflicts for this session change.
 pub(crate) struct AliasStateChanged;
@@ -61,8 +62,6 @@ pub(super) struct AliasFeedback {
 pub(super) struct AliasEcho {
     probe: EchoProbe,
     done: bool,
-    markers: Vec<u8>,
-    conflicts: Vec<String>,
 }
 
 #[derive(Default)]
@@ -76,6 +75,7 @@ struct EchoState {
     line: String,
     carriage: bool,
     saw_newline: bool,
+    conflicts: Vec<String>,
 }
 
 impl vte::Perform for EchoState {
@@ -93,6 +93,19 @@ impl vte::Perform for EchoState {
         match byte {
             b'\r' => self.carriage = true,
             b'\n' => {
+                // Match a complete output line, never the echoed guard
+                // command. VTE keeps split UTF-8/ANSI sequences and CRLF
+                // across reads. cmd.exe can leave a space before "||".
+                if let Some(name) = self
+                    .line
+                    .trim_end()
+                    .strip_prefix(kun_proto::ALIAS_CONFLICT_MARKER)
+                    .and_then(|suffix| suffix.strip_prefix(' '))
+                    && !name.is_empty()
+                    && !name.contains(char::is_whitespace)
+                {
+                    self.conflicts.push(name.to_owned());
+                }
                 self.carriage = false;
                 self.line.clear();
                 self.saw_newline = true;
@@ -137,52 +150,6 @@ impl AliasEcho {
         Self {
             probe: EchoProbe::default(),
             done: false,
-            markers: Vec::new(),
-            conflicts: Vec::new(),
-        }
-    }
-
-    fn scan_markers(&mut self, bytes: &[u8]) {
-        const MARKER: &[u8] = kun_proto::ALIAS_CONFLICT_MARKER.as_bytes();
-        self.markers.extend_from_slice(bytes);
-        loop {
-            let Some(pos) = self
-                .markers
-                .windows(MARKER.len())
-                .position(|window| window == MARKER)
-            else {
-                break;
-            };
-            let after = pos + MARKER.len();
-            let start = after + usize::from(self.markers.get(after) == Some(&b' '));
-            let Some(rel_end) = self.markers[start..]
-                .iter()
-                .position(|b| b.is_ascii_whitespace() || *b < 0x20)
-            else {
-                if pos > 0 {
-                    self.markers.drain(..pos);
-                }
-                break;
-            };
-            let end = start + rel_end;
-            if end > start {
-                let name = String::from_utf8_lossy(&self.markers[start..end])
-                    .trim()
-                    .to_owned();
-                if !name.is_empty()
-                    && !self
-                        .conflicts
-                        .iter()
-                        .any(|existing| existing.eq_ignore_ascii_case(&name))
-                {
-                    self.conflicts.push(name);
-                }
-            }
-            self.markers.drain(..end.min(self.markers.len()));
-        }
-        if self.markers.len() > 4096 {
-            let drop = self.markers.len() - 1024;
-            self.markers.drain(..drop);
         }
     }
 
@@ -190,7 +157,6 @@ impl AliasEcho {
         if self.done {
             return bytes.to_vec();
         }
-        self.scan_markers(bytes);
         self.probe.feed(bytes);
         if self.probe.at_prompt() {
             self.done = true;
@@ -233,12 +199,22 @@ impl TerminalView {
     /// Filter output before it reaches the terminal grid. Returns `None` when
     /// no alias echo filter is active.
     pub(super) fn hide_alias_echo(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
-        let mut filter = self.alias_echo.take()?;
+        let filter = self.alias_echo.as_mut()?;
         let output = filter.feed(bytes);
+        // Commit each completed marker immediately. The fallback may fire
+        // between the conflict response and a delayed or missing prompt.
+        for name in filter.probe.state.conflicts.drain(..) {
+            if self
+                .alias_inject
+                .as_ref()
+                .is_some_and(|inject| inject.names.contains(&name))
+                && !self.pending_alias_conflicts.contains(&name)
+            {
+                self.pending_alias_conflicts.push(name);
+            }
+        }
         if filter.is_done() {
-            self.pending_alias_conflicts = std::mem::take(&mut filter.conflicts);
-        } else {
-            self.alias_echo = Some(filter);
+            self.alias_echo = None;
         }
         Some(output)
     }
@@ -271,7 +247,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.alias_inject = None;
-        if line.is_empty() || count == 0 {
+        if !auto_apply_aliases(cx) || line.is_empty() || count == 0 {
             self.continue_after_alias(after, cx);
             return;
         }
@@ -304,7 +280,8 @@ impl TerminalView {
     /// Reconcile the current shell with an edited alias list. Applies now when
     /// the shell is idle at a prompt, otherwise waits for the next prompt.
     pub(crate) fn sync_aliases(&mut self, aliases: &[CommandAlias], cx: &mut Context<Self>) {
-        if self.status != TerminalSessionStatus::Active
+        if !auto_apply_aliases(cx)
+            || self.status != TerminalSessionStatus::Active
             || !kun_proto::shell_supported(&self.shell)
         {
             return;
@@ -315,6 +292,10 @@ impl TerminalView {
 
     fn try_flush_alias_sync(&mut self, cx: &mut Context<Self>) {
         if self.alias_inject.is_some() || self.pending_alias_sync.is_none() {
+            return;
+        }
+        if !auto_apply_aliases(cx) {
+            self.pending_alias_sync = None;
             return;
         }
         if self.alias_ready().is_err() {
@@ -368,6 +349,23 @@ impl TerminalView {
         }
     }
 
+    /// Stop only pending automatic writes. Already sent scripts still need
+    /// their echo filtered and ownership/conflict information collected.
+    pub(super) fn stop_automatic_aliases(&mut self, cx: &mut Context<Self>) {
+        self.pending_alias_sync = None;
+        let had_prompt = self.alias_inject.as_ref().is_some_and(|inject| {
+            inject.phase == Phase::Waiting && inject.settle.is_some()
+        });
+        self.cancel_pending_alias_inject(cx);
+        // If the prompt already arrived, there will be no alias echo or
+        // second prompt to wake the deferred login/directory action.
+        if had_prompt && self.awaiting_login_prompt()
+            && let Some(line) = self.prompt_at_cursor()
+        {
+            self.observe_command_output(line.as_bytes(), cx);
+        }
+    }
+
     /// Prompt detection for alias injection reads the cursor row from the
     /// terminal grid instead of the history line parser. The history parser
     /// stops trusting a line after cursor-movement sequences (common in
@@ -378,29 +376,27 @@ impl TerminalView {
             && self.capture.is_none()
             && self.ime_marked_text.is_empty()
             && !self.engine.is_alt_screen()
-            && self.prompt_at_cursor()
+            && self.prompt_at_cursor().is_some()
     }
 
-    fn prompt_at_cursor(&self) -> bool {
+    fn prompt_at_cursor(&self) -> Option<String> {
         let snap = self.engine.snapshot(&self.palette());
         if snap.mode_alt_screen || snap.cursor.row >= snap.rows || snap.cols == 0 {
-            return false;
+            return None;
         }
         let col = snap.cursor.col.min(snap.cols);
         if col == 0 {
-            return false;
+            return None;
         }
         let start = snap.cursor.row * snap.cols;
-        let Some(cells) = snap.cells.get(start..start + snap.cols) else {
-            return false;
-        };
+        let cells = snap.cells.get(start..start + snap.cols)?;
         // The cursor must be at the end of the line; otherwise the user has
         // typed text or moved the cursor inside an existing line.
         if cells[col..]
             .iter()
             .any(|cell| cell.c != ' ' && cell.c != '\0' && !cell.wide_spacer)
         {
-            return false;
+            return None;
         }
         let mut line = String::new();
         for cell in &cells[..col] {
@@ -408,15 +404,15 @@ impl TerminalView {
                 line.push(cell.c);
             }
         }
-        super::history::looks_like_prompt(&line)
+        super::history::looks_like_prompt(&line).then_some(line)
     }
 
     /// Called after history observation for every output chunk.
     pub(super) fn observe_alias_output(&mut self, cx: &mut Context<Self>) {
         let phase = self.alias_inject.as_ref().map(|inject| inject.phase);
-        let ready = self.alias_prompt_ready();
         match phase {
             Some(Phase::Waiting) => {
+                let ready = self.alias_prompt_ready();
                 let Some(inject) = self.alias_inject.as_mut() else {
                     return;
                 };
@@ -437,7 +433,7 @@ impl TerminalView {
                 // probe; the visible grid still shows the old prompt.
                 let completed = match &self.alias_echo {
                     Some(filter) => filter.is_done(),
-                    None => ready,
+                    None => self.alias_prompt_ready(),
                 };
                 if completed {
                     self.finish_alias_inject(cx);
@@ -451,6 +447,10 @@ impl TerminalView {
     }
 
     fn send_alias_inject(&mut self, cx: &mut Context<Self>) {
+        if !auto_apply_aliases(cx) {
+            self.stop_automatic_aliases(cx);
+            return;
+        }
         let ready = self.alias_prompt_ready();
         let Some(mut inject) = self.alias_inject.take() else {
             return;
@@ -483,28 +483,31 @@ impl TerminalView {
             return;
         };
         self.command_history.forget();
-        self.alias_echo = None;
+        // An active echo filter means the fallback fired before the prompt.
+        let confirmed = self.alias_echo.take().is_none();
         if inject.phase == Phase::Sent {
-            let pending = std::mem::take(&mut self.pending_alias_conflicts);
-            let conflicts: Vec<String> = pending
-                .into_iter()
-                .filter(|name| inject.names.iter().any(|n| n.eq_ignore_ascii_case(name)))
-                .collect();
-            // A conflicting alias belongs to the user's shell; never track it
-            // as ours so disabling/removing it will not unset the original.
+            let conflicts = std::mem::take(&mut self.pending_alias_conflicts);
+            // Never claim new names on timeout. A later edit must probe
+            // them again instead of overwriting or deleting user aliases.
             self.applied_aliases = inject
                 .names
-                .iter()
-                .filter(|name| !conflicts.iter().any(|c| c.eq_ignore_ascii_case(name)))
-                .cloned()
+                .into_iter()
+                .filter(|name| confirmed || self.applied_aliases.contains(name))
+                .filter(|name| !conflicts.contains(name))
                 .collect();
             let applied = self.applied_aliases.len();
-            self.alias_conflicts = conflicts.clone();
+            self.alias_conflicts = conflicts;
             cx.emit(AliasStateChanged);
             if !inject.silent {
-                if applied > 0 {
+                if !confirmed {
+                    self.show_alias_feedback(
+                        crate::i18n::tr("等待提示超时，未确认别名是否生效").to_owned(),
+                        false,
+                        cx,
+                    );
+                } else if applied > 0 {
                     self.show_alias_feedback(applied_message(applied), true, cx);
-                } else if !conflicts.is_empty() {
+                } else if !self.alias_conflicts.is_empty() {
                     self.show_alias_feedback(
                         crate::i18n::tr("检测到已存在").to_owned(),
                         false,

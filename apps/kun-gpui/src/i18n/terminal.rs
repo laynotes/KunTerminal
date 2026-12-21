@@ -227,6 +227,17 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "已删除别名" => "Deleted alias",
         "展开为" => "Expands to",
         "适用 Shell" => "Shells",
+        "全部 Shell" => "All shells",
+        "启用并同步" => "Enable and sync",
+        "在所有匹配的会话中启用或停用" => {
+            "Enable or disable in all matching sessions"
+        }
+        "等待提示超时，未确认别名是否生效" => {
+            "Timed out waiting for the prompt. Alias changes are unconfirmed."
+        }
+        "命令将以明文保存到配置文件，清空历史不会删除它。请先移除敏感信息。" => {
+            "This command will be saved as plain text in your configuration and kept after you clear history. Remove sensitive information first."
+        }
         "启用" => "Enabled",
         "已停用" => "Disabled",
         "注入预览" => "Injection preview",
@@ -239,18 +250,22 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "不适用于当前 Shell" => "Not used by this shell",
         "当前 Shell 没有适用的别名" => "No aliases for this shell",
         "检测到已存在" => "Already exists",
+        "当前会话冲突" => "Session conflict",
         "当前 Shell 暂不支持自动注入" => "Alias injection is not supported for this shell",
         "请先回到空闲的命令提示符" => "Return to an idle command prompt first",
         "当前 Shell 没有可用的命令别名" => "No command aliases apply to this shell",
         "填写有效的别名、展开内容并选择 Shell 后显示注入命令。" => {
             "Enter a valid alias and expansion and pick a shell to preview the injected command."
         }
-        "别名仅注入当前会话的 Shell，不修改 ~/.zshrc、$PROFILE 或注册表；嵌套 Shell 不继承。" => {
-            "Aliases are injected into this shell session only. ~/.zshrc, $PROFILE and the registry are not modified, and nested shells do not inherit them."
+        "启用后，别名会同步到本窗口中匹配的会话和后续新会话。不会修改 Shell 启动文件或注册表。" => {
+            "Enabled aliases sync to matching sessions in this window and future matching sessions. Shell profiles and the registry stay unchanged."
+        }
+        "不会修改 Shell 启动文件或注册表。嵌套 Shell 不继承别名。" => {
+            "Shell profiles and the registry stay unchanged. Nested shells do not inherit aliases."
         }
         "命令别名" => "Command aliases",
-        "在终端右侧「快捷命令 → 别名」中管理。新会话启动时会自动注入当前 Shell；不会修改 ~/.zshrc、$PROFILE 或注册表，嵌套 Shell 不继承。" => {
-            "Manage aliases in Commands → Aliases on the right side of the terminal. New sessions inject them into the current shell automatically. ~/.zshrc, $PROFILE and the registry are not modified, and nested shells do not inherit them."
+        "自动应用已关闭。可手动应用到当前会话，或在「快捷操作」中开启自动应用。" => {
+            "Automatic application is off. Apply aliases to the current session manually or enable automatic application in Quick Actions."
         }
         "请填写别名" => "Enter an alias",
         "展开内容不能为空" => "Expansion cannot be empty",

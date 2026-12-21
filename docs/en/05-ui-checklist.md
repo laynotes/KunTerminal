@@ -16,7 +16,7 @@ This checklist defines layout specs and key interaction constraints for the desk
 | Right drawer | Quick commands `360px`, AI Copilot `380px`; port forwarding and command history share the right space |
 | Status bar | Follows the current split; collapses secondary metrics in narrow windows |
 | Cloud IDE | `260px` file tree, multi-tab editor, embedded SSH terminal; regions collapse and dividers drag |
-| Settings page | Left category navigation, themes shown as cards, a Shortcuts tab for recording bindings and resetting defaults, and dedicated tabs for AI config and assets |
+| Settings page | Left category navigation, themes shown as cards, a Quick Actions tab for history recording, alias application, and keyboard shortcuts, and dedicated tabs for AI config and assets |
 | Bottom console | Collapsible communication monitor console on non-terminal / IDE pages |
 
 ## 2. Key Interactions

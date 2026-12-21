@@ -1,4 +1,5 @@
 use super::*;
+use crate::persistence::AutoApplyAliases;
 use crate::theme::ThemeSkin;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, test::TestWindowExt};
 use kun_core::ConfigStore;
@@ -252,7 +253,10 @@ fn generic_daemon_login_waits_for_each_prompt_and_never_reuses_password(cx: &mut
 
 #[gpui_kit::test]
 fn ordinary_login_uses_bracketed_paste_once_only_after_shell_prompt(cx: &mut TestAppContext) {
+    use crate::terminal_view::history::History;
+    cx.update(History::init);
     let (s, cx) = Session::new(cx, false);
+    s.replay("user@host ~ % echo previous\r\nprevious\r\n", cx);
     s.pane.update(cx, |view, cx| {
         view.start_login_command(
             CustomCommand {
@@ -267,9 +271,24 @@ fn ordinary_login_uses_bracketed_paste_once_only_after_shell_prompt(cx: &mut Tes
     s.assert_input(&[]);
     s.output("user@host ~ % \x1b[?2004h", cx);
     cx.executor().advance_clock(SETTLE);
-    s.output("\r\nuser@host ~ % ", cx);
+    s.output("pwd\r\n/home/user\r\nuser@host ~ % ", cx);
     cx.executor().advance_clock(SETTLE);
     s.assert_input(&["\x1b[200~pwd\x1b[201~", "\r"]);
+    cx.update(|_, app| {
+        assert!(app.global::<History>().enabled);
+        assert!(app.global::<History>().entries.is_empty());
+    });
+    // A user submitting the same command afterwards is still recorded.
+    s.pane.update(cx, |view, cx| {
+        view.write_bytes(b"pwd", cx);
+        view.write_bytes(b"\r", cx);
+    });
+    s.output("pwd\r\n/home/user\r\nuser@host ~ % ", cx);
+    cx.update(|_, app| {
+        let entries = &app.global::<History>().entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].command, "pwd");
+    });
 }
 
 #[gpui_kit::test]
@@ -859,6 +878,98 @@ fn manual_alias_apply_requires_idle_supported_shell_and_reports_feedback(
 }
 
 #[gpui_kit::test]
+fn alias_auto_apply_off_keeps_directory_action_and_manual_apply(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    cx.update(|_, app| app.set_global(AutoApplyAliases(false)));
+    let definition = "alias ll='ls -l'";
+    s.pane.update(cx, |view, cx| {
+        view.shell = "posix".into();
+        view.pending_directory = Some("/srv".into());
+        view.start_alias_injection(
+            definition.into(),
+            1,
+            vec!["ll".into()],
+            Some(crate::terminal_view::AfterInject::Directory),
+            cx,
+        );
+        assert!(view.alias_inject.is_none());
+        assert!(view.awaiting_login_prompt());
+    });
+    s.output("user@host ~ % ", cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    s.assert_input(&["cd -- '/srv'", "\r"]);
+    s.output("\r\nuser@host /srv % ", cx);
+    s.pane.update(cx, |view, cx| {
+        view.apply_alias_script(definition.into(), 1, vec!["ll".into()], cx)
+            .unwrap();
+    });
+    s.output("\r\nuser@host /srv % ", cx);
+    s.pane.update(cx, |view, cx| {
+        view.sync_aliases(&[], cx);
+        assert_eq!(view.applied_alias_names(), &["ll"]);
+        assert!(view.pending_alias_sync.is_none());
+    });
+    s.assert_input(&["cd -- '/srv'", "\r", "alias ll='ls -l'\r"]);
+}
+
+#[gpui_kit::test]
+fn alias_disable_during_settle_preserves_the_first_login_prompt(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    s.pane.update(cx, |view, cx| {
+        view.shell = "posix".into();
+        let command = CustomCommand {
+            command: "pwd".into(),
+            ..Default::default()
+        };
+        view.start_alias_injection(
+            "alias ll='ls -l'".into(),
+            1,
+            vec!["ll".into()],
+            Some(crate::terminal_view::AfterInject::Login(command)),
+            cx,
+        );
+    });
+    s.output("user@host ~ % ", cx);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.update(|_, app| app.set_global(AutoApplyAliases(false)));
+    cx.run_until_parked();
+    s.pane.read_with(cx, |view, _| assert!(view.alias_inject.is_none()));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    s.assert_input(&["pwd", "\r"]);
+}
+
+#[gpui_kit::test]
+fn alias_reenable_does_not_resume_stale_edits(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let aliases = [kun_proto::CommandAlias {
+        name: "ll".into(),
+        expansion: "ls -l".into(),
+        ..Default::default()
+    }];
+    s.pane.update(cx, |view, cx| {
+        view.shell = "posix".into();
+        view.sync_aliases(&aliases, cx);
+        assert!(view.pending_alias_sync.is_some());
+    });
+    cx.update(|_, app| app.set_global(AutoApplyAliases(false)));
+    cx.run_until_parked();
+    cx.update(|_, app| app.set_global(AutoApplyAliases(true)));
+    s.output("user@host ~ % ", cx);
+    s.assert_input(&[]);
+    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    let sync = kun_proto::alias_injection(&aliases, "posix").unwrap();
+    s.assert_input(&[&format!("{}\r", sync.line)]);
+    // A sent line must still be reconciled even if automatic application
+    // gets disabled while its echo is in flight.
+    cx.update(|_, app| app.set_global(AutoApplyAliases(false)));
+    s.output("\r\nuser@host ~ % ", cx);
+    s.pane.read_with(cx, |view, _| {
+        assert_eq!(view.applied_alias_names(), &["ll"]);
+        assert!(view.alias_inject.is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn alias_sync_updates_existing_shell_overwrites_edits_and_removes_disabled(cx: &mut TestAppContext) {
     let (s, cx) = Session::new(cx, false);
     let alias = |name: &str, expansion: &str, enabled: bool| kun_proto::CommandAlias {
@@ -907,6 +1018,75 @@ fn alias_sync_updates_existing_shell_overwrites_edits_and_removes_disabled(cx: &
     s.pane.read_with(cx, |view, _| {
         assert!(view.applied_aliases.is_empty());
         assert!(view.alias_inject.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn alias_timeout_preserves_conflicts_and_rechecks_unconfirmed_names(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let alias = |name: &str| kun_proto::CommandAlias {
+        name: name.into(),
+        expansion: "ls -l".into(),
+        ..Default::default()
+    };
+    let aliases = [alias("ll"), alias("la")];
+    let first = kun_proto::alias_injection(&aliases, "posix").unwrap();
+    let first_line = format!("{}\r", first.line);
+    s.output("user@host ~ % ", cx);
+    s.pane.update(cx, |view, cx| {
+        view.shell = "posix".into();
+        view.sync_aliases(&aliases, cx);
+    });
+    s.assert_input(&[&first_line]);
+    s.output("\r\n__KUN_ALIAS_EX", cx);
+    s.output("ISTS__ ll\r\n", cx);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.alias_inject.is_none());
+        assert_eq!(view.alias_conflicts(), &["ll"]);
+        assert!(view.applied_alias_names().is_empty());
+    });
+
+    // Removing the conflicting name sends no unalias, and the unconfirmed
+    // name must go through the guard again even if its expansion changed.
+    s.output("\r\nuser@host ~ % ", cx);
+    let edited = kun_proto::CommandAlias {
+        expansion: "ls -la".into(),
+        ..alias("la")
+    };
+    s.pane
+        .update(cx, |view, cx| view.sync_aliases(&[edited], cx));
+    s.assert_input(&[
+        &first_line,
+        " if type la >/dev/null 2>&1; then echo __KUN_ALIAS_EXISTS__ la; else alias la='ls -la'; fi\r",
+    ]);
+}
+
+#[gpui_kit::test]
+fn cmd_alias_echo_ignores_guards_and_handles_split_conflict_lines(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let aliases = ["ll", "la"].map(|name| kun_proto::CommandAlias {
+        name: name.into(),
+        expansion: "dir /a".into(),
+        shells: vec!["cmd".into()],
+        ..Default::default()
+    });
+    let script = kun_proto::alias_injection(&aliases, "cmd").unwrap();
+    s.output("C:\\Users\\tester> ", cx);
+    s.pane.update(cx, |view, cx| {
+        view.shell = "cmd".into();
+        view.sync_aliases(&aliases, cx);
+    });
+    s.assert_input(&[&format!("{}\r", script.line)]);
+    s.output(&script.line, cx);
+    s.output("\r\n\x1b[32m__KUN_A", cx);
+    s.output("LIAS_EXISTS__ l", cx);
+    s.output("a\x1b[0m \r", cx);
+    s.output("\n__KUN_ALIAS_EXISTS__ la\r\nC:\\Users\\tester> ", cx);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.alias_inject.is_none());
+        assert_eq!(view.alias_conflicts(), &["la"]);
+        assert_eq!(view.applied_alias_names(), &["ll"]);
     });
 }
 

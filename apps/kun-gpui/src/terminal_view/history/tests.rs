@@ -25,6 +25,23 @@ fn prompt_detection_is_live_and_independent_of_recording() {
 }
 
 #[test]
+fn disabling_and_reenabling_history_discards_in_flight_commands() {
+    let mut log = History::default();
+    let mut rec = Recorder::default();
+    assert!(rec.sync(Some(&log)));
+    rec.feed(b"u@host $ ");
+    submit(&mut rec, b"echo previous\r\n");
+    assert!(rec.stream.running.is_some());
+    log.set_enabled(false);
+    log.set_enabled(true);
+    assert!(rec.sync(Some(&log)));
+    rec.feed(b"previous\r\nu@host $ ");
+    assert!(rec.stream.finished.is_none());
+    submit(&mut rec, b"pwd\r\n/tmp\r\nu@host $ ");
+    assert_eq!(rec.stream.finished.unwrap().command, "pwd");
+}
+
+#[test]
 fn identity_requires_integration_and_is_invalidated_on_input_or_switch() {
     let mut rec = Recorder::default();
     rec.feed(b"[root@host ~]# \x1b]777;KunUser;root\x07");

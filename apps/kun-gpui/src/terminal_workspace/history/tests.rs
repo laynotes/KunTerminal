@@ -29,6 +29,7 @@ fn block(command: &str, host: &str, started: i64) -> Block {
         id: Uuid::new_v4(),
         command: command.into(),
         host: host.into(),
+        shell: "posix".into(),
         connection: Some(host.into()),
         started,
         elapsed_ms: 1,
@@ -41,7 +42,7 @@ fn block(command: &str, host: &str, started: i64) -> Block {
 
 #[test]
 fn frequency_stats_merge_identical_commands_and_sort() {
-    let entries = vec![
+    let entries = [
         block("ls -l", "a", 10),
         block("pwd", "a", 20),
         block("ls -l", "b", 30),
@@ -51,23 +52,113 @@ fn frequency_stats_merge_identical_commands_and_sort() {
         block("echo later", "b", 70),
         block("   ", "a", 60),
     ];
-    let stats = aggregate_history(entries.iter());
+    let mut cache = FrequencyCache::default();
+    let stats = cache.rows(&entries.each_ref(), FrequencySort::Count);
     assert_eq!(stats.len(), 4);
-    assert_eq!(stats[0].command, "ls -l");
+    assert_eq!(entries[stats[0].latest].command, "ls -l");
     assert_eq!(stats[0].count, 3);
-    assert_eq!(stats[0].last_started, 30);
-    assert_eq!(stats[0].hosts, vec!["a", "b"]);
-    assert_eq!(stats[1].command, "pwd");
+    assert_eq!(entries[stats[0].latest].started, 30);
+    assert_eq!(entries[stats[0].latest].host, "b");
+    assert_eq!(stats[0].host_count, 2);
+    assert_eq!(stats[0].shell, Some("posix"));
+    assert_eq!(entries[stats[1].latest].command, "pwd");
     assert_eq!(stats[1].count, 2);
-    assert_eq!(stats[1].last_started, 40);
-    assert_eq!(stats[1].hosts, vec!["a"]);
+    assert_eq!(
+        stat_hosts_label(stats[1].host_count, &entries[stats[1].latest]),
+        "a"
+    );
     // Equal counts fall back to most recently used first.
-    assert_eq!(stats[2].command, "echo later");
-    assert_eq!(stats[3].command, "echo hi");
-    assert_eq!(stats[2].hosts, vec!["b"]);
-    assert_eq!(stat_hosts_label(&stats[0], false), "2 台主机");
-    assert_eq!(stat_hosts_label(&stats[0], true), "a");
-    assert_eq!(stat_hosts_label(&stats[1], true), "a");
+    assert_eq!(entries[stats[2].latest].command, "echo later");
+    assert_eq!(entries[stats[3].latest].command, "echo hi");
+    let recent = cache.rows(&entries.each_ref(), FrequencySort::Recent);
+    assert_eq!(entries[recent[0].latest].command, "echo later");
+    assert_eq!(entries[recent[3].latest].command, "ls -l");
+}
+
+#[test]
+fn frequency_cache_tracks_insertions_filters_order_and_sort_without_copying_blocks() {
+    let mut cache = FrequencyCache::default();
+    let entries = [
+        block("pwd", "a", 4),
+        block("ls", "a", 3),
+        block("pwd", "b", 2),
+        block("pwd", "a", 1),
+    ];
+    let all = entries.each_ref();
+    let first = cache.rows(&all[1..], FrequencySort::Count);
+    assert_eq!((first[0].latest, first[0].count), (1, 2));
+    // Repainting or changing only the order reuses the same grouped rows.
+    let allocation = first.as_ptr();
+    assert_eq!(
+        cache.rows(&all[1..], FrequencySort::Count).as_ptr(),
+        allocation
+    );
+    let recent = cache.rows(&all[1..], FrequencySort::Recent);
+    assert_eq!(recent.as_ptr(), allocation);
+    assert_eq!(recent[0].latest, 0);
+
+    let inserted = cache.rows(&all, FrequencySort::Recent);
+    assert_eq!((inserted[0].latest, inserted[0].count), (0, 3));
+    let filtered = cache.rows(&[all[0], all[2]], FrequencySort::Count);
+    assert_eq!((filtered.len(), filtered[0].host_count), (1, 2));
+    // A different filter can have the same number of matches.
+    let filtered = cache.rows(&[all[0], all[1]], FrequencySort::Count);
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(filtered[0].latest, 0);
+    let reordered = cache.rows(&[all[1], all[0]], FrequencySort::Count);
+    assert_eq!(reordered[0].latest, 1);
+    assert!(cache.rows(&[], FrequencySort::Count).is_empty());
+}
+
+#[test]
+fn frequency_keeps_latest_raw_command_and_distinguishes_escaped_spaces() {
+    let entries = [
+        block("echo hi", "a", 1),
+        block("echo hi  ", "a", 2),
+        block("echo hi\\ ", "a", 3),
+        block("echo hi\\", "a", 4),
+        block("echo hi\necho bye", "a", 5),
+        block("echo HI", "a", 6),
+    ];
+    let mut cache = FrequencyCache::default();
+    let stats = cache.rows(&entries.each_ref(), FrequencySort::Count);
+    assert_eq!(stats.len(), 5);
+    assert_eq!(entries[stats[0].latest].command, "echo hi  ");
+    assert_eq!(stats[0].count, 2);
+    assert_eq!(entries[stats[4].latest].command, "echo hi\\ ");
+    assert_ne!(command_key("echo x^ "), command_key("echo x^"));
+    assert_ne!(command_key("echo x` "), command_key("echo x`"));
+}
+
+#[test]
+fn frequency_counts_connections_and_only_suggests_an_unambiguous_shell() {
+    let mut entries = [
+        block("pwd", "Local Terminal", 1),
+        block("pwd", "本地终端", 2),
+        block("pwd", "Demo", 3),
+        block("pwd", "Demo", 4),
+        block("pwd", "New", 5),
+    ];
+    entries[0].connection = None;
+    entries[1].connection = None;
+    entries[2].connection = Some("first".into());
+    entries[3].connection = Some("second".into());
+    entries[4].connection = Some("first".into());
+    let mut cache = FrequencyCache::default();
+    let local = cache.rows(&entries.each_ref()[..2], FrequencySort::Count);
+    assert_eq!(local[0].host_count, 1);
+    assert_eq!(
+        stat_hosts_label(local[0].host_count, &entries[local[0].latest]),
+        "本地终端"
+    );
+    for different in ["powershell", "", "invalid"] {
+        entries[2].shell = different.into();
+        let mut cache = FrequencyCache::default();
+        let stats = cache.rows(&entries.each_ref(), FrequencySort::Count);
+        assert_eq!(stats[0].host_count, 3);
+        assert_eq!(entries[stats[0].latest].host, "New");
+        assert_eq!(stats[0].shell, None);
+    }
 }
 
 #[gpui_kit::test]
@@ -116,7 +207,10 @@ fn panel_collects_echoed_commands_and_fills_without_an_enter(cx: &mut TestAppCon
         window.render_frame(app);
         window.click("toggle-history-btn", app);
         window.render_frame(app);
+        assert!(app.global::<History>().enabled);
+        window.click("history-enabled", app);
         assert!(!app.global::<History>().enabled);
+        window.render_frame(app);
         window.click("history-enabled", app);
         assert!(app.global::<History>().enabled);
     });
@@ -174,8 +268,11 @@ fn panel_collects_echoed_commands_and_fills_without_an_enter(cx: &mut TestAppCon
         assert_eq!(ws.read(app).history.view, HistoryView::Frequency);
         window.click("history-stat-1-records", app);
         window.render_frame(app);
-        assert_eq!(ws.read(app).history.view, HistoryView::Detail);
-        assert_eq!(ws.read(app).history.search.read(app).value(), "echo test");
+        assert_eq!(ws.read(app).history.view.exact_command(), Some("echo test"));
+        assert_eq!(ws.read(app).history.search.read(app).value(), "");
+        window.click("history-back", app);
+        window.render_frame(app);
+        assert_eq!(ws.read(app).history.view, HistoryView::Frequency);
         window.click("history-settings", app);
         window.render_frame(app);
         window.click("history-clear", app);
@@ -184,4 +281,87 @@ fn panel_collects_echoed_commands_and_fills_without_an_enter(cx: &mut TestAppCon
     cx.simulate_prompt_answer(t("清空", "Clear"));
     cx.run_until_parked();
     cx.update(|_, app| assert!(app.global::<History>().entries.is_empty()));
+}
+
+#[gpui_kit::test]
+fn frequency_records_keep_search_scope_and_support_multiline_commands(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        gpui_kit::init(app);
+        app.set_reduce_motion(true);
+    });
+    let mut fixture = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let ws = cx.new(|cx| {
+            TerminalWorkspace::new(
+                Arc::new(kun_core::InProcessBackend::new()),
+                crate::theme::ThemeMode::Light,
+                14.,
+                Default::default(),
+                WeakEntity::new_invalid(),
+                window,
+                cx,
+            )
+        });
+        ws.update(cx, |ws, cx| {
+            ws.set_drawer(Some(super::super::Drawer::History), window, cx);
+            ws.history
+                .search
+                .update(cx, |input, cx| input.set_value("prod", window, cx));
+        });
+        fixture = Some(ws.clone());
+        Root::new(ws, window, cx)
+    });
+    let ws = fixture.unwrap();
+    let multiline = "echo hi\necho bye";
+    cx.update(|window, app| {
+        let log = app.global_mut::<History>();
+        log.enabled = true;
+        log.entries = vec![
+            block(multiline, "prod", 6),
+            block("ls", "dev", 5),
+            block("LS", "prod", 4),
+            block("ls -l", "prod", 3),
+            block("ls", "prod", 2),
+            block("ls ", "prod", 1),
+        ];
+        window.render_frame(app);
+        window.click("history-frequency", app);
+        window.render_frame(app);
+        window.click("history-stat-1-records", app);
+        window.render_frame(app);
+        let state = &ws.read(app).history;
+        assert_eq!(state.view.exact_command(), Some("ls"));
+        assert_eq!(state.search.read(app).value(), "prod");
+        let results = state.matching_entries(app.global::<History>(), "prod", None, 6);
+        assert_eq!(results.len(), 2);
+        assert!(
+            results
+                .iter()
+                .all(|entry| entry.host == "prod" && entry.command.trim() == "ls")
+        );
+
+        window.click("history-back", app);
+        window.render_frame(app);
+        window.click("history-sort-recent", app);
+        window.render_frame(app);
+        window.click("history-stat-1-expand", app);
+        window.render_frame(app);
+        let id = app.global::<History>().entries[0].id;
+        assert_eq!(ws.read(app).history.expanded, Some(id));
+        window.click("history-stat-1-copy", app);
+        assert_eq!(
+            app.read_from_clipboard().unwrap().text().unwrap(),
+            multiline
+        );
+        window.click("history-stat-1-records", app);
+        window.render_frame(app);
+        assert_eq!(ws.read(app).history.view.exact_command(), Some(multiline));
+        window.click("history-back", app);
+        window.render_frame(app);
+        let state = &ws.read(app).history;
+        assert_eq!(state.view, HistoryView::Frequency);
+        assert_eq!(state.sort, FrequencySort::Recent);
+        assert_eq!(state.expanded, Some(id));
+        assert_eq!(state.search.read(app).value(), "prod");
+    });
 }

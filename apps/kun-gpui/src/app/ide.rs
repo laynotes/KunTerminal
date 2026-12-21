@@ -333,11 +333,14 @@ impl KunTerminalApp {
         let theme = self.active_skin;
         // Read the live alias list so aliases created in this session apply to
         // a newly opened IDE terminal on the server too.
-        let aliases = cx
-            .try_global::<crate::persistence::DesktopRuntime>()
-            .map(|runtime| runtime.config.load_readonly().state.commands.aliases)
-            .unwrap_or_default();
-        let injection = kun_proto::alias_injection(&aliases, &info.shell);
+        let injection = if crate::persistence::auto_apply_aliases(cx) {
+            cx.try_global::<crate::persistence::DesktopRuntime>().and_then(|runtime| {
+                let aliases = runtime.config.load_readonly().state.commands.aliases;
+                kun_proto::alias_injection(&aliases, &info.shell)
+            })
+        } else {
+            None
+        };
         let terminal = cx.new(|cx| {
             let mut terminal = TerminalView::new(
                 info.id,

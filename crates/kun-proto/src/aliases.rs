@@ -89,6 +89,18 @@ fn posix_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Compare commands and normalize alias expansions without stripping escaped
+/// spaces or control characters. Keep the original history text for replay.
+pub fn command_key(raw: &str) -> &str {
+    let value = raw.trim_start_matches(' ');
+    let trimmed = value.trim_end_matches(' ');
+    if trimmed.ends_with(['\\', '`', '^']) {
+        value
+    } else {
+        trimmed
+    }
+}
+
 impl CommandAlias {
     /// Validate fields only. Duplicate names across aliases are checked by
     /// [`validate_command_aliases`].
@@ -115,8 +127,18 @@ impl CommandAlias {
         {
             return Err(format!("「{name}」是 Shell 保留字，不能用作别名"));
         }
-        let expansion = self.expansion.trim();
-        if expansion.is_empty() {
+        Self::validate_expansion(&self.expansion, &self.shells)?;
+        if command_key(&self.expansion) == name {
+            return Err("展开内容不能与别名相同".into());
+        }
+        Ok(())
+    }
+
+    /// Validate an expansion before a name is chosen, e.g. when importing
+    /// a command from history. Keep these checks identical to the editor's.
+    pub fn validate_expansion(expansion: &str, shells: &[String]) -> Result<(), String> {
+        let expansion = command_key(expansion);
+        if expansion.trim().is_empty() {
             return Err("展开内容不能为空".into());
         }
         if expansion.chars().count() > MAX_EXPANSION {
@@ -125,17 +147,14 @@ impl CommandAlias {
         if expansion.chars().any(char::is_control) {
             return Err("展开内容不能包含换行或其他控制字符".into());
         }
-        if expansion == name {
-            return Err("展开内容不能与别名相同".into());
-        }
-        if self.shells.is_empty() {
+        if shells.is_empty() {
             return Err("请至少选择一种适用的 Shell".into());
         }
-        for (index, shell) in self.shells.iter().enumerate() {
+        for (index, shell) in shells.iter().enumerate() {
             if !shell_supported(shell) {
                 return Err("不支持的 Shell 类型".into());
             }
-            if self.shells[..index].contains(shell) {
+            if shells[..index].contains(shell) {
                 return Err("适用的 Shell 不能重复".into());
             }
             if shell == "powershell" && (expansion.contains('{') || expansion.contains('}')) {
@@ -152,7 +171,7 @@ impl CommandAlias {
 /// Normalize whitespace around user-editable fields.
 pub fn normalize_alias(alias: &mut CommandAlias) {
     alias.name = alias.name.trim().to_owned();
-    alias.expansion = alias.expansion.trim().to_owned();
+    alias.expansion = command_key(&alias.expansion).to_owned();
     alias.description = alias.description.trim().to_owned();
     if alias.shells.iter().any(|s| s.trim() != s) {
         alias.shells = alias.shells.iter().map(|s| s.trim().to_owned()).collect();
@@ -230,49 +249,10 @@ fn cmd_guard(name: &str, expansion: &str) -> String {
 
 /// Build the one-line shell command that declares enabled aliases for `shell`.
 /// Existing definitions are never overwritten; they report a conflict marker
-/// instead so the client can show the alias as disabled in this session.
+/// instead so the client can show a conflict for this session.
 /// Returns `None` when nothing applies or the shell family is unsupported.
 pub fn alias_injection(aliases: &[CommandAlias], shell: &str) -> Option<AliasInjection> {
-    if !shell_supported(shell) {
-        return None;
-    }
-    let items = selected(aliases, shell);
-    if items.is_empty() {
-        return None;
-    }
-    let line = match shell {
-        "posix" => items
-            .iter()
-            .map(|alias| {
-                let name = alias.name.trim();
-                posix_guard(name, &posix_quote(alias.expansion.trim()))
-            })
-            .collect::<Vec<_>>()
-            .join("; "),
-        "powershell" => items
-            .iter()
-            .map(|alias| {
-                powershell_guard(alias.name.trim(), alias.expansion.trim())
-            })
-            .collect::<Vec<_>>()
-            .join("; "),
-        "cmd" => items
-            .iter()
-            .map(|alias| cmd_guard(alias.name.trim(), alias.expansion.trim()))
-            .collect::<Vec<_>>()
-            .join(" & "),
-        _ => return None,
-    };
-    let names: Vec<String> = items.iter().map(|a| a.name.trim().to_owned()).collect();
-    Some(AliasInjection {
-        line: if shell == "posix" {
-            format!(" {line}")
-        } else {
-            line
-        },
-        count: items.len(),
-        names,
-    })
+    alias_sync_injection(aliases, shell, &[])
 }
 
 /// Build a line that reconciles the shell with the current alias list:
@@ -290,11 +270,19 @@ pub fn alias_sync_injection(
     }
     let items = selected(aliases, shell);
     let desired: Vec<String> = items.iter().map(|a| a.name.trim().to_owned()).collect();
-    let was_applied = |name: &str| applied.iter().any(|old| old.eq_ignore_ascii_case(name));
+    // On POSIX, managing "ll" does not give us ownership of "LL".
+    let same_name = |a: &str, b: &str| {
+        if shell == "posix" {
+            a == b
+        } else {
+            a.eq_ignore_ascii_case(b)
+        }
+    };
+    let was_applied = |name: &str| applied.iter().any(|old| same_name(old, name));
     let stale: Vec<&str> = applied
         .iter()
         .map(String::as_str)
-        .filter(|name| !desired.iter().any(|new| new.eq_ignore_ascii_case(name)))
+        .filter(|name| !desired.iter().any(|new| same_name(new, name)))
         .collect();
     let mut parts: Vec<String> = Vec::new();
     match shell {
@@ -304,7 +292,7 @@ pub fn alias_sync_injection(
             }
             for alias in &items {
                 let name = alias.name.trim();
-                let quote = posix_quote(alias.expansion.trim());
+                let quote = posix_quote(command_key(&alias.expansion));
                 if was_applied(name) {
                     parts.push(format!("alias {name}={quote}"));
                 } else {
@@ -328,7 +316,7 @@ pub fn alias_sync_injection(
             }
             for alias in &items {
                 let name = alias.name.trim();
-                let expansion = alias.expansion.trim();
+                let expansion = command_key(&alias.expansion);
                 if was_applied(name) {
                     parts.push(format!(
                         "function global:{name} {{ {expansion} @args }}"
@@ -352,7 +340,7 @@ pub fn alias_sync_injection(
             }
             for alias in &items {
                 let name = alias.name.trim();
-                let expansion = alias.expansion.trim();
+                let expansion = command_key(&alias.expansion);
                 if was_applied(name) {
                     parts.push(format!("doskey {name}={expansion} $*"));
                 } else {
@@ -434,6 +422,31 @@ mod tests {
         assert!(alias("ll", "ls -l", &["posix", "posix"]).validate().is_err());
         // Single quotes are legal in POSIX expansions and escaped at injection.
         assert!(alias("ll", "echo 'hi'", &["posix"]).validate().is_ok());
+    }
+
+    #[test]
+    fn expansion_preflight_matches_config_and_preserves_escaped_spaces() {
+        let posix = ["posix".to_string()];
+        let preflight = CommandAlias::validate_expansion;
+        assert_eq!(preflight(&"字".repeat(512), &posix), Ok(()));
+        for invalid in ["  ", "\tfoo", "ls\r", "ls\n", &"字".repeat(513)] {
+            assert!(preflight(invalid, &posix).is_err());
+            let mut item = alias("x", invalid, &["posix"]);
+            normalize_alias(&mut item);
+            assert!(item.validate().is_err());
+        }
+        assert!(preflight("dir | more", &["cmd".into()]).is_err());
+        assert!(preflight("{ pwd }", &["posix".into(), "powershell".into()]).is_err());
+        for (shell, expansion) in [("posix", "cd dir\\ "), ("powershell", "cd dir` ")] {
+            let mut item = alias("x", expansion, &[shell]);
+            normalize_alias(&mut item);
+            assert_eq!(item.expansion, expansion);
+            let aliases = [item];
+            let first = alias_injection(&aliases, shell).unwrap();
+            let edit = alias_sync_injection(&aliases, shell, &["x".into()]).unwrap();
+            assert!(first.line.contains(expansion));
+            assert!(edit.line.contains(expansion));
+        }
     }
 
     #[test]
@@ -526,6 +539,13 @@ mod tests {
         let second = alias_sync_injection(&aliases, "posix", &applied).unwrap();
         assert_eq!(second.line, " unalias gs 2>/dev/null; alias ll='ls -la'");
         assert_eq!(second.names, vec!["ll".to_string()]);
+
+        let renamed = alias_sync_injection(&aliases, "posix", &["LL".into()]).unwrap();
+        assert!(
+            renamed
+                .line
+                .starts_with(" unalias LL 2>/dev/null; if type ll ")
+        );
 
         let powershell = alias_sync_injection(&aliases, "powershell", &["ll".into()]).unwrap();
         assert_eq!(

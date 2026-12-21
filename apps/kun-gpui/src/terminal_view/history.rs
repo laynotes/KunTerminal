@@ -414,14 +414,18 @@ impl TerminalView {
         self.command_history.stream.input(
             data == b"\r" || data == b"\n",
             data == b"\x03" || data == b"\x04" || self.capture.is_some(),
-            enabled && !self.engine.is_alt_screen(),
+            enabled && self.alias_inject.is_none() && !self.engine.is_alt_screen(),
         );
     }
 
     pub(super) fn observe_history(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         let running = self.command_history.stream.running.is_some();
         let enabled = self.command_history.sync(cx.try_global::<History>());
-        if !enabled || self.command_run.is_some() || self.capture.is_some() {
+        if !enabled
+            || self.command_run.is_some()
+            || self.capture.is_some()
+            || self.alias_inject.is_some()
+        {
             self.command_history.stream.forget();
         }
         self.command_history.feed(bytes);
@@ -450,6 +454,7 @@ impl TerminalView {
             session: self.session_id.clone(),
             host: self.display_title(),
             connection: self.connection_id.clone(),
+            shell: self.shell_family().to_owned(),
             started: jiff::Timestamp::now().as_second() - (elapsed / 1000) as i64,
             elapsed_ms: elapsed,
             exit: run.exit,

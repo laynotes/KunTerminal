@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Disableable as _, Selectable as _};
+use gpui_kit::component::{Disableable as _, Selectable as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, Keystroke, KeystrokeEvent, OperatingSystem,
     SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
@@ -247,6 +247,27 @@ fn is_modifier_key(key: &str) -> bool {
 }
 
 impl KunTerminalApp {
+    pub(crate) fn set_auto_apply_aliases(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if enabled == crate::persistence::auto_apply_aliases(cx) {
+            return;
+        }
+        let mut settings = self.config_info.state.settings.clone();
+        settings.auto_apply_aliases = enabled;
+        if self.save_preferences(settings, &["autoApplyAliases"], cx) {
+            cx.set_global(crate::persistence::AutoApplyAliases(enabled));
+        } else if let Some(error) = self.preferences.error.as_deref() {
+            window.push_notification(
+                crate::views::controls::error_notification(crate::i18n::error(error), cx),
+                cx,
+            );
+        }
+    }
+
     pub(crate) fn begin_shortcut_capture(
         &mut self,
         id: &'static str,
@@ -361,19 +382,21 @@ mod tests {
     use crate::persistence::DesktopRuntime;
     use crate::views::settings::SettingsTab;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, base::Root, size};
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext, base::Root, size};
     use kun_core::ConfigStore;
     use kun_proto::Connection;
 
-    #[gpui_kit::test]
-    fn settings_rebinds_conflicts_and_resets_shortcuts(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ConfigStore::at(dir.path().join("config.json"));
+    fn init_store(cx: &mut TestAppContext, store: &ConfigStore) {
         cx.update(|cx| {
             cx.set_global(DesktopRuntime::with_config(store.clone()));
             cx.set_global(AiProviders::default());
             gpui_kit::init(cx);
         });
+    }
+
+    fn quick_actions_window(
+        cx: &mut TestAppContext,
+    ) -> (Entity<KunTerminalApp>, &mut VisualTestContext) {
         let mut holder = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let app = cx.new(|cx| {
@@ -403,11 +426,81 @@ mod tests {
             window.click("settings-tab-2", cx);
         });
         cx.run_until_parked();
+        (app, cx)
+    }
+
+    #[gpui_kit::test]
+    fn quick_actions_share_settings_and_keep_the_history_drawer_in_sync(cx: &mut TestAppContext) {
+        use crate::terminal_view::history::History;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        init_store(cx, &store);
+        let (other, _) = quick_actions_window(cx);
+        let (app, cx) = quick_actions_window(cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            for id in ["settings-record-history", "settings-auto-apply-aliases"] {
+                assert_eq!(window.find(id).checked(), Some(true));
+                window.click(id, cx);
+                window.render_frame(cx);
+                assert_eq!(window.find(id).checked(), Some(false));
+            }
+            assert!(!cx.global::<History>().enabled);
+            assert!(!crate::persistence::auto_apply_aliases(cx));
+        });
+        cx.run_until_parked();
+        assert!(!store.load_readonly().state.settings.auto_apply_aliases);
+        assert!(dir.path().join("command-history.enc").is_file());
+        cx.update(|window, cx| {
+            assert!(!other.read(cx).config_info.state.settings.auto_apply_aliases);
+            app.update(cx, |app, cx| app.switch_tab(MainTab::Terminal, window, cx));
+            window.render_frame(cx);
+            window.click("toggle-history-btn", cx);
+            window.render_frame(cx);
+            window.click("history-enabled", cx);
+            assert!(cx.global::<History>().enabled);
+            app.update(cx, |app, cx| app.switch_tab(MainTab::Settings, window, cx));
+            window.render_frame(cx);
+            assert_eq!(window.find("settings-record-history").checked(), Some(true));
+            assert_eq!(window.find("settings-auto-apply-aliases").checked(), Some(false));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn quick_actions_respect_saved_alias_opt_out_and_failed_writes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::at(path.clone());
+        std::fs::write(&path, r#"{"settings":{"autoApplyAliases":false}}"#).unwrap();
+        init_store(cx, &store);
+        let (_, cx) = quick_actions_window(cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let id = "settings-auto-apply-aliases";
+            assert_eq!(window.find(id).checked(), Some(false));
+            std::fs::write(&path, "invalid").unwrap();
+            window.click(id, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(id).checked(), Some(false));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "invalid");
+            std::fs::write(&path, "{}").unwrap();
+            window.click(id, cx);
+            assert!(crate::persistence::auto_apply_aliases(cx));
+            assert!(store.load_readonly().state.settings.auto_apply_aliases);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn settings_rebinds_conflicts_and_resets_shortcuts(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        init_store(cx, &store);
+        let (app, cx) = quick_actions_window(cx);
 
         // Record a fresh chord for Increase Font Size.
         cx.update(|window, cx| {
             window.render_frame(cx);
-            assert_eq!(app.read(cx).settings_tab, SettingsTab::Shortcuts);
+            assert_eq!(app.read(cx).settings_tab, SettingsTab::QuickActions);
             assert!(window.try_find("shortcut-recorder-increaseFontSize").is_some());
             window.click("shortcut-recorder-increaseFontSize", cx);
         });

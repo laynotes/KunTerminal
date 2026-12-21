@@ -139,17 +139,54 @@ impl FontPicker {
             .detach();
             SelectState::new(items, selected, window, cx).searchable(true)
         });
-        cx.subscribe(&select, |app, _, _: &SelectEvent<Choices>, cx| {
-            app.preferences.saved_group = None;
-            cx.notify();
-        })
-        .detach();
-        let custom = cx.new(|cx| InputState::new(window, cx).default_value(saved.to_owned()));
+        let initial = if select.read(cx).selected_value() == Some(&FontChoice::Custom) {
+            saved.to_owned()
+        } else {
+            String::new()
+        };
+        let custom = cx.new(|cx| InputState::new(window, cx).default_value(initial));
         crate::i18n::placeholder(&custom, "输入字体名称，用逗号分隔", window, cx);
-        cx.subscribe_in(&custom, window, |app, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => app.save_preference_inputs(false, window, cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
+        cx.subscribe_in(
+            &select,
+            window,
+            |app, _, event: &SelectEvent<Choices>, window, cx| {
+                let SelectEvent::Confirm(Some(choice)) = event else {
+                    return;
+                };
+                // Start the first custom edit with the currently applied family,
+                // even if the user changed it after opening Settings.
+                if *choice == FontChoice::Custom
+                    && let Some(font) = &app.preferences.font
+                    && font.custom.read(cx).value().is_empty()
+                {
+                    let saved = app.config_info.state.settings.terminal_font_family.clone();
+                    font.custom
+                        .update(cx, |field, cx| field.set_value(saved, window, cx));
+                }
+                app.save_font_choice(window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(&custom, window, |app, _, event, window, cx| {
+            if !app
+                .preferences
+                .font
+                .as_ref()
+                .is_some_and(|font| font.is_custom(cx))
+            {
+                return;
+            }
+            match event {
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    app.save_font_choice(window, cx)
+                }
+                InputEvent::Change => {
+                    app.preferences.font_autosave =
+                        Some(super::delayed_save(window, cx, KunTerminalApp::save_font_choice));
+                    cx.notify();
+                }
+                _ => {}
+            }
         })
         .detach();
         Self {
@@ -181,6 +218,39 @@ impl FontPicker {
 }
 
 impl KunTerminalApp {
+    fn save_font_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preferences.font_autosave = None;
+        let Some(font) = &self.preferences.font else {
+            return;
+        };
+        let value = font.value(cx);
+        cx.notify();
+        if value == self.config_info.state.settings.terminal_font_family {
+            return;
+        }
+        let mut settings = self.config_info.state.settings.clone();
+        settings.terminal_font_family = value;
+        if !self.save_preferences(settings, &["terminalFontFamily"], cx)
+            && let Some(font) = &self.preferences.font
+            && !font.is_custom(cx)
+        {
+            // Failed preset changes must not appear applied. Keep custom text
+            // editable so the user can retry by pressing Enter.
+            let saved = &self.config_info.state.settings.terminal_font_family;
+            let choice = if saved == DEFAULT_TERMINAL_FONT_FAMILY {
+                FontChoice::Automatic
+            } else {
+                FontChoice::Family(saved.clone())
+            };
+            font.select.update(cx, |state, cx| {
+                state.set_selected_value(&choice, window, cx);
+                if state.selected_value().is_none() {
+                    state.set_selected_value(&FontChoice::Custom, window, cx);
+                }
+            });
+        }
+    }
+
     pub(in crate::app) fn load_terminal_fonts(
         &mut self,
         window: &mut Window,
@@ -218,7 +288,148 @@ impl KunTerminalApp {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::preferences_window;
     use super::*;
+    use crate::views::settings::SettingsTab;
+    use gpui_kit::{TestAppContext, VisualTestContext, test::TestWindowExt};
+    use kun_core::ConfigStore;
+
+    fn font_window<'a>(
+        cx: &'a mut TestAppContext,
+        store: &ConfigStore,
+    ) -> (Entity<KunTerminalApp>, &'a mut VisualTestContext) {
+        let (app, cx) = preferences_window(cx, store);
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.settings_tab = SettingsTab::Terminal;
+                let families = vec!["Menlo".to_string(), "Monaco".to_string()];
+                app.preferences.font = Some(FontPicker::new(
+                    families.clone(),
+                    families,
+                    &app.config_info.state.settings.terminal_font_family,
+                    window,
+                    cx,
+                ));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("save-preferences").is_none());
+        });
+        (app, cx)
+    }
+
+    fn confirm(app: &Entity<KunTerminalApp>, choice: FontChoice, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let select = app
+                .read(cx)
+                .preferences
+                .font
+                .as_ref()
+                .unwrap()
+                .select
+                .clone();
+            select.update(cx, |state, cx| {
+                state.set_selected_value(&choice, window, cx);
+                cx.emit(SelectEvent::<Choices>::Confirm(Some(choice)));
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn font_confirmation_saves_but_search_and_cancel_do_not(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::at(path.clone());
+        let (app, cx) = font_window(cx, &store);
+        cx.update(|window, cx| {
+            window.click("input", cx);
+            window.input("Menlo", cx);
+            window.press("escape", cx);
+        });
+        cx.run_until_parked();
+        assert!(!path.exists());
+        cx.update(|window, cx| {
+            window.click("input", cx);
+            window.input("Menlo", cx);
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        cx.update(|window, cx| window.press("enter", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            store.load_readonly().state.settings.terminal_font_family,
+            "Menlo"
+        );
+        cx.update(|_, cx| {
+            assert_eq!(
+                app.read(cx).config_info.state.settings.terminal_font_family,
+                "Menlo"
+            );
+        });
+        confirm(&app, FontChoice::Automatic, cx);
+        assert_eq!(
+            store.load_readonly().state.settings.terminal_font_family,
+            DEFAULT_TERMINAL_FONT_FAMILY
+        );
+    }
+
+    #[gpui_kit::test]
+    fn custom_font_autosave_respects_later_selections(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let (app, cx) = font_window(cx, &store);
+        confirm(&app, FontChoice::Family("Monaco".into()), cx);
+        confirm(&app, FontChoice::Custom, cx);
+        let custom = cx.update(|window, cx| {
+            let custom = app
+                .read(cx)
+                .preferences
+                .font
+                .as_ref()
+                .unwrap()
+                .custom
+                .clone();
+            assert_eq!(custom.read(cx).value(), "Monaco");
+            custom.update(cx, |input, cx| {
+                input.replace_all("Custom, Menlo", window, cx)
+            });
+            custom
+        });
+        let saved = || store.load_readonly().state.settings.terminal_font_family;
+        assert_eq!(saved(), "Monaco");
+        cx.executor().advance_clock(super::super::AUTOSAVE_DELAY);
+        assert_eq!(saved(), "Custom, Menlo");
+        cx.update(|window, cx| {
+            custom.update(cx, |input, cx| {
+                input.replace_all("Other, Monaco", window, cx);
+                cx.emit(InputEvent::Blur);
+            });
+        });
+        assert_eq!(saved(), "Other, Monaco");
+        cx.update(|window, cx| {
+            custom.update(cx, |input, cx| input.replace_all("pending", window, cx));
+        });
+        confirm(&app, FontChoice::Family("Menlo".into()), cx);
+        cx.executor().advance_clock(super::super::AUTOSAVE_DELAY);
+        assert_eq!(saved(), "Menlo");
+    }
+
+    #[gpui_kit::test]
+    fn failed_font_selection_restores_saved_choice(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::at(path.clone());
+        let (app, cx) = font_window(cx, &store);
+        confirm(&app, FontChoice::Family("Monaco".into()), cx);
+        std::fs::write(&path, "invalid").unwrap();
+        confirm(&app, FontChoice::Family("Menlo".into()), cx);
+        cx.update(|_, cx| {
+            let prefs = &app.read(cx).preferences;
+            assert!(prefs.error.is_some());
+            assert_eq!(prefs.font.as_ref().unwrap().value(cx), "Monaco");
+        });
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "invalid");
+    }
 
     #[test]
     fn selection_preserves_defaults_and_existing_font_stacks() {

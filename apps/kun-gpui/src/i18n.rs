@@ -62,8 +62,24 @@ pub fn tr(label: &str) -> &str {
         "关于与更新" => "About & updates",
         "版本、软件更新与运行模式" => "Version, updates and runtime",
         "终端" => "Terminal",
-        "快捷键" => "Shortcuts",
-        "自定义应用与终端快捷键" => "Custom app and terminal shortcuts",
+        "快捷操作" => "Quick Actions",
+        "命令历史、别名与键盘快捷键" => "Command history, aliases and keyboard shortcuts",
+        "全局设置" => "Global settings",
+        "自动记录历史命令" => "Record command history automatically",
+        "自动应用别名" => "Apply aliases automatically",
+        "所有窗口共享最近 500 条命令，加密保存在本机。命令前加空格可跳过记录。" => {
+            "All windows share the last 500 commands, encrypted on this device. Start a command with a space to skip it."
+        }
+        "命令历史读写失败，请检查配置目录及加密密钥。" => {
+            "History file unavailable. Check the config directory and encryption key."
+        }
+        "新建或重连时自动应用已启用的别名，编辑后同步到匹配的会话。关闭后仍可在「快捷命令 → 别名」中手动应用。" => {
+            "Apply enabled aliases when sessions start or reconnect, and sync edits to matching sessions. When off, you can still apply aliases manually under Commands → Aliases."
+        }
+        "SSH 心跳间隔和最大并行传输数必须为正整数。" => {
+            "The SSH keepalive interval and transfer limit must be positive integers."
+        }
+        "自动保存失败，按回车重试。" => "Auto-save failed. Press Enter to retry.",
         "本地" => "LOCAL",
         "[成功]" => "[SUCCESS]",
         "[警告]" => "[WARNING]",
@@ -219,8 +235,6 @@ pub fn tr(label: &str) -> &str {
         "OpenAI 与本地 CLI 配置" => "OpenAI and local CLI providers",
         "API 提供商与本地 CLI 配置" => "API providers and local CLI",
         "架构版本、运行模式与兼容信息" => "Version, runtime and compatibility",
-        "本地 config.json" => "Local config.json",
-        "默认配置" => "Default settings",
         "界面主题" => "Appearance",
         "主题与皮肤" => "Themes & Skins",
         "浅色和深色皮肤分别保存，随明暗模式生效。" => {
@@ -545,6 +559,9 @@ mod tests {
     fn switching_languages_updates_common_controls_in_both_directions() {
         let labels = [
             ("语言与连接", "Language and connections"),
+            ("快捷操作", "Quick Actions"),
+            ("自动记录历史命令", "Record command history automatically"),
+            ("自动应用别名", "Apply aliases automatically"),
             ("主题与皮肤", "Themes & Skins"),
             ("跟随系统", "System"),
             ("纸白", "Paper"),
@@ -588,6 +605,16 @@ mod tests {
             ("不适用于当前 Shell", "Not used by this shell"),
             ("当前 Shell 没有适用的别名", "No aliases for this shell"),
             ("检测到已存在", "Already exists"),
+            ("全部 Shell", "All shells"),
+            ("启用并同步", "Enable and sync"),
+            (
+                "展开内容不能超过 512 个字符",
+                "Expansions must be 512 characters or fewer",
+            ),
+            (
+                "等待提示超时，未确认别名是否生效",
+                "Timed out waiting for the prompt. Alias changes are unconfirmed.",
+            ),
             ("请先回到空闲的命令提示符", "Return to an idle command prompt first"),
             ("当前 Shell 暂不支持自动注入", "Alias injection is not supported for this shell"),
             ("展开内容不能为空", "Expansion cannot be empty"),

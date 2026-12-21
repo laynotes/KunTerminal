@@ -2,16 +2,47 @@ mod fonts;
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{AppContext, Context, Entity, Task, Window};
+use gpui_kit::{App, AppContext, Context, Entity, Task, Window};
 use kun_core::daemon::{DaemonBackend, DaemonStatus};
-use kun_proto::Settings;
+use kun_proto::{ReconnectSettings, Settings};
+use std::time::Duration;
 
 use super::connections::ConnectedProfiles;
 use super::{Appearance, KunTerminalApp};
 use crate::feedback::{FormError, Timed};
 
-struct RetryPolicyChanged(kun_proto::ReconnectSettings);
-impl gpui_kit::Global for RetryPolicyChanged {}
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(350);
+
+fn delayed_save(
+    window: &mut Window,
+    cx: &mut Context<KunTerminalApp>,
+    save: fn(&mut KunTerminalApp, &mut Window, &mut Context<KunTerminalApp>),
+) -> Task<()> {
+    let timer = cx.background_executor().timer(AUTOSAVE_DELAY);
+    cx.spawn_in(window, async move |this, cx| {
+        timer.await;
+        let _ = this.update_in(cx, save);
+    })
+}
+
+#[derive(Clone, Copy)]
+struct ConnectionPreferences {
+    keepalive: i32,
+    transfers: i32,
+    reconnect: ReconnectSettings,
+}
+
+impl gpui_kit::Global for ConnectionPreferences {}
+
+impl From<&Settings> for ConnectionPreferences {
+    fn from(value: &Settings) -> Self {
+        Self {
+            keepalive: value.keepalive,
+            transfers: value.max_transfers,
+            reconnect: value.ssh_reconnect,
+        }
+    }
+}
 
 pub(crate) struct PreferenceInputs {
     pub diagnostics: super::diagnostics::Center,
@@ -21,14 +52,16 @@ pub(crate) struct PreferenceInputs {
     pub initial_delay: Entity<InputState>,
     pub max_delay: Entity<InputState>,
     pub transfers: Entity<InputState>,
+    connection_autosave: Option<Task<()>>,
+    pub connection_error: Option<&'static str>,
     pub font: Option<fonts::FontPicker>,
     font_scan: Option<Task<()>>,
+    font_autosave: Option<Task<()>>,
     pub daemon_status: DaemonStatus,
     pub daemon_stopping: bool,
     pub daemon_error: Option<Timed<String>>,
     daemon_probe: Option<Task<()>>,
     pub error: Option<FormError>,
-    pub saved_group: Option<Timed<bool>>,
     pub font_license: Option<usize>,
 }
 
@@ -38,36 +71,51 @@ impl PreferenceInputs {
         window: &mut Window,
         cx: &mut Context<KunTerminalApp>,
     ) -> Self {
-        cx.observe_global_in::<RetryPolicyChanged>(window, |app, window, cx| {
-            let current = cx.global::<RetryPolicyChanged>().0;
-            let previous = app.config_info.state.settings.ssh_reconnect;
-            if previous != current {
-                app.config_info.state.settings.ssh_reconnect = current;
-                for (input, old, new) in [
-                    (
-                        &app.preferences.attempts,
-                        previous.attempts,
-                        current.attempts,
-                    ),
-                    (
-                        &app.preferences.initial_delay,
-                        previous.initial_seconds,
-                        current.initial_seconds,
-                    ),
-                    (
-                        &app.preferences.max_delay,
-                        previous.max_seconds,
-                        current.max_seconds,
-                    ),
-                ] {
-                    if input.read(cx).value().trim().parse::<u32>() == Ok(old) && old != new {
-                        input.update(cx, |field, cx| field.set_value(new.to_string(), window, cx));
-                    }
+        cx.observe_global_in::<ConnectionPreferences>(window, |app, window, cx| {
+            let current = *cx.global::<ConnectionPreferences>();
+            let settings = &mut app.config_info.state.settings;
+            let previous = ConnectionPreferences::from(&*settings);
+            settings.keepalive = current.keepalive;
+            settings.max_transfers = current.transfers;
+            settings.ssh_reconnect = current.reconnect;
+            let fields = &app.preferences;
+            // set_value does not emit Change. A pending edit in this window wins.
+            for (input, old, new) in [
+                (&fields.keepalive, previous.keepalive, current.keepalive),
+                (&fields.transfers, previous.transfers, current.transfers),
+                (
+                    &fields.attempts,
+                    previous.reconnect.attempts as i32,
+                    current.reconnect.attempts as i32,
+                ),
+                (
+                    &fields.initial_delay,
+                    previous.reconnect.initial_seconds as i32,
+                    current.reconnect.initial_seconds as i32,
+                ),
+                (
+                    &fields.max_delay,
+                    previous.reconnect.max_seconds as i32,
+                    current.reconnect.max_seconds as i32,
+                ),
+            ] {
+                if old != new && input.read(cx).value().trim().parse::<i32>() == Ok(old) {
+                    input.update(cx, |field, cx| field.set_value(new.to_string(), window, cx));
                 }
-                cx.notify();
+            }
+            if previous.transfers != current.transfers {
+                app.start_sftp_transfers(window, cx);
             }
             app.terminal_workspace
                 .update(cx, |ws, cx| ws.recheck_retries(cx));
+            cx.notify();
+        })
+        .detach();
+        cx.on_release(|app, cx| app.flush_preference_edits(cx))
+            .detach();
+        cx.on_app_quit(|app, cx| {
+            app.flush_preference_edits(cx);
+            std::future::ready(())
         })
         .detach();
         let mut input =
@@ -88,10 +136,15 @@ impl PreferenceInputs {
                 field,
                 window,
                 move |app, _, event, window, cx| match event {
-                    InputEvent::PressEnter { .. } => {
-                        app.save_preference_inputs(true, window, cx)
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        app.save_connection_edits(window, cx)
                     }
-                    InputEvent::Change => cx.notify(),
+                    InputEvent::Change => {
+                        app.preferences.connection_error = None;
+                        app.preferences.connection_autosave =
+                            Some(delayed_save(window, cx, KunTerminalApp::save_connection_edits));
+                        cx.notify();
+                    }
                     _ => {}
                 },
             )
@@ -105,14 +158,16 @@ impl PreferenceInputs {
             initial_delay,
             max_delay,
             transfers,
+            connection_autosave: None,
+            connection_error: None,
             font: None,
             font_scan: None,
+            font_autosave: None,
             daemon_status: DaemonStatus::default(),
             daemon_stopping: false,
             daemon_error: None,
             daemon_probe: None,
             error: None,
-            saved_group: None,
             font_license: None,
         }
     }
@@ -130,86 +185,92 @@ impl KunTerminalApp {
         cx.notify();
     }
 
-    pub(crate) fn save_preference_inputs(
-        &mut self,
-        general: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mut settings = self.config_info.state.settings.clone();
-        let fields: &[&str] = if general {
-            let keepalive = self
-                .preferences
-                .keepalive
-                .read(cx)
-                .value()
-                .trim()
-                .parse::<i32>();
-            let transfers = self
-                .preferences
-                .transfers
-                .read(cx)
-                .value()
-                .trim()
-                .parse::<i32>();
-            let (Ok(keepalive), Ok(transfers)) = (keepalive, transfers) else {
-                self.preferences.error = Some(FormError::Validation("请输入整数。".to_owned()));
-                cx.notify();
-                return;
-            };
-            settings.keepalive = keepalive;
-            settings.max_transfers = transfers;
-            let number = |field: &Entity<InputState>| field.read(cx).value().trim().parse::<u32>();
-            let (Ok(attempts @ 1..=20), Ok(initial_seconds @ 1..=300), Ok(max_seconds @ 1..=300)) = (
-                number(&self.preferences.attempts),
-                number(&self.preferences.initial_delay),
-                number(&self.preferences.max_delay),
-            ) else {
-                self.preferences.error = Some(FormError::Validation("重试次数须为 1–20，间隔须为 1–300 秒。".into()));
-                cx.notify();
-                return;
-            };
-            if max_seconds < initial_seconds {
-                self.preferences.error = Some(FormError::Validation("最大间隔不能小于初始间隔。".into()));
-                cx.notify();
-                return;
-            }
-            settings.ssh_reconnect.attempts = attempts;
-            settings.ssh_reconnect.initial_seconds = initial_seconds;
-            settings.ssh_reconnect.max_seconds = max_seconds;
-            &["keepalive", "maxTransfers", "sshReconnect"]
-        } else {
-            let Some(font) = &self.preferences.font else { return };
-            settings.terminal_font_family = font.value(cx);
-            &["terminalFontFamily"]
-        };
-        if self.save_preferences(settings, fields, cx) {
-            self.preferences.saved_group = Some(Timed::new(general, cx, |app| {
-                app.preferences.saved_group = None;
-            }));
-            if general {
-                let saved = &self.config_info.state.settings;
-                for (field, value) in [
-                    (&self.preferences.keepalive, saved.keepalive.to_string()),
-                    (&self.preferences.transfers, saved.max_transfers.to_string()),
-                    (
-                        &self.preferences.attempts,
-                        saved.ssh_reconnect.attempts.to_string(),
-                    ),
-                    (
-                        &self.preferences.initial_delay,
-                        saved.ssh_reconnect.initial_seconds.to_string(),
-                    ),
-                    (
-                        &self.preferences.max_delay,
-                        saved.ssh_reconnect.max_seconds.to_string(),
-                    ),
-                ] {
-                    field.update(cx, |input, cx| input.set_value(value, window, cx));
+    // Persist each independent valid edit, even if another input is unfinished.
+    // An inconsistent pair of delays stays local until both values are valid.
+    fn connection_edits(&self, cx: &App) -> (Settings, Vec<&'static str>, Option<&'static str>) {
+        let previous = &self.config_info.state.settings;
+        let mut settings = previous.clone();
+        let mut fields = Vec::new();
+        let mut error = None;
+        let inputs = &self.preferences;
+        let number = |input: &Entity<InputState>| input.read(cx).value().trim().parse::<i32>();
+        for (input, field, saved) in [
+            (&inputs.keepalive, "keepalive", &mut settings.keepalive),
+            (
+                &inputs.transfers,
+                "maxTransfers",
+                &mut settings.max_transfers,
+            ),
+        ] {
+            match number(input) {
+                Ok(value) if value > 0 => {
+                    if value != *saved {
+                        *saved = value;
+                        fields.push(field);
+                    }
                 }
+                _ => error = Some("SSH 心跳间隔和最大并行传输数必须为正整数。"),
+            }
+        }
+        let reconnect = &mut settings.ssh_reconnect;
+        let range = "重试次数须为 1–20，间隔须为 1–300 秒。";
+        if let Ok(attempts @ 1..=20) = number(&inputs.attempts) {
+            reconnect.attempts = attempts as u32;
+        } else {
+            error.get_or_insert(range);
+        }
+        match (number(&inputs.initial_delay), number(&inputs.max_delay)) {
+            (Ok(initial @ 1..=300), Ok(max @ 1..=300)) if initial <= max => {
+                reconnect.initial_seconds = initial as u32;
+                reconnect.max_seconds = max as u32;
+            }
+            (Ok(1..=300), Ok(1..=300)) => {
+                error.get_or_insert("最大间隔不能小于初始间隔。");
+            }
+            _ => {
+                error.get_or_insert(range);
+            }
+        }
+        if *reconnect != previous.ssh_reconnect {
+            fields.push("sshReconnect");
+        }
+        (settings, fields, error)
+    }
+
+    // Closing the window or quitting can drop a pending timer before Blur.
+    fn flush_preference_edits(&mut self, cx: &mut App) {
+        if self.preferences.connection_autosave.take().is_some() {
+            let (settings, fields, _) = self.connection_edits(cx);
+            if !fields.is_empty()
+                && let Ok(saved) = self.config_store.save_preferences(&settings, &fields)
+            {
+                cx.set_global(ConnectionPreferences::from(&saved));
+            }
+        }
+        if self.preferences.font_autosave.take().is_some()
+            && let Some(font) = &self.preferences.font
+            && font.is_custom(cx)
+        {
+            let mut settings = self.config_info.state.settings.clone();
+            settings.terminal_font_family = font.value(cx);
+            let _ = self
+                .config_store
+                .save_preferences(&settings, &["terminalFontFamily"]);
+        }
+    }
+
+    fn save_connection_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preferences.connection_autosave = None;
+        let (settings, fields, error) = self.connection_edits(cx);
+        self.preferences.connection_error = error;
+        if !fields.is_empty() {
+            if !self.save_preferences(settings, &fields, cx) {
+                self.preferences.connection_error = Some("自动保存失败，按回车重试。");
+            } else if fields.contains(&"maxTransfers") {
                 self.start_sftp_transfers(window, cx);
             }
         }
+        cx.notify();
     }
 
     pub(crate) fn set_terminal_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
@@ -341,8 +402,11 @@ impl KunTerminalApp {
     ) -> bool {
         match self.config_store.save_preferences(&settings, fields) {
             Ok(settings) => {
-                if fields.contains(&"sshReconnect") {
-                    cx.set_global(RetryPolicyChanged(settings.ssh_reconnect));
+                if fields
+                    .iter()
+                    .any(|key| matches!(*key, "keepalive" | "maxTransfers" | "sshReconnect"))
+                {
+                    cx.set_global(ConnectionPreferences::from(&settings));
                 }
                 crate::i18n::set_language(&settings.language, cx);
                 if cx.global::<Appearance>().animate != settings.enable_animate {
@@ -384,27 +448,18 @@ impl KunTerminalApp {
 }
 
 #[cfg(test)]
-mod reconnect_tests {
+mod tests {
     use super::*;
     use crate::app::{MainTab, ai_settings::AiProviders, connections::ConnectionAction};
     use crate::persistence::DesktopRuntime;
-    use gpui_kit::{TestAppContext, base::Root, px, size, test::TestWindowExt};
+    use gpui_kit::{TestAppContext, VisualTestContext, base::Root, px, size, test::TestWindowExt};
     use kun_core::ConfigStore;
     use kun_proto::Connection;
 
-    #[gpui_kit::test]
-    fn validates_and_saves_backoff_and_per_host_override(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ConfigStore::at(dir.path().join("config.json"));
-        let profile = store
-            .save_connection(Connection {
-                id: "demo".into(),
-                host: "test.invalid".into(),
-                username: "demo".into(),
-                name: "Demo".into(),
-                ..Default::default()
-            })
-            .unwrap();
+    pub(super) fn preferences_window<'a>(
+        cx: &'a mut TestAppContext,
+        store: &ConfigStore,
+    ) -> (Entity<KunTerminalApp>, &'a mut VisualTestContext) {
         cx.update(|app| {
             app.set_global(DesktopRuntime::with_config(store.clone()));
             app.set_global(AiProviders::default());
@@ -423,6 +478,124 @@ mod reconnect_tests {
         });
         let app = holder.unwrap();
         cx.simulate_resize(size(px(1260.), px(950.)));
+        (app, cx)
+    }
+
+    #[gpui_kit::test]
+    fn settings_header_stays_compact_across_window_sizes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let (_app, cx) = preferences_window(cx, &store);
+        for (width, height) in [(1260., 950.), (860., 520.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                let header = window.find("settings-header").bounds();
+                assert_eq!(header.size.height, px(40.));
+                assert!(window.find("settings-tab-0").bounds().top() >= header.bottom());
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn general_edits_save_automatically_without_resetting_inputs(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let (app, cx) = preferences_window(cx, &store);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("interface-animations").is_some());
+            assert!(window.try_find("save-preferences").is_none());
+            let field = app.read(cx).preferences.keepalive.clone();
+            field.update(cx, |input, cx| input.replace_all("6", window, cx));
+        });
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.update(|window, cx| {
+            let field = app.read(cx).preferences.keepalive.clone();
+            field.update(cx, |input, cx| input.replace_all("060", window, cx));
+        });
+        cx.executor().advance_clock(Duration::from_millis(200));
+        assert_eq!(store.load_readonly().state.settings.keepalive, 45);
+        cx.executor().advance_clock(AUTOSAVE_DELAY);
+        assert_eq!(store.load_readonly().state.settings.keepalive, 60);
+        cx.update(|window, cx| {
+            let fields = &app.read(cx).preferences;
+            assert_eq!(fields.keepalive.read(cx).value(), "060");
+            let max_delay = fields.max_delay.clone();
+            let transfers = fields.transfers.clone();
+            max_delay.update(cx, |input, cx| input.replace_all("1", window, cx));
+            transfers.update(cx, |input, cx| {
+                input.replace_all("7", window, cx);
+                cx.emit(InputEvent::Blur);
+            });
+        });
+        let saved = store.load_readonly().state.settings;
+        assert_eq!(saved.max_transfers, 7);
+        assert_eq!(saved.ssh_reconnect.max_seconds, 30);
+        cx.update(|window, cx| {
+            let fields = &app.read(cx).preferences;
+            assert_eq!(fields.connection_error, Some("最大间隔不能小于初始间隔。"));
+            assert!(fields.connection_autosave.is_none());
+            let max_delay = fields.max_delay.clone();
+            max_delay.update(cx, |input, cx| input.replace_all("40", window, cx));
+        });
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| app.flush_preference_edits(cx));
+        });
+        assert_eq!(
+            store
+                .load_readonly()
+                .state
+                .settings
+                .ssh_reconnect
+                .max_seconds,
+            40
+        );
+    }
+
+    #[gpui_kit::test]
+    fn general_autosave_retries_after_a_write_failure(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::at(path.clone());
+        let (app, cx) = preferences_window(cx, &store);
+        std::fs::write(&path, "broken").unwrap();
+        cx.update(|window, cx| {
+            let field = app.read(cx).preferences.transfers.clone();
+            field.update(cx, |input, cx| input.replace_all("8", window, cx));
+        });
+        cx.executor().advance_clock(AUTOSAVE_DELAY);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "broken");
+        std::fs::write(&path, "{}").unwrap();
+        cx.update(|_, cx| {
+            let fields = &app.read(cx).preferences;
+            assert_eq!(fields.connection_error, Some("自动保存失败，按回车重试。"));
+            let transfers = fields.transfers.clone();
+            transfers.update(cx, |_, cx| {
+                cx.emit(InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                });
+            });
+        });
+        assert_eq!(store.load_readonly().state.settings.max_transfers, 8);
+        cx.update(|_, cx| assert!(app.read(cx).preferences.connection_error.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn validates_and_saves_backoff_and_per_host_override(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let profile = store
+            .save_connection(Connection {
+                id: "demo".into(),
+                host: "test.invalid".into(),
+                username: "demo".into(),
+                name: "Demo".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let (app, cx) = preferences_window(cx, &store);
         cx.update(|window, cx| {
             window.render_frame(cx);
             app.update(cx, |app, cx| {
@@ -430,8 +603,8 @@ mod reconnect_tests {
                 app.preferences
                     .attempts
                     .update(cx, |input, cx| input.set_value("0", window, cx));
-                app.save_preference_inputs(true, window, cx);
-                assert!(app.preferences.error.is_some());
+                app.save_connection_edits(window, cx);
+                assert!(app.preferences.connection_error.is_some());
                 assert_eq!(
                     store.load_readonly().state.settings.ssh_reconnect.attempts,
                     5
@@ -439,8 +612,8 @@ mod reconnect_tests {
                 app.preferences
                     .attempts
                     .update(cx, |input, cx| input.set_value("3", window, cx));
-                app.save_preference_inputs(true, window, cx);
-                assert!(app.preferences.error.is_none());
+                app.save_connection_edits(window, cx);
+                assert!(app.preferences.connection_error.is_none());
                 app.current_tab = MainTab::Connections;
             });
         });

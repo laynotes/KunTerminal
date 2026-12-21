@@ -10,7 +10,7 @@
 - [x] 标签页：新建、切换、关闭、拖动排序、改名、固定、设色、复制、批量关闭、新窗口打开、重新打开最近关闭的 10 个标签。 [标签管理](../apps/kun-gpui/src/terminal_workspace/tabs.rs)
 - [x] 横向 / 纵向分屏、拖动分割线调整比例、关闭窗格自动折叠。 [工作区](../apps/kun-gpui/src/terminal_workspace.rs)
 - [x] 标题栏菜单与快捷键：全平台统一为 会话 / 终端 / 视图 / 帮助 / 关于 五个顶级菜单，macOS 渲染在系统原生菜单栏，Windows / Linux 内嵌在自绘标题栏并附带窗口按钮；菜单与快捷键共用同一套 Action，覆盖新建、快速连接、关闭 / 重开标签、分屏、搜索、清空、抽屉、字号、关于 KunTerminal（跳转设置「关于与更新」）、检查更新（右下角弹出更新通知，后台发现新版本自动弹出）、诊断中心与退出；终端专属菜单项在非终端页面自动禁用，视图菜单勾选当前抽屉，焦点丢失时回退到应用根节点保证菜单动作可派发。 [应用动作](../apps/kun-gpui/src/app/actions.rs)
-- [x] 快捷键自定义：设置「快捷键」页按会话 / 终端 / 视图列出可重绑快捷键，录制新组合键、校验冲突、单条 / 全部恢复默认，写入 `config.json` 并立即更新 keymap。 [快捷键设置](../apps/kun-gpui/src/app/shortcuts.rs)
+- [x] 快捷键自定义：设置「快捷操作」页按会话 / 终端 / 视图列出可重绑快捷键，录制新组合键、校验冲突、单条 / 全部恢复默认，写入 `config.json` 并立即更新 keymap。 [快捷键设置](../apps/kun-gpui/src/app/shortcuts.rs)
 - [x] 终端缓冲区搜索、URL 与 OSC 8 链接点击打开。 [终端交互](../apps/kun-gpui/src/terminal_view/interaction.rs)
 - [x] 后台标签新输出圆点、断开状态空心圆点。 [输出提醒](../apps/kun-gpui/src/terminal_view/output.rs)
 - [x] 退出原因分类：空闲注销、网络中断、心跳超时、正常退出、非零退出码、信号终止与未知。 [退出分类](../crates/kun-terminal/src/exit.rs)
@@ -45,7 +45,7 @@
 - [x] 切换用户：受控 Bash 命令、回显关闭后单次发送密码、`su --session-command` 登录环境、登录模式 Bash / Zsh。 [切换用户](../apps/kun-gpui/src/terminal_view/command_run/switch_user.rs)
 - [x] 多步交互：等待文本匹配、密码行识别、超时与取消、失败 / 断线停止。 [命令执行](../apps/kun-gpui/src/terminal_view/command_run.rs)
 - [x] SSH 连接登录后自动运行绑定命令。 [登录命令](../apps/kun-gpui/src/terminal_workspace/commands.rs)
-- [x] 命令别名：快捷命令面板「别名」标签页管理名称 / 展开内容 / 适用 Shell（Bash/Zsh、PowerShell、cmd）；新会话在首个提示符后自动注入当前 Shell（不覆盖已有定义、不写启动文件、不产生历史块），也支持手动「应用到当前会话」。 [命令别名](../crates/kun-proto/src/aliases.rs) · [注入](../apps/kun-gpui/src/terminal_view/aliases.rs)
+- [x] 命令别名：快捷命令面板「别名」标签页管理名称 / 展开内容 / 适用 Shell（Bash/Zsh、PowerShell、cmd）；默认在首个提示符后自动应用，遇到已有定义时跳过。可在「快捷操作」中关闭自动应用，仍支持手动「应用到当前会话」。 [命令别名](../crates/kun-proto/src/aliases.rs) · [注入](../apps/kun-gpui/src/terminal_view/aliases.rs)
 
 ## Cloud IDE
 
@@ -56,7 +56,7 @@
 
 ## 命令历史与分块
 
-- [x] 全局命令历史，最多 500 条，按主机 / 时间 / 结果 / 收藏筛选，填入输入行不发送。 [历史记录](../apps/kun-gpui/src/terminal_view/history.rs)
+- [x] 全局命令历史默认开启，在「快捷操作」和命令历史面板中同步切换，最多 500 条，按主机 / 时间 / 结果 / 收藏筛选，填入输入行不发送。 [历史记录](../apps/kun-gpui/src/terminal_view/history.rs)
 - [x] 加密存储 `command-history.enc`、敏感命令过滤、额外排除关键词、前导空格跳过。 [历史存储](../apps/kun-gpui/src/terminal_view/history/store.rs)
 - [x] 命令分块：状态、耗时、退出码、输出预览与失败高亮。 [命令分块](../apps/kun-gpui/src/terminal_view/history.rs)
 

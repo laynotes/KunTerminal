@@ -302,6 +302,8 @@ pub struct Settings {
     pub terminal_font_family: String,
     #[serde(default = "default_true")]
     pub enable_animate: bool,
+    #[serde(default = "default_true")]
+    pub auto_apply_aliases: bool,
     #[serde(default)]
     pub local_home: String,
     #[serde(default = "default_theme")]
@@ -330,6 +332,7 @@ impl Default for Settings {
             terminal_font_size: default_font_size(),
             terminal_font_family: default_font_family(),
             enable_animate: true,
+            auto_apply_aliases: true,
             local_home: String::new(),
             theme: default_theme(),
             light_skin: String::new(),
@@ -624,6 +627,7 @@ mod tests {
         assert_eq!(parsed.connections.len(), 1);
         assert_eq!(parsed.connections[0].name, "Prod Web");
         assert_eq!(parsed.settings.terminal_font_size, 15);
+        assert!(parsed.settings.auto_apply_aliases);
         assert_eq!(parsed.settings.ai.openai_base_url, "https://api.openai.com");
         assert_eq!(parsed.settings.ai.openai_api_key, "enc:v1:secret");
         assert_eq!(parsed.settings.ai.openai_model, "gpt-4o");

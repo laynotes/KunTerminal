@@ -34,7 +34,7 @@ use crate::i18n::{Message, tr};
 use crate::theme::{AppearanceMode, KunTheme, ThemeChoice, ThemeMode, ThemeSkin};
 use crate::views::connections::{render_connection_modal, render_connections_view};
 use crate::views::controls::{icon_button, micro_button, toolbar_icon};
-use crate::persistence::{DesktopRuntime, SavedBounds, SavedWindow};
+use crate::persistence::{AutoApplyAliases, DesktopRuntime, SavedBounds, SavedWindow};
 use crate::views::ide::render_ide_view;
 use crate::views::settings::{SettingsTab, render_settings_view};
 use self::preferences::PreferenceInputs;
@@ -177,6 +177,22 @@ impl KunTerminalApp {
     pub fn new(initial_connection: Option<String>, saved: Option<SavedWindow>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let config_store = cx.global::<DesktopRuntime>().config.clone();
         let mut config_info = config_store.load_readonly();
+        if let Some(setting) = cx.try_global::<AutoApplyAliases>() {
+            config_info.state.settings.auto_apply_aliases = setting.0;
+        } else {
+            cx.set_global(AutoApplyAliases(config_info.state.settings.auto_apply_aliases));
+        }
+        cx.observe_global::<AutoApplyAliases>(|app, cx| {
+            app.config_info.state.settings.auto_apply_aliases = cx.global::<AutoApplyAliases>().0;
+            cx.notify();
+        })
+        .detach();
+        cx.observe_global::<crate::terminal_view::history::History>(|app, cx| {
+            if app.current_tab == MainTab::Settings && app.settings_tab == SettingsTab::QuickActions {
+                cx.notify();
+            }
+        })
+        .detach();
         updates::register_window(cx);
         if let Some(language) = cx.try_global::<crate::i18n::Language>() {
             config_info.state.settings.language = language.0.into();
@@ -1215,7 +1231,7 @@ impl Render for KunTerminalApp {
                         if let Some(app) = app_for_tab.upgrade() {
                             app.update(cx, |this, cx| {
                                 this.settings_tab = tab;
-                                if tab != SettingsTab::Shortcuts {
+                                if tab != SettingsTab::QuickActions {
                                     this.preferences.shortcuts.cancel();
                                 }
                                 if tab == SettingsTab::Terminal {

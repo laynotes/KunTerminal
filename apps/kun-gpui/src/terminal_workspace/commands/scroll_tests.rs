@@ -228,6 +228,82 @@ fn saving_a_new_command_shows_its_card_below_a_long_group(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn history_command_preserves_body_and_reveals_the_saved_card(cx: &mut TestAppContext) {
+    let (ws, _dir, cx) = command_panel(cx, 12, 10);
+    cx.update(|window, app| {
+        let text = "/usr/bin/git status -sb\npwd";
+        ws.update(app, |ws, cx| {
+            ws.widths.commands_width = 300.;
+            ws.command_panel
+                .search
+                .update(cx, |input, cx| input.set_value("docker", window, cx));
+            ws.new_command_from_history(text.into(), "first", 3, window, cx);
+            // A second conversion must not discard an unfinished draft.
+            ws.new_command_from_history("other".into(), "second", 1, window, cx);
+        });
+        draw(window, app);
+        window.click("commands-save", app);
+        draw(window, app);
+        let panel = &ws.read(app).command_panel;
+        let saved = panel.state.commands.last().unwrap();
+        assert_eq!(saved.title, "git");
+        assert_eq!(saved.command, text);
+        assert_eq!(saved.description, "来自 3 台主机的历史命令");
+        assert!(panel.search.read(app).value().is_empty());
+        let bounds = window
+            .find(SharedString::from(format!("command-run-{}", saved.id)))
+            .bounds();
+        let viewport = panel.scroll.handle.bounds();
+        assert!(bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom());
+    });
+}
+
+#[gpui_kit::test]
+fn history_duplicates_require_an_explicit_copy_and_keep_matching_search(cx: &mut TestAppContext) {
+    let (ws, _dir, cx) = command_panel(cx, 1, 1);
+    cx.update(|window, app| {
+        ws.update(app, |ws, cx| {
+            ws.command_panel
+                .search
+                .update(cx, |input, cx| input.set_value("pwd", window, cx));
+            ws.new_command_from_history("pwd".into(), "", 0, window, cx);
+        });
+        draw(window, app);
+        let panel = &ws.read(app).command_panel;
+        assert_eq!(panel.history_duplicate(app), Some("Command 0"));
+        let draft = panel.draft.as_ref().unwrap().command.as_ref().unwrap();
+        let body = draft.body.clone();
+        body.update(app, |_, cx| {
+            cx.emit(InputEvent::PressEnter {
+                secondary: true,
+                shift: false,
+            })
+        });
+    });
+    cx.update(|window, app| {
+        draw(window, app);
+        let panel = &ws.read(app).command_panel;
+        assert_eq!(panel.state.commands.len(), 1);
+        let draft = panel.draft.as_ref().unwrap().command.as_ref().unwrap();
+        let body = draft.body.clone();
+        body.update(app, |input, cx| input.set_value("git diff", window, cx));
+        assert_eq!(ws.read(app).command_panel.history_duplicate(app), None);
+        body.update(app, |input, cx| input.set_value("df -h", window, cx));
+        assert_eq!(
+            ws.read(app).command_panel.history_duplicate(app),
+            Some(tr("磁盘空间占用"))
+        );
+        body.update(app, |input, cx| input.set_value("pwd", window, cx));
+        draw(window, app);
+        window.click("commands-save", app);
+        draw(window, app);
+        let panel = &ws.read(app).command_panel;
+        assert_eq!(panel.state.commands.len(), 2);
+        assert_eq!(panel.search.read(app).value(), "pwd");
+    });
+}
+
+#[gpui_kit::test]
 fn validation_scrolls_to_the_missing_step_in_a_long_form(cx: &mut TestAppContext) {
     let (ws, _dir, cx) = command_panel(cx, 1, 0);
     cx.update(|window, app| {

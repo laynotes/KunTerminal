@@ -88,6 +88,7 @@ pub(super) struct CommandPanel {
     search: Entity<InputState>,
     draft: Option<Draft>,
     alias_draft: Option<aliases::AliasDraft>,
+    show_all_aliases: bool,
     tab: PanelTab,
     pending_delete: Option<PendingDelete>,
     error: Option<FormError>,
@@ -123,9 +124,14 @@ impl Draft {
 }
 
 fn history_command_name(command: &str) -> String {
-    let line = command.lines().next().unwrap_or_default().trim();
-    let mut name: String = line.chars().take(24).collect();
-    if line.chars().count() > 24 {
+    // Keep arguments and directory names out of labels and accessibility text.
+    let executable = command
+        .split_whitespace()
+        .next()
+        .and_then(|word| word.rsplit(['/', '\\']).next())
+        .unwrap_or_default();
+    let mut name: String = executable.chars().take(24).collect();
+    if executable.chars().count() > 24 {
         name.push('…');
     }
     if name.is_empty() {
@@ -148,6 +154,7 @@ enum CommandMode {
 
 struct CommandDraft {
     id: String,
+    from_history: bool,
     description: Entity<InputState>,
     group: Entity<InputState>,
     mode: CommandMode,
@@ -353,6 +360,7 @@ impl CommandPanel {
             search,
             draft: None,
             alias_draft: None,
+            show_all_aliases: false,
             tab: PanelTab::Commands,
             pending_delete: None,
             error: None,
@@ -371,6 +379,33 @@ impl CommandPanel {
 
     fn command_draft_mut(&mut self) -> Option<&mut CommandDraft> {
         self.draft.as_mut()?.command.as_mut()
+    }
+
+    fn history_duplicate(&self, cx: &App) -> Option<&str> {
+        let draft = self.draft.as_ref()?.command.as_ref()?;
+        if !draft.from_history || draft.mode != CommandMode::Plain {
+            return None;
+        }
+        let value = draft.body.read(cx).value();
+        let command = kun_proto::command_key(&value);
+        if command.is_empty() {
+            return None;
+        }
+        if let Some(existing) =
+            self.state.commands.iter().find(|item| {
+                item.steps.is_empty() && kun_proto::command_key(&item.command) == command
+            })
+        {
+            return Some(if existing.title.is_empty() {
+                &existing.name
+            } else {
+                &existing.title
+            });
+        }
+        BUILTIN.iter().find_map(|(id, label, body)| {
+            (*body == command && !self.state.hidden_builtin_commands.iter().any(|s| s == id))
+                .then(|| tr(label))
+        })
     }
 
     fn groups(&self, query: &str) -> Vec<CommandGroupView> {
@@ -408,11 +443,12 @@ impl TerminalWorkspace {
         &mut self,
         command: String,
         host: &str,
+        host_count: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.set_drawer(Some(super::Drawer::Commands), window, cx);
-        if self.command_panel.draft.is_some() || self.command_panel.alias_draft.is_some() {
+        if self.command_panel.has_draft() {
             window.push_notification(
                 crate::views::controls::warning_notification(tr("请先完成或取消当前编辑。"), cx),
                 cx,
@@ -420,7 +456,13 @@ impl TerminalWorkspace {
             return;
         }
         let host = host.trim();
-        let description = if host.is_empty() {
+        let description = if host_count > 1 {
+            if crate::i18n::english() {
+                format!("From history on {host_count} hosts")
+            } else {
+                format!("来自 {host_count} 台主机的历史命令")
+            }
+        } else if host.is_empty() {
             if crate::i18n::english() {
                 "From history".to_owned()
             } else {
@@ -440,15 +482,16 @@ impl TerminalWorkspace {
             ..Default::default()
         };
         self.command_panel.tab = PanelTab::Commands;
-        self.command_panel.alias_draft = None;
-        self.command_panel.pending_delete = None;
         self.open_command_draft(Some(template), None, window, cx);
+        if let Some(draft) = self.command_panel.command_draft_mut() {
+            draft.from_history = true;
+        }
     }
 
     pub(super) fn new_switch_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_drawer(Some(super::Drawer::Commands), window, cx);
         // Never discard an unfinished edit when opening the shortcut from the status bar.
-        if self.command_panel.draft.is_some() {
+        if self.command_panel.has_draft() {
             window.push_notification(
                 crate::views::controls::warning_notification(tr("请先完成或取消当前编辑。"), cx),
                 cx,
@@ -485,9 +528,9 @@ impl TerminalWorkspace {
         cx.subscribe_in(
             &title,
             window,
-            move |workspace, _, event, _, cx| match event {
+            move |workspace, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } if !create_command => {
-                    workspace.save_command_draft(cx)
+                    workspace.save_command_draft(window, cx)
                 }
                 InputEvent::Change => cx.notify(),
                 _ => {}
@@ -527,13 +570,19 @@ impl TerminalWorkspace {
                     })
             });
             crate::i18n::placeholder(&body, "命令内容", window, cx);
-            cx.subscribe_in(&body, window, |workspace, _, event, _, cx| match event {
-                InputEvent::PressEnter {
-                    secondary: true, ..
-                } => workspace.save_command_draft(cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            })
+            cx.subscribe_in(
+                &body,
+                window,
+                |workspace, _, event, window, cx| match event {
+                    InputEvent::PressEnter {
+                        secondary: true, ..
+                    } if workspace.command_panel.history_duplicate(cx).is_none() => {
+                        workspace.save_command_draft(window, cx)
+                    }
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            )
             .detach();
             let steps = if mode == CommandMode::Interactive {
                 cmd.steps
@@ -549,6 +598,7 @@ impl TerminalWorkspace {
             crate::i18n::placeholder(&description, "说明（可选）", window, cx);
             CommandDraft {
                 id: cmd.id,
+                from_history: false,
                 description,
                 group,
                 mode,
@@ -566,10 +616,11 @@ impl TerminalWorkspace {
         cx.notify();
     }
 
-    fn save_command_draft(&mut self, cx: &mut Context<Self>) {
+    fn save_command_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = &self.command_panel.draft else {
             return;
         };
+        let from_history = draft.command.as_ref().is_some_and(|cmd| cmd.from_history);
         let title = draft.title(cx);
         if title.is_empty() {
             self.command_panel.error = Some(FormError::Validation("请填写名称和命令内容。".into()));
@@ -635,6 +686,20 @@ impl TerminalWorkspace {
         ) {
             self.command_panel.draft = None;
             if let Some(target) = saved_item {
+                if from_history && let Some(id) = target.strip_prefix("item-") {
+                    let panel = &self.command_panel;
+                    let query = panel.search.read(cx).value().trim().to_lowercase();
+                    if !query.is_empty()
+                        && !panel
+                            .groups(&query)
+                            .iter()
+                            .any(|group| group.items.iter().any(|item| item.id == id))
+                    {
+                        panel
+                            .search
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                }
                 self.command_panel.scroll.request(target);
             }
             cx.notify();
@@ -710,6 +775,8 @@ impl TerminalWorkspace {
     pub(super) fn focus_command_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = &self.command_panel.draft {
             cx.focus_view(&draft.title, window);
+        } else if let Some(draft) = &self.command_panel.alias_draft {
+            cx.focus_view(&draft.name, window);
         } else {
             cx.focus_view(&self.command_panel.search, window);
         }
@@ -1325,6 +1392,20 @@ impl TerminalWorkspace {
         });
         let command_form = draft.command.is_some();
         let editing = draft.command.as_ref().is_some_and(|cmd| !cmd.id.is_empty());
+        let history = draft
+            .command
+            .as_ref()
+            .is_some_and(|cmd| cmd.from_history && cmd.mode == CommandMode::Plain);
+        let duplicate = self.command_panel.history_duplicate(cx);
+        let save_label = if duplicate.is_some() {
+            if crate::i18n::english() {
+                "Save copy"
+            } else {
+                "保存副本"
+            }
+        } else {
+            tr("保存")
+        };
         let groups: Vec<String> = self
             .command_panel
             .state
@@ -1360,6 +1441,15 @@ impl TerminalWorkspace {
                         .text_xs()
                         .text_color(theme.secondary_text())
                         .child(tr("保存后，所有绑定此命令的连接都会使用新内容。")),
+                )
+            })
+            .when(history, |form| {
+                form.child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(super::history_save_notice()),
                 )
             })
             .child(
@@ -1438,6 +1528,27 @@ impl TerminalWorkspace {
             .gap(px(8.0))
             .p(px(12.0))
             .child(editor)
+            .when_some(duplicate, |el, title| {
+                let mut name: String = title.chars().take(24).collect();
+                if title.chars().count() > 24 {
+                    name.push('…');
+                }
+                el.child(
+                    div()
+                        .id("history-command-duplicate")
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(if crate::i18n::english() {
+                            format!(
+                                "“{name}” already uses this command. Edit it or choose Save copy."
+                            )
+                        } else {
+                            format!("已有相同命令「{name}」。请修改内容或选择保存副本。")
+                        }),
+                )
+            })
             .when_some(self.command_panel.error.as_deref(), |el, err| {
                 el.child(
                     div()
@@ -1463,12 +1574,12 @@ impl TerminalWorkspace {
                         ),
                     )
                     .child(
-                        action_button("commands-save", crate::i18n::tr("保存"))
+                        action_button("commands-save", save_label)
                             .h(px(28.0))
                             .primary()
                             .disabled(!has_title || !has_body)
                             .on_click(cx.listener(|workspace, _, window, cx| {
-                                workspace.save_command_draft(cx);
+                                workspace.save_command_draft(window, cx);
                                 if workspace.command_panel.draft.is_none() {
                                     workspace.focus_command_search(window, cx);
                                 }
