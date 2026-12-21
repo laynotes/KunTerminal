@@ -1,21 +1,16 @@
-### Command history and frequency statistics
+### Resumable update downloads
 
-- **Command history is on by default.** Upgrades preserve a saved opt-out. All windows share the last 500 commands, encrypted on this device. Turn recording off in **Settings → Quick Actions**, or start a command with a space to skip it.
-- **Frequency** shows commands used at least 5 times within the current filters. Sort by count or most recent use. Click **At least 5 uses** to change the minimum, or enter any value from 1 to 500 in **Quick Actions**. Returning from **Records** restores your filters and scroll position.
-- Convert a history entry to a quick command or a single-line alias. Duplicate commands trigger a warning, and aliases created from history start disabled. Remove sensitive arguments before saving. Plain commands and aliases are stored separately as plain text in your configuration.
+- KunTerminal automatically retries interrupted downloads. When switching sources or choosing **Resume download**, it requests the remaining bytes. Servers without range support may restart the download.
+- Partial downloads stay in memory. Cancelling, skipping the version, switching packages or quitting the app clears progress. KunTerminal checks the complete package’s size, SHA-256 and signature before installation.
+- The update popup and Settings show the current source, percentage and download size. Fixed download errors and mirror retry messages appearing in Chinese in the English interface.
 
-### AI provider management
+### Custom update sources
 
-- View and switch providers under **AI → Providers → API providers**. Add and edit providers in a separate dialog. Only the first provider defaults to active. Duplicating a provider omits the API key and custom headers.
-- **Test connection** checks the model list endpoint and shows response time. Search the fetched list or enter a model name manually. Enable **Multimodal** to send images to compatible models.
-- Advanced settings now include request timeouts and custom headers. API keys and header values are encrypted on disk. Changing the service address or provider type prevents reuse of the previous credentials.
-
-### Settings and background sessions
-
-- **Shortcuts** is now **Quick Actions**, with controls for command history, automatic alias application and keyboard shortcuts. You can still apply aliases manually to the current session when automatic application is off.
-- SSH keepalive and reconnect settings, the concurrent transfer limit and terminal font now save automatically. The settings header is more compact, and the frequency control stays narrow on wide screens.
-- Reopening a window with background sessions enabled no longer displays alias setup scripts. Fixed an issue that could remove existing aliases when the prompt was slow to return, and false conflict reports caused by command echo in Windows cmd.
+- Under **Settings → About & updates → Update settings**, move any built-in or custom mirror above GitHub. Update checks, downloads and resumed transfers follow the list order. Turning mirrors off uses only GitHub and preserves your order for later.
+- When adding or editing an HTTPS mirror, choose **Test connection** before saving. **Test all** shows how long each source takes to fetch and verify the signed update manifest, or why the test failed.
+- The default sources are GitHub, gh-proxy.com and gh-proxy.org. We removed ghfast.top. You can delete any source except GitHub. **Reset order** leaves deleted mirrors out of the list.
 
 ### Before upgrading
 
-- Save your files and finish transfers before restarting. Restarting ends existing terminal sessions and port forwards. For manual upgrades, quit the app completely before launching the new version so the background service is updated too.
+- Resumable downloads and the new source order take effect after you install this version. If your current app cannot finish the download, you can upgrade manually from GitHub Releases.
+- Restarting ends existing terminal sessions and port forwards. Save your files and finish transfers first. For manual upgrades, quit the app completely before launching the new version.
