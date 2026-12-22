@@ -436,9 +436,7 @@ impl Center {
         let state = cx.global::<Self>();
         if state.busy()
             || (!manual
-                && (!state.prefs.due(now())
-                    || !state.prefs.auto_check
-                    || state.package.is_some()))
+                && (!state.prefs.due(now()) || !state.prefs.auto_check || state.package.is_some()))
         {
             return;
         }

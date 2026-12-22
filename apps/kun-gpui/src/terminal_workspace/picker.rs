@@ -189,101 +189,110 @@ impl TerminalPicker {
                                         ),
                                 ),
                         )
-                    .child(
-                        div()
-                            .id("terminal-picker-options")
-                            .test_support()
-                            .p(px(4.0))
-                            .flex()
-                            .flex_col()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(
-                                row(
-                                    "terminal-picker-local",
-                                    crate::i18n::tr("本地终端").into(),
-                                    "localhost".into(),
-                                    crate::i18n::tr("本地"),
-                                    Default::default(),
-                                    &theme,
-                                    Icon::new(IconName::Terminal)
-                                        .size(px(16.0))
-                                        .text_color(theme.accent_text())
-                                        .into_any_element(),
-                                )
-                                .on_click(move |_, window, cx| {
-                                    let _ = local_picker
-                                        .update(cx, |picker, cx| picker.dismiss(window, cx));
-                                    let _ = local_app.update(cx, |app, cx| {
-                                        app.open_terminal_from_picker(None, window, cx)
-                                    });
-                                }),
-                            )
-                            .child(div().my(px(4.0)).h(px(1.0)).flex_shrink_0().bg(theme.line))
-                            .when(choices.is_empty(), |list| {
-                                list.child(
-                                    div()
-                                        .px(px(12.0))
-                                        .py(px(32.0))
-                                        .text_center()
-                                        .text_size(px(12.0))
-                                        .text_color(theme.secondary_text())
-                                        .child(crate::i18n::tr("没有匹配的服务器")),
-                                )
-                            })
-                            .children(choices.into_iter().map(
-                                |(id, title, subtitle, connected, connecting, flags)| {
-                                    let picker = popover.clone();
-                                    let app = app.clone();
-                                    let (badge, status) = if connecting {
-                                        (
-                                            crate::i18n::tr("连接中..."),
-                                            Spinner::new()
-                                                .with_size(px(12.0))
-                                                .color(theme.warning_text())
-                                                .into_any_element(),
-                                        )
-                                    } else {
-                                        let color = if connected {
-                                            theme.primary
-                                        } else {
-                                            theme.muted
-                                        };
-                                        (
-                                            if connected {
-                                                crate::i18n::tr("已打开")
-                                            } else {
-                                                crate::i18n::tr("连接")
-                                            },
-                                            div()
-                                                .size(px(8.0))
-                                                .rounded_full()
-                                                .bg(color)
-                                                .into_any_element(),
-                                        )
-                                    };
+                        .child(
+                            div()
+                                .id("terminal-picker-options")
+                                .test_support()
+                                .p(px(4.0))
+                                .flex()
+                                .flex_col()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .child(
                                     row(
-                                        SharedString::from(format!("terminal-picker-profile-{id}")),
-                                        title,
-                                        subtitle,
-                                        badge,
-                                        flags,
+                                        "terminal-picker-local",
+                                        crate::i18n::tr("本地终端").into(),
+                                        "localhost".into(),
+                                        crate::i18n::tr("本地"),
+                                        Default::default(),
                                         &theme,
-                                        status,
+                                        Icon::new(IconName::Terminal)
+                                            .size(px(16.0))
+                                            .text_color(theme.accent_text())
+                                            .into_any_element(),
                                     )
                                     .on_click(
                                         move |_, window, cx| {
-                                            let _ = picker.update(cx, |picker, cx| {
+                                            let _ = local_picker.update(cx, |picker, cx| {
                                                 picker.dismiss(window, cx)
                                             });
-                                            let _ = app.update(cx, |app, cx| {
-                                                app.open_terminal_from_picker(Some(&id), window, cx)
+                                            let _ = local_app.update(cx, |app, cx| {
+                                                app.open_terminal_from_picker(None, window, cx)
                                             });
                                         },
+                                    ),
+                                )
+                                .child(div().my(px(4.0)).h(px(1.0)).flex_shrink_0().bg(theme.line))
+                                .when(choices.is_empty(), |list| {
+                                    list.child(
+                                        div()
+                                            .px(px(12.0))
+                                            .py(px(32.0))
+                                            .text_center()
+                                            .text_size(px(12.0))
+                                            .text_color(theme.secondary_text())
+                                            .child(crate::i18n::tr("没有匹配的服务器")),
                                     )
-                                },
-                            )),
-                    ),
+                                })
+                                .children(choices.into_iter().map(
+                                    |(id, title, subtitle, connected, connecting, flags)| {
+                                        let picker = popover.clone();
+                                        let app = app.clone();
+                                        let (badge, status) = if connecting {
+                                            (
+                                                crate::i18n::tr("连接中..."),
+                                                Spinner::new()
+                                                    .with_size(px(12.0))
+                                                    .color(theme.warning_text())
+                                                    .into_any_element(),
+                                            )
+                                        } else {
+                                            let color = if connected {
+                                                theme.primary
+                                            } else {
+                                                theme.muted
+                                            };
+                                            (
+                                                if connected {
+                                                    crate::i18n::tr("已打开")
+                                                } else {
+                                                    crate::i18n::tr("连接")
+                                                },
+                                                div()
+                                                    .size(px(8.0))
+                                                    .rounded_full()
+                                                    .bg(color)
+                                                    .into_any_element(),
+                                            )
+                                        };
+                                        row(
+                                            SharedString::from(format!(
+                                                "terminal-picker-profile-{id}"
+                                            )),
+                                            title,
+                                            subtitle,
+                                            badge,
+                                            flags,
+                                            &theme,
+                                            status,
+                                        )
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                let _ = picker.update(cx, |picker, cx| {
+                                                    picker.dismiss(window, cx)
+                                                });
+                                                let _ = app.update(cx, |app, cx| {
+                                                    app.open_terminal_from_picker(
+                                                        Some(&id),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                            },
+                                        )
+                                    },
+                                )),
+                        ),
                     "terminal-picker-enter",
                     cx,
                 )

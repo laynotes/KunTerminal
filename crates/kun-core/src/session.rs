@@ -125,13 +125,17 @@ pub trait SessionBackend: Send + Sync {
     fn close_by_connection_id(&self, connection_id: &str) -> usize;
     fn connected_connection_ids(&self) -> Vec<String>;
     fn list_sessions(&self) -> Vec<SessionInfo>;
-    fn round_trip_ms(&self, _session_id: &str) -> Option<u32> { None }
+    fn round_trip_ms(&self, _session_id: &str) -> Option<u32> {
+        None
+    }
 
     fn attach_terminal(&self, session_id: &str) -> Result<AttachedTerminal, CoreError> {
         Err(CoreError::NotFound(session_id.to_owned()))
     }
 
-    fn is_daemon(&self) -> bool { false }
+    fn is_daemon(&self) -> bool {
+        false
+    }
 }
 
 pub type AttachedTerminal = (SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>);
@@ -181,7 +185,13 @@ impl InProcessBackend {
 impl SessionBackend for InProcessBackend {
     fn round_trip_ms(&self, session_id: &str) -> Option<u32> {
         // Never hold the session registry lock while waiting for the peer.
-        let transport = self.sessions.lock().ok()?.get(session_id)?.transport.clone()?;
+        let transport = self
+            .sessions
+            .lock()
+            .ok()?
+            .get(session_id)?
+            .transport
+            .clone()?;
         transport.round_trip_ms()
     }
 
@@ -283,13 +293,7 @@ impl SessionBackend for InProcessBackend {
         hop_index: Option<usize>,
         fingerprint: &str,
     ) -> Result<(), CoreError> {
-        ssh::accept_known_host_with_hops(
-            conn,
-            hops,
-            hop_index,
-            fingerprint,
-            &self.known_hosts_path,
-        )
+        ssh::accept_known_host_with_hops(conn, hops, hop_index, fingerprint, &self.known_hosts_path)
     }
 
     fn open_sftp_with_hops(

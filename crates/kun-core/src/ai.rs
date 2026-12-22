@@ -33,12 +33,30 @@ pub const AGENTS: &[(&str, &str)] = &[
 ];
 
 pub const PLAYBOOKS: &[(&str, &str)] = &[
-    ("java-startup-failed", "Diagnose Java application startup, logs and runtime configuration."),
-    ("disk-full", "Measure disk usage and identify candidate directories for review."),
-    ("port-conflict", "Identify the process that owns the conflicting local listening port."),
-    ("nginx-502", "Check health, routing and logs of an existing Nginx upstream."),
-    ("mysql-connect-failed", "Check database service status, endpoint configuration and connectivity."),
-    ("docker-container-abnormal", "Check container state, health, resource usage and recent logs."),
+    (
+        "java-startup-failed",
+        "Diagnose Java application startup, logs and runtime configuration.",
+    ),
+    (
+        "disk-full",
+        "Measure disk usage and identify candidate directories for review.",
+    ),
+    (
+        "port-conflict",
+        "Identify the process that owns the conflicting local listening port.",
+    ),
+    (
+        "nginx-502",
+        "Check health, routing and logs of an existing Nginx upstream.",
+    ),
+    (
+        "mysql-connect-failed",
+        "Check database service status, endpoint configuration and connectivity.",
+    ),
+    (
+        "docker-container-abnormal",
+        "Check container state, health, resource usage and recent logs.",
+    ),
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -89,7 +107,10 @@ pub async fn chat(provider: AIProviderSettings, request: ChatRequest) -> Result<
     Ok(reply)
 }
 
-pub fn start_chat(provider: AIProviderSettings, request: ChatRequest) -> Result<tokio::task::JoinHandle<Result<Reply, CoreError>>, CoreError> {
+pub fn start_chat(
+    provider: AIProviderSettings,
+    request: ChatRequest,
+) -> Result<tokio::task::JoinHandle<Result<Reply, CoreError>>, CoreError> {
     Ok(crate::ssh::ssh_runtime()?.spawn(chat(provider, request)))
 }
 
@@ -101,16 +122,26 @@ fn messages(request: ChatRequest) -> Vec<Value> {
             request.instructions
         ))
     })];
-    messages.extend(request.history.into_iter().map(|message| json!({
-        "role": if message.role == "assistant" { "assistant" } else { "user" },
-        "content": redact(&message.content)
-    })));
-    let current = redact(&format!("Terminal context:\n{}\n\nUser:\n{}", request.context, request.prompt));
+    messages.extend(request.history.into_iter().map(|message| {
+        json!({
+            "role": if message.role == "assistant" { "assistant" } else { "user" },
+            "content": redact(&message.content)
+        })
+    }));
+    let current = redact(&format!(
+        "Terminal context:\n{}\n\nUser:\n{}",
+        request.context, request.prompt
+    ));
     if request.attachments.is_empty() {
         messages.push(json!({"role":"user","content":current}));
     } else {
         let mut content = vec![json!({"type":"text","text":current})];
-        content.extend(request.attachments.into_iter().map(|image| json!({"type":"image_url","image_url":{"url":image.data_url}})));
+        content.extend(
+            request
+                .attachments
+                .into_iter()
+                .map(|image| json!({"type":"image_url","image_url":{"url":image.data_url}})),
+        );
         messages.push(json!({"role":"user","content":content}));
     }
     messages
@@ -309,7 +340,10 @@ fn provider_error_detail(provider: &AiApiProvider, parsed: &Value) -> String {
     redact(message)
 }
 
-fn optional_auth_header(uri: &Uri, api_key: &str) -> Result<Option<header::HeaderValue>, CoreError> {
+fn optional_auth_header(
+    uri: &Uri,
+    api_key: &str,
+) -> Result<Option<header::HeaderValue>, CoreError> {
     let key = api_key.trim();
     if key.is_empty() {
         if is_local_host(uri) {
@@ -323,9 +357,11 @@ fn optional_auth_header(uri: &Uri, api_key: &str) -> Result<Option<header::Heade
     Ok(Some(authorization))
 }
 
-fn build_http_client()
--> Result<
-    Client<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, Full<Bytes>>,
+fn build_http_client() -> Result<
+    Client<
+        hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
+        Full<Bytes>,
+    >,
     CoreError,
 > {
     let transport = hyper_rustls::HttpsConnectorBuilder::new()
@@ -351,7 +387,10 @@ async fn call_api(
     let url = chat_completions_url(&api.base_url);
     let uri = parse_http_uri(&url)?;
     let mut headers = request_headers(&uri, api)?;
-    headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/json"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
     let client = build_http_client()?;
     let mut payload = serde_json::Map::new();
     payload.insert("model".into(), json!(provider.openai_model.trim()));
@@ -368,23 +407,40 @@ async fn call_api(
         .body(Full::new(Bytes::from(body)))
         .map_err(|_| ai_error("无法创建 AI 请求。"))?;
     *request.headers_mut() = headers;
-    let response = client.request(request).await.map_err(|err| ai_error(format!("连接 AI 服务失败：{err}")))?;
+    let response = client
+        .request(request)
+        .await
+        .map_err(|err| ai_error(format!("连接 AI 服务失败：{err}")))?;
     let status = response.status();
-    let body = Limited::new(response.into_body(), RESPONSE_LIMIT).collect().await
-        .map_err(|_| ai_error("读取 AI 回复失败或回复超限。"))?.to_bytes();
-    let parsed: Value = serde_json::from_slice(&body).map_err(|_| ai_error(format!("AI 服务返回无效数据（HTTP {status}）。")))?;
+    let body = Limited::new(response.into_body(), RESPONSE_LIMIT)
+        .collect()
+        .await
+        .map_err(|_| ai_error("读取 AI 回复失败或回复超限。"))?
+        .to_bytes();
+    let parsed: Value = serde_json::from_slice(&body)
+        .map_err(|_| ai_error(format!("AI 服务返回无效数据（HTTP {status}）。")))?;
     if !status.is_success() {
         let error = provider_error_detail(api, &parsed);
         return Err(ai_error(format!("AI 请求失败（HTTP {status}）。{error}")));
     }
-    let content = parsed.pointer("/choices/0/message/content").ok_or_else(|| ai_error("AI 服务未返回消息。"))?;
-    if let Some(text) = content.as_str() { return Ok(text.to_owned()); }
-    Ok(content.as_array().into_iter().flatten().filter_map(|part| part.get("text")?.as_str()).collect::<Vec<_>>().join("\n"))
+    let content = parsed
+        .pointer("/choices/0/message/content")
+        .ok_or_else(|| ai_error("AI 服务未返回消息。"))?;
+    if let Some(text) = content.as_str() {
+        return Ok(text.to_owned());
+    }
+    Ok(content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part.get("text")?.as_str())
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 pub fn parse_models_response(body: &[u8]) -> Result<Vec<String>, CoreError> {
-    let parsed: Value = serde_json::from_slice(body)
-        .map_err(|_| ai_error("模型列表返回无效 JSON。"))?;
+    let parsed: Value =
+        serde_json::from_slice(body).map_err(|_| ai_error("模型列表返回无效 JSON。"))?;
     let items = parsed
         .get("data")
         .and_then(Value::as_array)
@@ -485,19 +541,42 @@ fn parse_reply(body: &str) -> Reply {
         serde_json::from_str(body.get(start..=end)?).ok()
     });
     if let Some(parsed) = parsed {
-        let text = parsed.get("reply").or_else(|| parsed.get("summary")).and_then(Value::as_str).unwrap_or(body).to_owned();
-        let commands = parsed.get("commands").and_then(Value::as_array).into_iter().flatten().take(16)
+        let text = parsed
+            .get("reply")
+            .or_else(|| parsed.get("summary"))
+            .and_then(Value::as_str)
+            .unwrap_or(body)
+            .to_owned();
+        let commands = parsed
+            .get("commands")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .take(16)
             .filter_map(|command| {
-                let body = command.as_str().or_else(|| command.get("command")?.as_str())?.trim();
-                if body.is_empty() || body.len() > 8192 || body.contains('\0') { return None; }
+                let body = command
+                    .as_str()
+                    .or_else(|| command.get("command")?.as_str())?
+                    .trim();
+                if body.is_empty() || body.len() > 8192 || body.contains('\0') {
+                    return None;
+                }
                 Some(SuggestedCommand {
                     command: body.to_owned(),
-                    description: command.get("description").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                    description: command
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
                 })
-            }).collect();
+            })
+            .collect();
         Reply { text, commands }
     } else {
-        Reply { text: body.trim().to_owned(), commands: Vec::new() }
+        Reply {
+            text: body.trim().to_owned(),
+            commands: Vec::new(),
+        }
     }
 }
 
@@ -511,10 +590,16 @@ static REDACTORS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
 });
 
 pub fn redact(text: &str) -> String {
-    REDACTORS.iter().fold(text.to_owned(), |text, (pattern, value)| pattern.replace_all(&text, *value).into_owned())
+    REDACTORS
+        .iter()
+        .fold(text.to_owned(), |text, (pattern, value)| {
+            pattern.replace_all(&text, *value).into_owned()
+        })
 }
 
-fn ai_error(message: impl Into<String>) -> CoreError { CoreError::Internal(message.into()) }
+fn ai_error(message: impl Into<String>) -> CoreError {
+    CoreError::Internal(message.into())
+}
 
 #[cfg(test)]
 mod tests {
@@ -522,7 +607,8 @@ mod tests {
 
     #[test]
     fn redacts_bearer_and_quoted_passwords() {
-        let text = redact("Authorization: Bearer sample-token\nDB_PASSWORD='with spaces'\nnormal output");
+        let text =
+            redact("Authorization: Bearer sample-token\nDB_PASSWORD='with spaces'\nnormal output");
         assert!(!text.contains("sample-token") && !text.contains("with spaces"));
         assert!(text.ends_with("normal output"));
     }
@@ -530,7 +616,8 @@ mod tests {
     #[test]
     fn reads_commands_only_from_a_structured_reply() {
         assert!(parse_reply("Run this command sometime").commands.is_empty());
-        let reply = parse_reply("```json\n{\"reply\":\"OK\",\"commands\":[{\"command\":\"pwd\"}]}\n```");
+        let reply =
+            parse_reply("```json\n{\"reply\":\"OK\",\"commands\":[{\"command\":\"pwd\"}]}\n```");
         assert_eq!(reply.text, "OK");
         assert_eq!(reply.commands[0].command, "pwd");
     }
@@ -555,8 +642,10 @@ mod tests {
             "https://generativelanguage.googleapis.com/v1beta/openai/models"
         );
         assert_eq!(
-            parse_models_response(br#"{"data":[{"id":"gpt-4.1"},{"id":"gpt-4o"},{"id":"gpt-4o"}]}"#)
-                .unwrap(),
+            parse_models_response(
+                br#"{"data":[{"id":"gpt-4.1"},{"id":"gpt-4o"},{"id":"gpt-4o"}]}"#
+            )
+            .unwrap(),
             vec!["gpt-4.1", "gpt-4o"]
         );
         assert_eq!(

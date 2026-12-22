@@ -221,7 +221,6 @@ impl SftpConnection {
             progress,
         ))
     }
-
 }
 
 pub enum FileEndpoint<'a> {
@@ -240,11 +239,21 @@ impl<'a> From<FileEndpoint<'a>> for FilePath<'a> {
     }
 }
 
-pub fn copy_between(source: FileEndpoint<'_>, destination: FileEndpoint<'_>, options: TransferOptions, progress: &TransferProgress) -> Result<TransferReceipt, CoreError> {
+pub fn copy_between(
+    source: FileEndpoint<'_>,
+    destination: FileEndpoint<'_>,
+    options: TransferOptions,
+    progress: &TransferProgress,
+) -> Result<TransferReceipt, CoreError> {
     if matches!(source, FileEndpoint::Ftp(..)) || matches!(destination, FileEndpoint::Ftp(..)) {
         return super::ftp::copy_with_ftp(source, destination, options, progress);
     }
-    crate::ssh::ssh_runtime()?.block_on(Transfer.run(source.into(), destination.into(), options, progress))
+    crate::ssh::ssh_runtime()?.block_on(Transfer.run(
+        source.into(),
+        destination.into(),
+        options,
+        progress,
+    ))
 }
 
 struct Transfer;
@@ -262,7 +271,8 @@ impl Transfer {
         progress.total.store(0, Ordering::Relaxed);
         let name = source.name()?;
         let info = self.stat_source(&source).await?;
-        self.check_destination(&source, &directory, info.kind).await?;
+        self.check_destination(&source, &directory, info.kind)
+            .await?;
         if options.conflict != ConflictPolicy::KeepBoth {
             self.resolve_destination(&directory, &name, info.kind, options.conflict, progress)
                 .await?;
@@ -340,19 +350,41 @@ impl Transfer {
         result
     }
 
-    async fn check_destination(&self, source: &FilePath<'_>, directory: &FilePath<'_>, kind: EntryKind) -> Result<(), CoreError> {
+    async fn check_destination(
+        &self,
+        source: &FilePath<'_>,
+        directory: &FilePath<'_>,
+        kind: EntryKind,
+    ) -> Result<(), CoreError> {
         let invalid = match (source, directory) {
             (FilePath::Local(source), FilePath::Local(path)) => {
-                let resolved = fs::canonicalize(source).await.map_err(|err| file_error("定位本地文件", source.display(), err))?;
-                let target = fs::canonicalize(path).await.map_err(|err| file_error("定位本地目录", path.display(), err))?;
+                let resolved = fs::canonicalize(source)
+                    .await
+                    .map_err(|err| file_error("定位本地文件", source.display(), err))?;
+                let target = fs::canonicalize(path)
+                    .await
+                    .map_err(|err| file_error("定位本地目录", path.display(), err))?;
                 kind == EntryKind::Directory && target.starts_with(&resolved)
             }
-            (FilePath::Remote(source, from), FilePath::Remote(path, to)) if from.host == to.host => {
-                kind == EntryKind::Directory && (path == source || path.as_bytes().strip_prefix(source.as_bytes()).is_some_and(|suffix| suffix.starts_with(b"/")))
+            (FilePath::Remote(source, from), FilePath::Remote(path, to))
+                if from.host == to.host =>
+            {
+                kind == EntryKind::Directory
+                    && (path == source
+                        || path
+                            .as_bytes()
+                            .strip_prefix(source.as_bytes())
+                            .is_some_and(|suffix| suffix.starts_with(b"/")))
             }
             _ => false,
         };
-        if invalid { Err(CoreError::Validation("无法将目录复制到自身或其子目录。".into())) } else { Ok(()) }
+        if invalid {
+            Err(CoreError::Validation(
+                "无法将目录复制到自身或其子目录。".into(),
+            ))
+        } else {
+            Ok(())
+        }
     }
 
     async fn stage<'a>(&self, dir: &FilePath<'a>) -> Result<Stage<'a>, CoreError> {
@@ -364,7 +396,8 @@ impl Transfer {
                 .map_err(|err| file_error("创建本地临时目录", path.display(), err)),
             FilePath::Remote(path, endpoint) => {
                 let root = path.join(format!(".kunterminal-{}.part", Uuid::new_v4()));
-                self.create_dir(&FilePath::Remote(root.clone(), endpoint)).await?;
+                self.create_dir(&FilePath::Remote(root.clone(), endpoint))
+                    .await?;
                 Ok(Stage::Remote(root, endpoint))
             }
         }
@@ -392,13 +425,17 @@ impl Transfer {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(err) => Err(file_error("检查本地目标", path, err)),
             },
-            FilePath::Remote(remote, endpoint) => match endpoint.session.symlink_metadata(remote).await {
-                Ok(meta) => Ok(Some(FileInfo::from(meta).kind)),
-                Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
-                    Ok(None)
+            FilePath::Remote(remote, endpoint) => {
+                match endpoint.session.symlink_metadata(remote).await {
+                    Ok(meta) => Ok(Some(FileInfo::from(meta).kind)),
+                    Err(SftpError::Status(status))
+                        if status.status_code == StatusCode::NoSuchFile =>
+                    {
+                        Ok(None)
+                    }
+                    Err(err) => Err(file_error("检查远端目标", path, err)),
                 }
-                Err(err) => Err(file_error("检查远端目标", path, err)),
-            },
+            }
         }
     }
 
@@ -568,14 +605,30 @@ impl Transfer {
                 close.map_err(|err| file_error("关闭远端文件", source, err))?;
             }
             (FilePath::Local(source), FilePath::Local(target)) => {
-                let mut input = fs::File::open(source).await.map_err(|err| file_error("打开本地文件", source.display(), err))?;
-                let mut output = fs::OpenOptions::new().write(true).create_new(true).open(target).await
+                let mut input = fs::File::open(source)
+                    .await
+                    .map_err(|err| file_error("打开本地文件", source.display(), err))?;
+                let mut output = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)
+                    .await
                     .map_err(|err| file_error("创建本地临时文件", target.display(), err))?;
                 copy_file(&mut input, &mut output, entry.info.bytes, progress).await?;
             }
             (FilePath::Remote(source, from), FilePath::Remote(target, to)) => {
-                let mut input = from.session.open(source).await.map_err(|err| file_error("打开远端文件", source, err))?;
-                let mut output = to.session.open_with_flags(target, OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE).await
+                let mut input = from
+                    .session
+                    .open(source)
+                    .await
+                    .map_err(|err| file_error("打开远端文件", source, err))?;
+                let mut output = to
+                    .session
+                    .open_with_flags(
+                        target,
+                        OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+                    )
+                    .await
                     .map_err(|err| file_error("创建远端临时文件", target, err))?;
                 let result = copy_file(&mut input, &mut output, entry.info.bytes, progress).await;
                 let close_output = output.close().await;
@@ -611,7 +664,9 @@ impl Transfer {
                     };
                     renamed.map_err(|err| file_error("保存本地文件", &destination.path, err))
                 }
-                (FilePath::Remote(from, _), FilePath::Remote(to, endpoint)) if destination.replace => {
+                (FilePath::Remote(from, _), FilePath::Remote(to, endpoint))
+                    if destination.replace =>
+                {
                     match endpoint.session.posix_rename(from, to).await {
                         Ok(true) => Ok(()),
                         Ok(false) => Err(CoreError::File(
@@ -654,7 +709,8 @@ impl Transfer {
                         if entry.file_type().is_dir() {
                             directories.push(entry.path());
                         } else {
-                            endpoint.session
+                            endpoint
+                                .session
                                 .remove_file(entry.path())
                                 .await
                                 .map_err(|err| file_error("移除远端临时文件", entry.path(), err))?;
@@ -670,7 +726,8 @@ impl Transfer {
             }
         }
         for path in directories.into_iter().rev() {
-            endpoint.session
+            endpoint
+                .session
                 .remove_dir(&path)
                 .await
                 .map_err(|err| file_error("移除远端临时目录", &path, err))?;
@@ -740,10 +797,20 @@ mod tests {
         std::fs::create_dir(&source).unwrap();
         std::fs::create_dir(&destination).unwrap();
         std::fs::write(source.join("hello"), b"world").unwrap();
-        let transfer = |target| copy_between(FileEndpoint::Local(&source), FileEndpoint::Local(target), TransferOptions::default(), &TransferProgress::default());
+        let transfer = |target| {
+            copy_between(
+                FileEndpoint::Local(&source),
+                FileEndpoint::Local(target),
+                TransferOptions::default(),
+                &TransferProgress::default(),
+            )
+        };
         assert!(transfer(&source).is_err());
         assert_eq!(transfer(&destination).unwrap().bytes, 5);
-        assert_eq!(std::fs::read(destination.join("source/hello")).unwrap(), b"world");
+        assert_eq!(
+            std::fs::read(destination.join("source/hello")).unwrap(),
+            b"world"
+        );
     }
 
     #[test]

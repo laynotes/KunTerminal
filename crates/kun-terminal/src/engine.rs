@@ -182,7 +182,9 @@ impl AlacrittyEngine {
             }
             literal.push(c);
         }
-        let Ok(mut regex) = RegexSearch::new(&literal) else { return Vec::new() };
+        let Ok(mut regex) = RegexSearch::new(&literal) else {
+            return Vec::new();
+        };
         let from = Point::new(self.term.topmost_line(), Column(0));
         let to = Point::new(self.term.bottommost_line(), Column(self.cols - 1));
         RegexIter::new(from, to, Direction::Right, &self.term, &mut regex).collect()
@@ -210,8 +212,16 @@ impl AlacrittyEngine {
         while end < self.cols && !separator(line[Column(end)].c) {
             end += 1;
         }
-        let token = self.term.bounds_to_string(Point::new(point.line, Column(start)), Point::new(point.line, Column(end - 1)));
-        web_link(token.trim_start_matches(['(', '[', '{']).trim_end_matches([')', ']', '}', '.', ',', ';', '!', '?'])).map(str::to_owned)
+        let token = self.term.bounds_to_string(
+            Point::new(point.line, Column(start)),
+            Point::new(point.line, Column(end - 1)),
+        );
+        web_link(
+            token
+                .trim_start_matches(['(', '[', '{'])
+                .trim_end_matches([')', ']', '}', '.', ',', ';', '!', '?']),
+        )
+        .map(str::to_owned)
     }
 
     pub fn new(cols: usize, rows: usize) -> Self {
@@ -238,7 +248,9 @@ impl AlacrittyEngine {
 }
 
 fn web_link(text: &str) -> Option<&str> {
-    let rest = text.strip_prefix("https://").or_else(|| text.strip_prefix("http://"))?;
+    let rest = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))?;
     (!rest.is_empty() && !text.chars().any(|c| c.is_control() || c.is_whitespace())).then_some(text)
 }
 
@@ -443,7 +455,10 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert!(hits[0].start().line.0 < 0);
         assert_eq!(engine.link_at(2, 0).as_deref(), Some("https://example.com"));
-        assert_eq!(engine.link_at(2, 1).as_deref(), Some("https://example.com/link"));
+        assert_eq!(
+            engine.link_at(2, 1).as_deref(),
+            Some("https://example.com/link")
+        );
     }
 
     #[test]

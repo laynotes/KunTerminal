@@ -38,7 +38,9 @@ pub enum PtyError {
 
 pub trait TerminalTransport: Send + Sync {
     /// Blocking SSH protocol round trip. Only call on a background worker.
-    fn round_trip_ms(&self) -> Option<u32> { None }
+    fn round_trip_ms(&self) -> Option<u32> {
+        None
+    }
     fn write(&self, data: &[u8]) -> Result<(), PtyError>;
     /// Internal shell setup. A session service must keep its echo out of replay.
     fn write_alias(&self, data: &[u8]) -> Result<(), PtyError> {

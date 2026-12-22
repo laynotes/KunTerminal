@@ -2,8 +2,8 @@ mod ai;
 mod commands;
 mod drawers;
 pub(crate) use drawers::Drawer;
-mod history;
 mod files;
+mod history;
 mod panel_scroll;
 mod picker;
 mod port_forward;
@@ -170,7 +170,11 @@ impl TabIndicator {
             return div()
                 .size(px(12.0))
                 .flex_shrink_0()
-                .child(Spinner::new().with_size(px(12.0)).color(theme.warning_text()))
+                .child(
+                    Spinner::new()
+                        .with_size(px(12.0))
+                        .color(theme.warning_text()),
+                )
                 .into_any_element();
         }
 
@@ -181,7 +185,8 @@ impl TabIndicator {
             Self::Disconnected => dot.border_1().border_color(theme.secondary_text()),
             Self::Failed => dot.bg(theme.error_text()),
             _ => dot,
-        }.into_any_element()
+        }
+        .into_any_element()
     }
 }
 
@@ -258,15 +263,20 @@ impl TerminalWorkspace {
     }
 
     pub(crate) fn open_sessions(&self, cx: &App) -> Vec<(String, bool)> {
-        self.panes.values().filter_map(|pane| {
-            let view = pane.read(cx);
-            (view.status == TerminalSessionStatus::Active)
-                .then(|| (view.session_id.clone(), view.connection_id.is_some()))
-        }).collect()
+        self.panes
+            .values()
+            .filter_map(|pane| {
+                let view = pane.read(cx);
+                (view.status == TerminalSessionStatus::Active)
+                    .then(|| (view.session_id.clone(), view.connection_id.is_some()))
+            })
+            .collect()
     }
 
     pub(crate) fn update_blocked(&self, cx: &App) -> bool {
-        self.port_forward_modal_open() || self.command_panel.has_draft() || self.copilot.busy()
+        self.port_forward_modal_open()
+            || self.command_panel.has_draft()
+            || self.copilot.busy()
             || self.panes.values().any(|p| {
                 let view = p.read(cx);
                 (view.connection_id.is_some() && view.status == TerminalSessionStatus::Connecting)
@@ -313,11 +323,7 @@ impl TerminalWorkspace {
         self.font_size
     }
 
-    pub(crate) fn close_active_tab_or_pane(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn close_active_tab_or_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active_id) = self.active_tab_id.clone() else {
             return;
         };
@@ -337,11 +343,7 @@ impl TerminalWorkspace {
         self.reopen_tab(window, cx);
     }
 
-    pub(crate) fn open_terminal_search(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn open_terminal_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.focused_pane_entity() {
             pane.update(cx, |view, cx| view.open_search(window, cx));
         }
@@ -453,7 +455,12 @@ impl TerminalWorkspace {
     ) {
         let tab_id = format!("tab-{}", Uuid::new_v4());
         let pane = pane_entity.read(cx);
-        let layout = pane_layout(&pane_id, &pane.session_id, pane.connection_id.as_deref(), &title);
+        let layout = pane_layout(
+            &pane_id,
+            &pane.session_id,
+            pane.connection_id.as_deref(),
+            &title,
+        );
         let focus = pane.focus_handle.clone();
         self.panes.insert(pane_id.clone(), pane_entity);
         self.tabs.push(TerminalTab {
@@ -585,7 +592,12 @@ impl TerminalWorkspace {
         true
     }
 
-    pub(crate) fn ssh_connecting_notice(&self, pane_id: &str, notice: &str, cx: &mut Context<Self>) {
+    pub(crate) fn ssh_connecting_notice(
+        &self,
+        pane_id: &str,
+        notice: &str,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(pane) = self.panes.get(pane_id) {
             let is_connecting = pane.read(cx).status == TerminalSessionStatus::Connecting;
             if is_connecting {
@@ -600,7 +612,10 @@ impl TerminalWorkspace {
             pane.update(cx, |view, cx| {
                 view.pending_directory = None;
                 view.status = TerminalSessionStatus::Closed;
-                view.notice(&format!("{notice} · {}", crate::i18n::tr("按 Enter 重连")), cx);
+                view.notice(
+                    &format!("{notice} · {}", crate::i18n::tr("按 Enter 重连")),
+                    cx,
+                );
             });
             cx.notify();
         }
@@ -613,7 +628,9 @@ impl TerminalWorkspace {
         login: Result<Option<CustomCommand>, CoreError>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(pane) = self.panes.get(pane_id) else { return false };
+        let Some(pane) = self.panes.get(pane_id) else {
+            return false;
+        };
         let view = pane.read(cx);
         let connection = (info.mode == "ssh").then_some(info.connection_id.as_str());
         if view.status != TerminalSessionStatus::Connecting
@@ -621,8 +638,13 @@ impl TerminalWorkspace {
         {
             return false;
         }
-        let Some(LayoutNode::Pane { session_id, .. }) = self.tabs.iter_mut()
-            .find_map(|tab| tab.layout.pane_mut(pane_id)) else { return false };
+        let Some(LayoutNode::Pane { session_id, .. }) = self
+            .tabs
+            .iter_mut()
+            .find_map(|tab| tab.layout.pane_mut(pane_id))
+        else {
+            return false;
+        };
         *session_id = Some(info.id.clone());
         self.recovery.attached(pane_id, &info);
         let is_ssh = connection.is_some();
@@ -647,10 +669,7 @@ impl TerminalWorkspace {
         true
     }
 
-    fn spawn_local_pane(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> (String, Entity<TerminalView>) {
+    fn spawn_local_pane(&self, cx: &mut Context<Self>) -> (String, Entity<TerminalView>) {
         let pane_id = format!("pane-{}", Uuid::new_v4());
         let view = self.mount_local_pane(pane_id.clone(), cx);
         (pane_id, view)
@@ -699,15 +718,21 @@ impl TerminalWorkspace {
                 Err(err) => {
                     let _ = this.update(cx, |ws, cx| {
                         if let Some(pane) = ws.panes.get(&id) {
-                            let message = crate::i18n::Message::Failure("创建本地终端失败。", err.to_string());
-                            pane.update(cx, |view, cx| view.local_start_failed(&message.text(), cx));
+                            let message = crate::i18n::Message::Failure(
+                                "创建本地终端失败。",
+                                err.to_string(),
+                            );
+                            pane.update(cx, |view, cx| {
+                                view.local_start_failed(&message.text(), cx)
+                            });
                             ws.emit_log("danger", message, cx);
                             cx.notify();
                         }
                     });
                 }
             }
-        }).detach();
+        })
+        .detach();
     }
 
     fn mount_pane(
@@ -765,13 +790,26 @@ impl TerminalWorkspace {
             view
         });
         // Only the first unseen batch needs to invalidate the tab header.
-        cx.subscribe(&pane, |_, _, _: &BackgroundOutput, cx| cx.notify()).detach();
-        cx.subscribe(&pane, |ws, _, _: &crate::terminal_view::history::HistoryActivity, cx| {
-            if ws.drawer == Some(Drawer::History) { cx.notify(); }
-        }).detach();
-        cx.subscribe(&pane, |ws, _, _: &crate::terminal_view::AliasStateChanged, cx| {
-            if ws.drawer == Some(Drawer::Commands) { cx.notify(); }
-        }).detach();
+        cx.subscribe(&pane, |_, _, _: &BackgroundOutput, cx| cx.notify())
+            .detach();
+        cx.subscribe(
+            &pane,
+            |ws, _, _: &crate::terminal_view::history::HistoryActivity, cx| {
+                if ws.drawer == Some(Drawer::History) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &pane,
+            |ws, _, _: &crate::terminal_view::AliasStateChanged, cx| {
+                if ws.drawer == Some(Drawer::Commands) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         cx.subscribe(&pane, |ws, _, event: &DetectedPortEvent, cx| {
             ws.record_detected_port(event, cx);
         })
@@ -794,17 +832,37 @@ impl TerminalWorkspace {
         }
     }
 
-    pub(crate) fn restore(&mut self, saved: SavedWindow, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn restore(
+        &mut self,
+        saved: SavedWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.widths = saved.panels;
         if !self.backend.is_daemon() {
             cx.notify();
             return;
         }
         for item in saved.tabs {
-            let mut tab = TerminalTab { id: item.id, title: item.title, options: item.options, layout: item.layout, focused_pane_id: item.focused_pane_id };
+            let mut tab = TerminalTab {
+                id: item.id,
+                title: item.title,
+                options: item.options,
+                layout: item.layout,
+                focused_pane_id: item.focused_pane_id,
+            };
             for id in tab.layout.pane_ids() {
-                let Some(LayoutNode::Pane { session_id, connection_id, title, .. }) = tab.layout.pane_mut(&id) else { continue };
-                let session = session_id.as_deref()
+                let Some(LayoutNode::Pane {
+                    session_id,
+                    connection_id,
+                    title,
+                    ..
+                }) = tab.layout.pane_mut(&id)
+                else {
+                    continue;
+                };
+                let session = session_id
+                    .as_deref()
                     .filter(|id| !id.is_empty())
                     .and_then(|id| self.backend.attach_terminal(id).ok());
                 let (info, transport, rx) = match session {
@@ -825,7 +883,11 @@ impl TerminalWorkspace {
                             mode: "ssh".into(),
                             ..SessionInfo::default()
                         };
-                        (info, Arc::new(DetachedTerminal) as Arc<dyn TerminalTransport>, receiver)
+                        (
+                            info,
+                            Arc::new(DetachedTerminal) as Arc<dyn TerminalTransport>,
+                            receiver,
+                        )
                     }
                 };
                 *session_id = Some(info.id.clone());
@@ -835,12 +897,16 @@ impl TerminalWorkspace {
             }
             let panes = tab.layout.pane_ids();
             if let Some(first) = panes.first() {
-                if !panes.contains(&tab.focused_pane_id) { tab.focused_pane_id = first.clone(); }
+                if !panes.contains(&tab.focused_pane_id) {
+                    tab.focused_pane_id = first.clone();
+                }
                 self.tabs.push(tab);
             }
         }
         self.tabs.sort_by_key(|tab| !tab.options.pinned);
-        let active = saved.active.filter(|id| self.tabs.iter().any(|tab| &tab.id == id))
+        let active = saved
+            .active
+            .filter(|id| self.tabs.iter().any(|tab| &tab.id == id))
             .or_else(|| self.tabs.first().map(|tab| tab.id.clone()));
         self.select_tab(active, cx);
         self.focus_active_terminal(window, cx);
@@ -979,8 +1045,16 @@ impl TerminalWorkspace {
         cx.notify();
     }
 
-    fn handle_tab_action(&mut self, id: &str, action: TabAction, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else { return };
+    fn handle_tab_action(
+        &mut self,
+        id: &str,
+        action: TabAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
         match action {
             TabAction::Rename => self.rename_tab(index, window, cx),
             TabAction::TogglePin => self.toggle_pin(index, cx),
@@ -1007,13 +1081,17 @@ impl TerminalWorkspace {
             }
             TabAction::Duplicate | TabAction::NewWindow => {
                 let tab = &self.tabs[index];
-                let profile = self.panes.get(&tab.focused_pane_id).and_then(|pane| pane.read(cx).connection_id.clone());
+                let profile = self
+                    .panes
+                    .get(&tab.focused_pane_id)
+                    .and_then(|pane| pane.read(cx).connection_id.clone());
                 if matches!(action, TabAction::NewWindow) {
                     cx.defer(move |cx| crate::open_terminal_window(profile, cx));
                 } else if let Some(profile) = profile {
                     let app = self.app.clone();
                     window.defer(cx, move |window, cx| {
-                        let _ = app.update(cx, |app, cx| app.duplicate_terminal(&profile, window, cx));
+                        let _ =
+                            app.update(cx, |app, cx| app.duplicate_terminal(&profile, window, cx));
                     });
                 } else {
                     self.open_new_local_tab(window, cx);
@@ -1025,7 +1103,11 @@ impl TerminalWorkspace {
                     TabAction::CloseRight => &self.tabs[index + 1..],
                     _ => &self.tabs,
                 };
-                let ids: Vec<_> = selected.iter().filter(|tab| !tab.options.pinned).map(|tab| tab.id.clone()).collect();
+                let ids: Vec<_> = selected
+                    .iter()
+                    .filter(|tab| !tab.options.pinned)
+                    .map(|tab| tab.id.clone())
+                    .collect();
                 for id in ids {
                     self.close_tab(&id, window, cx);
                 }
@@ -1054,11 +1136,13 @@ impl TerminalWorkspace {
             cx.stop_propagation();
             return;
         }
-        if ks.key == "enter" && ks.modifiers == Default::default()
+        if ks.key == "enter"
+            && ks.modifiers == Default::default()
             && let Some(pane) = self.focused_pane_entity()
         {
             let pane = pane.read(cx);
-            if pane.status == TerminalSessionStatus::Closed && pane.focus_handle.is_focused(window)
+            if pane.status == TerminalSessionStatus::Closed
+                && pane.focus_handle.is_focused(window)
                 && let Some(connection_id) = pane.connection_id.clone()
             {
                 let pane_id = pane.pane_id.clone();
@@ -1152,21 +1236,21 @@ impl TerminalWorkspace {
                                 },
                             )),
                         )
-                        .child(
-                            div()
-                                .w(px(1.0))
-                                .h(px(14.0))
-                                .mx(px(2.0))
-                                .bg(theme.line),
-                        )
+                        .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(theme.line))
                     })
                     .children(Drawer::ALL.map(|drawer| {
                         let selected = self.drawer == Some(drawer);
-                        header_icon_btn(drawer.button(), drawer.icon(), drawer.label(), selected, theme)
-                            .on_click(cx.listener(move |ws, _, window, cx| {
-                                ws.set_drawer((!selected).then_some(drawer), window, cx);
-                            }))
-                            .aria_expanded(selected)
+                        header_icon_btn(
+                            drawer.button(),
+                            drawer.icon(),
+                            drawer.label(),
+                            selected,
+                            theme,
+                        )
+                        .on_click(cx.listener(move |ws, _, window, cx| {
+                            ws.set_drawer((!selected).then_some(drawer), window, cx);
+                        }))
+                        .aria_expanded(selected)
                     })),
             )
     }
@@ -1180,14 +1264,20 @@ impl TerminalWorkspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
-            LayoutNode::Pane { id, title, connection_id, .. } => {
+            LayoutNode::Pane {
+                id,
+                title,
+                connection_id,
+                ..
+            } => {
                 let is_focused = id == focused_pane_id;
                 let Some(pane_entity) = self.panes.get(id).cloned() else {
                     return div().flex_1().bg(theme.canvas).into_any_element();
                 };
                 let pane_id_focus = id.clone();
                 let pane_id_close = id.clone();
-                let pane_title = title.as_deref()
+                let pane_title = title
+                    .as_deref()
                     .map(|title| terminal_title(title, connection_id.is_none()))
                     .unwrap_or_else(|| crate::i18n::tr("终端").into());
 
@@ -1201,8 +1291,10 @@ impl TerminalWorkspace {
                     .overflow_hidden()
                     .on_any_mouse_down(cx.listener(
                         move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
-                            if matches!(event.button, gpui_kit::MouseButton::Left | gpui_kit::MouseButton::Right)
-                                && let Some(active_id) = this.active_tab_id.as_deref()
+                            if matches!(
+                                event.button,
+                                gpui_kit::MouseButton::Left | gpui_kit::MouseButton::Right
+                            ) && let Some(active_id) = this.active_tab_id.as_deref()
                                 && let Some(tab) = this.tabs.iter_mut().find(|t| t.id == active_id)
                             {
                                 tab.focused_pane_id = pane_id_focus.clone();
@@ -1302,26 +1394,46 @@ impl TerminalWorkspace {
                 let axis = *direction;
                 let split_id = id.clone();
                 let handle_width = px(7.0);
-                div().flex_1().min_w_0().min_h_0().flex()
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
                     .when(axis == SplitDirection::Vertical, |el| el.flex_col())
-                    .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<SplitDrag>, _, cx| {
-                        if event.drag(cx).0 != split_id {
-                            return;
-                        }
-                        let delta = event.event.position - event.bounds.origin;
-                        let (offset, extent) = if axis == SplitDirection::Horizontal {
-                            (delta.x, event.bounds.size.width)
-                        } else {
-                            (delta.y, event.bounds.size.height)
-                        };
-                        if extent > handle_width
-                            && let Some(tab) = this.tabs.iter_mut().find(|tab| Some(&tab.id) == this.active_tab_id.as_ref())
-                        {
-                            tab.layout.resize_split(&split_id, (offset - handle_width / 2.0) / (extent - handle_width));
-                            cx.notify();
-                        }
-                    }))
-                    .child(div().min_w_0().min_h_0().flex().flex_basis(px(0.0)).flex_grow(*ratio).child(first_el))
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<SplitDrag>, _, cx| {
+                            if event.drag(cx).0 != split_id {
+                                return;
+                            }
+                            let delta = event.event.position - event.bounds.origin;
+                            let (offset, extent) = if axis == SplitDirection::Horizontal {
+                                (delta.x, event.bounds.size.width)
+                            } else {
+                                (delta.y, event.bounds.size.height)
+                            };
+                            if extent > handle_width
+                                && let Some(tab) = this
+                                    .tabs
+                                    .iter_mut()
+                                    .find(|tab| Some(&tab.id) == this.active_tab_id.as_ref())
+                            {
+                                tab.layout.resize_split(
+                                    &split_id,
+                                    (offset - handle_width / 2.0) / (extent - handle_width),
+                                );
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_basis(px(0.0))
+                            .flex_grow(*ratio)
+                            .child(first_el),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("divider-{id}")))
@@ -1342,12 +1454,26 @@ impl TerminalWorkspace {
                                 div()
                                     .bg(theme.line)
                                     .group_hover("split-handle", |el| el.bg(theme.primary))
-                                    .when(axis == SplitDirection::Horizontal, |el| el.w(px(1.0)).h_full())
-                                    .when(axis == SplitDirection::Vertical, |el| el.h(px(1.0)).w_full()),
+                                    .when(axis == SplitDirection::Horizontal, |el| {
+                                        el.w(px(1.0)).h_full()
+                                    })
+                                    .when(axis == SplitDirection::Vertical, |el| {
+                                        el.h(px(1.0)).w_full()
+                                    }),
                             )
-                            .on_drag(SplitDrag(id.clone()), |_, _, _, cx| cx.new(|_| SplitDragPreview)),
+                            .on_drag(SplitDrag(id.clone()), |_, _, _, cx| {
+                                cx.new(|_| SplitDragPreview)
+                            }),
                     )
-                    .child(div().min_w_0().min_h_0().flex().flex_basis(px(0.0)).flex_grow(1.0 - ratio).child(second_el))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_basis(px(0.0))
+                            .flex_grow(1.0 - ratio)
+                            .child(second_el),
+                    )
                     .into_any_element()
             }
             LayoutNode::Tabs {
@@ -1361,14 +1487,17 @@ impl TerminalWorkspace {
             }
         }
     }
-
 }
 
 struct DetachedTerminal;
 
 impl TerminalTransport for DetachedTerminal {
-    fn write(&self, _: &[u8]) -> Result<(), PtyError> { Err(PtyError::Write(crate::i18n::tr("会话已关闭").into())) }
-    fn resize(&self, _: u16, _: u16) -> Result<(), PtyError> { Ok(()) }
+    fn write(&self, _: &[u8]) -> Result<(), PtyError> {
+        Err(PtyError::Write(crate::i18n::tr("会话已关闭").into()))
+    }
+    fn resize(&self, _: u16, _: u16) -> Result<(), PtyError> {
+        Ok(())
+    }
     fn close(&self) {}
 }
 
@@ -1399,59 +1528,57 @@ impl Render for TerminalWorkspace {
             .and_then(|id| self.tabs.iter().find(|t| t.id == id));
 
         let available = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
-        let content = match active_tab {
-            Some(tab) => self.render_layout_node(
-                &tab.layout,
-                &tab.focused_pane_id,
-                tab.layout.pane_ids().len() > 1,
-                &theme,
-                cx,
-            ),
-            None => div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(14.0))
-                .child(
-                    div()
-                        .size(px(64.0))
-                        .rounded(px(16.0))
-                        .border_1()
-                        .border_color(theme.line)
-                        .bg(theme.surface)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(theme.primary)
-                        .child(Icon::new(IconName::Terminal).size(px(30.0))),
-                )
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(crate::i18n::tr("暂无打开的终端会话")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.secondary_text())
-                        .child(crate::i18n::tr("点击下方按钮新建本地终端，或通过快捷键 Cmd+T 快速创建。")),
-                )
-                .child(
-                    action_button(
-                        "empty-open-local-terminal-btn",
-                        crate::i18n::tr("新建本地终端"),
+        let content =
+            match active_tab {
+                Some(tab) => self.render_layout_node(
+                    &tab.layout,
+                    &tab.focused_pane_id,
+                    tab.layout.pane_ids().len() > 1,
+                    &theme,
+                    cx,
+                ),
+                None => div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .size(px(64.0))
+                            .rounded(px(16.0))
+                            .border_1()
+                            .border_color(theme.line)
+                            .bg(theme.surface)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(theme.primary)
+                            .child(Icon::new(IconName::Terminal).size(px(30.0))),
                     )
-                    .primary()
-                    .px(px(16.0))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_new_local_tab(window, cx);
-                    })),
-                )
-                .into_any_element(),
-        };
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(crate::i18n::tr("暂无打开的终端会话")),
+                    )
+                    .child(div().text_xs().text_color(theme.secondary_text()).child(
+                        crate::i18n::tr("点击下方按钮新建本地终端，或通过快捷键 Cmd+T 快速创建。"),
+                    ))
+                    .child(
+                        action_button(
+                            "empty-open-local-terminal-btn",
+                            crate::i18n::tr("新建本地终端"),
+                        )
+                        .primary()
+                        .px(px(16.0))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_new_local_tab(window, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            };
 
         let drawer = self.drawer_elements(available, &theme, window, cx);
 
@@ -1462,7 +1589,9 @@ impl Render for TerminalWorkspace {
             .bg(theme.canvas)
             .text_color(theme.text)
             .overflow_hidden()
-            .when(self.tabs.is_empty(), |el| el.track_focus(&self.tab_tools.empty_focus))
+            .when(self.tabs.is_empty(), |el| {
+                el.track_focus(&self.tab_tools.empty_focus)
+            })
             .capture_key_down(cx.listener(Self::capture_tab_shortcut))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(self.render_header(&theme, window, cx))
@@ -1590,11 +1719,17 @@ mod tab_tests {
     #[test]
     fn split_tabs_show_one_indicator_and_preserve_connection_alerts() {
         use TabIndicator::*;
-        assert_eq!([Disconnected, Unread, Idle, Unread].into_iter().max(), Some(Unread));
+        assert_eq!(
+            [Disconnected, Unread, Idle, Unread].into_iter().max(),
+            Some(Unread)
+        );
         assert_eq!(Unread.max(Failed), Failed);
         assert_eq!(Connecting.max(Unread), Connecting);
         assert_eq!(Idle.accessible_label("host"), "host");
-        assert_ne!(Unread.accessible_label("host"), Disconnected.accessible_label("host"));
+        assert_ne!(
+            Unread.accessible_label("host"),
+            Disconnected.accessible_label("host")
+        );
     }
 
     #[test]
@@ -1608,7 +1743,10 @@ mod tab_tests {
         };
         assert_eq!(tab.saved().unwrap().layout, tab.layout);
         let second = pane_layout("new", "", None, "Local");
-        assert!(tab.layout.split_pane("shell", SplitDirection::Vertical, second));
+        assert!(
+            tab.layout
+                .split_pane("shell", SplitDirection::Vertical, second)
+        );
         assert_eq!(tab.saved().unwrap().layout, tab.layout);
     }
 
@@ -1652,7 +1790,10 @@ mod tab_tests {
                 layout: original.clone(),
                 focused_pane_id: "first".into(),
             };
-            assert!(tab.layout.split_pane(&tab.focused_pane_id, direction, pending));
+            assert!(
+                tab.layout
+                    .split_pane(&tab.focused_pane_id, direction, pending)
+            );
             tab.focused_pane_id = "second".into();
             let saved = tab.saved().unwrap();
             assert_eq!(saved.layout, original);

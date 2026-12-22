@@ -11,9 +11,7 @@ use super::{
     BrowsePath, BrowserPane, KunTerminalApp, SftpUi, Side, display_local_path, endpoint_name,
 };
 use crate::i18n::{Message, tr};
-use crate::persistence::{
-    DesktopRuntime, SavedSftpRecent, SavedSftpShortcut, SftpScope,
-};
+use crate::persistence::{DesktopRuntime, SavedSftpRecent, SavedSftpShortcut, SftpScope};
 
 const MAX_RECENT_PER_CONTEXT: usize = 10;
 const MAX_RECENT_TOTAL: usize = 60;
@@ -95,8 +93,7 @@ impl SftpUi {
                             &remote.id,
                             &remote.group,
                         )
-                        && resolve_remote_shortcut_path(&shortcut.remote_path, &remote.home)
-                            == path
+                        && resolve_remote_shortcut_path(&shortcut.remote_path, &remote.home) == path
                 })
             }
         }
@@ -133,20 +130,17 @@ impl KunTerminalApp {
         let path = self.sftp.pane(side).path();
         let (local_path, remote_path) = match path {
             BrowsePath::Local(path) => (display_local_path(&path), String::new()),
-            BrowsePath::Remote(path) => (
-                String::new(),
-                BrowsePath::Remote(path).label(),
-            ),
+            BrowsePath::Remote(path) => (String::new(), BrowsePath::Remote(path).label()),
         };
         let context = self.active_remote_context(side);
         let (scope, server_id, server_name, group) = match context {
-            Some(context) => (
-                SftpScope::Server,
-                context.id,
-                context.name,
-                context.group,
+            Some(context) => (SftpScope::Server, context.id, context.name, context.group),
+            None => (
+                SftpScope::Global,
+                String::new(),
+                String::new(),
+                String::new(),
             ),
-            None => (SftpScope::Global, String::new(), String::new(), String::new()),
         };
         self.open_shortcut_editor(
             ShortcutDraft {
@@ -240,8 +234,10 @@ impl KunTerminalApp {
         let local_path = shortcut_input(window, cx, "本地目录路径", &draft.local_path);
         let remote_path = shortcut_input(window, cx, "远程目录路径", &draft.remote_path);
         for input in [&name, &local_path, &remote_path] {
-            cx.subscribe_in(input, window, |app, _, event: &InputEvent, window, cx| {
-                match event {
+            cx.subscribe_in(
+                input,
+                window,
+                |app, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => {
                         if let Some(editor) = app.sftp.shortcut_editor.as_mut() {
                             editor.error = None;
@@ -250,8 +246,8 @@ impl KunTerminalApp {
                     }
                     InputEvent::PressEnter { .. } => app.save_sftp_shortcut(window, cx),
                     _ => {}
-                }
-            })
+                },
+            )
             .detach();
         }
         cx.focus_view(&name, window);
@@ -323,13 +319,7 @@ impl KunTerminalApp {
         let Some(editor) = self.sftp.shortcut_editor.as_mut() else {
             return;
         };
-        if editor
-            .remote_path
-            .read(cx)
-            .value()
-            .trim()
-            .is_empty()
-        {
+        if editor.remote_path.read(cx).value().trim().is_empty() {
             editor.default_on_connect = false;
             return;
         }
@@ -408,10 +398,7 @@ impl KunTerminalApp {
         let id = id.unwrap_or_else(|| Uuid::new_v4().to_string());
         if default_on_connect {
             for shortcut in &mut self.sftp.shortcuts {
-                if shortcut.id != id
-                    && shortcut.scope == scope
-                    && shortcut.scope_id == scope_id
-                {
+                if shortcut.id != id && shortcut.scope == scope && shortcut.scope_id == scope_id {
                     shortcut.default_on_connect = false;
                 }
             }
@@ -684,9 +671,7 @@ pub(crate) fn remember_recent(recent: &mut Vec<SavedSftpRecent>, item: SavedSftp
         return false;
     }
     recent.retain(|entry| {
-        !(entry.local == item.local
-            && entry.scope_id == item.scope_id
-            && entry.path == item.path)
+        !(entry.local == item.local && entry.scope_id == item.scope_id && entry.path == item.path)
     });
     recent.insert(0, item.clone());
     let mut seen_in_context = 0;
@@ -710,10 +695,7 @@ pub(crate) fn local_shortcut_path(raw: &str) -> Option<PathBuf> {
     if raw == "~" {
         return Some(local_home());
     }
-    if let Some(rest) = raw
-        .strip_prefix("~/")
-        .or_else(|| raw.strip_prefix("~\\"))
-    {
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
         return Some(local_home().join(rest));
     }
     Some(PathBuf::from(raw))
@@ -830,9 +812,24 @@ mod tests {
 
     #[test]
     fn shortcut_scopes_match_server_group_and_all_remote_servers() {
-        assert!(scope_matches(SftpScope::Server, "server-a", "server-a", "prod"));
-        assert!(!scope_matches(SftpScope::Server, "server-a", "server-b", "prod"));
-        assert!(scope_matches(SftpScope::Group, "prod", "server-b", " prod "));
+        assert!(scope_matches(
+            SftpScope::Server,
+            "server-a",
+            "server-a",
+            "prod"
+        ));
+        assert!(!scope_matches(
+            SftpScope::Server,
+            "server-a",
+            "server-b",
+            "prod"
+        ));
+        assert!(scope_matches(
+            SftpScope::Group,
+            "prod",
+            "server-b",
+            " prod "
+        ));
         assert!(!scope_matches(SftpScope::Group, "prod", "server-b", "test"));
         assert!(scope_matches(SftpScope::Global, "", "server-a", "prod"));
         assert!(scope_matches(SftpScope::Global, "ignored", "server-b", ""));

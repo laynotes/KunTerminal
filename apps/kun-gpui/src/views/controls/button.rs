@@ -11,10 +11,10 @@ use gpui_kit::component::{
     ActiveTheme, Colorize as _, Disableable, Placement, Selectable, Sizable, Size,
 };
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, DispatchPhase, Element, ElementId, Entity, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, Interactivity,
-    IntoElement, LayoutId, MouseButton, MouseExitEvent, MouseMoveEvent, Pixels, RenderOnce,
-    SharedString, StyleRefinement, Styled, Transformation, Window, prelude::*, size,
+    AnyElement, App, Bounds, ClickEvent, DispatchPhase, Element, ElementId, Entity,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement,
+    Interactivity, IntoElement, LayoutId, MouseButton, MouseExitEvent, MouseMoveEvent, Pixels,
+    RenderOnce, SharedString, StyleRefinement, Styled, Transformation, Window, prelude::*, size,
 };
 
 use super::UiIcon;

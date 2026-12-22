@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Disableable as _, Selectable as _, WindowExt as _};
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, Keystroke, KeystrokeEvent, OperatingSystem,
-    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Context, FontWeight, Keystroke, KeystrokeEvent, OperatingSystem, SharedString,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use kun_proto::Settings;
 
@@ -162,22 +162,19 @@ impl ShortcutsUi {
         };
         let id = def.id;
         let recorder_app = app.clone();
-        let recorder = compact_button(
-            SharedString::from(format!("shortcut-recorder-{id}")),
-            label,
-        )
-        .outline()
-        .selected(recording)
-        .when(recording, |button| {
-            button
-                .border_color(theme.primary)
-                .text_color(theme.accent_text())
-        })
-        .on_click(move |_, window, cx| {
-            if let Some(app) = recorder_app.upgrade() {
-                let _ = app.update(cx, |this, cx| this.begin_shortcut_capture(id, window, cx));
-            }
-        });
+        let recorder = compact_button(SharedString::from(format!("shortcut-recorder-{id}")), label)
+            .outline()
+            .selected(recording)
+            .when(recording, |button| {
+                button
+                    .border_color(theme.primary)
+                    .text_color(theme.accent_text())
+            })
+            .on_click(move |_, window, cx| {
+                if let Some(app) = recorder_app.upgrade() {
+                    let _ = app.update(cx, |this, cx| this.begin_shortcut_capture(id, window, cx));
+                }
+            });
         let reset = customized.then(|| {
             let reset_app = app;
             icon_button(
@@ -374,7 +371,6 @@ impl KunTerminalApp {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,7 +441,10 @@ mod tests {
                 // Measure inside the stepper's one-pixel border.
                 let span = right - left;
                 assert!((span - px(108.)).abs() <= px(1.), "stepper width: {span:?}");
-                assert!((edge - right).abs() <= px(2.), "switch: {edge:?}, stepper: {right:?}");
+                assert!(
+                    (edge - right).abs() <= px(2.),
+                    "switch: {edge:?}, stepper: {right:?}"
+                );
             });
         }
     }
@@ -466,10 +465,14 @@ mod tests {
             window.click("increment", cx);
             input
         });
-        cx.executor().advance_clock(std::time::Duration::from_millis(400));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
         cx.update(|window, cx| {
             assert_eq!(cx.global::<History>().frequency_min, 6);
-            assert_eq!(other.read(cx).preferences.frequency_min.read(cx).value(), "6");
+            assert_eq!(
+                other.read(cx).preferences.frequency_min.read(cx).value(),
+                "6"
+            );
             input.update(cx, |i, cx| {
                 i.replace_all("17", window, cx);
                 cx.emit(InputEvent::Blur);
@@ -522,7 +525,10 @@ mod tests {
             app.update(cx, |app, cx| app.switch_tab(MainTab::Settings, window, cx));
             window.render_frame(cx);
             assert_eq!(window.find("settings-record-history").checked(), Some(true));
-            assert_eq!(window.find("settings-auto-apply-aliases").checked(), Some(false));
+            assert_eq!(
+                window.find("settings-auto-apply-aliases").checked(),
+                Some(false)
+            );
         });
     }
 
@@ -561,7 +567,11 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(app.read(cx).settings_tab, SettingsTab::QuickActions);
-            assert!(window.try_find("shortcut-recorder-increaseFontSize").is_some());
+            assert!(
+                window
+                    .try_find("shortcut-recorder-increaseFontSize")
+                    .is_some()
+            );
             window.click("shortcut-recorder-increaseFontSize", cx);
         });
         cx.run_until_parked();
@@ -668,12 +678,14 @@ mod tests {
                 state.preferences.shortcuts.recording,
                 Some("findInTerminal")
             );
-            assert!(!state
-                .config_info
-                .state
-                .settings
-                .keybindings
-                .contains_key("findInTerminal"));
+            assert!(
+                !state
+                    .config_info
+                    .state
+                    .settings
+                    .keybindings
+                    .contains_key("findInTerminal")
+            );
             window.press("escape", cx);
         });
         cx.run_until_parked();
@@ -687,21 +699,24 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(app
-                .read(cx)
-                .config_info
+            assert!(
+                app.read(cx)
+                    .config_info
+                    .state
+                    .settings
+                    .keybindings
+                    .is_empty()
+            );
+            assert!(window.try_find("shortcut-reset-increaseFontSize").is_none());
+        });
+        assert!(
+            ConfigStore::at(dir.path().join("config.json"))
+                .load_readonly()
                 .state
                 .settings
                 .keybindings
-                .is_empty());
-            assert!(window.try_find("shortcut-reset-increaseFontSize").is_none());
-        });
-        assert!(ConfigStore::at(dir.path().join("config.json"))
-            .load_readonly()
-            .state
-            .settings
-            .keybindings
-            .is_empty());
+                .is_empty()
+        );
 
         // Restoring the default chord makes it work again and drops the custom one.
         cx.update(|window, cx| {

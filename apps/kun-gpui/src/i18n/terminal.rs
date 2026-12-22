@@ -25,15 +25,31 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "仅在可信的 Linux 主机上使用。" => "Use only on trusted Linux hosts.",
         "正在切换到" => "Switching to",
         "正在验证用户" => "Verifying user",
-        "请等待终端空闲后再切换用户" => "Wait for the terminal to be idle before switching users.",
-        "切换用户命令已修改，请重新选择" => "The switch command changed. Select it again.",
+        "请等待终端空闲后再切换用户" => {
+            "Wait for the terminal to be idle before switching users."
+        }
+        "切换用户命令已修改，请重新选择" => {
+            "The switch command changed. Select it again."
+        }
         "已切换到" => "Switched to",
-        "找不到目标用户，请检查用户名" => "Target account not found. Check the username.",
-        "root 认证失败或服务器不允许此认证方式" => "Root authentication failed or the server blocked this method",
-        "服务器的 su 不支持 --session-command，未发送密码" => "The server's su lacks --session-command. No password was sent.",
-        "目标 Shell 未就绪，请检查目标用户的登录权限和 Shell 配置" => "The target shell did not start. Check the account's login access and shell settings.",
-        "实际用户与目标用户不符，已停止切换" => "Account mismatch. Switch stopped.",
-        "未能确认切换结果，请用 whoami 核对当前用户" => "Switch not verified. Check the current user with whoami.",
+        "找不到目标用户，请检查用户名" => {
+            "Target account not found. Check the username."
+        }
+        "root 认证失败或服务器不允许此认证方式" => {
+            "Root authentication failed or the server blocked this method"
+        }
+        "服务器的 su 不支持 --session-command，未发送密码" => {
+            "The server's su lacks --session-command. No password was sent."
+        }
+        "目标 Shell 未就绪，请检查目标用户的登录权限和 Shell 配置" => {
+            "The target shell did not start. Check the account's login access and shell settings."
+        }
+        "实际用户与目标用户不符，已停止切换" => {
+            "Account mismatch. Switch stopped."
+        }
+        "未能确认切换结果，请用 whoami 核对当前用户" => {
+            "Switch not verified. Check the current user with whoami."
+        }
         "已中断切换，请核对当前用户" => "Switch interrupted. Check the current user.",
         "切换用户需要 Linux、Bash 和 su，未发送密码" => {
             "Switching users requires Linux, Bash and su. No password was sent."
@@ -57,15 +73,23 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
             "Each step sends Enter. Use only on trusted hosts."
         }
         "每个步骤都需要填写发送内容。" => "Enter text to send for every step.",
-        "除第一步外，必须填写等待文本。" => "Only the first step can have an empty prompt.",
+        "除第一步外，必须填写等待文本。" => {
+            "Only the first step can have an empty prompt."
+        }
         "密码提示请使用密码步骤。" => "Use a password step for password prompts.",
         "步骤请使用单行文本，等待文本不能超过 512 字节。" => {
             "Use one line per step. Prompts must be 512 bytes or fewer."
         }
-        "等待提示超时，快捷命令已停止" => "Command stopped. Timed out waiting for a prompt.",
+        "等待提示超时，快捷命令已停止" => {
+            "Command stopped. Timed out waiting for a prompt."
+        }
         "未收到预期提示，快捷命令已停止" => "Command stopped. Unexpected prompt.",
-        "认证或授权失败，快捷命令已停止" => "Command stopped. Authentication or authorization failed.",
-        "发送失败，快捷命令已停止" => "Command stopped. Could not write to the terminal.",
+        "认证或授权失败，快捷命令已停止" => {
+            "Command stopped. Authentication or authorization failed."
+        }
+        "发送失败，快捷命令已停止" => {
+            "Command stopped. Could not write to the terminal."
+        }
         "找不到指定的快捷命令" => "Quick command not found",
         "请重新设置快捷命令密码" => "Set the quick command password again",
         "解密快捷命令密码失败" => "Could not decrypt the quick command password",
@@ -151,7 +175,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "其他服务器" => "Other servers",
         "当前" => "Active",
         "请先在连接管理中添加 SSH 服务器" => "Add an SSH server in Connections first",
-        "搜索服务器、IP、用户名或分组，支持拼音首字母" => "Search server, IP, username or group, including pinyin initials",
+        "搜索服务器、IP、用户名或分组，支持拼音首字母" => {
+            "Search server, IP, username or group, including pinyin initials"
+        }
         "检测到的服务" => "Detected services",
         "来自终端输出" => "from terminal output",
         "映射" => "Map",
@@ -254,7 +280,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "当前 Shell 没有适用的别名" => "No aliases for this shell",
         "检测到已存在" => "Already exists",
         "当前会话冲突" => "Session conflict",
-        "当前 Shell 暂不支持自动注入" => "Alias injection is not supported for this shell",
+        "当前 Shell 暂不支持自动注入" => {
+            "Alias injection is not supported for this shell"
+        }
         "请先回到空闲的命令提示符" => "Return to an idle command prompt first",
         "当前 Shell 没有可用的命令别名" => "No command aliases apply to this shell",
         "填写有效的别名、展开内容并选择 Shell 后显示注入命令。" => {
@@ -280,7 +308,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "不支持的 Shell 类型" => "Unsupported shell type",
         "适用的 Shell 不能重复" => "Shells cannot repeat",
         "PowerShell 展开内容暂不支持 { }" => "PowerShell expansions cannot contain { }",
-        "cmd 展开内容不能包含 & | < > ^ % $" => "cmd expansions cannot contain & | < > ^ % $",
+        "cmd 展开内容不能包含 & | < > ^ % $" => {
+            "cmd expansions cannot contain & | < > ^ % $"
+        }
         "别名只能包含字母、数字、_ . -，且以字母或下划线开头" => {
             "Aliases may contain letters, digits, _ . - and start with a letter or underscore"
         }

@@ -20,9 +20,13 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "不能覆盖系统请求头。" => "System headers cannot be overridden.",
         "自定义请求头值无效。" => "Invalid custom header value.",
         "请填写自定义请求头的值。" => "Enter a value for the custom header.",
-        "无法读取已保存的自定义请求头。" => "Could not read the saved custom headers.",
+        "无法读取已保存的自定义请求头。" => {
+            "Could not read the saved custom headers."
+        }
         "提供商标识重复。" => "Duplicate provider ID.",
-        "提供商配置已变化，请重新打开。" => "Provider settings changed. Reopen the editor to continue.",
+        "提供商配置已变化，请重新打开。" => {
+            "Provider settings changed. Reopen the editor to continue."
+        }
         "AI 请求超时。" => "AI request timed out.",
         "提供商类型" => "Provider type",
         "提供商名称" => "Provider name",

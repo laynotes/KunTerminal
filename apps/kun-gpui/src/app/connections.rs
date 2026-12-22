@@ -2024,22 +2024,26 @@ mod tests {
         cx.simulate_resize(gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(860.)));
         cx.update(|window, cx| {
             window.render_frame(cx);
-            window.click("connection-pinned-beta", cx);
+            assert!(window.find_all("connection-pinned-beta").is_empty());
+            assert!(window.find_all("connection-favorite-beta").is_empty());
+            window.click("connection-select-beta", cx);
+            window.render_frame(cx);
+            window.click("connections-batch-pin", cx);
         });
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(
-                window.find("connection-pinned-beta").bounds().top()
-                    < window.find("connection-pinned-alpha").bounds().top()
+                window.find("connection-open-beta").bounds().top()
+                    < window.find("connection-open-alpha").bounds().top()
             );
-            window.click("connection-favorite-beta", cx);
+            window.click("connections-batch-favorite", cx);
         });
         cx.update(|window, cx| {
             window.render_frame(cx);
             window.click("connection-nav-favorites", cx);
             window.render_frame(cx);
-            assert!(window.find_all("connection-favorite-alpha").is_empty());
-            assert_eq!(window.find_all("connection-favorite-beta").len(), 1);
+            assert!(window.find_all("connection-open-alpha").is_empty());
+            assert_eq!(window.find_all("connection-open-beta").len(), 1);
             window.click("edit", cx);
             window.render_frame(cx);
             window.click("editor-production", cx);
@@ -2059,11 +2063,13 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.find_all("prod-row-beta").is_empty());
-            window.click("connection-favorite-beta", cx);
+            window.click("connection-select-beta", cx);
+            window.render_frame(cx);
+            window.click("connections-batch-favorite", cx);
         });
         cx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.find_all("connection-favorite-beta").is_empty());
+            assert!(window.find_all("connection-open-beta").is_empty());
         });
         let saved = store.load_readonly().state.connections;
         assert_eq!(saved[0].id, "alpha");

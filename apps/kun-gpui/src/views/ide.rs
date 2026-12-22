@@ -18,9 +18,9 @@ use kun_proto::Connection;
 use crate::app::KunTerminalApp;
 use crate::app::connections::is_ftp;
 use crate::app::ide::{IdeAction, IdeDocument, IdePrompt, IdePromptKind, IdeState};
+use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
 use crate::theme::KunTheme;
-use crate::i18n::tr;
 
 use super::controls::{
     Button, action_button, compact_button, enter_backdrop, enter_feedback, enter_popover,
@@ -286,9 +286,9 @@ fn explorer(
                         .flex_col()
                         .gap(px(5.0))
                         .children(
-                            search
-                                .as_ref()
-                                .map(|input| Input::new(input).small().aria_label(tr("搜索服务器"))),
+                            search.as_ref().map(|input| {
+                                Input::new(input).small().aria_label(tr("搜索服务器"))
+                            }),
                         )
                         .child(
                             div()
@@ -326,13 +326,15 @@ fn explorer(
                                         .cursor_pointer()
                                         .when(is_selected, |el| el.bg(theme.primary_soft))
                                         .hover(move |el| el.bg(hover))
-                                        .child(div().size(px(6.0)).rounded_full().flex_shrink_0().bg(
-                                            if is_selected {
-                                                theme.accent_text()
-                                            } else {
-                                                theme.muted
-                                            },
-                                        ))
+                                        .child(
+                                            div().size(px(6.0)).rounded_full().flex_shrink_0().bg(
+                                                if is_selected {
+                                                    theme.accent_text()
+                                                } else {
+                                                    theme.muted
+                                                },
+                                            ),
+                                        )
                                         .child(
                                             div()
                                                 .min_w_0()
@@ -356,7 +358,8 @@ fn explorer(
                                                 ),
                                         )
                                         .on_click(move |_, window, cx| {
-                                            let _ = pop.update(cx, |pop, cx| pop.dismiss(window, cx));
+                                            let _ =
+                                                pop.update(cx, |pop, cx| pop.dismiss(window, cx));
                                             dispatch(&app, action.clone(), window, cx);
                                         })
                                 })),
@@ -398,7 +401,11 @@ fn explorer(
                     )
                 })
                 .child(dispatch_button(
-                    icon_button("ide-collapse-explorer", IconName::PanelLeft, tr("折叠文件树")),
+                    icon_button(
+                        "ide-collapse-explorer",
+                        IconName::PanelLeft,
+                        tr("折叠文件树"),
+                    ),
                     IdeAction::ToggleExplorer,
                     app,
                 )),
@@ -730,11 +737,18 @@ fn editor_toolbar(
         })
         .child(
             dispatch_button(
-                micro_button("ide-save", if doc.saving { tr("保存中") } else { tr("保存") })
-                    .icon(IconName::Save)
-                    .loading(doc.saving)
-                    .tooltip(tr("保存到远端 · ⌘S / Ctrl+S"))
-                    .when(dirty, |el| el.primary()),
+                micro_button(
+                    "ide-save",
+                    if doc.saving {
+                        tr("保存中")
+                    } else {
+                        tr("保存")
+                    },
+                )
+                .icon(IconName::Save)
+                .loading(doc.saving)
+                .tooltip(tr("保存到远端 · ⌘S / Ctrl+S"))
+                .when(dirty, |el| el.primary()),
                 IdeAction::Save,
                 app,
             )
@@ -1175,16 +1189,13 @@ fn render_prompt(
                                 _ => None,
                             },
                             |el, name| {
-                                el.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme.error_text())
-                                        .child(if crate::i18n::english() {
-                                            format!("Permanently delete “{name}” and its contents?")
-                                        } else {
-                                            format!("永久删除「{name}」及其内容？")
-                                        }),
-                                )
+                                el.child(div().text_sm().text_color(theme.error_text()).child(
+                                    if crate::i18n::english() {
+                                        format!("Permanently delete “{name}” and its contents?")
+                                    } else {
+                                        format!("永久删除「{name}」及其内容？")
+                                    },
+                                ))
                             },
                         ),
                 )

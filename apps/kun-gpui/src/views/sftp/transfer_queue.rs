@@ -25,68 +25,67 @@ pub(super) fn render(
         return None;
     }
 
-    let finished = state
-        .finished
-        .iter()
-        .rev()
-        .map(|item| {
-            let file = &item.job.file;
-            let (name, label, color, progress, control) = match &item.status {
-                TransferStatus::Done { name, .. } => (
-                    name.as_str(),
-                    crate::i18n::tr("已完成"),
-                    theme.accent_text(),
-                    Some(1.0),
-                    None,
-                ),
-                TransferStatus::Failed(_) => {
-                    let retry = toolbar_action(
-                        micro_button(
-                            SharedString::from(format!("retry-transfer-{}", item.job.id)),
-                            crate::i18n::tr("重试"),
-                        )
-                        .ghost()
-                        .tint(theme.danger_soft, theme.error_text())
-                        .text_color(theme.error_text()),
-                        SftpAction::RetryTransfer(item.job.id),
-                        app,
+    let finished = state.finished.iter().rev().map(|item| {
+        let file = &item.job.file;
+        let (name, label, color, progress, control) = match &item.status {
+            TransferStatus::Done { name, .. } => (
+                name.as_str(),
+                crate::i18n::tr("已完成"),
+                theme.accent_text(),
+                Some(1.0),
+                None,
+            ),
+            TransferStatus::Failed(_) => {
+                let retry = toolbar_action(
+                    micro_button(
+                        SharedString::from(format!("retry-transfer-{}", item.job.id)),
+                        crate::i18n::tr("重试"),
                     )
-                    .into_any_element();
-                    (
-                        file.name.as_str(),
-                        crate::i18n::tr("失败"),
-                        theme.error_text(),
-                        fraction(item.bytes, item.total),
-                        item.job.can_retry().then_some(retry),
-                    )
-                }
-                TransferStatus::Cancelled => (
+                    .ghost()
+                    .tint(theme.danger_soft, theme.error_text())
+                    .text_color(theme.error_text()),
+                    SftpAction::RetryTransfer(item.job.id),
+                    app,
+                )
+                .into_any_element();
+                (
                     file.name.as_str(),
-                    crate::i18n::tr("已取消"),
-                    theme.secondary_text(),
+                    crate::i18n::tr("失败"),
+                    theme.error_text(),
                     fraction(item.bytes, item.total),
-                    None,
-                ),
-                TransferStatus::Skipped => (
-                    file.name.as_str(),
-                    crate::i18n::tr("已跳过"),
-                    theme.secondary_text(),
-                    Some(0.0),
-                    None,
-                ),
-            };
-            Row {
-                file,
-                name,
-                total: item.total,
-                progress,
-                label,
-                color,
-                speed: "—".into(),
-                control,
+                    item.job.can_retry().then_some(retry),
+                )
             }
-            .render(SharedString::from(format!("finished-{}", item.job.id)), theme)
-        });
+            TransferStatus::Cancelled => (
+                file.name.as_str(),
+                crate::i18n::tr("已取消"),
+                theme.secondary_text(),
+                fraction(item.bytes, item.total),
+                None,
+            ),
+            TransferStatus::Skipped => (
+                file.name.as_str(),
+                crate::i18n::tr("已跳过"),
+                theme.secondary_text(),
+                Some(0.0),
+                None,
+            ),
+        };
+        Row {
+            file,
+            name,
+            total: item.total,
+            progress,
+            label,
+            color,
+            speed: "—".into(),
+            control,
+        }
+        .render(
+            SharedString::from(format!("finished-{}", item.job.id)),
+            theme,
+        )
+    });
     let active = state.transfers.iter().map(|transfer| {
         let file = &transfer.job.file;
         let bytes = transfer.progress.bytes();
@@ -98,8 +97,14 @@ pub(super) fn render(
             "—".into()
         };
         let cancelling = transfer.progress.is_cancelled();
-        let control = (!cancelling)
-            .then(|| cancel(SharedString::from(format!("cancel-{}", transfer.job.id)), SftpAction::CancelTransfer(transfer.job.id), theme, app));
+        let control = (!cancelling).then(|| {
+            cancel(
+                SharedString::from(format!("cancel-{}", transfer.job.id)),
+                SftpAction::CancelTransfer(transfer.job.id),
+                theme,
+                app,
+            )
+        });
         Row {
             file,
             name: &file.name,
@@ -114,7 +119,10 @@ pub(super) fn render(
             color: theme.accent_text(),
             control,
         }
-        .render(SharedString::from(format!("active-{}", transfer.job.id)), theme)
+        .render(
+            SharedString::from(format!("active-{}", transfer.job.id)),
+            theme,
+        )
     });
     let conflict = state.conflicts.iter().map(|pending| {
         let file = &pending.job.file;
@@ -128,7 +136,10 @@ pub(super) fn render(
             color: theme.warning_text(),
             control: None,
         }
-        .render(SharedString::from(format!("conflict-{}", pending.job.id)), theme)
+        .render(
+            SharedString::from(format!("conflict-{}", pending.job.id)),
+            theme,
+        )
     });
     let queued = state.queued.iter().enumerate().map(|(index, job)| {
         let file = &job.file;

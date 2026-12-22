@@ -141,7 +141,9 @@ fn picker_providers(catalog: &AiProviders) -> Vec<PickerProvider> {
         };
         if active
             && !normalized_local_model.is_empty()
-            && !models.iter().any(|model| model.id == normalized_local_model)
+            && !models
+                .iter()
+                .any(|model| model.id == normalized_local_model)
         {
             models.insert(
                 0,
@@ -179,8 +181,9 @@ fn picker_providers(catalog: &AiProviders) -> Vec<PickerProvider> {
             supports_effort: option.supports_effort,
         });
     }
-    let include_api =
-        !catalog.current.providers.is_empty() || catalog.has_configured_api() || providers.is_empty();
+    let include_api = !catalog.current.providers.is_empty()
+        || catalog.has_configured_api()
+        || providers.is_empty();
     if include_api {
         let active_api = catalog.active_api_id();
         for provider in catalog.api_providers() {
@@ -469,10 +472,9 @@ impl ModelPicker {
                 let catalog = cx.global::<AiProviders>();
                 let providers = picker_providers(catalog);
                 let query = search.read(cx).value().trim().to_lowercase();
-                let current_effort =
-                    normalize_reasoning_effort(&catalog.current.reasoning_effort)
-                        .unwrap_or_default()
-                        .to_owned();
+                let current_effort = normalize_reasoning_effort(&catalog.current.reasoning_effort)
+                    .unwrap_or_default()
+                    .to_owned();
                 let fetch_error = catalog.fetch_error.clone();
                 let fetching = catalog.fetching_models;
                 let scanning = catalog.scanning;
@@ -499,10 +501,8 @@ impl ModelPicker {
                     .unwrap_or_default();
                 let effort_enabled = !effective_levels.is_empty();
 
-                let local_providers: Vec<_> =
-                    providers.iter().filter(|p| p.is_local()).collect();
-                let api_providers: Vec<_> =
-                    providers.iter().filter(|p| !p.is_local()).collect();
+                let local_providers: Vec<_> = providers.iter().filter(|p| p.is_local()).collect();
+                let api_providers: Vec<_> = providers.iter().filter(|p| !p.is_local()).collect();
                 let has_local = !local_providers.is_empty();
                 let has_api = !api_providers.is_empty();
                 let show_group_labels = has_local && has_api;
@@ -691,8 +691,9 @@ impl ModelPicker {
                                 "ai-model-{}-{}",
                                 provider.key, model.id
                             ));
-                            let badge = (provider.default_model.as_deref() == Some(model.id.as_str()))
-                                .then(|| tr("默认").to_owned());
+                            let badge = (provider.default_model.as_deref()
+                                == Some(model.id.as_str()))
+                            .then(|| tr("默认").to_owned());
                             list = list.child(model_row(
                                 id,
                                 model.label.clone(),
@@ -761,8 +762,9 @@ impl ModelPicker {
                                 "ai-search-model-{}-{}",
                                 provider.key, model.id
                             ));
-                            let badge = (provider.default_model.as_deref() == Some(model.id.as_str()))
-                                .then(|| tr("默认").to_owned());
+                            let badge = (provider.default_model.as_deref()
+                                == Some(model.id.as_str()))
+                            .then(|| tr("默认").to_owned());
                             list = list.child(model_row(
                                 id,
                                 model.label.clone(),
@@ -828,11 +830,13 @@ impl ModelPicker {
                                             IconName::X,
                                             tr("清除搜索"),
                                         )
-                                        .on_click(move |_, window, cx| {
-                                            clear_search.update(cx, |input, cx| {
-                                                input.set_value("", window, cx)
-                                            });
-                                        }),
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                clear_search.update(cx, |input, cx| {
+                                                    input.set_value("", window, cx)
+                                                });
+                                            },
+                                        ),
                                     ),
                                 )
                             }),
@@ -931,7 +935,8 @@ impl ModelPicker {
                         .map(|eff| {
                             format!("{} · {}", tr("沿用 CLI 默认"), effort_short_label(eff))
                         });
-                    let mut segments: Vec<(String, &'static str)> = vec![(String::new(), tr("默认"))];
+                    let mut segments: Vec<(String, &'static str)> =
+                        vec![(String::new(), tr("默认"))];
                     for level in &effective_levels {
                         segments.push((level.clone(), effort_short_label(level)));
                     }
@@ -1023,14 +1028,16 @@ impl ModelPicker {
                                                 })
                                             })
                                             .disabled(saving || locked)
-                                            .on_click(move |_, _, cx| {
-                                                let _ = effort_app.update(cx, |app, cx| {
-                                                    app.set_reasoning_effort(
-                                                        level_value.as_str(),
-                                                        cx,
-                                                    )
-                                                });
-                                            }),
+                                            .on_click(
+                                                move |_, _, cx| {
+                                                    let _ = effort_app.update(cx, |app, cx| {
+                                                        app.set_reasoning_effort(
+                                                            level_value.as_str(),
+                                                            cx,
+                                                        )
+                                                    });
+                                                },
+                                            ),
                                         )
                                     })),
                             ),
@@ -1145,9 +1152,7 @@ fn render_rail_item(
                     .ghost()
                     .selected(selected)
                     .when(selected, |el| {
-                        el.bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.line)
+                        el.bg(theme.surface).border_1().border_color(theme.line)
                     })
                     .tooltip(tooltip)
                     .child(div().flex().items_center().justify_center().child(icon))

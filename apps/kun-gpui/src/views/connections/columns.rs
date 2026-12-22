@@ -17,6 +17,7 @@ fn text(zh: &'static str, en: &'static str) -> &'static str {
 pub(super) enum Field {
     Name,
     Host,
+    Tags,
     Port,
     Jump,
     Auth,
@@ -24,7 +25,8 @@ pub(super) enum Field {
     Status,
 }
 
-const EXTRA: [Field; 5] = [
+const EXTRA: [Field; 6] = [
+    Field::Tags,
     Field::Port,
     Field::Jump,
     Field::Auth,
@@ -32,7 +34,6 @@ const EXTRA: [Field; 5] = [
     Field::Status,
 ];
 const SELECTION: f32 = 24.;
-const MARKS: f32 = 56.;
 const PADDING: f32 = 20.;
 const GRIP: f32 = 10.;
 
@@ -81,6 +82,7 @@ impl Field {
         match self {
             Self::Name => "name",
             Self::Host => "host",
+            Self::Tags => "tags",
             Self::Port => "port",
             Self::Jump => "jump",
             Self::Auth => "auth",
@@ -93,6 +95,7 @@ impl Field {
         match self {
             Self::Name => text("别名", "Name"),
             Self::Host => text("主机", "Host"),
+            Self::Tags => text("标签", "Tags"),
             Self::Port => tr("协议端口"),
             Self::Jump => tr("跳板机"),
             Self::Auth => tr("认证方式"),
@@ -104,32 +107,41 @@ impl Field {
     fn default_width(self) -> f32 {
         let en = crate::i18n::english();
         match self {
-            Self::Name | Self::Host => 208.,
+            Self::Name | Self::Host => 164.,
+            Self::Tags => 128.,
             Self::Port => {
                 if en {
-                    114.
+                    104.
                 } else {
-                    92.
+                    86.
                 }
             }
-            Self::Jump => 126.,
+            Self::Jump => {
+                if en {
+                    106.
+                } else {
+                    96.
+                }
+            }
             Self::Auth => {
                 if en {
-                    120.
+                    100.
                 } else {
-                    82.
+                    72.
                 }
             }
-            Self::Recent => 132.,
+            Self::Recent => 124.,
             Self::Status => status_width(),
         }
     }
 
     fn clamp(self, width: f32) -> f32 {
         match self {
-            Self::Name | Self::Host => width.clamp(208., 2400.),
+            Self::Name | Self::Host => width.clamp(164., 2400.),
+            Self::Tags => width.clamp(84., 420.),
             Self::Jump => width.clamp(72., 600.),
-            Self::Port | Self::Auth | Self::Recent | Self::Status => width.clamp(76., 420.),
+            Self::Auth => width.clamp(68., 420.),
+            Self::Port | Self::Recent | Self::Status => width.clamp(72., 420.),
         }
         .round()
     }
@@ -190,10 +202,14 @@ pub(super) fn auth(conn: &Connection) -> &'static str {
 
 impl Columns {
     pub(crate) fn is_manual(&self) -> bool {
-        self.order.is_none_or(|s| !self.visible(s.field))
+        self.order
+            .is_none_or(|s| s.field == Field::Tags || !self.visible(s.field))
     }
 
     fn cycle(&mut self, field: Field) {
+        if field == Field::Tags {
+            return;
+        }
         let initial = field.descending_first();
         self.order = match self.order {
             Some(s) if s.field == field && s.descending != initial => None,
@@ -215,13 +231,17 @@ impl Columns {
         all: &[Connection],
         group_jump_hosts: &BTreeMap<String, String>,
     ) {
-        let Some(order) = self.order.filter(|s| self.visible(s.field)) else {
+        let Some(order) = self
+            .order
+            .filter(|s| s.field != Field::Tags && self.visible(s.field))
+        else {
             return;
         };
         // Stable ties preserve manual ordering. Expensive route lookup happens once per row.
         let key = |conn: &Connection| match order.field {
             Field::Name => Some(address_key(&conn.name)),
             Field::Host => Some(address_key(&conn.host)),
+            Field::Tags => None,
             Field::Port => Some(SortKey::Number(port(conn))),
             Field::Auth => Some(SortKey::Text(auth(conn).to_owned())),
             Field::Status => Some(SortKey::Number(i32::from(connected_ids.contains(&conn.id)))),
@@ -293,17 +313,17 @@ impl Columns {
         self.fixed_width() + self.width(Field::Name)
     }
 
-    fn name_cell(&self, marks: f32) -> gpui_kit::Div {
+    fn name_cell(&self) -> gpui_kit::Div {
         let cell = div().min_w_0();
         if self.widths.contains_key(&Field::Name) {
-            cell.w(px(self.width(Field::Name) - marks)).flex_shrink_0()
+            cell.w(px(self.width(Field::Name))).flex_shrink_0()
         } else {
             cell.flex_1()
         }
     }
 
     pub(super) fn identity(&self) -> gpui_kit::Div {
-        self.name_cell(MARKS).pr(px(8.))
+        self.name_cell().pr(px(8.))
     }
 
     pub(super) fn cell<E: IntoElement>(
@@ -470,9 +490,23 @@ impl Columns {
         let active = theme.primary;
         let is_name = field == Field::Name;
         let base = if is_name {
-            self.name_cell(0.).pl(px(MARKS))
+            self.name_cell()
         } else {
             div().w(px(self.width(field))).flex_shrink_0()
+        };
+        let label: AnyElement = if field == Field::Tags {
+            div()
+                .id("connection-header-tags")
+                .h_full()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .child(div().min_w_0().truncate().child(field.label()))
+                .test_support()
+                .into_any_element()
+        } else {
+            self.sort_button(field, theme, cx)
         };
         base.h_full()
             .flex()
@@ -485,7 +519,7 @@ impl Columns {
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .child(self.sort_button(field, theme, cx))
+                    .child(label)
                     .when(is_name, |el| {
                         el.child("/")
                             .child(self.sort_button(Field::Host, theme, cx))
@@ -585,15 +619,18 @@ impl Columns {
                     .filter(|f| self.visible(*f))
                     .map(|f| self.header_cell(f, theme, cx)),
             )
+            .when(self.widths.contains_key(&Field::Name), |el| {
+                el.child(div().flex_1())
+            })
             .child(
                 div()
+                    .id("connection-header-actions")
                     .w(px(actions_width()))
+                    .pl(px(4.0))
                     .flex_shrink_0()
-                    .when(self.widths.contains_key(&Field::Name), |el| {
-                        el.flex_grow(1.0)
-                    })
-                    .text_right()
-                    .child(tr("操作")),
+                    .text_center()
+                    .child(tr("操作"))
+                    .test_support(),
             )
             .into_any_element()
     }

@@ -20,11 +20,15 @@ use crate::ssh::{
     disconnect_jump_handles, ssh_runtime,
 };
 
-pub use russh_sftp::protocol::SftpString as RemotePath;
 pub use ftp::FtpConnection;
-pub use operations::{DeletePlan, create_local_dir, delete_local, preview_local_delete, rename_local};
+pub use operations::{
+    DeletePlan, create_local_dir, delete_local, preview_local_delete, rename_local,
+};
+pub use russh_sftp::protocol::SftpString as RemotePath;
 pub use text::EDITOR_FILE_LIMIT;
-pub use transfer::{ConflictPolicy, FileEndpoint, TransferConflict, TransferOptions, TransferReceipt, copy_between};
+pub use transfer::{
+    ConflictPolicy, FileEndpoint, TransferConflict, TransferOptions, TransferReceipt, copy_between,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
@@ -68,7 +72,8 @@ pub fn local_drives() -> Vec<PathBuf> {
         use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
         // This Win32 call returns a bit mask and does not take any pointers.
         let drives = unsafe { GetLogicalDrives() };
-        return (0..26).filter(|index| drives & (1 << index) != 0)
+        return (0..26)
+            .filter(|index| drives & (1 << index) != 0)
             .map(|index| PathBuf::from(format!("{}:\\", char::from(b'A' + index))))
             .collect();
     }

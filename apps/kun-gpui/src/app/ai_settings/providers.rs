@@ -3,7 +3,8 @@ use gpui_kit::{App, AppContext, AsyncApp, BorrowAppContext, Context, Global, Win
 use kun_core::ConfigLoadResult;
 use kun_core::ai::{
     LOCAL_CLI_PRESETS, LocalCliOption, local_cli_supports_images, normalize_reasoning_effort,
-    preferred_local_cli, start_cli_model_enrichment, start_fast_cli_discovery, start_provider_models,
+    preferred_local_cli, start_cli_model_enrichment, start_fast_cli_discovery,
+    start_provider_models,
 };
 use kun_proto::{AIProviderSettings, AiApiProvider};
 
@@ -738,7 +739,9 @@ impl KunTerminalApp {
             let _ = app.update(cx, |app, cx| {
                 match result {
                     Ok(_) => app.config_info.loaded_from_disk = true,
-                    Err(err) => app.ai_settings.show_result(AiFeedback::Error(err.to_string()), cx),
+                    Err(err) => app
+                        .ai_settings
+                        .show_result(AiFeedback::Error(err.to_string()), cx),
                 }
                 cx.notify();
             });
@@ -919,14 +922,21 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(4));
         cx.update(|_, cx| {
             app.update(cx, |app, cx| {
-                assert!(matches!(app.ai_settings.message.as_deref(), Some(AiFeedback::Fetched(1))));
-                app.ai_settings.show_result(AiFeedback::Error("offline".into()), cx);
+                assert!(matches!(
+                    app.ai_settings.message.as_deref(),
+                    Some(AiFeedback::Fetched(1))
+                ));
+                app.ai_settings
+                    .show_result(AiFeedback::Error("offline".into()), cx);
             });
         });
         cx.executor().advance_clock(Duration::from_millis(4_999));
         cx.run_until_parked();
         cx.update(|_, cx| {
-            assert!(matches!(app.read(cx).ai_settings.message.as_deref(), Some(AiFeedback::Error(_))));
+            assert!(matches!(
+                app.read(cx).ai_settings.message.as_deref(),
+                Some(AiFeedback::Error(_))
+            ));
         });
         cx.executor().advance_clock(Duration::from_millis(1));
         cx.run_until_parked();

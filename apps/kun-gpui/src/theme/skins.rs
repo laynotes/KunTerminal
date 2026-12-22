@@ -35,7 +35,11 @@ struct SkinSpec {
 }
 
 const fn trgb(hex: u32) -> TerminalRgb {
-    TerminalRgb::new(((hex >> 16) & 0xff) as u8, ((hex >> 8) & 0xff) as u8, (hex & 0xff) as u8)
+    TerminalRgb::new(
+        ((hex >> 16) & 0xff) as u8,
+        ((hex >> 8) & 0xff) as u8,
+        (hex & 0xff) as u8,
+    )
 }
 
 const fn palette(

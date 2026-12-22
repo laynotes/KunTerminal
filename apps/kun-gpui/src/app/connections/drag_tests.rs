@@ -166,7 +166,14 @@ fn row_and_group_drop_halves_persist_and_preserve_pinned_and_sorted_sections(
             cx,
         );
         assert_eq!(list.order(), ["c0", "c1", "c2", "c3"]);
-        window.click("connection-pinned-c0", cx);
+        window.click("connection-select-c0", cx);
+        window.render_frame(cx);
+        window.click("connections-batch-pin", cx);
+        window.render_frame(cx);
+        window.click("connections-clear-selection", cx);
+        window.render_frame(cx);
+        let first = window.find("connection-open-c0").bounds();
+        let third = window.find("connection-open-c2").bounds();
         window.drag(first.center(), third.center(), cx);
         assert_eq!(list.order(), ["c0", "c1", "c2", "c3"]);
         window.click("connection-sort-name", cx);

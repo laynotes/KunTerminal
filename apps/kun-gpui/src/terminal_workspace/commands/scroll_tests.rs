@@ -446,7 +446,12 @@ fn drawer_resize_switch_escape_and_scroll_are_independent(cx: &mut TestAppContex
         assert!(resized > 400., "resized to {resized}");
         let offset = ws.read(cx).command_panel.scroll.handle.offset();
         assert!(offset.y < px(0.));
-        for kind in [Drawer::History, Drawer::Ai, Drawer::Forwards, Drawer::Commands] {
+        for kind in [
+            Drawer::History,
+            Drawer::Ai,
+            Drawer::Forwards,
+            Drawer::Commands,
+        ] {
             window.click(kind.button(), cx);
             draw(window, cx);
             assert_eq!(ws.read(cx).drawer, Some(kind));

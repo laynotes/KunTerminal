@@ -13,8 +13,8 @@ pub(super) fn favorites_label() -> &'static str {
 
 pub(super) fn no_favorites() -> &'static str {
     text(
-        "暂无收藏，点击连接旁的星标即可收藏",
-        "Click a star next to a connection to add it here",
+        "暂无收藏，可在右键菜单或批量操作中收藏连接",
+        "Use the context menu or selection toolbar to favorite connections",
     )
 }
 
@@ -136,38 +136,6 @@ pub(crate) fn production_badge(id: String, theme: &KunTheme) -> AnyElement {
         .tooltip(|window, cx| Tooltip::new(Mark::Production.label()).build(window, cx))
         .child(production_label())
         .test_support()
-        .into_any_element()
-}
-
-pub(super) fn row_buttons(
-    conn: &Connection,
-    busy: bool,
-    theme: &KunTheme,
-    cx: &Context<KunTerminalApp>,
-) -> AnyElement {
-    div()
-        .w(px(56.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(2.))
-        .children([Mark::Favorite, Mark::Pinned].into_iter().map(|mark| {
-            let active = mark.enabled(conn.marks);
-            let (bg, fg) = mark.colors(theme);
-            dispatch_button(
-                small_icon_button(
-                    SharedString::from(format!("connection-{}-{}", mark.key(), conn.id)),
-                    mark.icon(active),
-                    mark.action(active),
-                )
-                .text_color(if active { fg } else { theme.secondary_text() })
-                .tint(bg, fg)
-                .when(active, |el| el.bg(bg)),
-                ConnectionAction::SetMark(conn.id.clone(), mark, !active),
-                cx,
-            )
-            .disabled(busy)
-        }))
         .into_any_element()
 }
 

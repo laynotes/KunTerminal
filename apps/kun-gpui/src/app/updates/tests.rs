@@ -177,7 +177,8 @@ fn available_update_pops_bottom_right_and_dismisses_for_this_window(cx: &mut Tes
             window.try_find("update-popup-close").is_none(),
             "no notification before an offer arrives"
         );
-        cx.global_mut::<Center>().finish_check(Ok(Some(offer())), false);
+        cx.global_mut::<Center>()
+            .finish_check(Ok(Some(offer())), false);
         window.render_frame(cx);
         assert!(window.try_find("update-popup-close").is_some());
         assert!(window.try_find("update-notes-link").is_some());
@@ -198,8 +199,14 @@ fn available_update_pops_bottom_right_and_dismisses_for_this_window(cx: &mut Tes
             window.try_find("update-popup-close").is_none(),
             "closing quiets this version for the window"
         );
-        assert_eq!(app.read(cx).update_popup_dismissed.as_deref(), Some("2.1.0"));
-        assert!(has_badge(cx), "the settings badge stays until skipped or installed");
+        assert_eq!(
+            app.read(cx).update_popup_dismissed.as_deref(),
+            Some("2.1.0")
+        );
+        assert!(
+            has_badge(cx),
+            "the settings badge stays until skipped or installed"
+        );
     });
     // An explicit check reopens the notification even after dismissing it.
     cx.update(|window, cx| {
@@ -617,7 +624,8 @@ fn release_notes_follow_the_interface_language(cx: &mut TestAppContext) {
         assert!(english.contains(en), "{english}");
         assert!(!english.contains(zh), "{english}");
 
-        cx.global_mut::<Center>().finish_check(Ok(Some(offer())), false);
+        cx.global_mut::<Center>()
+            .finish_check(Ok(Some(offer())), false);
         window.render_frame(cx);
         let offered_en = painted(window);
         assert!(
@@ -720,7 +728,10 @@ fn source_list_allows_custom_first_but_only_mirrors_can_be_removed(cx: &mut Test
         assert!(window.try_find("update-mirror-down-github").is_some());
         assert!(window.try_find("update-mirror-test-github").is_some());
         assert!(window.try_find("update-mirrors-test-all").is_some());
-        assert_eq!(active_ids(cx.global::<Center>()), ["github", "gh-proxy-com", "gh-proxy-org"]);
+        assert_eq!(
+            active_ids(cx.global::<Center>()),
+            ["github", "gh-proxy-com", "gh-proxy-org"]
+        );
         window.click("update-mirror-delete-gh-proxy-org", cx);
         window.render_frame(cx);
         assert!(window.try_find("update-mirror-test-gh-proxy-org").is_none());
@@ -777,7 +788,10 @@ fn source_list_allows_custom_first_but_only_mirrors_can_be_removed(cx: &mut Test
         window.click("update-mirrors-restore", cx);
         window.render_frame(cx);
         assert!(window.try_find("update-mirror-test-gh-proxy-org").is_some());
-        assert_eq!(active_ids(cx.global::<Center>()), ["github", "gh-proxy-com", "gh-proxy-org"]);
+        assert_eq!(
+            active_ids(cx.global::<Center>()),
+            ["github", "gh-proxy-com", "gh-proxy-org"]
+        );
         window.click("update-use-mirrors", cx);
         window.render_frame(cx);
         assert!(window.try_find("update-mirror-test-github").is_some());
@@ -815,7 +829,9 @@ fn source_probe_results_and_validation_follow_the_ui_language(cx: &mut TestAppCo
             1,
             Ok(Duration::from_millis(2345)),
         );
-        center.probes.insert("gh-proxy-org".into(), Probe::Running(2));
+        center
+            .probes
+            .insert("gh-proxy-org".into(), Probe::Running(2));
         center.finish_probe(
             "gh-proxy-org",
             2,

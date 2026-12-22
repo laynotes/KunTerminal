@@ -221,7 +221,10 @@ impl Session {
     }
 
     fn assert_alias_writes(&self, expected: usize) {
-        assert_eq!(self.writes.1.load(std::sync::atomic::Ordering::Relaxed), expected);
+        assert_eq!(
+            self.writes.1.load(std::sync::atomic::Ordering::Relaxed),
+            expected
+        );
     }
 
     fn replay(&self, text: &str, cx: &mut VisualTestContext) {
@@ -773,7 +776,8 @@ fn alias_injection_waits_for_prompt_write_once_and_skips_history(cx: &mut TestAp
         assert!(!view.history_has_running());
     });
     cx.executor().advance_clock(Duration::from_secs(4));
-    s.pane.read_with(cx, |view, _| assert!(view.alias_feedback.is_none()));
+    s.pane
+        .read_with(cx, |view, _| assert!(view.alias_feedback.is_none()));
     s.assert_input(&[expected.as_str()]);
     s.assert_alias_writes(1);
 }
@@ -793,7 +797,8 @@ fn alias_injection_is_cancelled_by_manual_input_or_timeout(cx: &mut TestAppConte
         view.write_bytes(b"l", cx);
     });
     cx.executor().advance_clock(Duration::from_secs(1));
-    s.pane.read_with(cx, |view, _| assert!(view.alias_inject.is_none()));
+    s.pane
+        .read_with(cx, |view, _| assert!(view.alias_inject.is_none()));
     s.assert_input(&["l"]);
 
     // Without any prompt the pending injection gives up after the deadline.
@@ -803,7 +808,8 @@ fn alias_injection_is_cancelled_by_manual_input_or_timeout(cx: &mut TestAppConte
         view.start_alias_injection(ll_script(line), None, cx);
     });
     cx.executor().advance_clock(Duration::from_secs(9));
-    s.pane.read_with(cx, |view, _| assert!(view.alias_inject.is_none()));
+    s.pane
+        .read_with(cx, |view, _| assert!(view.alias_inject.is_none()));
     s.assert_input(&["l"]);
 }
 
@@ -887,9 +893,7 @@ fn deferred_login_command_runs_after_alias_injection_completes(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn manual_alias_apply_requires_idle_supported_shell_and_reports_feedback(
-    cx: &mut TestAppContext,
-) {
+fn manual_alias_apply_requires_idle_supported_shell_and_reports_feedback(cx: &mut TestAppContext) {
     let (s, cx) = Session::new(cx, false);
     s.pane.update(cx, |view, cx| {
         view.shell = "fish".into();
@@ -971,7 +975,8 @@ fn alias_disable_during_settle_preserves_the_first_login_prompt(cx: &mut TestApp
     cx.executor().advance_clock(Duration::from_millis(100));
     cx.update(|_, app| app.set_global(AutoApplyAliases(false)));
     cx.run_until_parked();
-    s.pane.read_with(cx, |view, _| assert!(view.alias_inject.is_none()));
+    s.pane
+        .read_with(cx, |view, _| assert!(view.alias_inject.is_none()));
     cx.executor().advance_clock(Duration::from_millis(300));
     s.assert_input(&["pwd", "\r"]);
 }
@@ -994,7 +999,8 @@ fn alias_reenable_does_not_resume_stale_edits(cx: &mut TestAppContext) {
     cx.update(|_, app| app.set_global(AutoApplyAliases(true)));
     s.output("user@host ~ % ", cx);
     s.assert_input(&[]);
-    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.pane
+        .update(cx, |view, cx| view.sync_aliases(&aliases, cx));
     let sync = kun_proto::alias_injection(&aliases, "posix").unwrap();
     s.assert_input(&[&format!("{}\r", sync.line)]);
     // A sent line must still be reconciled even if automatic application
@@ -1008,7 +1014,9 @@ fn alias_reenable_does_not_resume_stale_edits(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn alias_sync_updates_existing_shell_overwrites_edits_and_removes_disabled(cx: &mut TestAppContext) {
+fn alias_sync_updates_existing_shell_overwrites_edits_and_removes_disabled(
+    cx: &mut TestAppContext,
+) {
     let (s, cx) = Session::new(cx, false);
     let alias = |name: &str, expansion: &str, enabled: bool| kun_proto::CommandAlias {
         id: "a1".into(),
@@ -1178,7 +1186,8 @@ fn hidden_alias_echo_leaves_only_the_original_prompt_on_screen(cx: &mut TestAppC
     s.assert_input(&["alias ll='ls -l'\r"]);
     // Colored echo + Enter + next prompt are hidden from the visible grid.
     s.output("\x1b[33malias\x1b[0m ll='ls -l'\r\n", cx);
-    s.pane.read_with(cx, |view, _| assert!(view.alias_inject.is_some()));
+    s.pane
+        .read_with(cx, |view, _| assert!(view.alias_inject.is_some()));
     s.output("user@host ~ % ", cx);
     s.pane.read_with(cx, |view, _| {
         assert!(view.alias_inject.is_none());
@@ -1415,7 +1424,8 @@ fn plain_login_switch_and_nested_user_reconcile_edits_on_return(cx: &mut TestApp
     s.output("\r\n[capaa@host ~]$ ", cx);
 
     aliases[1].enabled = false;
-    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.pane
+        .update(cx, |view, cx| view.sync_aliases(&aliases, cx));
     s.assert_alias_writes(4);
     s.output("\r\n[capaa@host ~]$ ", cx);
     s.submit_echoed("exit", cx);
@@ -1491,7 +1501,8 @@ fn alias_switch_uses_prompt_integration_and_restores_parent_on_eof(cx: &mut Test
     let aliases = s.switch_aliases(cx);
     let root = "\x1b]133;A\x07\x1b]777;KunUser;root\x07# \x1b]133;B\x07";
     s.output(root, cx);
-    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.pane
+        .update(cx, |view, cx| view.sync_aliases(&aliases, cx));
     s.output(&format!("\r\n__KUN_ALIAS_EXISTS__ ll\r\n{root}"), cx);
     s.submit_echoed("su - capaa", cx);
     s.output("\r\n\x1b]133;C\x07\x1b[32m[capaa@host ~]$ \x1b[0m", cx);
@@ -1513,7 +1524,8 @@ fn verified_alias_switch_restores_parent_only_for_matching_exit_marker(cx: &mut 
     let (s, cx) = Session::new(cx, false);
     let aliases = s.switch_aliases(cx);
     s.output("[root@host ~]# ", cx);
-    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.pane
+        .update(cx, |view, cx| view.sync_aliases(&aliases, cx));
     s.output("\r\n__KUN_ALIAS_EXISTS__ ll\r\n[root@host ~]# ", cx);
     s.writes.0.lock().unwrap().clear();
     let (_, ready) = s.start_switch(false, cx);
@@ -1544,7 +1556,8 @@ fn alias_owner_never_follows_an_unrecognized_switch_or_interrupted_handshake(
     let (s, cx) = Session::new(cx, false);
     let aliases = s.switch_aliases(cx);
     s.output("[root@host ~]# ", cx);
-    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.pane
+        .update(cx, |view, cx| view.sync_aliases(&aliases, cx));
     s.output("\r\n[root@host ~]# ", cx);
     s.submit_echoed("su - 'capaa'", cx);
     s.output("\r\n[capaa@host ~]$ ", cx);
@@ -1642,7 +1655,8 @@ fn alias_write_failures_preserve_followups_and_retry_only_queued_edits(cx: &mut 
     s.output("\r\nuser@host /srv % ", cx);
     s.assert_alias_writes(0);
     s.fail_next_alias_write();
-    s.pane.update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.pane
+        .update(cx, |view, cx| view.sync_aliases(&aliases, cx));
     s.assert_alias_writes(0);
     s.output("\r\nuser@host /srv % ", cx);
     s.assert_alias_writes(1);

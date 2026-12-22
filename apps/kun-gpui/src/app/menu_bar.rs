@@ -14,7 +14,7 @@ use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity,
     FocusHandle, Focusable as _, KeyBinding, MouseButton, Render, Role, SharedString, Subscription,
-    Window, anchored, deferred, div, px, prelude::*,
+    Window, anchored, deferred, div, prelude::*, px,
 };
 
 use super::actions::{MenuEntry, MenuSpec};
@@ -207,8 +207,7 @@ impl AppMenuBar {
                         let render_label = label.clone();
                         menu = menu.item(
                             PopupMenuItem::element(move |_window, cx| {
-                                let color =
-                                    label_color(cx.theme().popover_foreground, disabled);
+                                let color = label_color(cx.theme().popover_foreground, disabled);
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
@@ -230,8 +229,7 @@ impl AppMenuBar {
         if !focus_handle.contains_focused(window, cx) {
             focus_handle.focus(window, cx);
         }
-        self.popup_subscription =
-            Some(cx.subscribe_in(&popup, window, Self::on_popup_dismiss));
+        self.popup_subscription = Some(cx.subscribe_in(&popup, window, Self::on_popup_dismiss));
         self.popup = Some((ix, popup.clone()));
         popup
     }
@@ -283,9 +281,13 @@ impl AppMenuBar {
                     anchored()
                         .anchor(Anchor::TopLeft)
                         .snap_to_window_with_margin(px(8.0))
-                        .child(div().size_full().occlude().top_1().child(
-                            popup.expect("an open menu has a popup"),
-                        )),
+                        .child(
+                            div()
+                                .size_full()
+                                .occlude()
+                                .top_1()
+                                .child(popup.expect("an open menu has a popup")),
+                        ),
                 ))
             })
             .into_any_element()

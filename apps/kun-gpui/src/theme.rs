@@ -448,15 +448,35 @@ mod tests {
 
             check("text on canvas", t.text, t.canvas, 7.0);
             check("text on surface", t.text, t.surface, 7.0);
-            check("secondary_text on canvas", t.secondary_text(), t.canvas, 4.5);
-            check("secondary_text on surface", t.secondary_text(), t.surface, 4.5);
+            check(
+                "secondary_text on canvas",
+                t.secondary_text(),
+                t.canvas,
+                4.5,
+            );
+            check(
+                "secondary_text on surface",
+                t.secondary_text(),
+                t.surface,
+                4.5,
+            );
 
             let primary_soft_bg = composite_over(t.primary_soft, t.surface);
             check("accent_text on surface", t.accent_text(), t.surface, 4.5);
-            check("accent_text on primary_soft", t.accent_text(), primary_soft_bg, 4.5);
+            check(
+                "accent_text on primary_soft",
+                t.accent_text(),
+                primary_soft_bg,
+                4.5,
+            );
 
             check("text_inverse on primary", t.text_inverse, t.primary, 4.5);
-            check("danger_foreground on error_text", t.danger_foreground(), t.error_text(), 4.5);
+            check(
+                "danger_foreground on error_text",
+                t.danger_foreground(),
+                t.error_text(),
+                4.5,
+            );
 
             let danger_bg = composite_over(t.danger_soft, t.surface);
             check("error_text on surface", t.error_text(), t.surface, 4.5);
@@ -464,16 +484,30 @@ mod tests {
 
             let warning_bg = composite_over(t.warning_soft, t.surface);
             check("warning_text on surface", t.warning_text(), t.surface, 4.5);
-            check("warning_text on warning_soft", t.warning_text(), warning_bg, 4.5);
+            check(
+                "warning_text on warning_soft",
+                t.warning_text(),
+                warning_bg,
+                4.5,
+            );
 
             let success_bg = composite_over(t.success_soft, t.surface);
             check("success_text on surface", t.success_text(), t.surface, 4.5);
-            check("success_text on success_soft", t.success_text(), success_bg, 4.5);
+            check(
+                "success_text on success_soft",
+                t.success_text(),
+                success_bg,
+                4.5,
+            );
 
             let term_fg = hsla_from_terminal_rgb(t.terminal.foreground);
             let term_bg = hsla_from_terminal_rgb(t.terminal.background);
             check("terminal fg on bg", term_fg, term_bg, 7.0);
         }
-        assert!(failures.is_empty(), "contrast failures:\n{}", failures.join("\n"));
+        assert!(
+            failures.is_empty(),
+            "contrast failures:\n{}",
+            failures.join("\n")
+        );
     }
 }

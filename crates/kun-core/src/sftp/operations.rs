@@ -28,9 +28,12 @@ pub(super) fn validate_name(name: &str, windows: bool) -> Result<(), CoreError> 
     if name.trim().is_empty()
         || !is_remote_file_name(name.as_bytes())
         || name.contains('\\')
-        || (windows && (name.contains([':', '*', '?', '"', '<', '>', '|']) || name.ends_with([' ', '.'])))
+        || (windows
+            && (name.contains([':', '*', '?', '"', '<', '>', '|']) || name.ends_with([' ', '.'])))
     {
-        return Err(CoreError::Validation("请输入一个有效的文件或目录名。".into()));
+        return Err(CoreError::Validation(
+            "请输入一个有效的文件或目录名。".into(),
+        ));
     }
     Ok(())
 }
@@ -56,7 +59,10 @@ pub fn rename_local(path: &Path, name: &str) -> Result<(), CoreError> {
 
 pub fn preview_local_delete(paths: &[PathBuf]) -> Result<DeletePlan<PathBuf>, CoreError> {
     let mut pending = paths.to_vec();
-    let mut plan = DeletePlan { entries: Vec::new(), bytes: 0 };
+    let mut plan = DeletePlan {
+        entries: Vec::new(),
+        bytes: 0,
+    };
     while let Some(path) = pending.pop() {
         if path.file_name().is_none() {
             return Err(CoreError::Validation("无法删除根目录。".into()));
@@ -81,7 +87,7 @@ pub fn delete_local(plan: DeletePlan<PathBuf>) -> Result<usize, CoreError> {
     for (path, directory) in plan.entries.into_iter().rev() {
         match remove_local_entry(&path, directory) {
             Ok(()) => removed += 1,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {},
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => errors.push(file_error("删除本地条目", path.display(), err)),
         }
     }
@@ -96,12 +102,19 @@ fn remove_local_entry(path: &Path, directory: bool) -> io::Result<()> {
             return fs::remove_dir(path);
         }
     }
-    if directory { fs::remove_dir(path) } else { fs::remove_file(path) }
+    if directory {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
 }
 
 pub(super) fn delete_result(removed: usize, errors: Vec<CoreError>) -> Result<usize, CoreError> {
     if let Some(error) = errors.first() {
-        Err(CoreError::File(format!("已删除 {removed} 项，{} 项失败。{error}", errors.len())))
+        Err(CoreError::File(format!(
+            "已删除 {removed} 项，{} 项失败。{error}",
+            errors.len()
+        )))
     } else {
         Ok(removed)
     }
@@ -109,7 +122,10 @@ pub(super) fn delete_result(removed: usize, errors: Vec<CoreError>) -> Result<us
 
 fn remote_name(path: &RemotePath) -> Result<(&[u8], &[u8]), CoreError> {
     let bytes = path.as_bytes();
-    let split = bytes.iter().rposition(|&byte| byte == b'/').map_or(0, |i| i + 1);
+    let split = bytes
+        .iter()
+        .rposition(|&byte| byte == b'/')
+        .map_or(0, |i| i + 1);
     let (parent, name) = bytes.split_at(split);
     if !is_remote_file_name(name) {
         return Err(CoreError::Validation("无法操作根目录或无效路径。".into()));
@@ -121,7 +137,8 @@ impl SftpConnection {
     pub fn create_remote_dir(&self, parent: &RemotePath, name: &str) -> Result<(), CoreError> {
         validate_name(name, false)?;
         let path = parent.join(name);
-        self.runtime.block_on(self.session.create_dir(&path))
+        self.runtime
+            .block_on(self.session.create_dir(&path))
             .map_err(|err| file_error("创建远端目录", &path, err))
     }
 
@@ -135,18 +152,27 @@ impl SftpConnection {
         target.push_str(name);
         self.runtime.block_on(async {
             match self.session.symlink_metadata(&target).await {
-                Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {},
+                Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {}
                 Ok(_) => return Err(CoreError::Validation("目标文件名已存在。".into())),
                 Err(err) => return Err(file_error("检查远端目标", &target, err)),
             }
-            self.session.rename(path, &target).await.map_err(|err| file_error("重命名远端条目", path, err))
+            self.session
+                .rename(path, &target)
+                .await
+                .map_err(|err| file_error("重命名远端条目", path, err))
         })
     }
 
-    pub fn preview_delete(&self, paths: &[RemotePath]) -> Result<DeletePlan<RemotePath>, CoreError> {
+    pub fn preview_delete(
+        &self,
+        paths: &[RemotePath],
+    ) -> Result<DeletePlan<RemotePath>, CoreError> {
         self.runtime.block_on(async {
             let mut pending = paths.to_vec();
-            let mut plan = DeletePlan { entries: Vec::new(), bytes: 0 };
+            let mut plan = DeletePlan {
+                entries: Vec::new(),
+                bytes: 0,
+            };
             while let Some(path) = pending.pop() {
                 remote_name(&path)?;
                 let error = |err| file_error("预览远端删除", &path, err);
@@ -172,10 +198,15 @@ impl SftpConnection {
             let mut removed = 0;
             let mut errors = Vec::new();
             for (path, directory) in plan.entries.into_iter().rev() {
-                let result = if directory { self.session.remove_dir(&path).await } else { self.session.remove_file(&path).await };
+                let result = if directory {
+                    self.session.remove_dir(&path).await
+                } else {
+                    self.session.remove_file(&path).await
+                };
                 match result {
                     Ok(()) => removed += 1,
-                    Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {},
+                    Err(SftpError::Status(status))
+                        if status.status_code == StatusCode::NoSuchFile => {}
                     Err(err) => errors.push(file_error("删除远端条目", &path, err)),
                 }
             }

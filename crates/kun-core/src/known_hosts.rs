@@ -216,7 +216,10 @@ mod tests {
         let key_b = parse_public_key_base64(KEY_B).unwrap();
 
         let res = check_known_host_at(&path, "example.com", 2222, &key_a).unwrap();
-        assert!(matches!(res, HostKeyCheckResult::Unknown { port: 2222, .. }));
+        assert!(matches!(
+            res,
+            HostKeyCheckResult::Unknown { port: 2222, .. }
+        ));
         assert!(!path.exists(), "known_hosts must not be created on reject");
 
         accept_known_host_at(&path, "example.com", 2222, &key_a).unwrap();

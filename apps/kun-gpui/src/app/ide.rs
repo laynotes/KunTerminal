@@ -137,7 +137,10 @@ impl IdeState {
         message: impl Into<crate::i18n::Message>,
         cx: &mut Context<KunTerminalApp>,
     ) {
-        let result = Feedback { success, message: message.into() };
+        let result = Feedback {
+            success,
+            message: message.into(),
+        };
         self.message = Some(Timed::new(result, cx, |app| app.ide.message = None));
     }
 

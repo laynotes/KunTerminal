@@ -107,13 +107,7 @@ pub fn indexed_color(index: u8, palette: &TerminalPalette, term_colors: &Colors)
         let r = cube / 36;
         let g = (cube / 6) % 6;
         let b = cube % 6;
-        let scale = |v: usize| -> u8 {
-            if v == 0 {
-                0
-            } else {
-                (55 + v * 40) as u8
-            }
-        };
+        let scale = |v: usize| -> u8 { if v == 0 { 0 } else { (55 + v * 40) as u8 } };
         return TerminalRgb::new(scale(r), scale(g), scale(b));
     }
     let level = (8 + (idx - 232) * 10) as u8;

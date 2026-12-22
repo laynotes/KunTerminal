@@ -11,10 +11,12 @@ use gpui_kit::{
 use kun_proto::Connection;
 
 use crate::app::KunTerminalApp;
-use kun_core::sftp::local_drives;
-use crate::app::sftp::{BrowsePath, SftpAction, SftpUi, Side, display_local_path, endpoint_address, endpoint_name};
+use crate::app::sftp::{
+    BrowsePath, SftpAction, SftpUi, Side, display_local_path, endpoint_address, endpoint_name,
+};
 use crate::theme::KunTheme;
 use crate::views::connections::marks;
+use kun_core::sftp::local_drives;
 
 use super::{MONO_FONT, dispatch, toolbar_action};
 use crate::views::controls::{enter_feedback, enter_popover, small_icon_button};
@@ -45,9 +47,9 @@ pub(super) fn picker(
         .collect();
     let pane = state.pane(side);
     let active = pane.remote.as_ref().map(|conn| conn.id.clone());
-    let production = profiles.iter().any(|profile| {
-        active.as_ref() == Some(&profile.id) && profile.marks.production
-    });
+    let production = profiles
+        .iter()
+        .any(|profile| active.as_ref() == Some(&profile.id) && profile.marks.production);
     let address = pane.remote.as_ref().map(|conn| conn.address.clone());
     let is_local = pane.is_local;
     let title = if pane.connecting {
@@ -55,7 +57,10 @@ pub(super) fn picker(
     } else if is_local {
         crate::i18n::tr("本地文件系统").into()
     } else {
-        pane.remote.as_ref().map_or_else(|| crate::i18n::tr("选择端点").into(), |conn| conn.name.clone())
+        pane.remote.as_ref().map_or_else(
+            || crate::i18n::tr("选择端点").into(),
+            |conn| conn.name.clone(),
+        )
     };
     let search = state.endpoint_search.clone();
     let reset_search = search.clone();
@@ -92,21 +97,40 @@ pub(super) fn picker(
             if query.is_empty() {
                 let local_app = app.clone();
                 let local_popover = popover.clone();
-                options = options.child(option("local", crate::i18n::tr("本地文件系统").into(), "localhost".into(), is_local, theme)
+                options = options.child(
+                    option(
+                        "local",
+                        crate::i18n::tr("本地文件系统").into(),
+                        "localhost".into(),
+                        is_local,
+                        theme,
+                    )
                     .on_click(move |_, window, cx| {
                         let _ = local_popover.update(cx, |popover, cx| popover.dismiss(window, cx));
                         dispatch(&local_app, SftpAction::LocalHome(side), window, cx);
-                    }));
+                    }),
+                );
                 if is_local {
                     options = options.children(local_drives().into_iter().map(|drive| {
                         let id = display_local_path(&drive);
                         let app = app.clone();
                         let popover = popover.clone();
-                        option(SharedString::from(id.clone()), id, crate::i18n::tr("本地文件系统").into(), false, theme)
-                            .on_click(move |_, window, cx| {
-                                let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                                dispatch(&app, SftpAction::Open(side, BrowsePath::Local(drive.clone())), window, cx);
-                            })
+                        option(
+                            SharedString::from(id.clone()),
+                            id,
+                            crate::i18n::tr("本地文件系统").into(),
+                            false,
+                            theme,
+                        )
+                        .on_click(move |_, window, cx| {
+                            let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                            dispatch(
+                                &app,
+                                SftpAction::Open(side, BrowsePath::Local(drive.clone())),
+                                window,
+                                cx,
+                            );
+                        })
                     }));
                 }
                 let app = app.clone();
@@ -118,7 +142,8 @@ pub(super) fn picker(
                         match side {
                             Side::Left => crate::i18n::tr("请选择左侧端点"),
                             Side::Right => crate::i18n::tr("请选择右侧端点"),
-                        }.into(),
+                        }
+                        .into(),
                         !is_local && active.is_none(),
                         theme,
                     )
@@ -143,26 +168,41 @@ pub(super) fn picker(
                         .child(crate::i18n::tr("未找到匹配的端点")),
                 );
             }
-            options = options.children(matches.into_iter().map(|(id, title, subtitle, _, flags)| {
-                let selected = active.as_ref() == Some(id);
-                let action = SftpAction::Connect(side, id.clone());
-                let app = app.clone();
-                let popover = popover.clone();
-                option(
-                    SharedString::from(id.clone()),
-                    title.clone(),
-                    subtitle.clone(),
-                    selected,
-                    theme,
-                )
-                .when(flags.pinned, |el| el.child(Icon::new(IconName::Pin).size(px(12.)).text_color(theme.accent_text())))
-                .when(flags.favorite, |el| el.child(Icon::new(IconName::StarFill).size(px(12.)).text_color(theme.warning_text())))
-                .when(flags.production, |el| el.child(marks::production_badge(format!("sftp-prod-{id}"), theme)))
-                .on_click(move |_, window, cx| {
-                    let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                    dispatch(&app, action.clone(), window, cx);
-                })
-            }));
+            options =
+                options.children(matches.into_iter().map(|(id, title, subtitle, _, flags)| {
+                    let selected = active.as_ref() == Some(id);
+                    let action = SftpAction::Connect(side, id.clone());
+                    let app = app.clone();
+                    let popover = popover.clone();
+                    option(
+                        SharedString::from(id.clone()),
+                        title.clone(),
+                        subtitle.clone(),
+                        selected,
+                        theme,
+                    )
+                    .when(flags.pinned, |el| {
+                        el.child(
+                            Icon::new(IconName::Pin)
+                                .size(px(12.))
+                                .text_color(theme.accent_text()),
+                        )
+                    })
+                    .when(flags.favorite, |el| {
+                        el.child(
+                            Icon::new(IconName::StarFill)
+                                .size(px(12.))
+                                .text_color(theme.warning_text()),
+                        )
+                    })
+                    .when(flags.production, |el| {
+                        el.child(marks::production_badge(format!("sftp-prod-{id}"), theme))
+                    })
+                    .on_click(move |_, window, cx| {
+                        let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                        dispatch(&app, action.clone(), window, cx);
+                    })
+                }));
 
             enter_popover(
                 div()
@@ -277,7 +317,9 @@ fn trigger(
                         .child(address)
                 })),
         )
-        .when(production, |el| el.child(marks::production_badge("sftp-prod-active".into(), theme)))
+        .when(production, |el| {
+            el.child(marks::production_badge("sftp-prod-active".into(), theme))
+        })
         .child(
             Icon::new(IconName::ChevronDown)
                 .size(px(16.0))

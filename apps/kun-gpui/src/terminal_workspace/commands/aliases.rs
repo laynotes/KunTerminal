@@ -26,8 +26,7 @@ use crate::views::controls::{
     toggle_button, warning_notification,
 };
 
-const MANUAL_HINT: &str =
-    "自动应用已关闭。可手动应用到当前会话，或在「快捷操作」中开启自动应用。";
+const MANUAL_HINT: &str = "自动应用已关闭。可手动应用到当前会话，或在「快捷操作」中开启自动应用。";
 
 pub(in crate::terminal_workspace) struct AliasDraft {
     id: String,
@@ -43,8 +42,7 @@ impl AliasDraft {
     fn new(source: CommandAlias, from_history: bool, window: &mut Window, cx: &mut App) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).default_value(source.name));
         crate::i18n::placeholder(&name, "别名，例如 ll", window, cx);
-        let expansion =
-            cx.new(|cx| InputState::new(window, cx).default_value(source.expansion));
+        let expansion = cx.new(|cx| InputState::new(window, cx).default_value(source.expansion));
         crate::i18n::placeholder(&expansion, "展开为，例如 ls -l", window, cx);
         let description =
             cx.new(|cx| InputState::new(window, cx).default_value(source.description));
@@ -203,10 +201,7 @@ impl TerminalWorkspace {
     ) {
         if self.command_panel.has_draft() {
             self.set_drawer(Some(super::super::Drawer::Commands), window, cx);
-            window.push_notification(
-                warning_notification(tr("请先完成或取消当前编辑。"), cx),
-                cx,
-            );
+            window.push_notification(warning_notification(tr("请先完成或取消当前编辑。"), cx), cx);
             return;
         }
         if command.chars().any(char::is_control) {
@@ -255,16 +250,20 @@ impl TerminalWorkspace {
         self.set_drawer(Some(super::super::Drawer::Commands), window, cx);
         let draft = AliasDraft::new(alias, from_history, window, cx);
         for input in [&draft.name, &draft.expansion, &draft.description] {
-            cx.subscribe_in(input, window, |workspace, _, event, window, cx| match event {
-                InputEvent::Change => {
-                    workspace.command_panel.error = None;
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } => {
-                    workspace.save_alias_draft(window, cx);
-                }
-                _ => {}
-            })
+            cx.subscribe_in(
+                input,
+                window,
+                |workspace, _, event, window, cx| match event {
+                    InputEvent::Change => {
+                        workspace.command_panel.error = None;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        workspace.save_alias_draft(window, cx);
+                    }
+                    _ => {}
+                },
+            )
             .detach();
         }
         self.command_panel.alias_draft = Some(draft);
@@ -389,7 +388,9 @@ impl TerminalWorkspace {
         copy.enabled = false;
         let saved = copy.id.clone();
         if self.change_aliases(move |aliases| aliases.push(copy), cx) {
-            self.command_panel.scroll.request(format!("alias-item-{saved}"));
+            self.command_panel
+                .scroll
+                .request(format!("alias-item-{saved}"));
             window.push_notification(
                 notice_notification(
                     crate::i18n::Message::Named("已复制别名", source.name).text(),
@@ -432,10 +433,7 @@ impl TerminalWorkspace {
 
     fn apply_aliases_to_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.focused_pane_entity() else {
-            window.push_notification(
-                warning_notification(tr("请先回到空闲的命令提示符"), cx),
-                cx,
-            );
+            window.push_notification(warning_notification(tr("请先回到空闲的命令提示符"), cx), cx);
             return;
         };
         let result = pane.update(cx, |view, cx| {
@@ -547,7 +545,12 @@ impl TerminalWorkspace {
             .collect();
         let empty = all_aliases.is_empty();
         let none_for_shell = !show_all && !empty && scoped_count == 0;
-        let mut list = div().flex().flex_col().gap(px(6.0)).px(px(12.0)).pb(px(12.0));
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .px(px(12.0))
+            .pb(px(12.0));
         if other_shells > 0 {
             list = list.child(
                 div()
@@ -611,13 +614,11 @@ impl TerminalWorkspace {
                             .child(message),
                     )
                     .when(empty, |el| {
-                        el.child(
-                            micro_button("aliases-empty-new", tr("新建别名")).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.open_alias_draft(None, window, cx);
-                                }),
-                            ),
-                        )
+                        el.child(micro_button("aliases-empty-new", tr("新建别名")).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.open_alias_draft(None, window, cx);
+                            }),
+                        ))
                     }),
             );
         }
@@ -720,17 +721,18 @@ impl TerminalWorkspace {
                                                 || shell.as_str() == focused_family
                                         })
                                         .map(|shell| {
-                                    let label = shell_label(shell);
-                                    div()
-                                        .px(px(4.0))
-                                        .py(px(0.5))
-                                        .rounded(px(3.0))
-                                        .border_1()
-                                        .border_color(theme.line_soft)
-                                        .text_size(px(9.0))
-                                        .text_color(theme.secondary_text())
-                                        .child(label)
-                                }))
+                                            let label = shell_label(shell);
+                                            div()
+                                                .px(px(4.0))
+                                                .py(px(0.5))
+                                                .rounded(px(3.0))
+                                                .border_1()
+                                                .border_color(theme.line_soft)
+                                                .text_size(px(9.0))
+                                                .text_color(theme.secondary_text())
+                                                .child(label)
+                                        }),
+                                )
                                 .when(!alias.enabled, |el| {
                                     el.child(
                                         div()
@@ -767,71 +769,87 @@ impl TerminalWorkspace {
                                 .flex()
                                 .items_center()
                                 .gap(px(1.0))
-                        .child(
-                            small_icon_button(
-                                SharedString::from(format!("alias-edit-{}", alias.id)),
-                                IconName::Pencil,
-                                tr("编辑别名"),
-                            )
-                            .opacity(0.0)
-                            .group_hover("alias-card", |el| el.opacity(1.0))
-                            .focus_visible(|el| el.opacity(1.0))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_alias_draft(Some(edit_alias.clone()), window, cx);
-                            })),
-                        )
-                        .child(
-                            small_icon_button(
-                                SharedString::from(format!("alias-copy-{}", alias.id)),
-                                IconName::Copy,
-                                tr("复制别名"),
-                            )
-                            .opacity(0.0)
-                            .group_hover("alias-card", |el| el.opacity(1.0))
-                            .focus_visible(|el| el.opacity(1.0))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.duplicate_alias(&copy_id, window, cx);
-                            })),
-                        )
-                        .child(
-                            small_icon_button(
-                                SharedString::from(format!("alias-delete-{}", alias.id)),
-                                IconName::Trash,
-                                tr("删除别名"),
-                            )
-                            .tint(theme.danger_soft, theme.error_text())
-                            .opacity(0.0)
-                            .group_hover("alias-card", |el| el.opacity(1.0))
-                            .focus_visible(|el| el.opacity(1.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.command_panel.error = None;
-                                if this.command_panel.pending_delete
-                                    == Some(PendingDelete::Alias(click_delete_id.clone()))
-                                {
-                                    this.command_panel.dismiss_delete();
-                                } else {
-                                    this.command_panel.draft = None;
-                                    this.command_panel.alias_draft = None;
-                                    this.command_panel.pending_delete =
-                                        Some(PendingDelete::Alias(click_delete_id.clone()));
-                                    this.command_panel.scroll.request("delete".into());
-                                }
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            Switch::new(SharedString::from(format!("alias-enabled-{}", alias.id)))
-                                .small()
-                                .checked(alias.enabled)
-                                .tooltip(if automatic {
-                                    tr("在所有匹配的会话中启用或停用")
-                                } else {
-                                    tr(MANUAL_HINT)
-                                })
-                                .on_change(cx.listener(move |this, enabled, _, cx| {
-                                    this.set_alias_enabled(&toggle_id, *enabled, cx);
-                                })),
-                        ),
+                                .child(
+                                    small_icon_button(
+                                        SharedString::from(format!("alias-edit-{}", alias.id)),
+                                        IconName::Pencil,
+                                        tr("编辑别名"),
+                                    )
+                                    .opacity(0.0)
+                                    .group_hover("alias-card", |el| el.opacity(1.0))
+                                    .focus_visible(|el| el.opacity(1.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.open_alias_draft(
+                                                Some(edit_alias.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    small_icon_button(
+                                        SharedString::from(format!("alias-copy-{}", alias.id)),
+                                        IconName::Copy,
+                                        tr("复制别名"),
+                                    )
+                                    .opacity(0.0)
+                                    .group_hover("alias-card", |el| el.opacity(1.0))
+                                    .focus_visible(|el| el.opacity(1.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.duplicate_alias(&copy_id, window, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    small_icon_button(
+                                        SharedString::from(format!("alias-delete-{}", alias.id)),
+                                        IconName::Trash,
+                                        tr("删除别名"),
+                                    )
+                                    .tint(theme.danger_soft, theme.error_text())
+                                    .opacity(0.0)
+                                    .group_hover("alias-card", |el| el.opacity(1.0))
+                                    .focus_visible(|el| el.opacity(1.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.command_panel.error = None;
+                                            if this.command_panel.pending_delete
+                                                == Some(PendingDelete::Alias(
+                                                    click_delete_id.clone(),
+                                                ))
+                                            {
+                                                this.command_panel.dismiss_delete();
+                                            } else {
+                                                this.command_panel.draft = None;
+                                                this.command_panel.alias_draft = None;
+                                                this.command_panel.pending_delete = Some(
+                                                    PendingDelete::Alias(click_delete_id.clone()),
+                                                );
+                                                this.command_panel.scroll.request("delete".into());
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    Switch::new(SharedString::from(format!(
+                                        "alias-enabled-{}",
+                                        alias.id
+                                    )))
+                                    .small()
+                                    .checked(alias.enabled)
+                                    .tooltip(if automatic {
+                                        tr("在所有匹配的会话中启用或停用")
+                                    } else {
+                                        tr(MANUAL_HINT)
+                                    })
+                                    .on_change(cx.listener(move |this, enabled, _, cx| {
+                                        this.set_alias_enabled(&toggle_id, *enabled, cx);
+                                    })),
+                                ),
                         )
                         .when(conflict, |el| {
                             el.child(
@@ -968,11 +986,7 @@ impl TerminalWorkspace {
                             .text_color(theme.secondary_text())
                             .child(tr("别名")),
                     )
-                    .child(
-                        Input::new(&draft.name)
-                            .small()
-                            .aria_label(tr("别名")),
-                    ),
+                    .child(Input::new(&draft.name).small().aria_label(tr("别名"))),
             )
             .child(
                 div()
@@ -1001,7 +1015,11 @@ impl TerminalWorkspace {
                         .test_support(),
                 )
             })
-            .child(Input::new(&draft.description).small().aria_label(tr("说明（可选）")))
+            .child(
+                Input::new(&draft.description)
+                    .small()
+                    .aria_label(tr("说明（可选）")),
+            )
             .child(
                 div()
                     .flex()
@@ -1013,21 +1031,18 @@ impl TerminalWorkspace {
                             .text_color(theme.secondary_text())
                             .child(tr("适用 Shell")),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(4.0))
-                            .children(ALIAS_SHELLS.iter().map(|shell| {
-                                let shell = (*shell).to_owned();
-                                let selected = draft.shells.contains(&shell);
-                                toggle_button(
-                                    SharedString::from(format!("alias-shell-{shell}")),
-                                    shell_label(&shell),
-                                    selected,
-                                    theme,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                    .child(div().flex().flex_wrap().gap(px(4.0)).children(
+                        ALIAS_SHELLS.iter().map(|shell| {
+                            let shell = (*shell).to_owned();
+                            let selected = draft.shells.contains(&shell);
+                            toggle_button(
+                                SharedString::from(format!("alias-shell-{shell}")),
+                                shell_label(&shell),
+                                selected,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     if let Some(draft) = this.command_panel.alias_draft.as_mut() {
                                         if let Some(index) =
                                             draft.shells.iter().position(|item| item == &shell)
@@ -1039,9 +1054,10 @@ impl TerminalWorkspace {
                                     }
                                     this.command_panel.error = None;
                                     cx.notify();
-                                }))
-                            })),
-                    ),
+                                },
+                            ))
+                        }),
+                    )),
             )
             .child(
                 div()
@@ -1053,7 +1069,11 @@ impl TerminalWorkspace {
                         div()
                             .text_size(px(10.0))
                             .text_color(theme.secondary_text())
-                            .child(if automatic { tr("启用并同步") } else { tr("启用") }),
+                            .child(if automatic {
+                                tr("启用并同步")
+                            } else {
+                                tr("启用")
+                            }),
                     )
                     .child(
                         Switch::new("alias-draft-enabled")
@@ -1073,12 +1093,7 @@ impl TerminalWorkspace {
                     .text_color(theme.secondary_text())
                     .child(scope),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .h(px(1.0))
-                    .bg(theme.line_soft),
-            )
+            .child(div().flex_shrink_0().h(px(1.0)).bg(theme.line_soft))
             .child(
                 div()
                     .text_size(px(10.0))
@@ -1182,7 +1197,9 @@ impl TerminalWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{TestAppContext, VisualTestContext, WeakEntity, base::Root, size, test::TestWindowExt};
+    use gpui_kit::{
+        TestAppContext, VisualTestContext, WeakEntity, base::Root, size, test::TestWindowExt,
+    };
     use std::sync::Arc;
 
     use crate::persistence::DesktopRuntime;
@@ -1283,7 +1300,11 @@ mod tests {
             draw(window, cx);
             let aliases = &ws.read(cx).command_panel.state.aliases;
             assert_eq!(aliases.len(), 2);
-            assert!(aliases.iter().any(|a| a.name == "la" && a.expansion == "ls -la"));
+            assert!(
+                aliases
+                    .iter()
+                    .any(|a| a.name == "la" && a.expansion == "ls -la")
+            );
             assert!(ws.read(cx).command_panel.alias_draft.is_none());
         });
 

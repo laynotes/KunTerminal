@@ -181,8 +181,11 @@ impl FontPicker {
                     app.save_font_choice(window, cx)
                 }
                 InputEvent::Change => {
-                    app.preferences.font_autosave =
-                        Some(super::delayed_save(window, cx, KunTerminalApp::save_font_choice));
+                    app.preferences.font_autosave = Some(super::delayed_save(
+                        window,
+                        cx,
+                        KunTerminalApp::save_font_choice,
+                    ));
                     cx.notify();
                 }
                 _ => {}
@@ -353,7 +356,8 @@ mod tests {
             window.click("input", cx);
             window.input("Menlo", cx);
         });
-        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
         cx.update(|window, cx| window.press("enter", cx));
         cx.run_until_parked();
         assert_eq!(

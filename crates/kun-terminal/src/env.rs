@@ -130,7 +130,11 @@ fn resolve_default_shell() -> String {
             }
         }
 
-        for root in [sysroot.clone(), PathBuf::from(r"C:\"), PathBuf::from(r"D:\")] {
+        for root in [
+            sysroot.clone(),
+            PathBuf::from(r"C:\"),
+            PathBuf::from(r"D:\"),
+        ] {
             let candidate = root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
             if candidate.is_file() {
                 return candidate.to_string_lossy().into_owned();

@@ -592,7 +592,18 @@ pub(crate) fn render_popup(
     {
         return None;
     }
-    let (offered, checking, downloading, in_place, package_ready, problem, checked, skipped, offer, primary_button) = {
+    let (
+        offered,
+        checking,
+        downloading,
+        in_place,
+        package_ready,
+        problem,
+        checked,
+        skipped,
+        offer,
+        primary_button,
+    ) = {
         let state = cx.try_global::<Center>()?;
         let offered = state.offer.as_ref().map(|release| release.version.clone());
         let auto_show = offered
@@ -622,9 +633,7 @@ pub(crate) fn render_popup(
             primary(state),
         )
     };
-    let version = offered
-        .clone()
-        .unwrap_or_else(|| VERSION.to_string());
+    let version = offered.clone().unwrap_or_else(|| VERSION.to_string());
     let notes = cx
         .try_global::<Center>()
         .and_then(|state| state.offer.as_ref())
@@ -660,10 +669,7 @@ pub(crate) fn render_popup(
     } else if package_ready {
         (
             t("可用更新", "Update available"),
-            format!(
-                "KunTerminal v{version} {}",
-                t("已准备就绪", "is ready")
-            ),
+            format!("KunTerminal v{version} {}", t("已准备就绪", "is ready")),
             t(
                 "更新期间您的终端会话不会中断。",
                 "Your terminal sessions keep running during the update.",
@@ -673,10 +679,7 @@ pub(crate) fn render_popup(
     } else if offer {
         (
             t("可用更新", "Update available"),
-            format!(
-                "KunTerminal v{version} {}",
-                t("可以更新", "is available")
-            ),
+            format!("KunTerminal v{version} {}", t("可以更新", "is available")),
             if in_place {
                 t(
                     "更新期间您的终端会话不会中断。",
@@ -700,10 +703,7 @@ pub(crate) fn render_popup(
     } else if checked {
         (
             t("已是最新版本", "Up to date"),
-            format!(
-                "KunTerminal v{VERSION} {}",
-                t("已是最新", "is up to date")
-            ),
+            format!("KunTerminal v{VERSION} {}", t("已是最新", "is up to date")),
             String::new(),
         )
     } else {
@@ -739,16 +739,12 @@ pub(crate) fn render_popup(
                 .on_click(cx.listener(|app, _, _, cx| app.close_update_popup(cx))),
         );
 
-    let mut body = div()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .child(headline),
-        );
+    let mut body = div().flex().flex_col().gap(px(4.)).child(
+        div()
+            .text_sm()
+            .font_weight(FontWeight::BOLD)
+            .child(headline),
+    );
     if !detail.is_empty() {
         body = body.child(
             div()
@@ -834,12 +830,7 @@ pub(crate) fn render_popup(
         .child(header)
         .child(body)
         .when_some(notes_section, |el, notes| el.child(notes))
-        .child(
-            primary_button
-                .w_full()
-                .h(px(34.))
-                .rounded(px(8.)),
-        );
+        .child(primary_button.w_full().h(px(34.)).rounded(px(8.)));
 
     Some(
         div()

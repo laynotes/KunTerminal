@@ -478,7 +478,10 @@ mod tests {
         assert_eq!(panic.location(), " · terminal.rs:123:10");
         let time = panic.time();
         assert_eq!(time.len(), 19, "{time}");
-        assert!(time.starts_with("20") && time.as_bytes()[10] == b' ', "{time}");
+        assert!(
+            time.starts_with("20") && time.as_bytes()[10] == b' ',
+            "{time}"
+        );
 
         panic.cause = Some(PanicCause::Unwrap);
         assert_eq!(panic.detail(), "terminal.rs:123:10 · Unwrap");

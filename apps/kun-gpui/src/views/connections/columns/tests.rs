@@ -70,7 +70,8 @@ fn preferences_roundtrip_and_clamp_unsafe_widths() {
     cols.cycle(Field::Recent);
     assert_eq!(cols.min_width(), original - Field::Jump.default_width());
     cols.resize(Field::Name, 1000., 0.);
-    assert_eq!(cols.width(Field::Name), 208.);
+    assert_eq!(cols.width(Field::Name), 164.);
+    assert_eq!(cols.width(Field::Tags), 128.);
     cols.resize(Field::Port, 1000., 10000.);
     assert_eq!(cols.width(Field::Port), 420.);
     let json = serde_json::to_string(&cols).unwrap();
@@ -80,7 +81,7 @@ fn preferences_roundtrip_and_clamp_unsafe_widths() {
         Columns::default()
     );
     let bad = serde_json::from_str::<Columns>(r#"{"widths":{"name":1,"jump":65535}}"#).unwrap();
-    assert_eq!(bad.width(Field::Name), 208.);
+    assert_eq!(bad.width(Field::Name), 164.);
     assert_eq!(bad.width(Field::Jump), 600.);
 }
 
@@ -117,6 +118,15 @@ fn resized_headers_stay_aligned_and_sorting_preserves_selected_ids(cx: &mut Test
     let app = holder.unwrap();
     cx.simulate_resize(size(px(1470.), px(810.)));
     let aligned = |window: &Window| {
+        if let Some(tags_header) = window.try_find("connection-header-tags") {
+            let tags_cell = window.find("connection-tags-alpha").bounds();
+            assert!(
+                (tags_header.bounds().left() - tags_cell.left()).abs() <= px(1.),
+                "tags_header={:?}, tags_cell={tags_cell:?}",
+                tags_header.bounds()
+            );
+            assert!(tags_header.bounds().bottom() <= tags_cell.top());
+        }
         let header = window.find("connection-sort-port").bounds();
         let cell = window.find("connection-port-alpha").bounds();
         assert!(
@@ -133,7 +143,7 @@ fn resized_headers_stay_aligned_and_sorting_preserves_selected_ids(cx: &mut Test
         let left = window.find("connection-open-alpha").bounds();
         assert!((left.size.height - px(65.)).abs() <= px(1.));
         assert!(
-            left.right() < px(1270.),
+            left.right() < px(1310.),
             "row should fit the viewport, {left:?}"
         );
         assert!(left.top() < window.find("connection-open-bravo").bounds().top());
@@ -183,7 +193,7 @@ fn resized_headers_stay_aligned_and_sorting_preserves_selected_ids(cx: &mut Test
         window.click("connections-columns", cx);
         window.render_frame(cx);
         assert_eq!(window.find_all("popup-menu").len(), 1);
-        for _ in 0..3 {
+        for _ in 0..4 {
             window.press("down", cx);
         }
         window.press("enter", cx);

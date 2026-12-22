@@ -56,11 +56,15 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "在 SFTP 中打开当前目录" => "Open current folder in SFTP",
         "启用 Bash / Zsh 目录联动…" => "Enable Bash / Zsh folder tracking…",
         "进入目录" => "Change directory",
-        "当前终端不支持自动切换目录" => "This terminal cannot change directories automatically",
+        "当前终端不支持自动切换目录" => {
+            "This terminal cannot change directories automatically"
+        }
         "SSH 连接配置已移除或目标已更改，请重新连接。" => {
             "This SSH profile was removed or its target changed. Reconnect to continue."
         }
-        "请先完成正在进行的连接或文件操作。" => "Finish the current connection or file operation first.",
+        "请先完成正在进行的连接或文件操作。" => {
+            "Finish the current connection or file operation first."
+        }
         "仅支持无控制字符的 UTF-8 绝对目录和 Unix Shell。" => {
             "Requires a Unix shell and an absolute UTF-8 path without control characters."
         }
@@ -116,7 +120,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "当前没有可用的远程服务器。" => "No remote server is available.",
         "当前没有可用的分组。" => "No group is available.",
         "请输入本地或远程目录。" => "Enter a local or remote folder.",
-        "已存在相同路径的快捷目录。" => "A quick folder with these paths already exists.",
+        "已存在相同路径的快捷目录。" => {
+            "A quick folder with these paths already exists."
+        }
         "路径不能包含控制字符。" => "Paths cannot contain control characters.",
         "请输入绝对路径或 ~ 开头的路径。" => {
             "Enter an absolute path or a path starting with ~."

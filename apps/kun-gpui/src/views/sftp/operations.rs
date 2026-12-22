@@ -64,7 +64,10 @@ pub(crate) fn render_file_operation(
                         Some((count, bytes)) => {
                             if crate::i18n::english() {
                                 let unit = if count == 1 { "item" } else { "items" };
-                                format!("Permanently delete {count} {unit} · {}", format_bytes(bytes))
+                                format!(
+                                    "Permanently delete {count} {unit} · {}",
+                                    format_bytes(bytes)
+                                )
                             } else {
                                 format!("将永久删除 {count} 项 · {}", format_bytes(bytes))
                             }

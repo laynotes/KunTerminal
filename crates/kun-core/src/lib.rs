@@ -13,8 +13,8 @@ pub mod sftp;
 pub mod ssh;
 pub mod update;
 
-pub use config::{ConfigLoadResult, ConfigStore, ConnectionChange, GroupMutationResult};
 pub use command_safety::{mcp_command_eligible, sensitive_command};
+pub use config::{ConfigLoadResult, ConfigStore, ConnectionChange, GroupMutationResult};
 pub use jump::{
     BastionDependents, JumpChainError, JumpConnectStage, ResolvedJumpChain, bastion_dependents,
     direct_jump_host_id, is_ssh_capable, resolve_jump_chain, would_create_cycle_for_connection,

@@ -550,11 +550,7 @@ mod tests {
         let mut editing = AliasEcho::new();
         let mid = feed_all(
             &mut editing,
-            &[
-                "\x1b[?25lPS C:\\Users\\tester> ",
-                "\x1b[?25h",
-                "if (",
-            ],
+            &["\x1b[?25lPS C:\\Users\\tester> ", "\x1b[?25h", "if ("],
         );
         assert!(mid.is_empty());
         assert!(!editing.is_done());
@@ -587,10 +583,7 @@ mod tests {
         let mut filter = AliasEcho::new();
         let out = feed_all(
             &mut filter,
-            &[
-                "PS C:\\Users\\tester> ",
-                "echo PS C:\\Users\\tester>",
-            ],
+            &["PS C:\\Users\\tester> ", "echo PS C:\\Users\\tester>"],
         );
         assert!(out.is_empty());
         assert!(!filter.is_done());

@@ -116,15 +116,10 @@ impl CommandAlias {
         let first_ok = chars
             .next()
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-        if !first_ok
-            || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
-        {
+        if !first_ok || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')) {
             return Err("别名只能包含字母、数字、_ . -，且以字母或下划线开头".into());
         }
-        if RESERVED
-            .iter()
-            .any(|word| word.eq_ignore_ascii_case(name))
-        {
+        if RESERVED.iter().any(|word| word.eq_ignore_ascii_case(name)) {
             return Err(format!("「{name}」是 Shell 保留字，不能用作别名"));
         }
         Self::validate_expansion(&self.expansion, &self.shells)?;
@@ -318,9 +313,7 @@ pub fn alias_sync_injection(
                 let name = alias.name.trim();
                 let expansion = command_key(&alias.expansion);
                 if was_applied(name) {
-                    parts.push(format!(
-                        "function global:{name} {{ {expansion} @args }}"
-                    ));
+                    parts.push(format!("function global:{name} {{ {expansion} @args }}"));
                 } else {
                     parts.push(powershell_guard(name, expansion));
                 }
@@ -399,27 +392,42 @@ mod tests {
 
     #[test]
     fn rejects_invalid_names_expansions_and_shell_rules() {
-        for name in [
-            "",
-            "1ll",
-            "l l",
-            "ll;rm",
-            "if",
-            "Function",
-            &"a".repeat(33),
-        ] {
-            assert!(alias(name, "ls -l", &["posix"]).validate().is_err(), "{name}");
+        for name in ["", "1ll", "l l", "ll;rm", "if", "Function", &"a".repeat(33)] {
+            assert!(
+                alias(name, "ls -l", &["posix"]).validate().is_err(),
+                "{name}"
+            );
         }
         for expansion in ["", "ll", "ls\n-l", "ls\t-l", &"x".repeat(513)] {
-            assert!(alias("ll", expansion, &["posix"]).validate().is_err(), "{expansion:?}");
+            assert!(
+                alias("ll", expansion, &["posix"]).validate().is_err(),
+                "{expansion:?}"
+            );
         }
-        assert!(alias("ll", "if ($true) { 1 }", &["powershell"]).validate().is_err());
-        for expansion in ["dir & whoami", "dir | more", "dir > out", "echo %PATH%", "echo $x"] {
-            assert!(alias("ll", expansion, &["cmd"]).validate().is_err(), "{expansion}");
+        assert!(
+            alias("ll", "if ($true) { 1 }", &["powershell"])
+                .validate()
+                .is_err()
+        );
+        for expansion in [
+            "dir & whoami",
+            "dir | more",
+            "dir > out",
+            "echo %PATH%",
+            "echo $x",
+        ] {
+            assert!(
+                alias("ll", expansion, &["cmd"]).validate().is_err(),
+                "{expansion}"
+            );
         }
         assert!(alias("ll", "ls -l", &[]).validate().is_err());
         assert!(alias("ll", "ls -l", &["fish"]).validate().is_err());
-        assert!(alias("ll", "ls -l", &["posix", "posix"]).validate().is_err());
+        assert!(
+            alias("ll", "ls -l", &["posix", "posix"])
+                .validate()
+                .is_err()
+        );
         // Single quotes are legal in POSIX expansions and escaped at injection.
         assert!(alias("ll", "echo 'hi'", &["posix"]).validate().is_ok());
     }
@@ -455,7 +463,10 @@ mod tests {
         posix.id = "a1".into();
         let mut powershell = alias("LL", "Get-ChildItem", &["powershell"]);
         powershell.id = "a2".into();
-        assert_eq!(validate_command_aliases(&[posix.clone(), powershell.clone()]), Ok(()));
+        assert_eq!(
+            validate_command_aliases(&[posix.clone(), powershell.clone()]),
+            Ok(())
+        );
 
         let mut duplicate = alias("ll", "ls -la", &["posix"]);
         duplicate.id = "a3".into();
@@ -485,12 +496,16 @@ mod tests {
         assert!(posix.line.starts_with(
             " if type ll >/dev/null 2>&1; then echo __KUN_ALIAS_EXISTS__ ll; else alias ll='ls -l'; fi;"
         ));
-        assert!(posix
-            .line
-            .contains("then echo __KUN_ALIAS_EXISTS__ gs; else alias gs='git status -sb'; fi"));
-        assert!(posix
-            .line
-            .contains("else alias quote='echo '\\''hi'\\'''; fi"));
+        assert!(
+            posix
+                .line
+                .contains("then echo __KUN_ALIAS_EXISTS__ gs; else alias gs='git status -sb'; fi")
+        );
+        assert!(
+            posix
+                .line
+                .contains("else alias quote='echo '\\''hi'\\'''; fi")
+        );
         assert!(!posix.line.contains("Get-ChildItem") && !posix.line.contains("off="));
         assert!(!posix.line.contains('\n'));
 
@@ -553,7 +568,9 @@ mod tests {
             "function global:ll { Get-ChildItem -Force @args }"
         );
         assert_eq!(
-            alias_sync_injection(&[aliases[2].clone()], "powershell", &[]).unwrap().line,
+            alias_sync_injection(&[aliases[2].clone()], "powershell", &[])
+                .unwrap()
+                .line,
             "if (Get-Command 'll' -ErrorAction SilentlyContinue) { Write-Output '__KUN_ALIAS_EXISTS__ ll' } else { function global:ll { Get-ChildItem -Force @args } }"
         );
 
@@ -566,7 +583,10 @@ mod tests {
         // Removing everything leaves only the cleanup command.
         let removed = alias_sync_injection(&[], "posix", &["ll".into(), "gs".into()]).unwrap();
         assert_eq!(removed.count, 0);
-        assert_eq!(removed.line, " unalias ll 2>/dev/null; unalias gs 2>/dev/null");
+        assert_eq!(
+            removed.line,
+            " unalias ll 2>/dev/null; unalias gs 2>/dev/null"
+        );
         assert!(alias_sync_injection(&[], "posix", &[]).is_none());
     }
 

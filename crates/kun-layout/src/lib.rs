@@ -121,7 +121,9 @@ impl LayoutNode {
             Self::Split { first, second, .. } => {
                 first.pane_mut(target).or_else(|| second.pane_mut(target))
             }
-            Self::Tabs { children, .. } => children.iter_mut().find_map(|node| node.pane_mut(target)),
+            Self::Tabs { children, .. } => {
+                children.iter_mut().find_map(|node| node.pane_mut(target))
+            }
         }
     }
 
@@ -217,7 +219,9 @@ impl LayoutNode {
 
                 (false, false)
             }
-            Self::Tabs { active, children, .. } => {
+            Self::Tabs {
+                active, children, ..
+            } => {
                 for idx in 0..children.len() {
                     let (removed, empty) = children[idx].close_pane(target_pane_id);
                     if removed {

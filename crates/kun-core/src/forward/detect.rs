@@ -359,7 +359,11 @@ mod tests {
     #[test]
     fn detects_listening_host_ports_and_splits_across_chunks() {
         let mut detector = PortOutputDetector::new();
-        assert!(detector.feed(b"INFO:     Uvicorn running on http://0.0.0.0:80").is_empty());
+        assert!(
+            detector
+                .feed(b"INFO:     Uvicorn running on http://0.0.0.0:80")
+                .is_empty()
+        );
         let found = detector.feed(b"00 (Press CTRL+C to quit)\r\n");
         assert_eq!(
             found,

@@ -13,9 +13,7 @@ use gpui_kit::{
 use kun_core::sftp::RemotePath;
 
 use crate::app::KunTerminalApp;
-use crate::app::sftp::{
-    BrowsePath, SftpAction, SftpUi, Side, shortcut_scope_description,
-};
+use crate::app::sftp::{BrowsePath, SftpAction, SftpUi, Side, shortcut_scope_description};
 use crate::i18n::tr;
 use crate::persistence::SftpScope;
 use crate::theme::KunTheme;
@@ -43,7 +41,9 @@ pub(super) fn favorite_button(
     theme: &KunTheme,
     app: &WeakEntity<KunTerminalApp>,
 ) -> AnyElement {
-    let favorite = state.current_shortcut(side).map(|shortcut| shortcut.id.clone());
+    let favorite = state
+        .current_shortcut(side)
+        .map(|shortcut| shortcut.id.clone());
     let is_favorite = favorite.is_some();
     let action = match favorite {
         Some(id) => SftpAction::EditShortcut(side, id),
@@ -111,12 +111,7 @@ pub(super) fn pinned_buttons(
                         .flex_shrink_0()
                         .text_color(theme.accent_text()),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(shortcut.name.clone()),
-                )
+                .child(div().min_w_0().truncate().child(shortcut.name.clone()))
                 .into_any_element()
         })
         .collect()
@@ -213,9 +208,8 @@ pub(super) fn toolbar_menu(
                 .flex_col()
                 .gap(px(2.0));
             if has_shortcuts {
-                list = list
-                    .child(section_label(tr("我的收藏"), theme))
-                    .children(visible_shortcuts.into_iter().map(|item| {
+                list = list.child(section_label(tr("我的收藏"), theme)).children(
+                    visible_shortcuts.into_iter().map(|item| {
                         let open_app = app.clone();
                         let open_popover = popover.clone();
                         let edit_app = app.clone();
@@ -309,14 +303,11 @@ pub(super) fn toolbar_menu(
                                 .justify_center()
                                 .text_color(theme.secondary_text())
                                 .cursor_pointer()
-                                .hover(|el| {
-                                    el.bg(theme.surface_hover).text_color(theme.text)
-                                })
+                                .hover(|el| el.bg(theme.surface_hover).text_color(theme.text))
                                 .active(|el| el.bg(theme.primary_soft))
                                 .on_click(move |_, window, cx| {
-                                    let _ = edit_popover.update(cx, |popover, cx| {
-                                        popover.dismiss(window, cx)
-                                    });
+                                    let _ = edit_popover
+                                        .update(cx, |popover, cx| popover.dismiss(window, cx));
                                     dispatch(
                                         &edit_app,
                                         SftpAction::EditShortcut(side, edit_id.clone()),
@@ -332,20 +323,15 @@ pub(super) fn toolbar_menu(
                                 .into_any_element(),
                             )
                             .into_any_element()
-                    }));
+                    }),
+                );
             }
             if has_recent {
                 if has_shortcuts {
-                    list = list.child(
-                        div()
-                            .my(px(4.0))
-                            .h(px(1.0))
-                            .bg(theme.line_soft),
-                    );
+                    list = list.child(div().my(px(4.0)).h(px(1.0)).bg(theme.line_soft));
                 }
-                list = list
-                    .child(section_label(tr("最近访问"), theme))
-                    .children(visible_recent.into_iter().map(|path| {
+                list = list.child(section_label(tr("最近访问"), theme)).children(
+                    visible_recent.into_iter().map(|path| {
                         let app = app.clone();
                         let popover = popover.clone();
                         let path = path.clone();
@@ -370,8 +356,7 @@ pub(super) fn toolbar_menu(
                         .hover(|el| el.bg(theme.surface_hover))
                         .active(|el| el.bg(theme.primary_soft))
                         .on_click(move |_, window, cx| {
-                            let _ = popover
-                                .update(cx, |popover, cx| popover.dismiss(window, cx));
+                            let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
                             dispatch(&app, SftpAction::Open(side, target.clone()), window, cx);
                         })
                         .child(
@@ -390,7 +375,8 @@ pub(super) fn toolbar_menu(
                                 .child(path),
                         )
                         .into_any_element()
-                    }));
+                    }),
+                );
             }
             if !has_shortcuts && !has_recent {
                 let message = if query.is_empty() {
@@ -415,12 +401,7 @@ pub(super) fn toolbar_menu(
                         .text_color(theme.secondary_text())
                         .child(message)
                         .when(!hint.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_center()
-                                    .child(hint),
-                            )
+                            el.child(div().text_size(px(11.0)).text_center().child(hint))
                         }),
                 );
             }
@@ -481,12 +462,7 @@ pub(super) fn toolbar_menu(
                                 .on_click(move |_, window, cx| {
                                     let _ = add_popover
                                         .update(cx, |popover, cx| popover.dismiss(window, cx));
-                                    dispatch(
-                                        &add_app,
-                                        SftpAction::NewShortcut(side),
-                                        window,
-                                        cx,
-                                    );
+                                    dispatch(&add_app, SftpAction::NewShortcut(side), window, cx);
                                 })
                                 .child(
                                     Icon::new(IconName::Plus)
@@ -650,10 +626,7 @@ pub(crate) fn render_shortcut_editor(
                                     .flex_col()
                                     .gap(px(5.0))
                                     .child(field_label(tr("名称")))
-                                    .child(
-                                        Input::new(&editor.name)
-                                            .aria_label(tr("快捷目录名称")),
-                                    ),
+                                    .child(Input::new(&editor.name).aria_label(tr("快捷目录名称"))),
                             )
                             .child(
                                 div()
@@ -698,20 +671,14 @@ pub(crate) fn render_shortcut_editor(
                                     .flex_wrap()
                                     .gap(px(6.0))
                                     .child(toolbar_action(
-                                        micro_button(
-                                            "shortcut-use-left",
-                                            tr("填入左侧当前目录"),
-                                        )
-                                        .outline(),
+                                        micro_button("shortcut-use-left", tr("填入左侧当前目录"))
+                                            .outline(),
                                         SftpAction::UseShortcutPanePath(Side::Left),
                                         &app,
                                     ))
                                     .child(toolbar_action(
-                                        micro_button(
-                                            "shortcut-use-right",
-                                            tr("填入右侧当前目录"),
-                                        )
-                                        .outline(),
+                                        micro_button("shortcut-use-right", tr("填入右侧当前目录"))
+                                            .outline(),
                                         SftpAction::UseShortcutPanePath(Side::Right),
                                         &app,
                                     )),
@@ -736,9 +703,7 @@ pub(crate) fn render_shortcut_editor(
                                                         editor.scope == SftpScope::Server,
                                                         theme,
                                                     ),
-                                                    SftpAction::SetShortcutScope(
-                                                        SftpScope::Server,
-                                                    ),
+                                                    SftpAction::SetShortcutScope(SftpScope::Server),
                                                     &app,
                                                 )
                                                 .disabled(editor.server_id.trim().is_empty()),
@@ -751,9 +716,7 @@ pub(crate) fn render_shortcut_editor(
                                                         editor.scope == SftpScope::Group,
                                                         theme,
                                                     ),
-                                                    SftpAction::SetShortcutScope(
-                                                        SftpScope::Group,
-                                                    ),
+                                                    SftpAction::SetShortcutScope(SftpScope::Group),
                                                     &app,
                                                 )
                                                 .disabled(editor.group.trim().is_empty()),
@@ -789,26 +752,21 @@ pub(crate) fn render_shortcut_editor(
                                     .flex_wrap()
                                     .gap(px(14.0))
                                     .child(
-                                        checkbox(
-                                            "shortcut-pinned",
-                                            editor.pinned,
-                                            false,
-                                            theme,
-                                        )
-                                        .text_size(px(12.0))
-                                        .text_color(theme.text)
-                                        .on_change({
-                                            let app = app.clone();
-                                            move |_, _, window, cx| {
-                                                dispatch(
-                                                    &app,
-                                                    SftpAction::ToggleShortcutPinned,
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        })
-                                        .child(tr("置顶到工具栏")),
+                                        checkbox("shortcut-pinned", editor.pinned, false, theme)
+                                            .text_size(px(12.0))
+                                            .text_color(theme.text)
+                                            .on_change({
+                                                let app = app.clone();
+                                                move |_, _, window, cx| {
+                                                    dispatch(
+                                                        &app,
+                                                        SftpAction::ToggleShortcutPinned,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            })
+                                            .child(tr("置顶到工具栏")),
                                     )
                                     .child(
                                         checkbox(
@@ -861,8 +819,7 @@ pub(crate) fn render_shortcut_editor(
                             .border_color(theme.line_soft)
                             .when_some(editor.id.clone(), |el, id| {
                                 el.child(toolbar_action(
-                                    action_button("shortcut-delete", tr("删除快捷目录"))
-                                        .danger(),
+                                    action_button("shortcut-delete", tr("删除快捷目录")).danger(),
                                     SftpAction::DeleteShortcut(id),
                                     &app,
                                 ))

@@ -1,9 +1,9 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use gpui_kit::component::Sizable;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::Sizable;
 use gpui_kit::{
     AnyElement, AppContext, ClipboardItem, Context, FontWeight, Hsla, SharedString, WeakEntity,
     Window, div, prelude::*, px,
@@ -345,18 +345,8 @@ impl Center {
                 None,
                 true,
             ))
-            .child(stat(
-                "连接数",
-                self.connections.to_string(),
-                None,
-                false,
-            ))
-            .child(stat(
-                "终端标签",
-                self.tabs.to_string(),
-                None,
-                false,
-            ))
+            .child(stat("连接数", self.connections.to_string(), None, false))
+            .child(stat("终端标签", self.tabs.to_string(), None, false))
             .child(stat(
                 "已记录事件",
                 total.to_string(),
@@ -388,7 +378,9 @@ impl Center {
                             .on_click(move |_, _, cx| {
                                 let _ = copy.update(cx, |app, cx| {
                                     let state = &mut app.preferences.diagnostics;
-                                    cx.write_to_clipboard(ClipboardItem::new_string(state.report()));
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        state.report(),
+                                    ));
                                     state.show_notice("诊断报告已复制", cx);
                                     cx.notify();
                                 });
@@ -451,7 +443,11 @@ impl Center {
                         .px(px(5.))
                         .py(px(1.))
                         .rounded(px(4.))
-                        .bg(if selected { theme.surface } else { theme.canvas })
+                        .bg(if selected {
+                            theme.surface
+                        } else {
+                            theme.canvas
+                        })
                         .text_size(px(10.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.secondary_text())
@@ -506,7 +502,12 @@ impl Center {
                     .items_center()
                     .gap(px(6.))
                     .child(filter_chip("diagnostic-all", "全部事件", false, total))
-                    .child(filter_chip("diagnostic-crash", "崩溃与异常退出", true, crash_count)),
+                    .child(filter_chip(
+                        "diagnostic-crash",
+                        "崩溃与异常退出",
+                        true,
+                        crash_count,
+                    )),
             )
             .when_some(notice_view, |row, notice| row.child(notice));
 
@@ -524,7 +525,13 @@ impl Center {
             .text_color(theme.secondary_text())
             .child(div().w(px(132.)).flex_shrink_0().child(tr("时间")))
             .child(div().flex_1().min_w_0().child(tr("事件")))
-            .child(div().w(px(80.)).flex_shrink_0().text_right().child(tr("来源")));
+            .child(
+                div()
+                    .w(px(80.))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child(tr("来源")),
+            );
 
         let mut list_card = div()
             .flex()
@@ -665,35 +672,30 @@ impl Center {
                             }),
                     )
                     .child(
-                        div()
-                            .w(px(80.))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(theme.line_soft)
-                                    .bg(theme.canvas)
-                                    .text_size(px(11.))
-                                    .text_color(theme.secondary_text())
-                                    .child(
-                                        Icon::new(if daemon {
-                                            IconName::Server
-                                        } else {
-                                            IconName::Monitor
-                                        })
-                                        .size(px(11.))
-                                        .text_color(theme.muted_strong),
-                                    )
-                                    .child(tr(if daemon { "会话服务" } else { "桌面端" })),
-                            ),
+                        div().w(px(80.)).flex_shrink_0().flex().justify_end().child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(theme.line_soft)
+                                .bg(theme.canvas)
+                                .text_size(px(11.))
+                                .text_color(theme.secondary_text())
+                                .child(
+                                    Icon::new(if daemon {
+                                        IconName::Server
+                                    } else {
+                                        IconName::Monitor
+                                    })
+                                    .size(px(11.))
+                                    .text_color(theme.muted_strong),
+                                )
+                                .child(tr(if daemon { "会话服务" } else { "桌面端" })),
+                        ),
                     );
                 rows = rows.child(row);
             }

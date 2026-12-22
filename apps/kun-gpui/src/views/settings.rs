@@ -104,7 +104,10 @@ pub fn render_settings_view(
         (
             SettingsTab::Mcp,
             crate::app::mcp::t("MCP 服务", "MCP server"),
-            crate::app::mcp::t("本机 AI 客户端接入与操作记录", "Local AI clients and activity"),
+            crate::app::mcp::t(
+                "本机 AI 客户端接入与操作记录",
+                "Local AI clients and activity",
+            ),
             IconName::Link,
         ),
         (
@@ -488,23 +491,22 @@ fn render_preferences(
             .flex_col()
             .gap(px(10.0))
             .child(
-                div()
-                    .w_full()
-                    .h(px(34.0))
-                    .child(
-                        Select::new(&font.select)
-                            .w_full()
-                            .accessibility_label(tr("终端字体"))
-                            .placeholder(tr("选择终端字体"))
-                            .search_placeholder(tr("搜索等宽字体"))
-                            .menu_max_h(px(340.0))
-                            .empty(|_, _| div().p(px(12.0)).text_sm().child(tr("没有匹配的字体"))),
-                    ),
+                div().w_full().h(px(34.0)).child(
+                    Select::new(&font.select)
+                        .w_full()
+                        .accessibility_label(tr("终端字体"))
+                        .placeholder(tr("选择终端字体"))
+                        .search_placeholder(tr("搜索等宽字体"))
+                        .menu_max_h(px(340.0))
+                        .empty(|_, _| div().p(px(12.0)).text_sm().child(tr("没有匹配的字体"))),
+                ),
             )
             .when(font.is_custom(cx), |form| {
                 form.child(Input::new(&font.custom).aria_label(tr("自定义字体组合")))
                     .child(
-                        div().text_xs().text_color(theme.secondary_text())
+                        div()
+                            .text_xs()
+                            .text_color(theme.secondary_text())
                             .child(tr("可填写多个字体，按顺序尝试。")),
                     )
             })
@@ -521,10 +523,16 @@ fn render_preferences(
                     .border_1()
                     .border_color(theme.line_soft)
                     .bg(theme.canvas)
-                    .child(div().text_xs().text_color(theme.secondary_text()).truncate()
-                        .child(format!("{} · {family}", tr("字体预览"))))
                     .child(
-                        div().font_family(family)
+                        div()
+                            .text_xs()
+                            .text_color(theme.secondary_text())
+                            .truncate()
+                            .child(format!("{} · {family}", tr("字体预览"))),
+                    )
+                    .child(
+                        div()
+                            .font_family(family)
                             .font_features(crate::terminal_fonts::grid_features())
                             .text_size(px(saved.terminal_font_size as f32))
                             .text_color(theme.text)
@@ -537,8 +545,13 @@ fn render_preferences(
                     ),
             )
     } else {
-        div().h(px(34.0)).flex().items_center().gap(px(8.0))
-            .text_sm().text_color(theme.secondary_text())
+        div()
+            .h(px(34.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .text_sm()
+            .text_color(theme.secondary_text())
             .child(Spinner::new().with_size(px(14.0)))
             .child(tr("正在加载字体库…"))
     };
@@ -925,7 +938,9 @@ fn render_skin_section(
 ) -> AnyElement {
     div()
         .p(px(16.0))
-        .when(bottom_border, |el| el.border_b_1().border_color(theme.line_soft))
+        .when(bottom_border, |el| {
+            el.border_b_1().border_color(theme.line_soft)
+        })
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -999,7 +1014,13 @@ fn render_skin_card(
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .child(div().w(px(16.0)).h(px(4.0)).rounded(px(2.0)).bg(preview.primary))
+                        .child(
+                            div()
+                                .w(px(16.0))
+                                .h(px(4.0))
+                                .rounded(px(2.0))
+                                .bg(preview.primary),
+                        )
                         .child(
                             div()
                                 .w(px(12.0))
@@ -1046,13 +1067,12 @@ fn render_skin_card(
                                 ),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .children(preview.dots.into_iter().map(|dot| {
-                                    div().size(px(6.0)).rounded_full().bg(dot)
-                                })),
+                            div().flex().items_center().gap(px(4.0)).children(
+                                preview
+                                    .dots
+                                    .into_iter()
+                                    .map(|dot| div().size(px(6.0)).rounded_full().bg(dot)),
+                            ),
                         ),
                 ),
         )
@@ -1147,28 +1167,62 @@ fn render_about_panel(
     } else {
         tr("当前运行模式：进程内会话")
     };
-    let restart_pending =
-        config_info.state.settings.background_session_service != daemon_running;
+    let restart_pending = config_info.state.settings.background_session_service != daemon_running;
     let row = |label: &'static str, value: String| {
-        div().flex().flex_wrap().items_center().justify_between().gap(px(6.))
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
             .child(div().text_color(theme.secondary_text()).child(label))
             .child(div().min_w_0().child(value))
     };
     setting_card(
         theme,
         "运行信息",
-        div().flex().flex_col().gap(px(9.)).text_xs()
-            .child(div().flex().flex_wrap().items_center().gap(px(8.))
-                .child(div().size(px(6.)).rounded_full().bg(if restart_pending { theme.warning } else { theme.accent_text() }))
-                .child(mode)
-                .when(restart_pending, |el| {
-                    el.child(div().text_color(theme.warning_text()).child(tr("配置已更改，重启应用后生效")))
-                }))
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .text_xs()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().size(px(6.)).rounded_full().bg(if restart_pending {
+                        theme.warning
+                    } else {
+                        theme.accent_text()
+                    }))
+                    .child(mode)
+                    .when(restart_pending, |el| {
+                        el.child(
+                            div()
+                                .text_color(theme.warning_text())
+                                .child(tr("配置已更改，重启应用后生效")),
+                        )
+                    }),
+            )
             .child(div().h(px(1.)).bg(theme.line_soft))
-            .child(row(tr("UI 框架"), "GPUI (gpui-kit 1.0.0 / gpui 0.3.0)".into()))
-            .child(row(tr("终端引擎"), "alacritty_terminal 0.26.0 + portable-pty 0.9.0".into()))
-            .child(row(tr("连接数"), config_info.state.connections.len().to_string()))
-            .child(row(tr("已识别旧配置命令数"), config_info.state.commands.commands.len().to_string()))
+            .child(row(
+                tr("UI 框架"),
+                "GPUI (gpui-kit 1.0.0 / gpui 0.3.0)".into(),
+            ))
+            .child(row(
+                tr("终端引擎"),
+                "alacritty_terminal 0.26.0 + portable-pty 0.9.0".into(),
+            ))
+            .child(row(
+                tr("连接数"),
+                config_info.state.connections.len().to_string(),
+            ))
+            .child(row(
+                tr("已识别旧配置命令数"),
+                config_info.state.commands.commands.len().to_string(),
+            ))
             .into_any_element(),
     )
 }
@@ -1178,16 +1232,24 @@ fn font_licenses(
     expanded: Option<usize>,
     app: WeakEntity<KunTerminalApp>,
 ) -> AnyElement {
-    let mut list = Accordion::new("font-licenses").small().on_toggle_click(move |opened, _, cx| {
-        let _ = app.update(cx, |app, cx| {
-            app.show_font_license(opened.first().copied(), cx);
+    let mut list = Accordion::new("font-licenses")
+        .small()
+        .on_toggle_click(move |opened, _, cx| {
+            let _ = app.update(cx, |app, cx| {
+                app.show_font_license(opened.first().copied(), cx);
+            });
         });
-    });
     for (index, font) in crate::terminal_fonts::BUNDLED.iter().enumerate() {
         list = list.item(|row| {
             row.title(format!("{}  ·  {}", font.family, font.version))
                 .open(expanded == Some(index))
-                .child(div().w_full().text_xs().text_color(theme.muted_strong).child(font.license))
+                .child(
+                    div()
+                        .w_full()
+                        .text_xs()
+                        .text_color(theme.muted_strong)
+                        .child(font.license),
+                )
         });
     }
     setting_card(theme, "内置字体许可", list.into_any_element())

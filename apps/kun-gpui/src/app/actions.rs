@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui_kit::base::GlobalState;
 use gpui_kit::{
-    Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, OperatingSystem,
-    OwnedMenu, OwnedMenuItem, SharedString, Unbind, Window,
+    Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem,
+    OperatingSystem, OwnedMenu, OwnedMenuItem, SharedString, Unbind, Window,
 };
 
 use super::KunTerminalApp;
@@ -338,7 +338,14 @@ pub(crate) fn format_shortcut(chord: &str, os: OperatingSystem) -> String {
             parts.push("Shift".to_owned());
         }
         if keystroke.modifiers.platform {
-            parts.push(if os == OperatingSystem::Windows { "Win" } else { "Super" }.to_owned());
+            parts.push(
+                if os == OperatingSystem::Windows {
+                    "Win"
+                } else {
+                    "Super"
+                }
+                .to_owned(),
+            );
         }
         if keystroke.modifiers.function {
             parts.push("Fn".to_owned());
@@ -355,9 +362,7 @@ impl gpui_kit::Global for AppliedShortcuts {}
 
 fn context_predicate(def: &ShortcutDef) -> Option<Rc<KeyBindingContextPredicate>> {
     def.context.map(|context| {
-        Rc::new(
-            KeyBindingContextPredicate::parse(context).expect("static shortcut context parses"),
-        )
+        Rc::new(KeyBindingContextPredicate::parse(context).expect("static shortcut context parses"))
     })
 }
 
@@ -420,14 +425,9 @@ pub(crate) fn apply_shortcut_overrides(cx: &mut App, overrides: &BTreeMap<String
         ) {
             bindings.push(unbind);
         }
-        if let Ok(binding) = KeyBinding::load(
-            &desired,
-            action,
-            context_predicate(def),
-            false,
-            None,
-            cx,
-        ) {
+        if let Ok(binding) =
+            KeyBinding::load(&desired, action, context_predicate(def), false, None, cx)
+        {
             bindings.push(binding);
             applied.insert(def.id.to_owned(), desired);
         }
@@ -635,11 +635,17 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
     // / View / Help / About. macOS renders them in the system-native menu bar,
     // Windows and Linux render them inside the in-window title bar.
     let first_entries = vec![
-        MenuEntry::action(t("新建本地终端标签", "New Local Terminal Tab"), MenuCommand::NewLocalTab),
+        MenuEntry::action(
+            t("新建本地终端标签", "New Local Terminal Tab"),
+            MenuCommand::NewLocalTab,
+        ),
         MenuEntry::action(t("快速连接…", "Quick Connect…"), MenuCommand::QuickOpen),
         MenuEntry::Separator,
-        MenuEntry::action(t("关闭标签或窗格", "Close Tab or Pane"), MenuCommand::CloseTabOrPane)
-            .disabled(!terminal_ready),
+        MenuEntry::action(
+            t("关闭标签或窗格", "Close Tab or Pane"),
+            MenuCommand::CloseTabOrPane,
+        )
+        .disabled(!terminal_ready),
         MenuEntry::action(
             t("重新打开关闭的标签", "Reopen Closed Tab"),
             MenuCommand::ReopenClosedTab,
@@ -648,9 +654,12 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
     ];
 
     let view_entries = vec![
-        MenuEntry::action(t("端口转发", "Port Forwarding"), MenuCommand::ToggleForwards)
-            .disabled(!terminal_page)
-            .checked(drawer_open(Drawer::Forwards)),
+        MenuEntry::action(
+            t("端口转发", "Port Forwarding"),
+            MenuCommand::ToggleForwards,
+        )
+        .disabled(!terminal_page)
+        .checked(drawer_open(Drawer::Forwards)),
         MenuEntry::action(t("命令历史", "Command History"), MenuCommand::ToggleHistory)
             .disabled(!terminal_page)
             .checked(drawer_open(Drawer::History)),
@@ -661,16 +670,25 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
             .disabled(!terminal_page)
             .checked(drawer_open(Drawer::Ai)),
         MenuEntry::Separator,
-        MenuEntry::action(t("放大字号", "Increase Font Size"), MenuCommand::IncreaseFontSize)
-            .disabled(!state.terminal_font),
-        MenuEntry::action(t("缩小字号", "Decrease Font Size"), MenuCommand::DecreaseFontSize)
-            .disabled(!state.terminal_font),
+        MenuEntry::action(
+            t("放大字号", "Increase Font Size"),
+            MenuCommand::IncreaseFontSize,
+        )
+        .disabled(!state.terminal_font),
+        MenuEntry::action(
+            t("缩小字号", "Decrease Font Size"),
+            MenuCommand::DecreaseFontSize,
+        )
+        .disabled(!state.terminal_font),
         MenuEntry::action(t("重置字号", "Reset Font Size"), MenuCommand::ResetFontSize)
             .disabled(!state.terminal_font),
     ];
 
     let help_menu = MenuSpec::new(t("帮助", "Help")).entries([
-        MenuEntry::action(t("检查更新", "Check for Updates"), MenuCommand::CheckUpdates),
+        MenuEntry::action(
+            t("检查更新", "Check for Updates"),
+            MenuCommand::CheckUpdates,
+        ),
         MenuEntry::action(t("诊断中心", "Diagnostics"), MenuCommand::OpenDiagnostics),
     ]);
     let about_menu = MenuSpec::new(t("关于", "About")).entries([
@@ -685,13 +703,19 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
     vec![
         MenuSpec::new(t("会话", "Session")).entries(first_entries),
         MenuSpec::new(t("终端", "Terminal")).entries([
-            MenuEntry::action(t("左右分屏", "Split Left/Right"), MenuCommand::SplitHorizontal)
-                .disabled(!terminal_ready),
+            MenuEntry::action(
+                t("左右分屏", "Split Left/Right"),
+                MenuCommand::SplitHorizontal,
+            )
+            .disabled(!terminal_ready),
             MenuEntry::action(t("上下分屏", "Split Up/Down"), MenuCommand::SplitVertical)
                 .disabled(!terminal_ready),
             MenuEntry::Separator,
-            MenuEntry::action(t("终端搜索", "Find in Terminal"), MenuCommand::FindInTerminal)
-                .disabled(!terminal_ready),
+            MenuEntry::action(
+                t("终端搜索", "Find in Terminal"),
+                MenuCommand::FindInTerminal,
+            )
+            .disabled(!terminal_ready),
             MenuEntry::action(
                 t("清空终端缓冲区", "Clear Terminal Buffer"),
                 MenuCommand::ClearTerminal,
@@ -1337,7 +1361,10 @@ mod tests {
                 app.read(cx).terminal_workspace.read(cx).active_drawer(),
                 Some(Drawer::Ai)
             );
-            assert!(window.find_all("popup-menu").is_empty(), "picking closes the menu");
+            assert!(
+                window.find_all("popup-menu").is_empty(),
+                "picking closes the menu"
+            );
         });
 
         // On a page where terminal commands do not apply, the disabled row
@@ -1375,7 +1402,10 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.find_all("popup-menu").is_empty(), "trigger toggles the menu");
+            assert!(
+                window.find_all("popup-menu").is_empty(),
+                "trigger toggles the menu"
+            );
         });
 
         // An always-enabled About command still works from a page with no

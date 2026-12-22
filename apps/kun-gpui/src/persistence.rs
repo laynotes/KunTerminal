@@ -150,7 +150,8 @@ pub(crate) struct AutoApplyAliases(pub bool);
 impl Global for AutoApplyAliases {}
 
 pub(crate) fn auto_apply_aliases(cx: &App) -> bool {
-    cx.try_global::<AutoApplyAliases>().is_none_or(|setting| setting.0)
+    cx.try_global::<AutoApplyAliases>()
+        .is_none_or(|setting| setting.0)
 }
 
 impl DesktopRuntime {

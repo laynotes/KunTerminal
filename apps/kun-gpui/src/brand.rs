@@ -237,7 +237,10 @@ mod tests {
         assert_eq!(Brand::from_kind("antigravity"), Brand::Antigravity);
         assert_eq!(Brand::from_command("/opt/bin/codex --fast"), Brand::OpenAi);
         assert_eq!(Brand::from_command("claude"), Brand::Anthropic);
-        assert_eq!(Brand::from_command("/Users/test/.local/bin/agy"), Brand::Antigravity);
+        assert_eq!(
+            Brand::from_command("/Users/test/.local/bin/agy"),
+            Brand::Antigravity
+        );
         assert_eq!(Brand::from_command("gemini"), Brand::Gemini);
         assert_eq!(Brand::from_command("ollama run x"), Brand::Ollama);
         assert_eq!(Brand::from_command("my-cli"), Brand::Custom);
@@ -263,7 +266,10 @@ mod tests {
             Brand::from_model("deepseek-v4-flash"),
             Some(Brand::DeepSeek)
         );
-        assert_eq!(Brand::from_model("claude-sonnet-4-6"), Some(Brand::Anthropic));
+        assert_eq!(
+            Brand::from_model("claude-sonnet-4-6"),
+            Some(Brand::Anthropic)
+        );
         assert_eq!(Brand::from_model("gemini-2.5-pro"), Some(Brand::Gemini));
         assert_eq!(Brand::from_model("o4-mini"), Some(Brand::OpenAi));
         assert_eq!(

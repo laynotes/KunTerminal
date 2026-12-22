@@ -63,7 +63,9 @@ pub fn tr(label: &str) -> &str {
         "版本、软件更新与运行模式" => "Version, updates and runtime",
         "终端" => "Terminal",
         "快捷操作" => "Quick Actions",
-        "命令历史、别名与键盘快捷键" => "Command history, aliases and keyboard shortcuts",
+        "命令历史、别名与键盘快捷键" => {
+            "Command history, aliases and keyboard shortcuts"
+        }
         "全局设置" => "Global settings",
         "自动记录历史命令" => "Record command history automatically",
         "高频统计最低次数" => "Minimum uses for frequency statistics",
@@ -119,7 +121,9 @@ pub fn tr(label: &str) -> &str {
             "Stop the running background session service and close its sessions"
         }
         "已停止后台会话服务" => "Background session service stopped",
-        "当前没有运行中的后台会话服务" => "No background session service is currently running",
+        "当前没有运行中的后台会话服务" => {
+            "No background session service is currently running"
+        }
         "停止后台服务失败。" => "Could not stop the background session service.",
         "会话服务已停止" => "Session service stopped",
         "当前后台运行的旧版会话服务不支持远程停止，请手动结束 KunTerminal --core-daemon 进程后重启。" => {
@@ -215,7 +219,9 @@ pub fn tr(label: &str) -> &str {
         "多行或含控制字符的命令不能保存为别名" => {
             "Multi-line commands or commands with control characters cannot be saved as aliases"
         }
-        "拖动调整侧栏宽度，双击还原" => "Drag to resize the sidebar, double-click to reset",
+        "拖动调整侧栏宽度，双击还原" => {
+            "Drag to resize the sidebar, double-click to reset"
+        }
         "本地 CLI" => "Local CLI",
         "打开 AI 设置" => "Open AI settings",
         "切换模型或本地 CLI" => "Switch model or local CLI",
@@ -262,7 +268,9 @@ pub fn tr(label: &str) -> &str {
         "纸白" => "Paper",
         "石墨" => "Graphite",
         "界面动效" => "Interface animations",
-        "开启后遵循系统的减少动态效果设置" => "When enabled, animations follow the system’s reduced motion setting",
+        "开启后遵循系统的减少动态效果设置" => {
+            "When enabled, animations follow the system’s reduced motion setting"
+        }
         "深色主题" => "Dark",
         "浅色主题" => "Light",
         "配置文件" => "Configuration file",
@@ -442,7 +450,9 @@ pub fn tr(label: &str) -> &str {
         "已设置分组默认跳板机" => "Set group default jump host",
         "已清除分组默认跳板机" => "Cleared group default jump host",
         "设置分组默认跳板机失败。" => "Could not update group default jump host.",
-        "指定跳板机模式下请选择跳板主机。" => "Select a jump host for custom jump mode.",
+        "指定跳板机模式下请选择跳板主机。" => {
+            "Select a jump host for custom jump mode."
+        }
         "多跳建连时会逐级校验尚未信任的跳板机与目标主机指纹。" => {
             "Unverified jump hosts and the target host key will be verified hop by hop."
         }
@@ -589,12 +599,18 @@ mod tests {
             ("推理强度", "Reasoning effort"),
             ("默认模型", "Default model"),
             ("搜索模型或提供商", "Search models or providers"),
-            ("该 CLI 不支持推理强度", "This CLI does not support reasoning effort"),
+            (
+                "该 CLI 不支持推理强度",
+                "This CLI does not support reasoning effort",
+            ),
             ("后台会话常驻", "Background session service"),
             ("停止后台服务", "Stop background service"),
             ("窗口", "Window"),
             ("退出", "Quit"),
-            ("已保存，重启应用后生效。", "Saved. Restart the app to apply."),
+            (
+                "已保存，重启应用后生效。",
+                "Saved. Restart the app to apply.",
+            ),
             ("删除分组", "Delete group"),
             ("已删除分组", "Deleted group"),
             ("已删除命令", "Deleted command"),
@@ -623,8 +639,14 @@ mod tests {
                 "等待提示超时，未确认别名是否生效",
                 "Timed out waiting for the prompt. Alias changes are unconfirmed.",
             ),
-            ("请先回到空闲的命令提示符", "Return to an idle command prompt first"),
-            ("当前 Shell 暂不支持自动注入", "Alias injection is not supported for this shell"),
+            (
+                "请先回到空闲的命令提示符",
+                "Return to an idle command prompt first",
+            ),
+            (
+                "当前 Shell 暂不支持自动注入",
+                "Alias injection is not supported for this shell",
+            ),
             ("展开内容不能为空", "Expansion cannot be empty"),
             ("命令别名", "Command aliases"),
         ];

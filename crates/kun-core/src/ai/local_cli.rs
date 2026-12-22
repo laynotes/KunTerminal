@@ -51,7 +51,8 @@ struct LocalCli {
 }
 
 pub fn start_cli_discovery() -> Result<JoinHandle<Vec<LocalCliOption>>, CoreError> {
-    Ok(crate::ssh::ssh_runtime()?.spawn(async { discover_with_models(&local_cli_path(true).await).await }))
+    Ok(crate::ssh::ssh_runtime()?
+        .spawn(async { discover_with_models(&local_cli_path(true).await).await }))
 }
 
 pub fn start_fast_cli_discovery() -> Result<JoinHandle<Vec<LocalCliOption>>, CoreError> {
@@ -446,7 +447,11 @@ fn discover_gemini_in(gemini_dir: &Path) -> (Option<String>, Vec<LocalCliModel>)
     if let Some(model) = &default_model {
         push_unique_cli_model(&mut models, model, model);
     }
-    for id in ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"] {
+    for id in [
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+    ] {
         push_unique_cli_model(&mut models, id, id);
     }
     (default_model, models)
@@ -534,8 +539,9 @@ fn parse_agy_models(output: &str) -> Vec<LocalCliModel> {
         if trimmed.is_empty() || trimmed.starts_with("Fetching") || trimmed.starts_with("Error:") {
             continue;
         }
-        let Some((raw_id, raw_label)) =
-            trimmed.split_once('\t').or_else(|| trimmed.split_once("  "))
+        let Some((raw_id, raw_label)) = trimmed
+            .split_once('\t')
+            .or_else(|| trimmed.split_once("  "))
         else {
             continue;
         };
@@ -651,7 +657,8 @@ async fn discover_agy_models(executable: &Path) -> Option<Vec<LocalCliModel>> {
         if let Some(dir) = &cwd {
             command.current_dir(dir);
         }
-        if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(10), command.output()).await
+        if let Ok(Ok(output)) =
+            tokio::time::timeout(Duration::from_secs(10), command.output()).await
             && output.status.success()
         {
             let mut models = parse_agy_models(&String::from_utf8_lossy(&output.stdout));
@@ -696,7 +703,10 @@ fn parse_ollama_list(output: &str) -> Vec<LocalCliModel> {
         if name.is_empty() || name.eq_ignore_ascii_case("NAME") {
             continue;
         }
-        if !models.iter().any(|existing: &LocalCliModel| existing.id == name) {
+        if !models
+            .iter()
+            .any(|existing: &LocalCliModel| existing.id == name)
+        {
             models.push(cli_model(name, name));
         }
     }
@@ -713,7 +723,8 @@ async fn discover_ollama_models(executable: &Path) -> Option<Vec<LocalCliModel>>
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(2), command.output()).await else {
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(2), command.output()).await
+    else {
         return None;
     };
     if !output.status.success() {
@@ -755,7 +766,8 @@ fn discover_fast(path: &OsStr) -> Vec<LocalCliOption> {
                 }
             }
             "agy" => {
-                if let Some(dir) = env_dir_or_home("ANTIGRAVITY_CLI_HOME", ".gemini/antigravity-cli")
+                if let Some(dir) =
+                    env_dir_or_home("ANTIGRAVITY_CLI_HOME", ".gemini/antigravity-cli")
                 {
                     let (default_model, default_effort, effort_levels) = discover_agy_in(&dir);
                     option.default_model = default_model;
@@ -1214,10 +1226,7 @@ fn prepare_arguments_with_options(
             if !effort.is_empty() && !args.iter().any(|a| a.contains("model_reasoning_effort")) {
                 args.splice(
                     1..1,
-                    [
-                        "-c".into(),
-                        format!("model_reasoning_effort=\"{effort}\""),
-                    ],
+                    ["-c".into(), format!("model_reasoning_effort=\"{effort}\"")],
                 );
             }
             if !model.is_empty() && !has_flag(args, &["-m", "--model"]) {
@@ -1480,7 +1489,9 @@ mod tests {
         assert_eq!(options.len(), 5);
         assert_eq!(options[0].path.as_ref(), Some(&codex));
         assert_eq!(options[1].path.as_ref(), Some(&claude));
-        assert!(options[2].path.is_none() && options[3].path.is_none() && options[4].path.is_none());
+        assert!(
+            options[2].path.is_none() && options[3].path.is_none() && options[4].path.is_none()
+        );
         assert_eq!(
             preferred_local_cli("claude", &options).unwrap().label,
             "Claude"

@@ -119,9 +119,7 @@ fn translated_message(message: &str) -> Option<String> {
                 ));
             }
             if let Some(target_rest) = tail.strip_prefix("无法连接到 ") {
-                return Some(format!(
-                    "Jump host “{name}” could not reach {target_rest}"
-                ));
+                return Some(format!("Jump host “{name}” could not reach {target_rest}"));
             }
             if tail == "不是 SSH 连接，不支持作为跳板转发。" {
                 return Some(format!(
@@ -139,9 +137,7 @@ fn translated_message(message: &str) -> Option<String> {
         .strip_prefix("跳板机级数超过上限（最多支持 ")
         .and_then(|s| s.strip_suffix(" 级跳板）。"))
     {
-        return Some(format!(
-            "Jump chain exceeds maximum depth ({limit} hops)."
-        ));
+        return Some(format!("Jump chain exceeds maximum depth ({limit} hops)."));
     }
     if let Some((deleted, rest)) = message
         .strip_prefix("已删除 ")
@@ -164,9 +160,15 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "图片数据格式无效。" => "Invalid image format.",
         "图片数据解码失败。" => "Could not decode the image.",
         "每次最多可添加 4 张图片。" => "Add up to four images at a time.",
-        "连接或分组配置已变化，请刷新后重试。" => "Connections or groups changed. Refresh and try again.",
-        "此设置仅适用于 SSH 连接。" => "This setting is only available for SSH connections.",
-        "请在同一分组和置顶区域内排序。" => "Reorder within the same group and pin section.",
+        "连接或分组配置已变化，请刷新后重试。" => {
+            "Connections or groups changed. Refresh and try again."
+        }
+        "此设置仅适用于 SSH 连接。" => {
+            "This setting is only available for SSH connections."
+        }
+        "请在同一分组和置顶区域内排序。" => {
+            "Reorder within the same group and pin section."
+        }
         "配置写入锁不可用" => "Configuration is locked",
         "解析配置文件失败" => "Could not parse the configuration file",
         "读取配置文件失败" => "Could not read the configuration file",
@@ -292,7 +294,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "模型列表返回无效 JSON。" => "The model list response is not valid JSON.",
         "模型列表格式不受支持。" => "Unsupported model list format.",
         "读取模型列表超时。" => "Reading the model list timed out.",
-        "读取模型列表失败或数据超限。" => "Could not read the model list or it was too large.",
+        "读取模型列表失败或数据超限。" => {
+            "Could not read the model list or it was too large."
+        }
         "会话不存在" => "Session not found",
         "会话服务连接失败" => "Could not connect to the session service",
         "会话服务连接已关闭" => "Session service connection closed",
@@ -340,7 +344,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "清理远端临时目录" => "Clean up remote temporary directory",
         "FTP 文件大小发生变化" => "FTP file size changed",
         "跳板索引超出链路范围" => "Jump host index is out of range",
-        "默认分组不支持设置默认跳板机" => "The default group does not support a default jump host",
+        "默认分组不支持设置默认跳板机" => {
+            "The default group does not support a default jump host"
+        }
         "找不到指定的跳板机连接" => "Jump host connection not found",
         "跳板机必须是 SSH 协议连接，不支持 FTP" => {
             "Jump hosts must use SSH (FTP is not supported)"
@@ -351,8 +357,12 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "所选跳板机不是 SSH 连接，不支持转发" => {
             "Jump hosts must use SSH (forwarding is not supported)"
         }
-        "指定跳板机模式下请选择跳板主机" => "Select a jump host when custom jump mode is active",
-        "不能将当前连接设为自身的跳板机" => "A connection cannot jump through itself",
+        "指定跳板机模式下请选择跳板主机" => {
+            "Select a jump host when custom jump mode is active"
+        }
+        "不能将当前连接设为自身的跳板机" => {
+            "A connection cannot jump through itself"
+        }
         "跳板机引用不能构成循环" => "Jump host references cannot form a cycle",
         "跳板机配置存在循环引用，请检查分组或连接跳板设置。" => {
             "Jump host configuration forms a cycle. Check your group or connection jump settings."

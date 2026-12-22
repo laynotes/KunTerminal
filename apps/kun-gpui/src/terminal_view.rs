@@ -1,10 +1,10 @@
-mod interaction;
 mod aliases;
 mod command_capture;
 mod command_run;
-mod internal_script;
 mod directory;
 pub(crate) mod history;
+mod interaction;
+mod internal_script;
 mod output;
 mod scrollbar;
 
@@ -16,10 +16,9 @@ use gpui_kit::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, Font, FontStyle,
     FontWeight, GlobalElementId, Hsla, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, div, fill, outline, point, prelude::*, px, relative,
-    size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PaintQuad, Pixels, Point, ShapedLine,
+    SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    Window, div, fill, outline, point, prelude::*, px, relative, size,
 };
 use kun_terminal::{
     AlacrittyEngine, PtyEvent, TerminalCursorShape, TerminalEngine, TerminalPalette,
@@ -27,12 +26,12 @@ use kun_terminal::{
 };
 
 use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb, hsla_from_terminal_rgb_alpha};
-use interaction::TerminalSearch;
-use command_capture::CommandCapture;
-pub(crate) use command_capture::CapturedCommand;
 pub(crate) use aliases::{AfterInject, AliasStateChanged};
-pub(crate) use directory::directory_command;
+pub(crate) use command_capture::CapturedCommand;
+use command_capture::CommandCapture;
 pub(crate) use command_run::{su_target, valid_su_user, validate_step};
+pub(crate) use directory::directory_command;
+use interaction::TerminalSearch;
 pub(crate) use output::{BackgroundOutput, DetectedPortEvent};
 
 const TERMINAL_KEY_CONTEXT: &str = "TerminalView";
@@ -147,7 +146,9 @@ pub(crate) fn session_ended(reason: &str, reconnect: bool) -> String {
     use kun_terminal::exit;
 
     let mut message = match reason {
-        exit::IDLE_LOGOUT => tr("远端 Shell 等待输入超时，已自动注销（SSH 心跳不算输入）").to_owned(),
+        exit::IDLE_LOGOUT => {
+            tr("远端 Shell 等待输入超时，已自动注销（SSH 心跳不算输入）").to_owned()
+        }
         exit::NETWORK_LOST => tr("SSH 网络连接中断").to_owned(),
         exit::KEEPALIVE_TIMEOUT => tr("SSH 心跳超时，服务器未响应").to_owned(),
         exit::REMOTE_CLOSED => tr("服务器已关闭 SSH 会话，未提供退出状态").to_owned(),
@@ -156,7 +157,8 @@ pub(crate) fn session_ended(reason: &str, reconnect: bool) -> String {
         "closed" => tr("会话已关闭").to_owned(),
         "disconnected" => tr("会话已断开").to_owned(),
         _ => {
-            if let Some(code) = reason.strip_prefix("exited (")
+            if let Some(code) = reason
+                .strip_prefix("exited (")
                 .and_then(|s| s.strip_suffix(')'))
                 .and_then(|s| s.parse::<u32>().ok())
             {
@@ -200,8 +202,7 @@ impl TerminalView {
         .detach();
         // Keystrokes immediately after opening a local tab can precede the
         // first frame. Never queue input across SSH handshakes or reconnects.
-        let pending_local_input =
-            (session_id.is_empty() && connection_id.is_none()).then(Vec::new);
+        let pending_local_input = (session_id.is_empty() && connection_id.is_none()).then(Vec::new);
 
         Self {
             session_id,
@@ -346,7 +347,6 @@ impl TerminalView {
         self.font_size
     }
 
-
     pub fn write_bytes(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         if let Some(pending) = &mut self.pending_local_input {
             pending.extend_from_slice(bytes);
@@ -456,7 +456,10 @@ impl TerminalView {
 
     pub fn notice(&mut self, message: &str, cx: &mut Context<Self>) {
         let message = message.replace(char::is_control, " ");
-        self.output.feed(&mut self.engine, format!("\r\n\x1b[90m[{message}]\x1b[0m\r\n").as_bytes());
+        self.output.feed(
+            &mut self.engine,
+            format!("\r\n\x1b[90m[{message}]\x1b[0m\r\n").as_bytes(),
+        );
         cx.notify();
     }
 
@@ -515,12 +518,13 @@ impl TerminalView {
         }
 
         if event.click_count == 2 {
-            self.selection = self.engine.word_at(cell.col, cell.row).map(|(start, end)| {
-                TerminalSelection {
-                    anchor: GridCellPoint { col: start, ..cell },
-                    head: GridCellPoint { col: end, ..cell },
-                }
-            });
+            self.selection =
+                self.engine
+                    .word_at(cell.col, cell.row)
+                    .map(|(start, end)| TerminalSelection {
+                        anchor: GridCellPoint { col: start, ..cell },
+                        head: GridCellPoint { col: end, ..cell },
+                    });
             self.copy_selection(cx);
         } else {
             self.selection = None;
@@ -551,8 +555,12 @@ impl TerminalView {
             return;
         }
         let hovered_link = self.drag_anchor.is_none()
-            && self.last_bounds.is_some_and(|bounds| bounds.contains(&event.position))
-            && self.point_to_cell(event.position).is_some_and(|cell| self.engine.link_at(cell.col, cell.row).is_some());
+            && self
+                .last_bounds
+                .is_some_and(|bounds| bounds.contains(&event.position))
+            && self
+                .point_to_cell(event.position)
+                .is_some_and(|cell| self.engine.link_at(cell.col, cell.row).is_some());
         if self.hovered_link != hovered_link {
             self.hovered_link = hovered_link;
             cx.notify();
@@ -1380,7 +1388,11 @@ impl Render for TerminalView {
             .flex()
             .key_context(TERMINAL_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
-            .cursor(if self.hovered_link { CursorStyle::PointingHand } else { CursorStyle::IBeam })
+            .cursor(if self.hovered_link {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && view.command_run.is_some() {
                     view.cancel_command_with_feedback(cx);
@@ -1399,18 +1411,41 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll_wheel))
-            .child(div().flex_1().min_w_0().min_h_0().size_full()
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                .child(TerminalElement { view: cx.entity() }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .child(TerminalElement { view: cx.entity() }),
+            )
             .child(self.render_scrollbar(&theme, window, cx))
             .children(self.render_command_status(&theme, cx))
             .children(self.render_alias_feedback(&theme))
             .children(self.render_directory_action(&theme, cx))
             .children(self.render_search(&theme, cx))
-            .when(self.hovered_link, |el| el.child(div().absolute().bottom(px(8.0)).right(px(17.0))
-                .px(px(7.0)).py(px(4.0)).rounded(px(4.0)).bg(theme.surface).border_1().border_color(theme.line)
-                .text_xs().text_color(theme.secondary_text())
-                .child(crate::i18n::tr(if cfg!(target_os = "macos") { "⌘ + 单击打开链接" } else { "Ctrl + 单击打开链接" }))))
+            .when(self.hovered_link, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(px(8.0))
+                        .right(px(17.0))
+                        .px(px(7.0))
+                        .py(px(4.0))
+                        .rounded(px(4.0))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.line)
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(crate::i18n::tr(if cfg!(target_os = "macos") {
+                            "⌘ + 单击打开链接"
+                        } else {
+                            "Ctrl + 单击打开链接"
+                        })),
+                )
+            })
     }
 }
 

@@ -94,7 +94,9 @@ impl AiFeedback {
             Self::Tested(name, count, ms) if crate::i18n::english() => {
                 format!("{name} · Model endpoint reachable in {ms} ms · {count} models")
             }
-            Self::Tested(name, count, ms) => format!("{name} · 模型接口连接成功 · {ms} ms · {count} 个模型"),
+            Self::Tested(name, count, ms) => {
+                format!("{name} · 模型接口连接成功 · {ms} ms · {count} 个模型")
+            }
             Self::FoundCli(path) => format!("{} {}", tr("已找到本地 CLI"), path.display()),
             Self::Error(message) => crate::i18n::error(message),
         }
@@ -168,7 +170,9 @@ fn models_with_default(entries: &[String], default_model: &str) -> Vec<String> {
 
 impl AiSettingsUi {
     fn show_result(&mut self, message: AiFeedback, cx: &mut Context<KunTerminalApp>) {
-        self.message = Some(Timed::new(message, cx, |app| app.ai_settings.message = None));
+        self.message = Some(Timed::new(message, cx, |app| {
+            app.ai_settings.message = None
+        }));
     }
 
     pub(super) fn new(
@@ -336,7 +340,8 @@ impl KunTerminalApp {
         let name = state.name.read(cx).value().trim().to_owned();
         let text = kun_core::ai::redact(&state.text.read(cx).value());
         if !delete && (name.is_empty() || text.trim().is_empty()) {
-            self.ai_settings.show_result(AiFeedback::Error("请填写名称和内容。".into()), cx);
+            self.ai_settings
+                .show_result(AiFeedback::Error("请填写名称和内容。".into()), cx);
             cx.notify();
             return;
         }
@@ -383,10 +388,17 @@ impl KunTerminalApp {
                 cx.global_mut::<AiProviders>().skills = providers::skill_names(&self.config_info);
                 self.select_asset(asset, (!delete).then_some(saved), window, cx);
                 self.ai_settings.editing_asset = !delete;
-                let result = if delete { "已删除条目" } else { "已保存条目" };
-                self.ai_settings.show_result(AiFeedback::Success(result), cx);
+                let result = if delete {
+                    "已删除条目"
+                } else {
+                    "已保存条目"
+                };
+                self.ai_settings
+                    .show_result(AiFeedback::Success(result), cx);
             }
-            Err(err) => self.ai_settings.show_result(AiFeedback::Error(err.to_string()), cx),
+            Err(err) => self
+                .ai_settings
+                .show_result(AiFeedback::Error(err.to_string()), cx),
         }
         cx.notify();
     }
@@ -542,7 +554,12 @@ fn render_provider(
         && !provider.name.trim().is_empty()
         && !catalog.current.openai_model.trim().is_empty()
     {
-        format!("{} {} · {}", tr("当前使用"), provider.name, catalog.current.openai_model)
+        format!(
+            "{} {} · {}",
+            tr("当前使用"),
+            provider.name,
+            catalog.current.openai_model
+        )
     } else {
         format!("{} {}", tr("当前使用"), catalog.label())
     };

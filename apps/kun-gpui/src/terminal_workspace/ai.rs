@@ -261,7 +261,9 @@ impl TerminalWorkspace {
                                     workspace.save_ai_task(cx);
                                 }
                             }
-                            Ok(Err(err)) => workspace.copilot.error = Some(ai_error(err.to_string(), cx)),
+                            Ok(Err(err)) => {
+                                workspace.copilot.error = Some(ai_error(err.to_string(), cx))
+                            }
                             Err(err) if !err.is_cancelled() => {
                                 workspace.copilot.error = Some(ai_error(err.to_string(), cx))
                             }
@@ -379,9 +381,7 @@ impl TerminalWorkspace {
             && provider_hint.is_none()
             && !state.input.read(cx).value().trim().is_empty()
             && !task_blocked;
-        let provider_menu = state
-            .model_picker
-            .render(&self.app, theme, working, cx);
+        let provider_menu = state.model_picker.render(&self.app, theme, working, cx);
         let selected_agent = state.agent;
         let agent_menu = compact_button("ai-agent", agent_label(AGENTS[selected_agent]))
             .icon(IconName::Zap)
@@ -657,11 +657,17 @@ impl TerminalWorkspace {
                                 )
                                 .child(div().min_w_0().flex_1().child(crate::i18n::error(message)))
                                 .child(
-                                    small_icon_button("ai-dismiss-error", IconName::X, tr("关闭提示"))
-                                        .on_click(cx.listener(|workspace, _, _, cx| {
+                                    small_icon_button(
+                                        "ai-dismiss-error",
+                                        IconName::X,
+                                        tr("关闭提示"),
+                                    )
+                                    .on_click(cx.listener(
+                                        |workspace, _, _, cx| {
                                             workspace.copilot.error = None;
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 ),
                             "ai-error-enter",
                             cx,

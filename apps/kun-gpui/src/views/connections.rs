@@ -66,11 +66,11 @@ impl gpui_kit::RenderOnce for ListScrollbar {
 }
 
 fn actions_width() -> f32 {
-    if crate::i18n::english() { 224.0 } else { 208.0 }
+    160.0
 }
 
 fn status_width() -> f32 {
-    if crate::i18n::english() { 112.0 } else { 96.0 }
+    if crate::i18n::english() { 96.0 } else { 80.0 }
 }
 
 fn group_label(name: &str) -> &str {
@@ -2294,15 +2294,73 @@ fn render_connection_row(
     let open_id = conn.id.clone();
     let menu_id = conn.id.clone();
     let selected = state.selected.contains(&conn.id);
+    let mut tag_badges: Vec<AnyElement> = Vec::new();
+    if conn.marks.production {
+        tag_badges.push(marks::production_badge(
+            format!("prod-row-{}", conn.id),
+            theme,
+        ));
+    }
+    if kun_core::mcp::shared(conn, settings) {
+        tag_badges.push(organize::mcp_badge(conn, settings, theme));
+    }
+    if show_group_badge {
+        tag_badges.push(
+            div()
+                .max_w(px(112.0))
+                .truncate()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(3.0))
+                .bg(theme.muted_soft)
+                .text_size(px(10.5))
+                .text_color(theme.secondary_text())
+                .child(group_label(group_name(conn)).to_owned())
+                .into_any_element(),
+        );
+    }
+    if !deps.is_empty() {
+        let tip = format_bastion_dependents_summary(&deps);
+        let count = deps.target_count();
+        tag_badges.push(
+            div()
+                .id(SharedString::from(format!(
+                    "connection-bastion-badge-{}",
+                    conn.id
+                )))
+                .flex_shrink_0()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(3.0))
+                .bg(theme.surface_strong)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_strong)
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(Icon::new(IconName::CornerDownRight).size(px(10.0)))
+                .child(format!("{} · {count}", tr("跳板")))
+                .into_any_element(),
+        );
+    }
+
     let connect = if connected {
         dispatch_button(
-            compact_button("disconnect", tr("断开")).danger(),
+            icon_button("disconnect", IconName::Power, tr("断开"))
+                .bg(theme.danger_soft)
+                .text_color(theme.error_text())
+                .tint(theme.error_text(), theme.danger_foreground()),
             ConnectionAction::Disconnect(id.clone()),
             cx,
         )
     } else {
         dispatch_button(
-            compact_button("connect", tr("连接")).primary(),
+            icon_button("connect", IconName::Play, tr("连接"))
+                .bg(theme.primary_soft)
+                .text_color(theme.accent_text())
+                .tint(theme.primary, theme.text_inverse),
             ConnectionAction::Run(id.clone(), SshOperation::Connect),
             cx,
         )
@@ -2319,7 +2377,6 @@ fn render_connection_row(
         .when(selected, |el| el.bg(theme.primary_soft))
         .when(!selected, |el| el.hover(|el| el.bg(theme.surface_hover)))
         .child(columns::row_checkbox(conn, selected, theme, cx))
-        .child(marks::row_buttons(conn, busy, theme, cx))
         .child(
             div()
                 .id(SharedString::from(format!("connection-open-{}", conn.id)))
@@ -2353,89 +2410,48 @@ fn render_connection_row(
                         .test_support()
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .when(conn.marks.production, |el| {
-                                    el.child(marks::production_badge(
-                                        format!("prod-row-{}", conn.id),
-                                        theme,
-                                    ))
+                                .min_w_0()
+                                .map(|el| {
+                                    if cols.compact {
+                                        el.text_xs()
+                                    } else {
+                                        el.text_sm()
+                                    }
                                 })
-                                .when(kun_core::mcp::shared(conn, settings), |el| {
-                                    el.child(organize::mcp_badge(conn, settings, theme))
-                                })
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .map(|el| {
-                                            if cols.compact {
-                                                el.text_xs()
-                                            } else {
-                                                el.text_sm()
-                                            }
-                                        })
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate()
-                                        .child(conn.name.clone()),
-                                ),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(conn.name.clone()),
                         )
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .text_color(theme.secondary_text())
-                                .when(show_group_badge, |el| {
-                                    el.child(
-                                        div()
-                                            .max_w(px(112.0))
-                                            .truncate()
-                                            .px(px(5.0))
-                                            .py(px(1.0))
-                                            .rounded(px(3.0))
-                                            .bg(theme.muted_soft)
-                                            .child(group_label(group_name(conn)).to_owned()),
-                                    )
-                                })
-                                .when(!deps.is_empty(), |el| {
-                                    let tip = format_bastion_dependents_summary(&deps);
-                                    let count = deps.target_count();
-                                    el.child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "connection-bastion-badge-{}",
-                                                conn.id
-                                            )))
-                                            .flex_shrink_0()
-                                            .px(px(5.0))
-                                            .py(px(1.0))
-                                            .rounded(px(3.0))
-                                            .bg(theme.surface_strong)
-                                            .text_size(px(10.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.muted_strong)
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(3.0))
-                                            .tooltip(move |window, cx| {
-                                                Tooltip::new(tip.clone()).build(window, cx)
-                                            })
-                                            .child(
-                                                Icon::new(IconName::CornerDownRight).size(px(10.0)),
-                                            )
-                                            .child(format!("{} · {count}", tr("跳板"))),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(format!("{}@{}", conn.username, conn.host)),
-                                ),
+                                .child(format!("{}@{}", conn.username, conn.host)),
                         ),
                 )
+                .children(cols.cell(Field::Tags, |cell| {
+                    let cell = cell
+                        .id(SharedString::from(format!("connection-tags-{}", conn.id)))
+                        .test_support()
+                        .flex()
+                        .items_center();
+                    if tag_badges.is_empty() {
+                        cell.text_color(theme.muted).child("—")
+                    } else {
+                        cell.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(if cols.compact { 3.0 } else { 4.0 }))
+                                .children(tag_badges),
+                        )
+                    }
+                }))
                 .children(cols.cell(Field::Port, |cell| {
                     cell.id(SharedString::from(format!("connection-port-{}", conn.id)))
                         .test_support()
@@ -2487,7 +2503,7 @@ fn render_connection_row(
                 .justify_end()
                 .items_center()
                 .gap(px(4.0))
-                .child(connect.min_w(px(64.0)).disabled(busy))
+                .child(connect.disabled(busy))
                 .child(
                     dispatch_button(
                         icon_button("test", IconName::FlaskConical, tr("测试连接")),

@@ -358,13 +358,24 @@ mod tests {
         // Inherit resolves group jump host.
         let web_chain = resolve_jump_chain(&web_inherit, &all, &groups).unwrap();
         assert!(web_chain.inherited_from_group);
-        assert_eq!(web_chain.hops.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["b1"]);
+        assert_eq!(
+            web_chain
+                .hops
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b1"]
+        );
 
         // Multi-hop: outermost-first [b1, b2] -> db_custom.
         let db_chain = resolve_jump_chain(&db_custom, &all, &groups).unwrap();
         assert!(!db_chain.inherited_from_group);
         assert_eq!(
-            db_chain.hops.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            db_chain
+                .hops
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["b1", "b2"]
         );
 
@@ -420,10 +431,21 @@ mod tests {
 
         let mut groups = BTreeMap::new();
         groups.insert("Prod".into(), "b1".into());
-        let all = vec![b1.clone(), ftp.clone(), app.clone(), custom_ftp.clone(), missing_target.clone()];
+        let all = vec![
+            b1.clone(),
+            ftp.clone(),
+            app.clone(),
+            custom_ftp.clone(),
+            missing_target.clone(),
+        ];
 
         // FTP target itself does not use jump host.
-        assert!(resolve_jump_chain(&ftp, &all, &groups).unwrap().hops.is_empty());
+        assert!(
+            resolve_jump_chain(&ftp, &all, &groups)
+                .unwrap()
+                .hops
+                .is_empty()
+        );
         assert!(matches!(
             resolve_jump_chain(&custom_ftp, &all, &groups),
             Err(JumpChainError::InvalidProtocol(_))

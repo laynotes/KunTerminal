@@ -135,7 +135,10 @@ fn main() {
         .detach();
         cx.on_window_closed(|cx, window| {
             let keep = cx.windows().is_empty();
-            let in_process = !cx.global::<persistence::DesktopRuntime>().backend.is_daemon();
+            let in_process = !cx
+                .global::<persistence::DesktopRuntime>()
+                .backend
+                .is_daemon();
             cx.global_mut::<persistence::DesktopRuntime>()
                 .closed(window, keep);
             if in_process {

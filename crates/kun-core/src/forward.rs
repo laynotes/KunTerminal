@@ -188,13 +188,17 @@ impl PortForwardManager {
             return Err(CoreError::Validation("缺少端口转发规则 ID".into()));
         }
         let direction = rule.direction;
-        let is_socks = direction == PortForwardDirection::Remote
-            && rule.kind == PortForwardKind::Socks5;
+        let is_socks =
+            direction == PortForwardDirection::Remote && rule.kind == PortForwardKind::Socks5;
         if rule.local_port == 0 && !is_socks {
-            return Err(CoreError::Validation("请输入 1–65535 之间的本地端口".into()));
+            return Err(CoreError::Validation(
+                "请输入 1–65535 之间的本地端口".into(),
+            ));
         }
         if rule.remote_port == 0 {
-            return Err(CoreError::Validation("请输入 1–65535 之间的远端端口".into()));
+            return Err(CoreError::Validation(
+                "请输入 1–65535 之间的远端端口".into(),
+            ));
         }
         let remote_host = rule.remote_host.trim().to_owned();
         if remote_host.is_empty() {
@@ -308,28 +312,30 @@ impl PortForwardManager {
             );
         }
 
-        let setup_result: Result<(TcpListener, u64, Arc<client::Handle<SshClientHandler>>), (CoreError, bool)> =
-            rt.block_on(async {
-                let listener = TcpListener::bind((local_host.as_str(), local_port))
-                    .await
-                    .map_err(|err| {
-                        let in_use = err.kind() == io::ErrorKind::AddrInUse;
-                        let core_err = if in_use {
-                            CoreError::Validation(format!("本地端口 {local_port} 被占用"))
-                        } else {
-                            CoreError::Internal(format!(
-                                "监听本地端口 {local_host}:{local_port} 失败：{err}"
-                            ))
-                        };
-                        (core_err, in_use)
-                    })?;
+        let setup_result: Result<
+            (TcpListener, u64, Arc<client::Handle<SshClientHandler>>),
+            (CoreError, bool),
+        > = rt.block_on(async {
+            let listener = TcpListener::bind((local_host.as_str(), local_port))
+                .await
+                .map_err(|err| {
+                    let in_use = err.kind() == io::ErrorKind::AddrInUse;
+                    let core_err = if in_use {
+                        CoreError::Validation(format!("本地端口 {local_port} 被占用"))
+                    } else {
+                        CoreError::Internal(format!(
+                            "监听本地端口 {local_host}:{local_port} 失败：{err}"
+                        ))
+                    };
+                    (core_err, in_use)
+                })?;
 
-                let (ssh_gen, handle) = self
-                    .acquire_ssh_handle(conn, hops, &connection_id, keepalive_secs)
-                    .await
-                    .map_err(|err| (err, false))?;
-                Ok((listener, ssh_gen, handle))
-            });
+            let (ssh_gen, handle) = self
+                .acquire_ssh_handle(conn, hops, &connection_id, keepalive_secs)
+                .await
+                .map_err(|err| (err, false))?;
+            Ok((listener, ssh_gen, handle))
+        });
 
         let (listener, ssh_gen, handle) = match setup_result {
             Ok(tuple) => tuple,
@@ -496,9 +502,10 @@ impl PortForwardManager {
                 .map_err(|err| (err, false))?;
 
             {
-                let mut routes = self.remote_routes.lock().map_err(|_| {
-                    (CoreError::Internal("远端转发路由锁不可用".into()), false)
-                })?;
+                let mut routes = self
+                    .remote_routes
+                    .lock()
+                    .map_err(|_| (CoreError::Internal("远端转发路由锁不可用".into()), false))?;
                 routes.insert(
                     entry_key.clone(),
                     RemoteForwardRoute {
@@ -541,27 +548,21 @@ impl PortForwardManager {
                         routes.remove(&entry_key);
                     }
                     let cmd = build_remote_denied_probe_cmd(remote_port);
-                    let probe =
-                        exec_remote_probe(&handle, &cmd, Duration::from_millis(1500)).await;
+                    let probe = exec_remote_probe(&handle, &cmd, Duration::from_millis(1500)).await;
                     Err(diagnose_denied_output(probe.as_deref(), remote_port))
                 }
                 Ok(Err(err)) => {
                     if let Ok(mut routes) = self.remote_routes.lock() {
                         routes.remove(&entry_key);
                     }
-                    Err((
-                        CoreError::Ssh(format!("远端端口转发失败：{err}")),
-                        false,
-                    ))
+                    Err((CoreError::Ssh(format!("远端端口转发失败：{err}")), false))
                 }
                 Err(_) => {
                     if let Ok(mut routes) = self.remote_routes.lock() {
                         routes.remove(&entry_key);
                     }
                     Err((
-                        CoreError::Ssh(format!(
-                            "请求远端监听 {remote_host}:{remote_port} 超时"
-                        )),
+                        CoreError::Ssh(format!("请求远端监听 {remote_host}:{remote_port} 超时")),
                         false,
                     ))
                 }
@@ -676,9 +677,11 @@ impl PortForwardManager {
                 for pooled in pooled_list {
                     let _ = tokio::time::timeout(
                         Duration::from_millis(400),
-                        pooled
-                            .handle
-                            .disconnect(Disconnect::ByApplication, "port forward stopped", "en"),
+                        pooled.handle.disconnect(
+                            Disconnect::ByApplication,
+                            "port forward stopped",
+                            "en",
+                        ),
                     )
                     .await;
                     disconnect_jump_handles(pooled.jump_handles).await;
@@ -735,9 +738,17 @@ impl PortForwardManager {
     /// A restart confirmation also needs to detect a changed target, even
     /// when a new forward has replaced another and the count is unchanged.
     pub fn active_forward_ids(&self) -> Vec<(String, String)> {
-        let Ok(entries) = self.entries.lock() else { return Vec::new() };
-        let mut ids: Vec<_> = entries.iter()
-            .filter(|(_, entry)| matches!(entry.status, PortForwardStatus::Starting | PortForwardStatus::Running))
+        let Ok(entries) = self.entries.lock() else {
+            return Vec::new();
+        };
+        let mut ids: Vec<_> = entries
+            .iter()
+            .filter(|(_, entry)| {
+                matches!(
+                    entry.status,
+                    PortForwardStatus::Starting | PortForwardStatus::Running
+                )
+            })
             .map(|(key, _)| key.clone())
             .collect();
         ids.sort();
@@ -1403,9 +1414,7 @@ fn diagnose_denied_output(output: Option<&str>, remote_port: u16) -> (CoreError,
             .find(|v| matches!(v.as_str(), "no" | "local"))
         {
             return (
-                CoreError::Validation(format!(
-                    "服务器未开启远端转发（AllowTcpForwarding={val}）"
-                )),
+                CoreError::Validation(format!("服务器未开启远端转发（AllowTcpForwarding={val}）")),
                 false,
             );
         }
@@ -1426,9 +1435,7 @@ fn diagnose_denied_output(output: Option<&str>, remote_port: u16) -> (CoreError,
             && !has_allowed
         {
             return (
-                CoreError::Validation(format!(
-                    "服务器未开启远端转发（AllowTcpForwarding={val}）"
-                )),
+                CoreError::Validation(format!("服务器未开启远端转发（AllowTcpForwarding={val}）")),
                 false,
             );
         }
@@ -1524,11 +1531,7 @@ where
     }
 }
 
-async fn copy_counted<R, W>(
-    mut reader: R,
-    mut writer: W,
-    counter: Arc<AtomicU64>,
-) -> io::Result<()>
+async fn copy_counted<R, W>(mut reader: R, mut writer: W, counter: Arc<AtomicU64>) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -2042,7 +2045,9 @@ sJWR7W+cGvJ/vLsw==
         assert!(!manager.occupied_local_ports().contains(&local_service_port));
 
         let reply = rt.block_on(async {
-            let mut client = TcpStream::connect(("127.0.0.1", remote_port)).await.unwrap();
+            let mut client = TcpStream::connect(("127.0.0.1", remote_port))
+                .await
+                .unwrap();
             client.write_all(b"reverse-tunnel").await.unwrap();
             client.shutdown().await.unwrap();
             let mut buf = Vec::new();
@@ -2095,8 +2100,7 @@ sJWR7W+cGvJ/vLsw==
             PortForwardStatus::Stopped
         );
         let free_deadline = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < free_deadline && !is_local_port_available("127.0.0.1", remote_port)
-        {
+        while Instant::now() < free_deadline && !is_local_port_available("127.0.0.1", remote_port) {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(is_local_port_available("127.0.0.1", remote_port));
@@ -2243,7 +2247,16 @@ sJWR7W+cGvJ/vLsw==
             client.read_exact(&mut method).await.unwrap();
             client
                 .write_all(&[
-                    0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, closed_port[0], closed_port[1],
+                    0x05,
+                    0x01,
+                    0x00,
+                    0x01,
+                    127,
+                    0,
+                    0,
+                    1,
+                    closed_port[0],
+                    closed_port[1],
                 ])
                 .await
                 .unwrap();
@@ -2547,7 +2560,10 @@ PROC6 00000000000000000000000000000000:0BB8
 
         manager.start(&shared_rule, &conn_a, 30).unwrap();
         assert_eq!(
-            manager.snapshot_for("pf-shared-1", "conn-a").unwrap().status,
+            manager
+                .snapshot_for("pf-shared-1", "conn-a")
+                .unwrap()
+                .status,
             PortForwardStatus::Running
         );
         assert!(manager.snapshot_for("pf-shared-1", "conn-b").is_none());
@@ -2567,11 +2583,17 @@ PROC6 00000000000000000000000000000000:0BB8
         let err = manager.start(&shared_rule, &conn_b, 30).unwrap_err();
         assert!(err.to_string().contains(&local_port.to_string()));
         assert_eq!(
-            manager.snapshot_for("pf-shared-1", "conn-a").unwrap().status,
+            manager
+                .snapshot_for("pf-shared-1", "conn-a")
+                .unwrap()
+                .status,
             PortForwardStatus::Running
         );
         assert!(matches!(
-            manager.snapshot_for("pf-shared-1", "conn-b").unwrap().status,
+            manager
+                .snapshot_for("pf-shared-1", "conn-b")
+                .unwrap()
+                .status,
             PortForwardStatus::Error {
                 port_in_use: true,
                 ..
@@ -2588,7 +2610,10 @@ PROC6 00000000000000000000000000000000:0BB8
 
         manager.stop_for_rule_on_connection("pf-shared-1", "conn-a");
         assert_eq!(
-            manager.snapshot_for("pf-shared-1", "conn-a").unwrap().status,
+            manager
+                .snapshot_for("pf-shared-1", "conn-a")
+                .unwrap()
+                .status,
             PortForwardStatus::Stopped
         );
         assert_eq!(
@@ -2602,7 +2627,10 @@ PROC6 00000000000000000000000000000000:0BB8
         // Now conn-b can start the shared rule cleanly.
         manager.start(&shared_rule, &conn_b, 30).unwrap();
         assert_eq!(
-            manager.snapshot_for("pf-shared-1", "conn-b").unwrap().status,
+            manager
+                .snapshot_for("pf-shared-1", "conn-b")
+                .unwrap()
+                .status,
             PortForwardStatus::Running
         );
         assert_eq!(
@@ -2677,7 +2705,9 @@ PROC6 00000000000000000000000000000000:0BB8
             ..Default::default()
         };
 
-        manager.start_with_hops(&rule, &target, &[bastion], 30).unwrap();
+        manager
+            .start_with_hops(&rule, &target, &[bastion], 30)
+            .unwrap();
         assert_eq!(
             manager.snapshot("rule-jump-echo").unwrap().status,
             PortForwardStatus::Running
