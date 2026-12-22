@@ -16,7 +16,7 @@ pub(crate) use store::{Block, History};
 
 // No profile edits. The hooks expire with the current shell. Commands are
 // inferred from the terminal echo, never expanded into shell escape sequences.
-pub(crate) const INTEGRATION: &str = concat!(
+const INTEGRATION: &str = concat!(
     r#" if [ -z "${__kun_blocks-}" ]; then "#,
     r#"__kun_precmd() { local rc=$? __kun_path="$PWD" __kun_user; case "$__kun_path" in *[[:cntrl:]]*) __kun_path=;; esac; "#,
     r#"__kun_user=$(/usr/bin/id -un 2>/dev/null) || __kun_user=; case "$__kun_user" in *[[:cntrl:]]*) __kun_user=;; esac; "#,
@@ -24,6 +24,10 @@ pub(crate) const INTEGRATION: &str = concat!(
     r#"if [ -n "${ZSH_VERSION-}" ]; then __kun_preexec() { printf '\033]133;C\007'; }; precmd_functions=(__kun_precmd "${precmd_functions[@]}"); preexec_functions+=(__kun_preexec); PROMPT="${PROMPT}%{$(printf '\033]133;B\007')%}"; __kun_blocks=1; "#,
     r#"elif [ -n "${BASH_VERSION-}" ]; then PROMPT_COMMAND="__kun_precmd;${PROMPT_COMMAND-}"; PS1="${PS1}"'\[\e]133;B\a\]'; PS0='\e]133;C\a'"${PS0-}"; __kun_blocks=1; fi; fi"#
 );
+
+pub(crate) fn integration_script() -> String {
+    super::internal_script::setup(INTEGRATION)
+}
 
 const MAX_LINE: usize = 4096;
 const MAX_OUTPUT: usize = 8192;
@@ -536,8 +540,8 @@ impl TerminalView {
         }
     }
 
-    pub(crate) fn enable_shell_integration(&mut self, cx: &mut Context<Self>) {
-        self.run_command_snippet(INTEGRATION, cx);
+    pub(crate) fn enable_shell_integration(&mut self, script: &str, cx: &mut Context<Self>) {
+        self.run_command_snippet(script, cx);
         self.command_history.stream.forget();
         self.command_history.stream.prompt = None;
     }

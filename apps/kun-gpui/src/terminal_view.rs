@@ -2,6 +2,7 @@ mod interaction;
 mod aliases;
 mod command_capture;
 mod command_run;
+mod internal_script;
 mod directory;
 pub(crate) mod history;
 mod output;
@@ -438,7 +439,7 @@ impl TerminalView {
     fn mark_closed(&mut self, reason: &str, cx: &mut Context<Self>) {
         self.pending_directory = None;
         self.close_history_block(cx);
-        self.command_run = None;
+        self.take_command_run();
         self.switch_feedback = None;
         self.clear_alias_inject();
         if let Some(capture) = self.capture.take() {

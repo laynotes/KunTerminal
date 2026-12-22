@@ -4,6 +4,7 @@ use kun_proto::CustomCommand;
 use uuid::Uuid;
 use vte::Perform;
 
+use super::super::internal_script;
 use super::is_password_prompt;
 
 // This name is the only user-controlled word in two nested shell commands.
@@ -70,7 +71,8 @@ pub(super) struct Handshake {
     pub(super) target: String,
     phase: Phase,
     signal: Signal,
-    echo: String,
+    pub(super) echo: String,
+    pub(super) pending_echo: Vec<u8>,
 }
 
 fn quote(text: &str) -> String {
@@ -81,6 +83,27 @@ impl Handshake {
     pub(super) fn new(user: &str) -> (String, Self) {
         debug_assert!(valid_su_user(user));
         let nonce = Uuid::new_v4().simple().to_string();
+        let line = Self::script(user, &nonce, true);
+        (
+            line.clone(),
+            Self {
+                nonce,
+                target: user.to_owned(),
+                phase: Phase::Start,
+                signal: Signal::Waiting,
+                echo: line,
+                pending_echo: Vec::new(),
+            },
+        )
+    }
+
+    pub(super) fn script(user: &str, nonce: &str, tagged: bool) -> String {
+        // The original untagged template is also used to recognize old replays.
+        let filter = if tagged {
+            internal_script::login_filter()
+        } else {
+            String::new()
+        };
         // Run id in the target account's own login shell. --session-command
         // retains the controlling tty when switching to a non-root user.
         // Verify the requested name before allowing an interactive shell.
@@ -92,10 +115,10 @@ impl Handshake {
                 r#"[ "$u" = {1} ] || {{ printf "$k;I\007"; exit 1; }}; "#,
                 r#"[ -t 0 ] && [ -x "$SHELL" ] || exit 1; "#,
                 r#"case "$PWD" in *[[:cntrl:]]*|*%*) ;; *) printf "\033]7;file://localhost%s\007" "$PWD";; esac; "#,
-                r#"printf "$k;V;%s\007" "$u"; "#,
+                r#"printf "$k;V;%s\007" "$u"; {2}"#,
                 r#"case "$SHELL" in */bash|*/zsh) exec "$SHELL" -il;; *) exec "$SHELL" -i;; esac"#,
             ),
-            nonce, user,
+            nonce, user, filter,
         );
         let enter = format!(
             r#"printf "\033]777;KunSu;{nonce};A\007"; exec /bin/su -l --session-command {} {user} </dev/tty"#,
@@ -124,20 +147,11 @@ impl Handshake {
             quote(&bootstrap),
             quote(&enter)
         );
-        (
-            line.clone(),
-            Self {
-                nonce,
-                target: user.to_owned(),
-                phase: Phase::Start,
-                signal: Signal::Waiting,
-                echo: line,
-            },
-        )
-    }
-
-    pub(super) fn echo(&self) -> &str {
-        &self.echo
+        if tagged {
+            internal_script::tagged(&line, nonce)
+        } else {
+            line
+        }
     }
 
     pub(super) fn nonce(&self) -> &str {

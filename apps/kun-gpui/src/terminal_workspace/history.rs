@@ -15,7 +15,7 @@ use kun_proto::command_key;
 use uuid::Uuid;
 
 use super::{KunTheme, PanelScroll, TerminalWorkspace};
-use crate::terminal_view::history::{Block, History, INTEGRATION};
+use crate::terminal_view::history::{Block, History, integration_script};
 use crate::views::controls::{
     compact_button, enter_panel, icon_button, micro_button, notice_notification, small_icon_button,
     toggle_button, warning_notification,
@@ -501,13 +501,14 @@ impl TerminalWorkspace {
             return;
         }
         let session = view.session_id.clone();
+        let script = integration_script();
         let answer = window.prompt(
             PromptLevel::Warning,
             t(
                 "在当前 Bash 或 Zsh 会话启用目录联动和命令分块？",
                 "Enable folder tracking and command blocks for this Bash or Zsh session?",
             ),
-            Some(INTEGRATION),
+            Some(&script),
             &[t("取消", "Cancel"), t("仅本次会话", "This session")],
             cx,
         );
@@ -530,7 +531,7 @@ impl TerminalWorkspace {
                         );
                         return;
                     }
-                    pane.update(cx, |view, cx| view.enable_shell_integration(cx));
+                    pane.update(cx, |view, cx| view.enable_shell_integration(&script, cx));
                     ws.focus_active_terminal(window, cx);
                 });
             }

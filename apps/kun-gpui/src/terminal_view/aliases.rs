@@ -347,6 +347,9 @@ impl TerminalView {
         silent: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        if self.shell == "posix" {
+            script.line = super::internal_script::setup(&script.line);
+        }
         script.line.push('\r');
         if self.transport.write_alias(script.line.as_bytes()).is_err() {
             self.continue_after_alias(after, cx);

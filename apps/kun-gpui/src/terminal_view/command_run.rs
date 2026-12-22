@@ -1,6 +1,8 @@
 //! A run belongs to one live terminal. It only examines output that arrived
 //! since its last write, never the terminal grid, clipboard, AI or old history.
+mod switch_echo;
 mod switch_user;
+pub(super) use switch_echo::compact_replay;
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -368,7 +370,7 @@ impl TerminalView {
         run.timeout = Some(cx.spawn(async move |this, cx| {
             timer.await;
             let _ = this.update(cx, |view, cx| {
-                if let Some(switch) = view.command_run.take().and_then(|run| run.switch) {
+                if let Some(switch) = view.take_command_run().and_then(|run| run.switch) {
                     // Once the credential has been consumed, do not send a
                     // blind Ctrl+C to a potentially active target session.
                     let label = if switch.awaiting_reader() {
@@ -387,12 +389,23 @@ impl TerminalView {
         cx.notify();
     }
 
+    // A cancelled or timed-out match may just be an ordinary partial path.
+    // Never lose it when dropping the command that owns the display buffer.
+    pub(super) fn take_command_run(&mut self) -> Option<CommandRun> {
+        let run = self.command_run.take()?;
+        if let Some(switch) = &run.switch
+            && !switch.pending_echo.is_empty()
+        {
+            self.output.feed(&mut self.engine, &switch.pending_echo);
+        }
+        Some(run)
+    }
+
     // A switch starts a foreground reader with echo disabled. Interrupt it
     // on cancellation so its exit trap restores the user's terminal settings.
     pub(super) fn cancel_command_run(&mut self) -> bool {
         if self
-            .command_run
-            .take()
+            .take_command_run()
             .is_some_and(|run| run.switch.is_some_and(|switch| switch.awaiting_reader()))
         {
             let _ = self.transport.write(b"\x03");
@@ -402,7 +415,7 @@ impl TerminalView {
     }
 
     pub(super) fn cancel_command_with_feedback(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(switch) = self.command_run.take().and_then(|run| run.switch) else {
+        let Some(switch) = self.take_command_run().and_then(|run| run.switch) else {
             return false;
         };
         self.unknown_alias_shell(cx);
@@ -442,19 +455,9 @@ impl TerminalView {
         })
     }
 
-    // Only abbreviate a byte-for-byte echo of the current generated script,
-    // including its unique nonce. Never hide prompts, errors or other output.
-    pub(super) fn compact_switch_echo(&self, bytes: &[u8]) -> Option<Vec<u8>> {
-        let switch = self.command_run.as_ref()?.switch.as_ref()?;
-        if !switch.awaiting_reader() {
-            return None;
-        }
-        let echo = switch.echo().as_bytes();
-        let start = bytes.windows(echo.len()).position(|part| part == echo)?;
-        let mut display = bytes[..start].to_vec();
-        display.extend_from_slice(format!(" su - root → su - {}", switch.target).as_bytes());
-        display.extend_from_slice(&bytes[start + echo.len()..]);
-        Some(display)
+    pub(super) fn compact_switch_echo(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let switch = self.command_run.as_mut()?.switch.as_mut()?;
+        switch.compact_echo(bytes)
     }
 
     pub(super) fn observe_command_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
@@ -477,7 +480,7 @@ impl TerminalView {
         match outcome {
             Match::Waiting => {}
             Match::Failed(message) => {
-                if let Some(switch) = self.command_run.take().and_then(|run| run.switch) {
+                if let Some(switch) = self.take_command_run().and_then(|run| run.switch) {
                     self.show_switch_feedback(message, switch.target, false, cx);
                 }
             }

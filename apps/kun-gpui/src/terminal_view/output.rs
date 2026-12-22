@@ -84,7 +84,8 @@ impl TerminalOutput {
         }
     }
 
-    fn replay(&mut self, engine: &mut AlacrittyEngine, chunks: Vec<ReplayChunk>) {
+    fn replay(&mut self, engine: &mut AlacrittyEngine, mut chunks: Vec<ReplayChunk>) {
+        super::command_run::compact_replay(&mut chunks);
         // The service sends replay before any live bytes. Historical resizes
         // only affect the emulator, never the running PTY.
         self.legacy_restore = None;

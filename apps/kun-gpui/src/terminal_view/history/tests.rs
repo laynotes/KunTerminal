@@ -201,12 +201,20 @@ fn real_shell_setup_tracks_status_and_directory_without_profile_edits() {
         let mut rec = Recorder::default();
         let mut await_prompt = |rec: &mut Recorder, integrated: bool| {
             let deadline = Instant::now() + Duration::from_secs(6);
-            while !rec.stream.idle() || (integrated && !rec.stream.integrated) {
+            // Zsh can draw a lone '%' before it switches the tty into editing
+            // mode. Wait for PS1 so a long setup line isn't truncated by the tty.
+            while !rec.stream.idle()
+                || (integrated && !rec.stream.integrated)
+                || (!integrated && !rec.stream.line.contains("test@machine $"))
+            {
                 let Ok(bytes) =
                     recv.recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 else {
                     let _ = child.kill();
-                    panic!("No prompt from {shell}");
+                    panic!(
+                        "No prompt from {shell}, integrated={integrated}, line={:?}",
+                        rec.stream.line
+                    );
                 };
                 rec.feed(&bytes);
             }
@@ -214,7 +222,7 @@ fn real_shell_setup_tracks_status_and_directory_without_profile_edits() {
         await_prompt(&mut rec, false);
         rec.stream.input(true, false, false);
         writer
-            .write_all(format!("{INTEGRATION}\r").as_bytes())
+            .write_all(format!("{}\r", integration_script()).as_bytes())
             .unwrap();
         await_prompt(&mut rec, true);
         assert!(rec.stream.integrated && rec.stream.finished.is_none());
@@ -251,5 +259,101 @@ fn real_shell_setup_tracks_status_and_directory_without_profile_edits() {
                 .ends_with(b"/work % area"),
             "{shell}"
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn internal_setup_stays_out_of_another_shells_history() {
+    use crate::terminal_view::internal_script;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    for (shell, control, preload) in [
+        ("/bin/bash", "", false),
+        ("/bin/bash", "ignoreboth", false),
+        ("/bin/bash", "", true),
+        ("/bin/zsh", "setopt INC_APPEND_HISTORY_TIME", false),
+        ("/bin/zsh", "setopt SHARE_HISTORY", true),
+        ("/bin/zsh", "setopt SHARE_HISTORY HIST_REDUCE_BLANKS", true),
+    ] {
+        if !std::path::Path::new(shell).is_file() {
+            continue;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let history = home.path().join("history");
+        std::fs::write(&history, "echo old-command\n").unwrap();
+        let run = |input: &str| {
+            let mut cmd = Command::new(shell);
+            cmd.env_clear()
+                .current_dir(home.path())
+                .env("HOME", home.path())
+                .env("SHELL", shell)
+                .env("ZDOTDIR", home.path())
+                .env("HISTFILE", &history)
+                .env("HISTSIZE", "100")
+                .env("TERM", "dumb")
+                .env("PATH", "/usr/bin:/bin");
+            let (flags, init) = if shell == "/bin/zsh" {
+                cmd.env("HISTORY_IGNORE", "echo skip-*");
+                ("-f -i", format!("SAVEHIST=100; {control}\n"))
+            } else {
+                cmd.env("HISTCONTROL", control)
+                    .env("HISTIGNORE", "echo skip-*");
+                ("--noprofile --norc -i", String::new())
+            };
+            if preload {
+                cmd.arg("-c").arg(format!(
+                    "{}exec \"$SHELL\" {flags}",
+                    internal_script::login_filter()
+                ));
+            } else {
+                cmd.args(flags.split_whitespace());
+            }
+            let mut child = cmd
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "{init}{input}\nexit").unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{shell} {control}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+
+        let setup = internal_script::setup(" alias tde='echo alias-ok'");
+        let cleanup = internal_script::setup(" unalias tde");
+        let first = run(&format!(
+            "echo before\n{setup}\ntde\n{cleanup}\necho skip-me\nalias mine='echo manual'\necho after"
+        ));
+        assert!(
+            first.lines().any(|line| line == "alias-ok"),
+            "{shell} {control}"
+        );
+        let saved = std::fs::read_to_string(&history).unwrap();
+        // -f skips zsh's normal startup import, so explicitly read the file.
+        let second = run(if shell == "/bin/zsh" {
+            "fc -R \"$HISTFILE\"\nfc -ln 1"
+        } else {
+            "fc -ln 1"
+        });
+        for text in [&saved, &second] {
+            for manual in [
+                "echo old-command",
+                "echo before",
+                "tde",
+                "alias mine='echo manual'",
+                "echo after",
+            ] {
+                assert!(text.contains(manual), "{shell} {control}: {text}");
+            }
+            assert!(
+                !text.contains("__KUN_INTERNAL_")
+                    && !text.contains("alias-ok")
+                    && !text.contains("skip-me"),
+                "{shell} {control}: {text}"
+            );
+        }
     }
 }

@@ -15,6 +15,11 @@ pub fn default_shell_command() -> CommandBuilder {
     cmd.env("SHELL", &shell);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    // Zsh may append to the shared file before executing the very first
+    // command. Install a narrow filter in the child environment up front.
+    if let Some(name) = Path::new(&shell).file_name().and_then(|s| s.to_str()) {
+        configure_internal_history(&mut cmd, name);
+    }
 
     // Match the Go implementation: skip the PowerShell logo on Windows.
     #[cfg(windows)]
@@ -50,6 +55,32 @@ pub fn default_shell_command() -> CommandBuilder {
     }
 
     cmd
+}
+
+// Match the leading space, setup tag and guard, never a manual "alias" or "su".
+// Bash uses ':' to separate patterns, so match that one character with '?'.
+pub const BASH_SETUP_PATTERN: &str = " ? __KUN_INTERNAL_*; if *";
+// HIST_REDUCE_BLANKS can remove the initial space before the filter runs.
+pub const ZSH_SETUP_PATTERN: &str = "( |): __KUN_INTERNAL_*; if *";
+
+fn configure_internal_history(cmd: &mut CommandBuilder, shell: &str) {
+    let (key, pattern) = match shell {
+        "bash" => ("HISTIGNORE", BASH_SETUP_PATTERN),
+        "zsh" => ("HISTORY_IGNORE", ZSH_SETUP_PATTERN),
+        _ => return,
+    };
+    let Some(old) = cmd.get_env(key).unwrap_or_default().to_str() else {
+        return;
+    };
+    if old.contains(pattern) {
+        return;
+    }
+    let filter = match (old, shell) {
+        ("", _) => pattern.to_owned(),
+        (_, "bash") => format!("{old}:{pattern}"),
+        _ => format!("({old}|{pattern})"),
+    };
+    cmd.env(key, filter);
 }
 
 /// Shell family of the default local shell, used for alias injection.
@@ -169,6 +200,25 @@ fn enrich_macos_path(current: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn internal_history_filter_keeps_existing_rules() {
+        for (shell, key, expected) in [
+            ("bash", "HISTIGNORE", format!("ls:pwd:{BASH_SETUP_PATTERN}")),
+            (
+                "zsh",
+                "HISTORY_IGNORE",
+                format!("(ls:pwd|{ZSH_SETUP_PATTERN})"),
+            ),
+            ("fish", "HISTORY_IGNORE", "ls:pwd".to_owned()),
+        ] {
+            let mut cmd = CommandBuilder::new(shell);
+            cmd.env(key, "ls:pwd");
+            configure_internal_history(&mut cmd, shell);
+            configure_internal_history(&mut cmd, shell);
+            assert_eq!(cmd.get_env(key).unwrap(), expected.as_str());
+        }
+    }
 
     #[test]
     fn enriches_path_without_duplicates() {

@@ -149,6 +149,16 @@ impl TerminalTransport for Writes {
             return Err(PtyError::Write("test failure".into()));
         }
         self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Check the generated prefix separately, then keep all existing
+        // byte-for-byte assertions for the actual alias definitions.
+        let line = std::str::from_utf8(bytes).unwrap();
+        if let Some(tagged) = line.strip_prefix(" : __KUN_INTERNAL_") {
+            let (id, _) = tagged.split_once(';').unwrap();
+            assert_eq!(id.len(), 32);
+            assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+            let prefix = crate::terminal_view::internal_script::tagged("", id);
+            return self.write(line.strip_prefix(&prefix).unwrap().as_bytes());
+        }
         self.write(bytes)
     }
     fn resize(&self, _: u16, _: u16) -> Result<(), PtyError> {
@@ -392,6 +402,7 @@ impl Session {
         assert!(command.contains("exec /bin/su -l --session-command"));
         assert!(command.contains(" capaa </dev/tty"));
         let nonce = &command.split_once("KunSu;").unwrap().1[..32];
+        assert!(command.starts_with(&format!(" : __KUN_INTERNAL_{nonce}; ")));
         let signal = format!("\x1b]777;KunSu;{nonce};R\x07");
         assert!(!command.contains(&signal));
         (command, signal)
@@ -1635,4 +1646,72 @@ fn alias_write_failures_preserve_followups_and_retry_only_queued_edits(cx: &mut 
     s.assert_alias_writes(0);
     s.output("\r\nuser@host /srv % ", cx);
     s.assert_alias_writes(1);
+}
+
+fn wrapped_switch_echo(command: &str, zsh: bool) -> String {
+    let mut echo = String::new();
+    for (i, ch) in command.trim_end_matches('\r').chars().enumerate() {
+        if (i + "[clog@MCDCAP ~]$ ".len()) % 80 == 0 {
+            echo.push_str(" \r");
+            if zsh {
+                echo.push_str("\x1b[K");
+                echo.push(ch);
+                echo.push('\r');
+            }
+        }
+        echo.push(ch);
+    }
+    echo.push_str("\r\n");
+    echo
+}
+
+#[gpui_kit::test]
+fn switch_compacts_fragmented_readline_and_zsh_echo_only(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    for zsh in [false, true] {
+        let (command, ready) = s.start_switch(true, cx);
+        s.output("\x1b[2J\x1b[HLast login: today\r\n[clog@MCDCAP ~]$ ", cx);
+        for packet in wrapped_switch_echo(&command, zsh).as_bytes().chunks(11) {
+            s.output(std::str::from_utf8(packet).unwrap(), cx);
+        }
+        s.output("Password: ", cx);
+        s.assert_input(&[]);
+        s.output(&ready, cx);
+        s.output(&ready, cx);
+        s.assert_input(&[" demo 密码 \r"]);
+        s.output("\r\nsu: Authentication failure\r\n", cx);
+        s.output(&ready.replace(";R\x07", ";X\x07"), cx);
+        s.output("[clog@MCDCAP ~]$ echo ok\r\nok\r\n", cx);
+        s.pane.read_with(cx, |view, _| {
+            let screen = view.ai_context();
+            assert!(screen.contains("Last login: today"));
+            assert_eq!(screen.matches("su - root → su - capaa").count(), 1);
+            assert!(!screen.contains("/bin/bash -pc") && !screen.contains("KunSu;"));
+            assert!(screen.contains("Password:"));
+            assert!(screen.contains("su: Authentication failure"));
+            assert!(screen.contains("echo ok"));
+        });
+        s.writes.0.lock().unwrap().clear();
+    }
+}
+
+#[gpui_kit::test]
+fn restored_switch_echo_is_compact_without_replaying_the_handshake(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, true);
+    let (line, switch) = Handshake::new("capaa");
+    let echo = wrapped_switch_echo(&line, false);
+    let ready = format!("\x1b]777;KunSu;{};R\x07", switch.nonce());
+    s.replay(
+        &format!(
+            "Last login: today\r\n[clog@MCDCAP ~]$ {echo}{ready}Password: \r\n[capaa@MCDCAP ~]$ "
+        ),
+        cx,
+    );
+    s.assert_input(&[]);
+    s.pane.read_with(cx, |view, _| {
+        let screen = view.ai_context();
+        assert!(screen.contains("su - root → su - capaa"));
+        assert!(!screen.contains("KunSu;") && !screen.contains("/bin/bash -pc"));
+        assert!(screen.contains("Last login: today") && screen.contains("[capaa@MCDCAP ~]$"));
+    });
 }
