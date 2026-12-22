@@ -80,7 +80,9 @@ KunTerminal is a pure-Rust cross-platform desktop tool that combines a local ter
 
 ### MCP server
 
-Enable local access in **Settings → MCP server** and copy the JSON or Codex configuration. In Connections, use **MCP access** for one or more saved SSH connections. Clients can list shared servers, check Linux health and service state, and request separately enabled quick commands. KunTerminal shows the target and command for approval on each run. Access is off by default. Client settings require no SSH credentials. See the [MCP setup guide](docs/en/08-mcp-design.md).
+Enable **Settings → MCP server → Allow local AI clients**, copy the JSON or Codex configuration, and restart the client. The server is off by default. In **Connections**, select one or more servers and use **MCP access** above the list to choose a mode or revoke access. The header checkbox selects only the filtered results. **Allow all SSH connections** also shares future profiles until you turn it off. Clients can see shared aliases, addresses, and ports. KunTerminal handles SSH login, so no SSH credentials are needed in the client configuration.
+
+Under **Access control → Default policy**, choose **Strict**, **Standard (default)**, or **Open**. Individual server modes take precedence. Standard runs routine checks, recognized read-only commands, and file transfers to new paths automatically. It asks before overwrites, interactive terminal use, and other commands. Open automatically approves all available operations on shared servers, including file replacement and shell commands. Use it only with trusted clients. See the [MCP setup guide](docs/en/08-mcp-design.md) for the full policy and tool list.
 
 ### Persistent Sessions and Layout Restore
 

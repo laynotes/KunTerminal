@@ -1,8 +1,8 @@
 mod aliases;
 mod mcp;
-mod steps;
 #[cfg(test)]
 mod scroll_tests;
+mod steps;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
@@ -20,8 +20,8 @@ use uuid::Uuid;
 use self::steps::su_template;
 use self::steps::{StepDraft, SwitchDraft};
 use super::{KunTheme, PanelScroll, TerminalWorkspace};
-use crate::i18n::tr;
 use crate::feedback::{FormError, Timed};
+use crate::i18n::tr;
 use crate::persistence::DesktopRuntime;
 use crate::terminal_view::{TerminalSessionStatus, su_target};
 use crate::views::controls::{
@@ -223,7 +223,12 @@ struct CommandGroupView {
 fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupView> {
     let builtins = BUILTIN
         .iter()
-        .filter(|(id, _, _)| !state.hidden_builtin_commands.iter().any(|hidden| hidden == id))
+        .filter(|(id, _, _)| {
+            !state
+                .hidden_builtin_commands
+                .iter()
+                .any(|hidden| hidden == id)
+        })
         .map(|(id, label, body)| CommandItem {
             id: (*id).into(),
             title: crate::i18n::tr(label).into(),
@@ -317,7 +322,8 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
                 });
             }
         }
-        groups.retain(|group| !group.items.is_empty() || group.title.to_lowercase().contains(query));
+        groups
+            .retain(|group| !group.items.is_empty() || group.title.to_lowercase().contains(query));
     }
     groups
 }
@@ -325,7 +331,9 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
 fn remove_custom_group(state: &mut CommandState, group_id: &str) -> usize {
     state.groups.retain(|group| group.id != group_id);
     let before = state.commands.len();
-    state.commands.retain(|command| command.group_id != group_id);
+    state
+        .commands
+        .retain(|command| command.group_id != group_id);
     let removed_commands = before - state.commands.len();
     if state.collapsed_groups.open_key == format!("custom-{group_id}") {
         state.collapsed_groups.open_key.clear();
@@ -432,7 +440,9 @@ impl TerminalWorkspace {
             }
             Err(err) => {
                 self.command_panel.error = Some(FormError::Operation(Timed::new(
-                    err.to_string(), cx, |ws| ws.command_panel.error = None,
+                    err.to_string(),
+                    cx,
+                    |ws| ws.command_panel.error = None,
                 )));
                 if self.command_panel.draft.is_none() {
                     self.command_panel.scroll.request("error".into());
@@ -943,7 +953,9 @@ impl TerminalWorkspace {
                                     .child(header_subtitle),
                             ),
                     )
-                    .when(panel.draft.is_none() && panel.alias_draft.is_none(), |el| el.child(add))
+                    .when(panel.draft.is_none() && panel.alias_draft.is_none(), |el| {
+                        el.child(add)
+                    })
                     .child(
                         icon_button("commands-clear", IconName::Eraser, crate::i18n::tr("清屏"))
                             .disabled(!session_active)
@@ -970,39 +982,41 @@ impl TerminalWorkspace {
                 .child(self.render_alias_draft(theme, cx))
                 .into_any_element();
         }
-        let header = header.child(self.render_command_tabs(
-            total_commands,
-            alias_total,
-            theme,
-            cx,
-        ));
+        let header = header.child(self.render_command_tabs(total_commands, alias_total, theme, cx));
         let panel = header
             .child(
-                div().px(px(12.0)).pt(px(8.0)).pb(px(8.0)).flex_shrink_0().child(
-                    Input::new(&panel.search)
-                        .small()
-                        .aria_label(crate::i18n::tr("搜索命令"))
-                        .prefix(
-                            Icon::new(IconName::Search)
-                                .size(px(14.0))
-                                .text_color(theme.secondary_text()),
-                        )
-                        .when(searched, |el| {
-                            el.suffix(
-                                small_icon_button(
-                                    "commands-clear-search",
-                                    IconName::X,
-                                    crate::i18n::tr("清除搜索"),
-                                )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.command_panel.search.update(cx, |input, cx| {
-                                            input.set_value("", window, cx)
-                                        });
-                                        this.focus_command_search(window, cx);
-                                    })),
+                div()
+                    .px(px(12.0))
+                    .pt(px(8.0))
+                    .pb(px(8.0))
+                    .flex_shrink_0()
+                    .child(
+                        Input::new(&panel.search)
+                            .small()
+                            .aria_label(crate::i18n::tr("搜索命令"))
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .size(px(14.0))
+                                    .text_color(theme.secondary_text()),
                             )
-                        }),
-                ),
+                            .when(searched, |el| {
+                                el.suffix(
+                                    small_icon_button(
+                                        "commands-clear-search",
+                                        IconName::X,
+                                        crate::i18n::tr("清除搜索"),
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.command_panel.search.update(cx, |input, cx| {
+                                                input.set_value("", window, cx)
+                                            });
+                                            this.focus_command_search(window, cx);
+                                        },
+                                    )),
+                                )
+                            }),
+                    ),
             )
             .child(if panel.tab == PanelTab::Aliases {
                 panel.scroll.viewport(
@@ -1011,280 +1025,292 @@ impl TerminalWorkspace {
                 )
             } else {
                 panel.scroll.viewport(
-                "commands-list-viewport",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .px(px(12.0))
-                    .pb(px(12.0))
-                    .when_some(panel.error.as_deref(), |el, err| {
-                        el.child(panel.scroll.reveal_start(
-                            "error",
-                            div()
-                                .flex_shrink_0()
-                                .px(px(8.0))
-                                .py(px(6.0))
-                                .rounded(px(5.0))
-                                .bg(theme.danger_soft)
-                                .text_xs()
-                                .text_color(theme.error_text())
-                                .child(crate::i18n::error(&err)),
-                        ))
-                    })
-                    .when(groups.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .px(px(4.0))
-                                .py(px(18.0))
-                                .text_center()
-                                .text_xs()
-                                .text_color(theme.secondary_text())
-                                .child(crate::i18n::tr("无匹配命令")),
-                        )
-                    })
-                    .children(groups.into_iter().map(|group| {
-                        let open = searched
-                            || panel.state.collapsed_groups.open_key == group.key
-                            || (group.key == "builtin"
-                                && panel.state.collapsed_groups.open_key.is_empty());
-                        let confirming_delete = group.custom_group_id.as_ref().is_some_and(|gid| {
-                            matches!(
-                                &panel.pending_delete,
-                                Some(PendingDelete::Group(pending)) if pending == gid
-                            )
-                        });
-                        let is_builtin = group.key == "builtin";
-                        let key = group.key.clone();
-                        let count = group.items.len();
-                        let total_count = group.total_count;
-                        let custom_group_id = group.custom_group_id.clone();
-                        let group_title = group.title.clone();
-                        let group_icon = if is_builtin {
-                            IconName::Terminal
-                        } else if open {
-                            IconName::FolderOpen
-                        } else {
-                            IconName::Folder
-                        };
-                        let accent = if open {
-                            theme.accent_text()
-                        } else {
-                            theme.secondary_text()
-                        };
-                        let confirm_text = if total_count == 0 {
-                            if crate::i18n::english() {
-                                format!("Delete group “{}”?", group.title)
-                            } else {
-                                format!("确定删除分组「{}」？", group.title)
-                            }
-                        } else if crate::i18n::english() {
-                            let noun = if total_count == 1 {
-                                "command"
-                            } else {
-                                "commands"
-                            };
-                            format!(
-                                "Delete group “{}” and {} {noun}?",
-                                group.title, total_count
-                            )
-                        } else {
-                            format!(
-                                "确定删除分组「{}」及其中 {} 条命令？",
-                                group.title, total_count
-                            )
-                        };
-                        div()
-                            .id(SharedString::from(format!("command-group-{}", group.key)))
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .child(
-                                div()
-                                    .group("command-group-row")
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .h(px(34.0))
-                                    .px(px(6.0))
-                                    .rounded(px(7.0))
-                                    .border_1()
-                                    .border_color(if open || confirming_delete {
-                                        theme.line_soft
-                                    } else {
-                                        gpui_kit::transparent_black()
-                                    })
-                                    .bg(if open || confirming_delete {
-                                        theme.canvas
-                                    } else {
-                                        gpui_kit::transparent_black()
-                                    })
-                                    .hover(|el| {
-                                        el.bg(theme.surface_hover).border_color(theme.line_soft)
-                                    })
-                                    .child(
-                                        gpui_kit::base::Button::new(SharedString::from(format!(
-                                            "toggle-{}",
-                                            group.key
-                                        )))
-                                        .accessibility_label(group.title.clone())
-                                        .disabled(searched)
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h_full()
-                                        .px(px(2.0))
+                    "commands-list-viewport",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .px(px(12.0))
+                        .pb(px(12.0))
+                        .when_some(panel.error.as_deref(), |el, err| {
+                            el.child(
+                                panel.scroll.reveal_start(
+                                    "error",
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(8.0))
+                                        .py(px(6.0))
                                         .rounded(px(5.0))
-                                        .border_1()
-                                        .border_color(gpui_kit::transparent_black())
-                                        .focus_visible(|el| el.border_color(theme.primary))
-                                        .when(!searched, |el| el.cursor_pointer())
+                                        .bg(theme.danger_soft)
+                                        .text_xs()
+                                        .text_color(theme.error_text())
+                                        .child(crate::i18n::error(&err)),
+                                ),
+                            )
+                        })
+                        .when(groups.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .px(px(4.0))
+                                    .py(px(18.0))
+                                    .text_center()
+                                    .text_xs()
+                                    .text_color(theme.secondary_text())
+                                    .child(crate::i18n::tr("无匹配命令")),
+                            )
+                        })
+                        .children(groups.into_iter().map(|group| {
+                            let open = searched
+                                || panel.state.collapsed_groups.open_key == group.key
+                                || (group.key == "builtin"
+                                    && panel.state.collapsed_groups.open_key.is_empty());
+                            let confirming_delete =
+                                group.custom_group_id.as_ref().is_some_and(|gid| {
+                                    matches!(
+                                        &panel.pending_delete,
+                                        Some(PendingDelete::Group(pending)) if pending == gid
+                                    )
+                                });
+                            let is_builtin = group.key == "builtin";
+                            let key = group.key.clone();
+                            let count = group.items.len();
+                            let total_count = group.total_count;
+                            let custom_group_id = group.custom_group_id.clone();
+                            let group_title = group.title.clone();
+                            let group_icon = if is_builtin {
+                                IconName::Terminal
+                            } else if open {
+                                IconName::FolderOpen
+                            } else {
+                                IconName::Folder
+                            };
+                            let accent = if open {
+                                theme.accent_text()
+                            } else {
+                                theme.secondary_text()
+                            };
+                            let confirm_text = if total_count == 0 {
+                                if crate::i18n::english() {
+                                    format!("Delete group “{}”?", group.title)
+                                } else {
+                                    format!("确定删除分组「{}」？", group.title)
+                                }
+                            } else if crate::i18n::english() {
+                                let noun = if total_count == 1 {
+                                    "command"
+                                } else {
+                                    "commands"
+                                };
+                                format!(
+                                    "Delete group “{}” and {} {noun}?",
+                                    group.title, total_count
+                                )
+                            } else {
+                                format!(
+                                    "确定删除分组「{}」及其中 {} 条命令？",
+                                    group.title, total_count
+                                )
+                            };
+                            div()
+                                .id(SharedString::from(format!("command-group-{}", group.key)))
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .group("command-group-row")
                                         .flex()
                                         .items_center()
-                                        .justify_start()
-                                        .gap(px(6.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.command_panel.dismiss_delete();
-                                            if !open {
-                                                this.command_panel.scroll.request(key.clone());
-                                            }
-                                            let key = key.clone();
-                                            this.change_commands(
-                                                |state| {
-                                                    state.collapsed_groups.open_key = if open {
-                                                        "closed".into()
-                                                    } else {
-                                                        key
-                                                    };
-                                                },
-                                                cx,
-                                            );
-                                        }))
+                                        .gap(px(4.0))
+                                        .h(px(34.0))
+                                        .px(px(6.0))
+                                        .rounded(px(7.0))
+                                        .border_1()
+                                        .border_color(if open || confirming_delete {
+                                            theme.line_soft
+                                        } else {
+                                            gpui_kit::transparent_black()
+                                        })
+                                        .bg(if open || confirming_delete {
+                                            theme.canvas
+                                        } else {
+                                            gpui_kit::transparent_black()
+                                        })
+                                        .hover(|el| {
+                                            el.bg(theme.surface_hover).border_color(theme.line_soft)
+                                        })
                                         .child(
-                                            Icon::new(if open {
-                                                IconName::ChevronDown
-                                            } else {
-                                                IconName::ChevronRight
-                                            })
-                                            .size(px(13.0))
-                                            .flex_shrink_0()
-                                            .text_color(accent),
-                                        )
-                                        .child(
-                                            Icon::new(group_icon)
+                                            gpui_kit::base::Button::new(SharedString::from(
+                                                format!("toggle-{}", group.key),
+                                            ))
+                                            .accessibility_label(group.title.clone())
+                                            .disabled(searched)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .px(px(2.0))
+                                            .rounded(px(5.0))
+                                            .border_1()
+                                            .border_color(gpui_kit::transparent_black())
+                                            .focus_visible(|el| el.border_color(theme.primary))
+                                            .when(!searched, |el| el.cursor_pointer())
+                                            .flex()
+                                            .items_center()
+                                            .justify_start()
+                                            .gap(px(6.0))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.command_panel.dismiss_delete();
+                                                if !open {
+                                                    this.command_panel.scroll.request(key.clone());
+                                                }
+                                                let key = key.clone();
+                                                this.change_commands(
+                                                    |state| {
+                                                        state.collapsed_groups.open_key = if open {
+                                                            "closed".into()
+                                                        } else {
+                                                            key
+                                                        };
+                                                    },
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                Icon::new(if open {
+                                                    IconName::ChevronDown
+                                                } else {
+                                                    IconName::ChevronRight
+                                                })
                                                 .size(px(13.0))
                                                 .flex_shrink_0()
                                                 .text_color(accent),
+                                            )
+                                            .child(
+                                                Icon::new(group_icon)
+                                                    .size(px(13.0))
+                                                    .flex_shrink_0()
+                                                    .text_color(accent),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(if open {
+                                                        theme.text
+                                                    } else {
+                                                        theme.muted_strong
+                                                    })
+                                                    .child(group.title.clone()),
+                                            ),
                                         )
+                                        .when_some(custom_group_id.clone(), |el, gid| {
+                                            let add_name = group_title.clone();
+                                            let del_gid = gid;
+                                            el.child(
+                                                small_icon_button(
+                                                    SharedString::from(format!(
+                                                        "group-add-{}",
+                                                        group.key
+                                                    )),
+                                                    IconName::Plus,
+                                                    crate::i18n::tr("在此分组新建命令"),
+                                                )
+                                                .opacity(0.0)
+                                                .group_hover("command-group-row", |el| {
+                                                    el.opacity(1.0)
+                                                })
+                                                .focus_visible(|el| el.opacity(1.0))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.open_command_draft(
+                                                            Some(CustomCommand::default()),
+                                                            Some(add_name.clone()),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                            )
+                                            .child(
+                                                small_icon_button(
+                                                    SharedString::from(format!(
+                                                        "group-delete-{}",
+                                                        group.key
+                                                    )),
+                                                    IconName::Trash,
+                                                    crate::i18n::tr("删除分组"),
+                                                )
+                                                .tint(theme.danger_soft, theme.error_text())
+                                                .when(!confirming_delete, |btn| {
+                                                    btn.opacity(0.0)
+                                                        .group_hover("command-group-row", |el| {
+                                                            el.opacity(1.0)
+                                                        })
+                                                        .focus_visible(|el| el.opacity(1.0))
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.request_delete(
+                                                        PendingDelete::Group(del_gid.clone()),
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                        })
+                                        .when(is_builtin && has_hidden, |el| {
+                                            el.child(
+                                                small_icon_button(
+                                                    "group-restore-builtins",
+                                                    IconName::Undo2,
+                                                    crate::i18n::tr("恢复内置命令"),
+                                                )
+                                                .opacity(0.0)
+                                                .group_hover("command-group-row", |el| {
+                                                    el.opacity(1.0)
+                                                })
+                                                .focus_visible(|el| el.opacity(1.0))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.change_commands(
+                                                        |state| {
+                                                            state.hidden_builtin_commands.clear()
+                                                        },
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                        })
                                         .child(
                                             div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_xs()
+                                                .flex_shrink_0()
+                                                .min_w(px(22.0))
+                                                .h(px(18.0))
+                                                .px(px(6.0))
+                                                .rounded_full()
+                                                .bg(if open {
+                                                    theme.primary_soft
+                                                } else {
+                                                    theme.canvas
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(10.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(if open {
-                                                    theme.text
+                                                    theme.accent_text()
                                                 } else {
-                                                    theme.muted_strong
+                                                    theme.secondary_text()
                                                 })
-                                                .child(group.title.clone()),
+                                                .child(count.to_string()),
                                         ),
-                                    )
-                                    .when_some(custom_group_id.clone(), |el, gid| {
-                                        let add_name = group_title.clone();
-                                        let del_gid = gid;
-                                        el.child(
-                                            small_icon_button(
-                                                SharedString::from(format!(
-                                                    "group-add-{}",
-                                                    group.key
-                                                )),
-                                                IconName::Plus,
-                                                crate::i18n::tr("在此分组新建命令"),
-                                            )
-                                            .opacity(0.0)
-                                            .group_hover("command-group-row", |el| el.opacity(1.0))
-                                            .focus_visible(|el| el.opacity(1.0))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_command_draft(
-                                                    Some(CustomCommand::default()),
-                                                    Some(add_name.clone()),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                        )
-                                        .child(
-                                            small_icon_button(
-                                                SharedString::from(format!(
-                                                    "group-delete-{}",
-                                                    group.key
-                                                )),
-                                                IconName::Trash,
-                                                crate::i18n::tr("删除分组"),
-                                            )
-                                            .tint(theme.danger_soft, theme.error_text())
-                                            .when(!confirming_delete, |btn| {
-                                                btn.opacity(0.0)
-                                                    .group_hover("command-group-row", |el| {
-                                                        el.opacity(1.0)
-                                                    })
-                                                    .focus_visible(|el| el.opacity(1.0))
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.request_delete(PendingDelete::Group(del_gid.clone()), cx);
-                                            })),
-                                        )
-                                    })
-                                    .when(is_builtin && has_hidden, |el| {
-                                        el.child(
-                                            small_icon_button(
-                                                "group-restore-builtins",
-                                                IconName::Undo2,
-                                                crate::i18n::tr("恢复内置命令"),
-                                            )
-                                            .opacity(0.0)
-                                            .group_hover("command-group-row", |el| el.opacity(1.0))
-                                            .focus_visible(|el| el.opacity(1.0))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.change_commands(
-                                                    |state| state.hidden_builtin_commands.clear(),
-                                                    cx,
-                                                );
-                                            })),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .min_w(px(22.0))
-                                            .h(px(18.0))
-                                            .px(px(6.0))
-                                            .rounded_full()
-                                            .bg(if open {
-                                                theme.primary_soft
-                                            } else {
-                                                theme.canvas
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(px(10.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(if open {
-                                                theme.accent_text()
-                                            } else {
-                                                theme.secondary_text()
-                                            })
-                                            .child(count.to_string()),
-                                    ),
-                            )
-                            .when(confirming_delete, |el| {
-                                let confirm_gid = custom_group_id.clone().unwrap_or_default();
-                                let confirm_name = group.title.clone();
-                                el.child(
-                                    div().ml(px(6.0)).child(render_delete_confirm(
+                                )
+                                .when(confirming_delete, |el| {
+                                    let confirm_gid = custom_group_id.clone().unwrap_or_default();
+                                    let confirm_name = group.title.clone();
+                                    el.child(div().ml(px(6.0)).child(render_delete_confirm(
                                         &panel.scroll,
                                         &format!("group-{}", group.key),
                                         confirm_text,
@@ -1301,83 +1327,89 @@ impl TerminalWorkspace {
                                                 cx,
                                             );
                                         }),
-                                    )),
-                                )
-                            })
-                            .when(open && count == 0 && !searched && !confirming_delete, |el| {
-                                let empty_name = group.title.clone();
-                                let empty_key = group.key.clone();
-                                el.child(
-                                    div()
-                                        .ml(px(6.0))
-                                        .px(px(10.0))
-                                        .py(px(10.0))
-                                        .rounded(px(7.0))
-                                        .border_1()
-                                        .border_color(theme.line_soft)
-                                        .bg(theme.canvas)
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .child(
+                                    )))
+                                })
+                                .when(
+                                    open && count == 0 && !searched && !confirming_delete,
+                                    |el| {
+                                        let empty_name = group.title.clone();
+                                        let empty_key = group.key.clone();
+                                        el.child(
                                             div()
-                                                .text_xs()
-                                                .text_color(theme.secondary_text())
-                                                .child(crate::i18n::tr("该分组暂无命令")),
+                                                .ml(px(6.0))
+                                                .px(px(10.0))
+                                                .py(px(10.0))
+                                                .rounded(px(7.0))
+                                                .border_1()
+                                                .border_color(theme.line_soft)
+                                                .bg(theme.canvas)
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.secondary_text())
+                                                        .child(crate::i18n::tr("该分组暂无命令")),
+                                                )
+                                                .when(custom_group_id.is_some(), |el| {
+                                                    el.child(
+                                                        micro_button(
+                                                            SharedString::from(format!(
+                                                                "empty-add-{empty_key}"
+                                                            )),
+                                                            crate::i18n::tr("添加命令"),
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.open_command_draft(
+                                                                    Some(CustomCommand::default()),
+                                                                    Some(empty_name.clone()),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                    )
+                                                })
+                                                .when(is_builtin && has_hidden, |el| {
+                                                    el.child(
+                                                        micro_button(
+                                                            "empty-restore-builtins",
+                                                            crate::i18n::tr("恢复内置命令"),
+                                                        )
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.change_commands(
+                                                                |state| {
+                                                                    state
+                                                                        .hidden_builtin_commands
+                                                                        .clear()
+                                                                },
+                                                                cx,
+                                                            );
+                                                        })),
+                                                    )
+                                                }),
                                         )
-                                        .when(custom_group_id.is_some(), |el| {
-                                            el.child(
-                                                micro_button(
-                                                    SharedString::from(format!(
-                                                        "empty-add-{empty_key}"
-                                                    )),
-                                                    crate::i18n::tr("添加命令"),
-                                                )
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.open_command_draft(
-                                                        Some(CustomCommand::default()),
-                                                        Some(empty_name.clone()),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })),
-                                            )
-                                        })
-                                        .when(is_builtin && has_hidden, |el| {
-                                            el.child(
-                                                micro_button(
-                                                    "empty-restore-builtins",
-                                                    crate::i18n::tr("恢复内置命令"),
-                                                )
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.change_commands(
-                                                        |state| {
-                                                            state.hidden_builtin_commands.clear()
-                                                        },
-                                                        cx,
-                                                    );
-                                                })),
-                                            )
-                                        }),
+                                    },
                                 )
-                            })
-                            .when(open && !group.items.is_empty(), |el| {
-                                el.child(
-                                    div().pl(px(6.0)).flex().flex_col().gap(px(5.0)).children(
-                                        group.items.into_iter().map(|item| {
-                                            self.render_command_item(
-                                                item,
-                                                session_active,
-                                                theme,
-                                                cx,
-                                            )
-                                        }),
-                                    ),
-                                )
-                            })
-                            .map(|block| panel.scroll.reveal_start(&group.key, block))
-                    })),
+                                .when(open && !group.items.is_empty(), |el| {
+                                    el.child(
+                                        div().pl(px(6.0)).flex().flex_col().gap(px(5.0)).children(
+                                            group.items.into_iter().map(|item| {
+                                                self.render_command_item(
+                                                    item,
+                                                    session_active,
+                                                    theme,
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .map(|block| panel.scroll.reveal_start(&group.key, block))
+                        })),
                 )
             });
         if animate_enter {
@@ -1511,7 +1543,8 @@ impl TerminalWorkspace {
                     })
             }))
             .children(draft.command.as_ref().map(|cmd| {
-                cmd.scroll.reveal_start("mode", self.render_command_body(cmd, theme, cx))
+                cmd.scroll
+                    .reveal_start("mode", self.render_command_body(cmd, theme, cx))
             }));
         let editor = if let Some(cmd) = &draft.command
             && cmd.mode == CommandMode::Interactive
@@ -1523,7 +1556,9 @@ impl TerminalWorkspace {
                 .id("commands-editor")
                 .min_h_0()
                 .overflow_y_scroll()
-                .when_some(draft.command.as_ref(), |el, cmd| el.track_scroll(&cmd.scroll.handle))
+                .when_some(draft.command.as_ref(), |el, cmd| {
+                    el.track_scroll(&cmd.scroll.handle)
+                })
                 .child(form)
                 .into_any_element()
         };
@@ -1655,14 +1690,13 @@ impl TerminalWorkspace {
                 let menu = menu.when(!builtin && !interactive, |menu| {
                     let owner = workspace.clone();
                     let command_id = id.clone();
-                    menu.item(
-                        PopupMenuItem::new(mcp::access_label(mcp_allowed))
-                            .on_click(move |_, window, cx| {
-                                let _ = owner.update(cx, |ws, cx| {
-                                    ws.toggle_mcp_command(&command_id, !mcp_allowed, window, cx)
-                                });
-                            }),
-                    )
+                    menu.item(PopupMenuItem::new(mcp::access_label(mcp_allowed)).on_click(
+                        move |_, window, cx| {
+                            let _ = owner.update(cx, |ws, cx| {
+                                ws.toggle_mcp_command(&command_id, !mcp_allowed, window, cx)
+                            });
+                        },
+                    ))
                 });
                 menu.item(
                     PopupMenuItem::new(if builtin {
@@ -1768,7 +1802,9 @@ impl TerminalWorkspace {
                             .when(!session_active, |el| el.text_color(theme.secondary_text()))
                             .child(item.title),
                     )
-                    .when(mcp_allowed, |el| el.child(crate::views::controls::mcp_badge(theme))),
+                    .when(mcp_allowed, |el| {
+                        el.child(crate::views::controls::mcp_badge(theme, None))
+                    }),
             )
             .when(!item.description.is_empty(), |el| {
                 el.child(
@@ -1845,7 +1881,9 @@ impl TerminalWorkspace {
                 ))
             })
             .map(|card| {
-                self.command_panel.scroll.reveal_start(&format!("item-{}", item.id), card)
+                self.command_panel
+                    .scroll
+                    .reveal_start(&format!("item-{}", item.id), card)
             })
     }
 }

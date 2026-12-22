@@ -1,22 +1,52 @@
 use super::*;
-use crate::app::connections::BatchAction;
+use crate::app::connections::{BatchAction, McpAccess};
+use crate::app::mcp::State as McpState;
 use crate::i18n::english;
 use crate::persistence::DesktopRuntime;
 use gpui_kit::{WeakEntity, component::menu::PopupMenu};
+use kun_proto::McpPolicy;
 use marks::Mark;
 
 fn t(zh: &'static str, en: &'static str) -> &'static str {
     if english() { en } else { zh }
 }
 
+fn mcp_locked_label() -> &'static str {
+    t(
+        "请先关闭「全部允许 SSH 连接」",
+        "Turn off “Allow all SSH connections” first",
+    )
+}
+
+pub(super) fn mcp_badge(
+    conn: &Connection,
+    settings: &kun_proto::Settings,
+    theme: &KunTheme,
+) -> AnyElement {
+    let mode = kun_core::mcp::effective_policy(conn, settings);
+    let source = match McpAccess::from_connection(conn) {
+        McpAccess::Mode(_) => t("单独设置", "Individual mode"),
+        _ => t("跟随全局", "Use default"),
+    };
+    crate::views::controls::mcp_badge(theme, Some(mode))
+        .id(SharedString::from(format!("connection-mcp-{}", conn.id)))
+        .tooltip(move |window, cx| {
+            let mode = crate::app::mcp::policy_label(mode);
+            Tooltip::new(format!("MCP · {mode} · {source}")).build(window, cx)
+        })
+        .test_support()
+        .into_any_element()
+}
+
 #[derive(Clone)]
 struct Selection {
     app: WeakEntity<KunTerminalApp>,
     ids: Rc<Vec<String>>,
-    groups: Vec<String>,
+    groups: Rc<[String]>,
     current: Option<String>,
     ssh: bool,
-    mcp_access: Option<bool>,
+    mcp_access: Option<McpAccess>,
+    mcp_ids: Rc<Vec<String>>,
     marks: kun_proto::ConnectionMarks,
     busy: bool,
 }
@@ -30,30 +60,47 @@ impl Selection {
     ) -> Self {
         let mut marks = kun_proto::ConnectionMarks::default();
         for mark in Mark::ALL {
-            mark.set(&mut marks, rows.iter().all(|row| mark.enabled(row.marks)));
+            mark.set(
+                &mut marks,
+                !rows.is_empty() && rows.iter().all(|row| mark.enabled(row.marks)),
+            );
         }
         let current = rows
             .first()
             .map(|row| group_name(row))
             .filter(|key| rows.iter().all(|row| group_name(row) == *key))
             .map(str::to_owned);
+        let eligible: Vec<_> = rows
+            .iter()
+            .copied()
+            .filter(|c| kun_core::mcp::eligible(c))
+            .collect();
         Self {
             app,
             ids: Rc::new(rows.iter().map(|row| row.id.clone()).collect()),
-            groups,
+            groups: groups.into(),
             current,
             ssh: rows.iter().all(|row| !is_ftp(row)),
-            mcp_access: rows
+            mcp_access: eligible
                 .first()
-                .map(|c| c.mcp_allowed)
-                .filter(|allowed| rows.iter().all(|c| c.mcp_allowed == *allowed)),
+                .map(|c| McpAccess::from_connection(c))
+                .filter(|access| {
+                    eligible
+                        .iter()
+                        .all(|c| McpAccess::from_connection(c) == *access)
+                }),
+            mcp_ids: Rc::new(eligible.iter().map(|c| c.id.clone()).collect()),
             marks,
             busy,
         }
     }
 
     fn batch(&self, label: impl Into<SharedString>, action: BatchAction) -> PopupMenuItem {
-        let ids = self.ids.clone();
+        let ids = if matches!(&action, BatchAction::Mcp(_)) {
+            self.mcp_ids.clone()
+        } else {
+            self.ids.clone()
+        };
         let app = self.app.clone();
         PopupMenuItem::new(label)
             .disabled(self.busy)
@@ -108,26 +155,43 @@ impl Selection {
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        if !self.ssh || self.busy {
+        if self.mcp_ids.is_empty() || self.busy {
             return menu;
         }
         let selection = self.clone();
-        menu.submenu(
+        menu.submenu_with_icon(
+            Some(Icon::new(IconName::Link)),
             t("MCP 访问", "MCP access"),
             window,
             cx,
-            move |sub, _, _| {
-                let choice = |label: &'static str, enabled| {
-                    let same = selection.mcp_access == Some(enabled);
-                    selection
-                        .batch(label, BatchAction::Mcp(enabled))
-                        .checked(same)
-                        .disabled(same)
-                };
-                sub.item(choice(t("允许", "Allow"), true))
-                    .item(choice(t("禁止", "Deny"), false))
-            },
+            move |sub, _, cx| selection.mcp_choices(sub, cx),
         )
+    }
+
+    fn mcp_choices(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let state = cx.global::<McpState>();
+        if state.allow_all_ssh {
+            return menu.item(PopupMenuItem::new(mcp_locked_label()).disabled(true));
+        }
+        let mut menu = menu;
+        if self.ids.len() != self.mcp_ids.len() {
+            menu = menu.label(t("仅限可用 SSH 连接", "Eligible SSH connections only"));
+        }
+        if self.mcp_access.is_none() {
+            menu = menu.label(t("所选连接的设置不同", "Mixed access settings"));
+        }
+        let choice = |access: McpAccess| {
+            let same = self.mcp_access == Some(access);
+            self.batch(access.label(state.policy), BatchAction::Mcp(access))
+                .checked(same)
+                .disabled(self.busy || same)
+        };
+        menu.item(choice(McpAccess::Inherit))
+            .item(choice(McpAccess::Mode(McpPolicy::Strict)))
+            .item(choice(McpAccess::Mode(McpPolicy::Standard)))
+            .item(choice(McpAccess::Mode(McpPolicy::Open)))
+            .separator()
+            .item(choice(McpAccess::Deny))
     }
 
     fn more(&self, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
@@ -138,8 +202,7 @@ impl Selection {
         let jump = self.clone();
         let login = self.clone();
         let retry = self.clone();
-        self.mcp_menu(menu, window, cx)
-            .separator()
+        menu.separator()
             .submenu(
                 t("设置跳板机", "Set jump host"),
                 window,
@@ -228,6 +291,7 @@ pub(super) fn toolbar(
     theme: &KunTheme,
     cx: &Context<KunTerminalApp>,
 ) -> AnyElement {
+    let busy = busy || rows.is_empty();
     let selection = Selection::new(cx.weak_entity(), rows, groups.to_vec(), busy);
     let n = rows.len();
     let selected = if english() {
@@ -238,7 +302,14 @@ pub(super) fn toolbar(
     let ids = selection.ids.clone();
     let move_selection = selection.clone();
     let more = selection.clone();
-    let ssh = selection.ssh;
+    let mcp = selection.clone();
+    let locked = cx.global::<McpState>().allow_all_ssh;
+    let connect = if n == 1 {
+        tr("连接")
+    } else {
+        t("批量连接", "Connect all")
+    };
+    let connect_ssh_only = n > 1 && !selection.ssh;
     div()
         .id("connections-selection")
         .flex()
@@ -248,23 +319,37 @@ pub(super) fn toolbar(
         .px(px(14.))
         .py(px(6.))
         .flex_shrink_0()
-        .bg(theme.primary_soft)
+        .when(n > 0, |el| el.bg(theme.primary_soft))
+        .border_b_1()
+        .border_color(theme.line_soft)
         .text_xs()
-        .text_color(theme.accent_text())
+        .text_color(if n > 0 {
+            theme.accent_text()
+        } else {
+            theme.secondary_text()
+        })
         .font_weight(FontWeight::MEDIUM)
         .child(selected)
         .child(
-            micro_button("connections-batch-connect", t("批量连接", "Connect all"))
+            micro_button("connections-batch-connect", connect)
                 .primary()
-                .disabled(!ssh || busy)
-                .when(!ssh, |b| {
+                .disabled(connect_ssh_only || busy)
+                .when(connect_ssh_only, |b| {
                     b.tooltip(t(
                         "批量连接仅支持 SSH，请取消选择 FTP 连接",
                         "Deselect FTP profiles to open SSH tabs",
                     ))
                 })
                 .on_click(cx.listener(move |app, _, window, cx| {
-                    app.run_batch((*ids).clone(), BatchAction::Connect, window, cx)
+                    if let [id] = ids.as_slice() {
+                        app.handle_connection_action(
+                            ConnectionAction::OpenOrConnect(id.clone()),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        app.run_batch((*ids).clone(), BatchAction::Connect, window, cx)
+                    }
                 })),
         )
         .child(
@@ -291,6 +376,16 @@ pub(super) fn toolbar(
             }))
         }))
         .child(
+            micro_button("connections-batch-mcp", t("MCP 访问", "MCP access"))
+                .dropdown_caret(true)
+                .disabled(busy || mcp.mcp_ids.is_empty() || locked)
+                .when(locked, |b| b.tooltip(mcp_locked_label()))
+                .when(!locked && n > 0 && mcp.mcp_ids.is_empty(), |b| {
+                    b.tooltip(t("仅限可用 SSH 连接", "Eligible SSH connections only"))
+                })
+                .dropdown_menu(move |menu, _, cx| mcp.mcp_choices(menu, cx)),
+        )
+        .child(
             micro_button("connections-batch-more", t("更多", "More"))
                 .dropdown_caret(true)
                 .disabled(busy)
@@ -303,6 +398,7 @@ pub(super) fn toolbar(
                 t("取消选择", "Clear selection"),
             )
             .ghost()
+            .disabled(n == 0)
             .on_click(cx.listener(|app, _, window, cx| app.clear_connection_selection(window, cx))),
         )
         .into_any_element()
@@ -387,6 +483,7 @@ pub(super) fn context_menu(
             .move_menu(menu, window, cx)
             .item(selection.mark(Mark::Favorite))
             .item(selection.mark(Mark::Pinned));
+        menu = selection.mcp_menu(menu, window, cx);
         return selection.more(menu, window, cx);
     }
     let item = |label: &'static str, icon: IconName, action: ConnectionAction| {

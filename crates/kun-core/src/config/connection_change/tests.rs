@@ -1,4 +1,5 @@
 use super::{ConnectionChange::*, *};
+use kun_proto::McpPolicy as Policy;
 use serde_json::json;
 
 fn fixture(state: Value) -> (tempfile::TempDir, ConfigStore) {
@@ -360,6 +361,162 @@ fn mcp_grants_are_explicit_atomic_and_bound_to_the_saved_target() {
 }
 
 #[test]
+fn mcp_policy_is_part_of_the_grant_and_only_changes_on_selected_ssh_rows() {
+    let (_dir, store) = fixture(json!({"connections":[
+        {"id":"a","password":"enc:v1:opaque","extra":42},
+        {"id":"b","mcpAllowed":true},
+        {"id":"c","mcpAllowed":true,"mcpPolicy":"strict"},
+        {"id":"demo","demo":true},
+        {"id":"ftp","protocol":"ftp"}
+    ]}));
+    let preview = store.load_readonly().state;
+    assert_eq!(preview.connections[1].mcp_policy, None);
+    for invalid in ["ftp", "demo", "a", "missing"] {
+        unchanged(
+            &store,
+            McpPolicy(vec!["a".into(), invalid.into()], Policy::Open),
+        );
+    }
+    let ids = vec!["a".into(), "b".into()];
+    let open = McpPolicy(ids.clone(), Policy::Open);
+    store
+        .apply_connection_change_checked(&open, &preview)
+        .unwrap();
+    let saved = disk(&store);
+    assert_eq!(saved["connections"][0]["password"], "enc:v1:opaque");
+    assert_eq!(saved["connections"][0]["extra"], 42);
+    assert_eq!(saved["connections"][2]["mcpPolicy"], "strict");
+    for row in &saved["connections"].as_array().unwrap()[..2] {
+        assert_eq!(row["mcpAllowed"], true);
+        assert_eq!(row["mcpPolicy"], "open");
+    }
+    let granted = store.load_readonly().state;
+    store
+        .apply_connection_change(&McpPolicy(ids.clone(), Policy::Standard))
+        .unwrap();
+    assert!(
+        store
+            .apply_connection_change_checked(&open, &granted)
+            .is_err()
+    );
+    store
+        .apply_connection_change(&Mcp(vec!["a".into()], true))
+        .unwrap();
+    let saved = disk(&store);
+    assert_eq!(saved["connections"][0]["mcpAllowed"], true);
+    assert!(saved["connections"][0].get("mcpPolicy").is_none());
+    assert_eq!(saved["connections"][1]["mcpPolicy"], "standard");
+    store.apply_connection_change(&Mcp(ids, false)).unwrap();
+    assert!(disk(&store)["connections"][1].get("mcpPolicy").is_none());
+}
+
+#[test]
+fn mcp_stale_editors_and_copies_cannot_restore_an_override() {
+    let (_dir, store) = fixture(json!({"connections":[
+        {"id":"a","name":"A","host":"host-a","port":22,"username":"ops","protocol":"ssh",
+            "authType":"password","mcpAllowed":true,"mcpPolicy":"open"}
+    ]}));
+    let mut stale = store.load_readonly().state.connections.remove(0);
+    let mut copy = stale.clone();
+    copy.id.clear();
+    let copy = store.save_connection(copy).unwrap();
+    assert!(!copy.mcp_allowed && copy.mcp_policy.is_none());
+    store
+        .apply_connection_change(&McpPolicy(vec!["a".into()], Policy::Standard))
+        .unwrap();
+    stale.name = "Renamed".into();
+    let saved = store.save_connection(stale.clone()).unwrap();
+    assert_eq!(saved.mcp_policy, Some(Policy::Standard));
+    stale.username = "different".into();
+    let changed = store.save_connection(stale).unwrap();
+    assert!(!changed.mcp_allowed && changed.mcp_policy.is_none());
+    assert!(disk(&store)["connections"][0].get("mcpPolicy").is_none());
+}
+
+#[test]
+fn mcp_manual_policy_is_protected_by_global_scope_and_stale_confirmation_checks() {
+    let (_dir, store) = fixture(json!({"connections":[
+        {"id":"a","mcpAllowed":true,"mcpPolicy":"standard"},
+        {"id":"b"}
+    ]}));
+    let preview = store.load_readonly().state;
+    let mut next = Settings {
+        mcp_policy: Policy::Open,
+        ..Default::default()
+    };
+    store.save_preferences(&next, &["mcpPolicy"]).unwrap();
+    let inherit = Mcp(vec!["a".into()], true);
+    assert!(
+        store
+            .apply_connection_change_checked(&inherit, &preview)
+            .is_err()
+    );
+    next.mcp_allow_all_ssh = true;
+    store.save_preferences(&next, &["mcpAllowAllSsh"]).unwrap();
+    unchanged(&store, inherit);
+    unchanged(&store, Mcp(vec!["a".into()], false));
+    unchanged(&store, McpPolicy(vec!["a".into()], Policy::Open));
+    assert!(store.set_all_mcp_connections(false).is_err());
+    next.mcp_allow_all_ssh = false;
+    store.save_preferences(&next, &["mcpAllowAllSsh"]).unwrap();
+    store.set_all_mcp_connections(true).unwrap();
+    let saved = store.load_readonly().state;
+    assert_eq!(saved.connections[0].mcp_policy, Some(Policy::Standard));
+    assert!(saved.connections[1].mcp_allowed && saved.connections[1].mcp_policy.is_none());
+    store.set_all_mcp_connections(false).unwrap();
+    assert!(disk(&store)["connections"][0].get("mcpPolicy").is_none());
+}
+
+#[test]
+fn mcp_bulk_access_targets_only_saved_ssh_connections_and_keeps_other_settings() {
+    let (_dir, store) = fixture(json!({
+        "connections": [
+            {"id":"one","protocol":"ssh","password":"enc:v1:opaque","extra":42},
+            {"id":"two","port":22},
+            {"id":"demo","demo":true},
+            {"id":"ftp","protocol":"ftp"},
+            {"id":"legacy-ftp","port":21},
+            {"id":"unknown","protocol":"other"},
+            {"id":""}
+        ],
+        "custom":{"field":"retained"}
+    }));
+    let mut expected = disk(&store);
+    store.set_all_mcp_connections(true).unwrap();
+    for row in &mut expected["connections"].as_array_mut().unwrap()[..2] {
+        row["mcpAllowed"] = true.into();
+    }
+    assert_eq!(disk(&store), expected);
+    expected["connections"][3]["mcpAllowed"] = true.into();
+    fs::write(store.path(), expected.to_string()).unwrap();
+    store.set_all_mcp_connections(false).unwrap();
+    for index in [0, 1, 3] {
+        expected["connections"][index]["mcpAllowed"] = false.into();
+    }
+    assert_eq!(disk(&store), expected);
+}
+
+#[test]
+fn mcp_bulk_duplicate_ids_fail_before_writing() {
+    let (_dir, store) = fixture(json!({"connections":[
+        {"id":"same","host":"first","mcpAllowed":true},
+        {"id":"same","host":"second"}
+    ]}));
+    let before = disk(&store);
+    assert!(store.set_all_mcp_connections(true).is_err());
+    assert_eq!(disk(&store), before);
+    store.set_all_mcp_connections(false).unwrap();
+    assert!(
+        store
+            .load_readonly()
+            .state
+            .connections
+            .iter()
+            .all(|c| !c.mcp_allowed)
+    );
+}
+
+#[test]
 fn mcp_commands_require_review_after_editing() {
     let (_dir, store) = fixture(json!({"commands":{"commands":[
         {"id":"action","title":"Nginx","command":"systemctl restart nginx.service"}
@@ -384,8 +541,9 @@ fn mcp_commands_require_review_after_editing() {
         .unwrap();
     assert!(!command().mcp_allowed);
     store
-        .update_commands(|s| s.commands[0].command = "echo $TOKEN".into())
+        .update_commands(|s| s.commands[0].command = "echo one\necho two".into())
         .unwrap();
+    assert!(!command().mcp_allowed);
     allow();
     assert!(!command().mcp_allowed);
 }
@@ -401,7 +559,7 @@ fn mcp_rechecks_inherited_and_transitive_jump_routes_after_edits() {
         ],
         "groupJumpHosts":{"dev":"gateway"}
     }));
-    let allow = Mcp(vec!["app".into(), "other".into()], true);
+    let allow = McpPolicy(vec!["app".into(), "other".into()], Policy::Open);
     let shared = || {
         store
             .load_readonly()
@@ -420,6 +578,8 @@ fn mcp_rechecks_inherited_and_transitive_jump_routes_after_edits() {
     outer.host = "replacement".into();
     store.save_connection(outer).unwrap();
     assert_eq!(shared(), ["other"]);
+    assert!(disk(&store)["connections"][0].get("mcpPolicy").is_none());
+    assert_eq!(disk(&store)["connections"][3]["mcpPolicy"], "open");
     store.apply_connection_change(&allow).unwrap();
     store.set_group_jump_host("dev", None).unwrap();
     assert_eq!(shared(), ["other"]);

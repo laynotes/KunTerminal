@@ -88,15 +88,7 @@ impl Drop for SshTransport {
 }
 
 pub(crate) type ForwardedTcpipCallback = Arc<
-    dyn Fn(
-            Channel<client::Msg>,
-            String,
-            u32,
-            String,
-            u32,
-            client::ChannelOpenHandle,
-        ) + Send
-        + Sync,
+    dyn Fn(Channel<client::Msg>, String, u32, String, u32, client::ChannelOpenHandle) + Send + Sync,
 >;
 
 pub(crate) type DisconnectCallback = Arc<dyn Fn() + Send + Sync>;
@@ -254,7 +246,7 @@ impl client::Handler for SshClientHandler {
     }
 }
 
-fn normalized_host_port(conn: &Connection) -> Result<(String, u16, String), CoreError> {
+pub(crate) fn normalized_host_port(conn: &Connection) -> Result<(String, u16, String), CoreError> {
     let host = conn.host.trim();
     let host = host
         .strip_prefix('[')
@@ -276,7 +268,7 @@ fn normalized_host_port(conn: &Connection) -> Result<(String, u16, String), Core
     Ok((host.to_owned(), port, username))
 }
 
-fn resolve_private_key_path(conn: &Connection) -> Result<PathBuf, CoreError> {
+pub(crate) fn resolve_private_key_path(conn: &Connection) -> Result<PathBuf, CoreError> {
     let raw = if !conn.private_key_path.trim().is_empty() {
         conn.private_key_path.trim()
     } else {
@@ -333,7 +325,11 @@ pub(crate) struct AuthenticatedSsh {
 }
 
 pub(crate) async fn disconnect_jump_handles(jump_handles: Vec<client::Handle<SshClientHandler>>) {
-    for handle in jump_handles.into_iter().rev() {
+    disconnect_jump_refs(&jump_handles).await;
+}
+
+pub(crate) async fn disconnect_jump_refs(jump_handles: &[client::Handle<SshClientHandler>]) {
+    for handle in jump_handles.iter().rev() {
         if !handle.is_closed() {
             let _ = tokio::time::timeout(
                 Duration::from_millis(400),
@@ -807,22 +803,35 @@ async fn wait_for_channel_reply(
     }
 }
 
-async fn probe_remote_shell(handle: &client::Handle<SshClientHandler>, command: &str) -> Option<String> {
+async fn probe_remote_shell(
+    handle: &client::Handle<SshClientHandler>,
+    command: &str,
+) -> Option<String> {
     let deadline = Duration::from_millis(750);
-    let mut channel = tokio::time::timeout(deadline, handle.channel_open_session()).await.ok()?.ok()?;
+    let mut channel = tokio::time::timeout(deadline, handle.channel_open_session())
+        .await
+        .ok()?
+        .ok()?;
     let response = tokio::time::timeout(deadline, async {
         channel.exec(true, command).await.ok()?;
         let mut bytes = Vec::new();
         while let Some(message) = channel.wait().await {
             match message {
-                ChannelMsg::Data { data } if bytes.len() + data.len() <= 8192 => bytes.extend_from_slice(&data),
-                ChannelMsg::Data { .. } | ChannelMsg::Failure | ChannelMsg::ExitStatus { exit_status: 1.. } => return None,
+                ChannelMsg::Data { data } if bytes.len() + data.len() <= 8192 => {
+                    bytes.extend_from_slice(&data)
+                }
+                ChannelMsg::Data { .. }
+                | ChannelMsg::Failure
+                | ChannelMsg::ExitStatus { exit_status: 1.. } => return None,
                 ChannelMsg::Eof | ChannelMsg::Close => break,
-                _ => {},
+                _ => {}
             }
         }
         String::from_utf8(bytes).ok()
-    }).await.ok().flatten();
+    })
+    .await
+    .ok()
+    .flatten();
     let _ = channel.close().await;
     response
 }
@@ -863,21 +872,39 @@ pub(crate) async fn exec_remote_probe(
     response
 }
 
-async fn remote_environment(handle: &client::Handle<SshClientHandler>, configured: &str) -> (String, String) {
+async fn remote_environment(
+    handle: &client::Handle<SshClientHandler>,
+    configured: &str,
+) -> (String, String) {
     let mut detected = "auto";
     let mut home = String::new();
-    if let Some(output) = probe_remote_shell(handle, "printf '%s\\n%s\\n' \"$(uname -s)\" \"$HOME\"").await {
+    if let Some(output) =
+        probe_remote_shell(handle, "printf '%s\\n%s\\n' \"$(uname -s)\" \"$HOME\"").await
+    {
         let mut lines = output.lines();
-        detected = match lines.next().unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        detected = match lines
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "linux" => "linux",
             "darwin" => "macos",
-            value if value.starts_with("mingw") || value.starts_with("msys") || value.starts_with("cygwin") => "windows",
+            value
+                if value.starts_with("mingw")
+                    || value.starts_with("msys")
+                    || value.starts_with("cygwin") =>
+            {
+                "windows"
+            }
             _ => "auto",
         };
         home = lines.next().unwrap_or_default().trim_end().to_owned();
     }
     let configured = configured.trim().to_ascii_lowercase();
-    if detected == "auto" && matches!(configured.as_str(), "" | "auto" | "windows")
+    if detected == "auto"
+        && matches!(configured.as_str(), "" | "auto" | "windows")
         && let Some(path) = probe_remote_shell(handle, "cmd.exe /d /c echo %USERPROFILE%").await
     {
         let path = path.trim();
@@ -886,7 +913,11 @@ async fn remote_environment(handle: &client::Handle<SshClientHandler>, configure
             home = path.to_owned();
         }
     }
-    let os = if matches!(configured.as_str(), "" | "auto") { detected.to_owned() } else { configured };
+    let os = if matches!(configured.as_str(), "" | "auto") {
+        detected.to_owned()
+    } else {
+        configured
+    };
     (os, home)
 }
 
@@ -1005,7 +1036,12 @@ pub fn test_ssh_connection_with_hops(
         disconnect_jump_handles(auth.jump_handles).await;
         let ms = started.elapsed().as_millis();
         let message = if hops.is_empty() {
-            format!("SSH 连接测试成功 ({}@{}:{})", auth.username, auth.host, conn.port.max(1))
+            format!(
+                "SSH 连接测试成功 ({}@{}:{})",
+                auth.username,
+                auth.host,
+                conn.port.max(1)
+            )
         } else {
             let route: Vec<String> = hops
                 .iter()
@@ -1051,7 +1087,10 @@ fn transport_exit(err: &russh::Error) -> &'static str {
                     | ErrorKind::NetworkUnreachable
                     | ErrorKind::HostUnreachable
                     | ErrorKind::NotConnected
-            ) => exit::NETWORK_LOST,
+            ) =>
+        {
+            exit::NETWORK_LOST
+        }
         russh::Error::HUP => exit::REMOTE_CLOSED,
         _ => "disconnected",
     }
@@ -1059,7 +1098,10 @@ fn transport_exit(err: &russh::Error) -> &'static str {
 
 async fn measure_rtt(handle: &client::Handle<SshClientHandler>) -> Option<u32> {
     let start = Instant::now();
-    tokio::time::timeout(Duration::from_secs(3), handle.send_ping()).await.ok()?.ok()?;
+    tokio::time::timeout(Duration::from_secs(3), handle.send_ping())
+        .await
+        .ok()?
+        .ok()?;
     // A dropped ping channel can also wake the receiver on disconnect.
     (!handle.is_closed()).then(|| start.elapsed().as_millis().max(1) as u32)
 }
@@ -1297,7 +1339,15 @@ pub fn connect_ssh_session(
     rows: u16,
     known_hosts_path: &Path,
 ) -> Result<(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>), CoreError> {
-    connect_ssh_session_with_hops(conn, &[], keepalive_secs, cols, rows, known_hosts_path, None)
+    connect_ssh_session_with_hops(
+        conn,
+        &[],
+        keepalive_secs,
+        cols,
+        rows,
+        known_hosts_path,
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -1415,7 +1465,8 @@ sJWR7W+cGvJ/vLsw==
                 }
                 // OpenSSH can report the exit code after the last data and EOF.
                 session.eof(channel)?;
-                session.exit_status_request(channel, if data == b"test-failure" { 7 } else { 0 })?;
+                session
+                    .exit_status_request(channel, if data == b"test-failure" { 7 } else { 0 })?;
                 session.close(channel)?;
                 return Ok(());
             }
@@ -1428,8 +1479,14 @@ sJWR7W+cGvJ/vLsw==
     fn transport_errors_require_evidence_before_reporting_network_loss() {
         let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
         assert_eq!(transport_exit(&russh::Error::IO(reset)), exit::NETWORK_LOST);
-        assert_eq!(transport_exit(&russh::Error::KeepaliveTimeout), exit::KEEPALIVE_TIMEOUT);
-        assert_eq!(transport_exit(&russh::Error::ConnectionTimeout), exit::NETWORK_LOST);
+        assert_eq!(
+            transport_exit(&russh::Error::KeepaliveTimeout),
+            exit::KEEPALIVE_TIMEOUT
+        );
+        assert_eq!(
+            transport_exit(&russh::Error::ConnectionTimeout),
+            exit::NETWORK_LOST
+        );
         assert_eq!(transport_exit(&russh::Error::HUP), exit::REMOTE_CLOSED);
         assert_eq!(transport_exit(&russh::Error::SendError), "disconnected");
         assert_eq!(transport_exit(&russh::Error::Disconnect), "disconnected");
@@ -1579,77 +1636,99 @@ sJWR7W+cGvJ/vLsw==
         assert_eq!(rt.block_on(read_exit(&rx)), exit::IDLE_LOGOUT);
 
         use crate::{InProcessBackend, SessionBackend};
-        crate::daemon::with_test_backend(InProcessBackend::with_known_hosts_path(kh_path.clone()), |daemon| {
-            let (session, original_transport, original_events) = daemon.create_ssh_session(&conn, 30, 80, 24).unwrap();
-            assert!(daemon.round_trip_ms(&session.id).is_some());
-            // Splitting the same profile must create an independently closable shell.
-            let (split, _split_transport, split_events) =
-                daemon.create_ssh_session(&conn, 30, 40, 24).unwrap();
-            assert_eq!(split.connection_id, session.connection_id);
-            assert_ne!(split.id, session.id);
-            daemon.write_terminal(&split.id, b"test-exit").unwrap();
-            assert_eq!(rt.block_on(read_exit(&split_events)), "exited (0)");
-            daemon.close_session(&split.id).unwrap();
-            assert_eq!(daemon.list_sessions(), vec![session.clone()]);
+        crate::daemon::with_test_backend(
+            InProcessBackend::with_known_hosts_path(kh_path.clone()),
+            |daemon| {
+                let (session, original_transport, original_events) =
+                    daemon.create_ssh_session(&conn, 30, 80, 24).unwrap();
+                assert!(daemon.round_trip_ms(&session.id).is_some());
+                // Splitting the same profile must create an independently closable shell.
+                let (split, _split_transport, split_events) =
+                    daemon.create_ssh_session(&conn, 30, 40, 24).unwrap();
+                assert_eq!(split.connection_id, session.connection_id);
+                assert_ne!(split.id, session.id);
+                daemon.write_terminal(&split.id, b"test-exit").unwrap();
+                assert_eq!(rt.block_on(read_exit(&split_events)), "exited (0)");
+                daemon.close_session(&split.id).unwrap();
+                assert_eq!(daemon.list_sessions(), vec![session.clone()]);
 
-            // The loopback shell echoes bytes verbatim. Wait for its greeting
-            // before simulating the alias script, conflict and returning prompt.
-            let echo = b" if type ll; then echo __KUN_ALIAS_EXISTS__ ll; else alias ll='ls -l'; fi\r\n__KUN_ALIAS_EXISTS__ ll\r\nuser@host ~ % ";
-            rt.block_on(async {
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    let mut welcome = Vec::new();
-                    while !welcome.ends_with(b"welcome-kun-ssh\r\n") {
-                        match original_events.recv().await.unwrap() {
-                            PtyEvent::Replay(chunks) => {
-                                for chunk in chunks {
-                                    welcome.extend(chunk.data);
+                // The loopback shell echoes bytes verbatim. Wait for its greeting
+                // before simulating the alias script, conflict and returning prompt.
+                let echo = b" if type ll; then echo __KUN_ALIAS_EXISTS__ ll; else alias ll='ls -l'; fi\r\n__KUN_ALIAS_EXISTS__ ll\r\nuser@host ~ % ";
+                rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        let mut welcome = Vec::new();
+                        while !welcome.ends_with(b"welcome-kun-ssh\r\n") {
+                            match original_events.recv().await.unwrap() {
+                                PtyEvent::Replay(chunks) => {
+                                    for chunk in chunks {
+                                        welcome.extend(chunk.data);
+                                    }
+                                }
+                                PtyEvent::Data(bytes) => welcome.extend(bytes),
+                                PtyEvent::Exit(reason) => {
+                                    panic!("SSH exited before greeting: {reason}")
                                 }
                             }
-                            PtyEvent::Data(bytes) => welcome.extend(bytes),
-                            PtyEvent::Exit(reason) => panic!("SSH exited before greeting: {reason}"),
                         }
-                    }
-                    original_transport.write_alias(echo).unwrap();
-                    let mut live = Vec::new();
-                    while live.len() < echo.len() {
-                        let PtyEvent::Data(bytes) = original_events.recv().await.unwrap() else {
-                            panic!("expected live alias response");
-                        };
-                        live.extend(bytes);
-                    }
-                    assert_eq!(live, echo);
-                }).await.expect("missing SSH greeting or live alias response");
-            });
+                        original_transport.write_alias(echo).unwrap();
+                        let mut live = Vec::new();
+                        while live.len() < echo.len() {
+                            let PtyEvent::Data(bytes) = original_events.recv().await.unwrap()
+                            else {
+                                panic!("expected live alias response");
+                            };
+                            live.extend(bytes);
+                        }
+                        assert_eq!(live, echo);
+                    })
+                    .await
+                    .expect("missing SSH greeting or live alias response");
+                });
 
-            drop(original_transport);
-            drop(original_events);
-            daemon.resize_terminal(&session.id, 136, 39).unwrap();
-            daemon.write_terminal(&session.id, b"while-detached-ssh").unwrap();
-            let (restored, _transport, events) = daemon.attach_terminal(&session.id).unwrap();
-            assert_eq!(restored, session);
-            rt.block_on(async {
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    let mut replay = String::new();
-                    loop {
-                        match events.recv().await.unwrap() {
-                            PtyEvent::Replay(chunks) => {
-                                assert_eq!(chunks.last().map(|c| (c.cols, c.rows)), Some((136, 39)));
-                                for chunk in chunks {
-                                    replay.push_str(&String::from_utf8_lossy(&chunk.data));
+                drop(original_transport);
+                drop(original_events);
+                daemon.resize_terminal(&session.id, 136, 39).unwrap();
+                daemon
+                    .write_terminal(&session.id, b"while-detached-ssh")
+                    .unwrap();
+                let (restored, _transport, events) = daemon.attach_terminal(&session.id).unwrap();
+                assert_eq!(restored, session);
+                rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        let mut replay = String::new();
+                        loop {
+                            match events.recv().await.unwrap() {
+                                PtyEvent::Replay(chunks) => {
+                                    assert_eq!(
+                                        chunks.last().map(|c| (c.cols, c.rows)),
+                                        Some((136, 39))
+                                    );
+                                    for chunk in chunks {
+                                        replay.push_str(&String::from_utf8_lossy(&chunk.data));
+                                    }
                                 }
+                                PtyEvent::Data(bytes) => {
+                                    replay.push_str(&String::from_utf8_lossy(&bytes))
+                                }
+                                PtyEvent::Exit(reason) => panic!("detached SSH exited: {reason}"),
                             }
-                            PtyEvent::Data(bytes) => replay.push_str(&String::from_utf8_lossy(&bytes)),
-                            PtyEvent::Exit(reason) => panic!("detached SSH exited: {reason}"),
+                            if replay.contains("welcome-kun-ssh")
+                                && replay.contains("while-detached-ssh")
+                            {
+                                break;
+                            }
                         }
-                        if replay.contains("welcome-kun-ssh") && replay.contains("while-detached-ssh") { break; }
-                    }
-                    assert_eq!(replay, "welcome-kun-ssh\r\nwhile-detached-ssh");
-                }).await.unwrap();
-            });
-            daemon.write_terminal(&session.id, b"test-failure").unwrap();
-            assert_eq!(rt.block_on(read_exit(&events)), "exited (7)");
-            daemon.close_session(&session.id).unwrap();
-        });
+                        assert_eq!(replay, "welcome-kun-ssh\r\nwhile-detached-ssh");
+                    })
+                    .await
+                    .unwrap();
+                });
+                daemon.write_terminal(&session.id, b"test-failure").unwrap();
+                assert_eq!(rt.block_on(read_exit(&events)), "exited (7)");
+                daemon.close_session(&session.id).unwrap();
+            },
+        );
         server.abort();
     }
 
@@ -1842,22 +1921,24 @@ sJWR7W+cGvJ/vLsw==
         let progress: HopProgressCallback = Arc::new(move |stage| {
             stages_cb.lock().unwrap().push(stage);
         });
-        let (_info, transport, rx) = connect_ssh_session_with_hops(
-            &target,
-            &hops,
-            15,
-            80,
-            24,
-            &kh_path,
-            Some(progress),
-        )
-        .unwrap();
+        let (_info, transport, rx) =
+            connect_ssh_session_with_hops(&target, &hops, 15, 80, 24, &kh_path, Some(progress))
+                .unwrap();
         {
             let seen = stages.lock().unwrap();
             assert_eq!(seen.len(), 3);
-            assert_eq!((seen[0].step, seen[0].total, seen[0].is_target), (1, 3, false));
-            assert_eq!((seen[1].step, seen[1].total, seen[1].is_target), (2, 3, false));
-            assert_eq!((seen[2].step, seen[2].total, seen[2].is_target), (3, 3, true));
+            assert_eq!(
+                (seen[0].step, seen[0].total, seen[0].is_target),
+                (1, 3, false)
+            );
+            assert_eq!(
+                (seen[1].step, seen[1].total, seen[1].is_target),
+                (2, 3, false)
+            );
+            assert_eq!(
+                (seen[2].step, seen[2].total, seen[2].is_target),
+                (3, 3, true)
+            );
         }
 
         transport.write(b"ping-multihop").unwrap();
@@ -1879,12 +1960,14 @@ sJWR7W+cGvJ/vLsw==
 
         // 6. DaemonBackend executes SshWithHops end-to-end.
         use crate::{InProcessBackend, SessionBackend};
-        crate::daemon::with_test_backend(InProcessBackend::with_known_hosts_path(kh_path.clone()), |daemon| {
-            let (session, daemon_transport, daemon_events) = daemon
-                .create_ssh_session_with_hops(&target, &hops, 15, 80, 24, None)
-                .unwrap();
-            daemon_transport.write(b"daemon-hop-ok").unwrap();
-            rt.block_on(async {
+        crate::daemon::with_test_backend(
+            InProcessBackend::with_known_hosts_path(kh_path.clone()),
+            |daemon| {
+                let (session, daemon_transport, daemon_events) = daemon
+                    .create_ssh_session_with_hops(&target, &hops, 15, 80, 24, None)
+                    .unwrap();
+                daemon_transport.write(b"daemon-hop-ok").unwrap();
+                rt.block_on(async {
                 tokio::time::timeout(Duration::from_secs(5), async {
                     let mut text = String::new();
                     loop {
@@ -1909,10 +1992,11 @@ sJWR7W+cGvJ/vLsw==
                 .await
                 .expect("timed out waiting for daemon multi-hop output");
             });
-            daemon_transport.write(b"test-exit").unwrap();
-            assert_eq!(rt.block_on(read_exit(&daemon_events)), "exited (0)");
-            daemon.close_session(&session.id).unwrap();
-        });
+                daemon_transport.write(b"test-exit").unwrap();
+                assert_eq!(rt.block_on(read_exit(&daemon_events)), "exited (0)");
+                daemon.close_session(&session.id).unwrap();
+            },
+        );
 
         b1_task.abort();
         b2_task.abort();

@@ -1,6 +1,6 @@
-//! Private IPC for the three typed calls only. This endpoint and its random
+//! Private IPC for typed MCP calls only. This endpoint and its random
 //! token are independent of the session daemon and are never sent over stdio.
-use super::{Broker, Call, Event, Record};
+use super::{Broker, Call, Event, Record, live};
 use crate::ConfigStore;
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
@@ -23,9 +23,13 @@ use tokio::{
     sync::{Semaphore, oneshot},
 };
 
-const MAX_REQUEST: usize = 4096;
+// A valid 64 KiB text payload can expand when serialized with escaped
+// quotes, backslashes and control characters. Keep room for the envelope.
+const MAX_REQUEST: usize = 256 * 1024;
 pub(super) const MAX_RESPONSE: usize = 256 * 1024;
 const HANDSHAKE: Duration = Duration::from_secs(2);
+const CALL_TIMEOUT: Duration = Duration::from_secs(300);
+const CALLS_PER_MINUTE: usize = 120;
 
 #[derive(Serialize, Deserialize)]
 struct Endpoint {
@@ -42,6 +46,8 @@ pub struct Service {
     active: Arc<AtomicBool>,
     events: async_channel::Sender<Event>,
     _shutdown: oneshot::Sender<()>,
+    listener: std::sync::Weak<Listener>,
+    runtime: tokio::runtime::Handle,
 }
 
 impl Drop for Service {
@@ -62,7 +68,29 @@ struct Listener {
 }
 
 impl Service {
+    /// Invalidate handles before a later UI action can re-grant the same profile.
+    /// SSH disconnects themselves run on the dedicated broker runtime.
+    pub fn refresh_access(&self) {
+        if let Some(listener) = self.listener.upgrade() {
+            let _guard = self.runtime.enter();
+            listener.broker.sweep();
+        }
+    }
+
     pub fn start(config: ConfigStore) -> io::Result<(Self, async_channel::Receiver<Event>)> {
+        Self::start_with_limits(config, live::MAX_LIVE, live::IDLE)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_count(&self) -> usize {
+        self.listener.upgrade().map_or(0, |s| s.broker.live.len())
+    }
+
+    pub(crate) fn start_with_limits(
+        config: ConfigStore,
+        limit: usize,
+        idle: Duration,
+    ) -> io::Result<(Self, async_channel::Receiver<Event>)> {
         let path = endpoint(&config);
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
@@ -96,6 +124,7 @@ impl Service {
                 salt,
                 active: active.clone(),
                 action: Semaphore::new(1),
+                live: live::Registry::new(limit, idle),
             },
             clients: AtomicUsize::new(0),
             calls: Mutex::new(VecDeque::new()),
@@ -108,13 +137,23 @@ impl Service {
             let _guard = runtime.enter();
             tokio::net::TcpListener::from_std(socket)?
         };
+        let weak = Arc::downgrade(&state);
+        let handle = runtime.handle().clone();
         thread::Builder::new()
             .name("kun-mcp".into())
             .spawn(move || {
                 runtime.block_on(async {
                     tokio::select! {
                         _ = stop => (),
-                        _ = state.listen(listener) => (),
+                        _ = state.clone().listen(listener) => (),
+                        _ = async {
+                            let mut timer = tokio::time::interval(idle.min(Duration::from_secs(10)));
+                            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                            loop {
+                                timer.tick().await;
+                                state.broker.sweep();
+                            }
+                        } => (),
                     }
                 });
                 runtime.shutdown_background();
@@ -126,6 +165,8 @@ impl Service {
                 active,
                 events,
                 _shutdown: shutdown,
+                listener: weak,
+                runtime: handle,
             },
             receiver,
         ))
@@ -164,7 +205,7 @@ impl Listener {
         {
             calls.pop_front();
         }
-        if calls.len() >= 60 {
+        if calls.len() >= CALLS_PER_MINUTE {
             return true;
         }
         calls.push_back(Instant::now());
@@ -198,6 +239,8 @@ impl Listener {
         }
         let call: Call = serde_json::from_slice(&request)?;
         let mut server = None;
+        let mut detail = None;
+        let started = Instant::now();
         let result = if self.rate_limited() {
             Err("RATE_LIMITED")
         } else {
@@ -206,9 +249,10 @@ impl Listener {
             tokio::select! {
                 biased;
                 _ = stream.read_u8() => Err("CANCELLED"),
-                result = self.broker.invoke(&call, &mut server) => result,
+                result = self.broker.invoke(&call, &mut server, &mut detail) => result,
             }
         };
+        let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         let status = match &result {
             Ok(value) if value["success"] == false => "ACTION_FAILED",
             Ok(_) => "OK",
@@ -218,6 +262,8 @@ impl Listener {
             tool: call.name(),
             server,
             status,
+            duration_ms,
+            detail,
         }));
         if !self.broker.active.load(Ordering::Acquire) {
             return Ok(());
@@ -266,7 +312,7 @@ pub(crate) fn request(
     let mut output = Vec::new();
     let mut buf = [0; 4096];
     let start = Instant::now();
-    while output.len() <= MAX_RESPONSE && start.elapsed() < Duration::from_secs(80) {
+    while output.len() <= MAX_RESPONSE && start.elapsed() < CALL_TIMEOUT {
         if cancelled.load(Ordering::Acquire) {
             return Err("CANCELLED".into());
         }

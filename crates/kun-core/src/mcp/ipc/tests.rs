@@ -16,7 +16,6 @@ fn sample() -> (tempfile::TempDir, ConfigStore) {
         "commands":{"commands":[
             {"id":"cmd","title":"Release","command":"/usr/local/bin/deploy","mcpAllowed":true},
             {"id":"other","title":"hidden","command":"uptime"},
-            {"id":"sensitive","title":"hidden","command":"echo token","mcpAllowed":true},
             {"id":"interactive","title":"hidden","command":"pwd","steps":[{"secret":true}],"mcpAllowed":true}
         ]}
     });
@@ -52,7 +51,7 @@ async fn presence_is_authenticated_and_the_endpoint_is_replaced_on_restart() {
     let id = item["id"].as_str().unwrap();
     assert_eq!(
         result,
-        json!({"servers":[{"id":id,"name":"cluster","actions":[
+        json!({"servers":[{"id":id,"name":"cluster","host":"private.invalid","ip":null,"port":22,"actions":[
             {"id": item["actions"][0]["id"], "name":"Release"}
         ]}]})
     );
@@ -64,6 +63,10 @@ async fn presence_is_authenticated_and_the_endpoint_is_replaced_on_restart() {
     let check = Call::CheckServer {
         server_id: id.to_owned(),
         service: None,
+        services: vec![],
+        mounts: vec![],
+        top_processes: None,
+        journal: None,
     };
     assert_eq!(
         request(&store, check, &AtomicBool::new(false)),
@@ -79,6 +82,15 @@ async fn presence_is_authenticated_and_the_endpoint_is_replaced_on_restart() {
 #[tokio::test]
 async fn cancellation_invalidates_pending_approval_and_never_replays_it() {
     let (_dir, store) = sample();
+    store
+        .save_preferences(
+            &kun_proto::Settings {
+                mcp_policy: kun_proto::McpPolicy::Strict,
+                ..Default::default()
+            },
+            &["mcpPolicy"],
+        )
+        .unwrap();
     let (_service, events) = Service::start(store.clone()).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let list = request(&store, Call::ListServers, &stop).unwrap();
@@ -130,6 +142,167 @@ fn action_titles_are_filtered_across_servers_and_never_echo_the_command() {
         assert_eq!(server["actions"][0]["name"], "Action");
         assert_eq!(server["actions"][1]["name"], "Action");
     }
-    assert!(!list.to_string().contains(".invalid"));
+    assert!(!list.to_string().contains("ops@"));
+    assert!(!list.to_string().contains("Release private.invalid"));
     assert!(!list.to_string().contains("systemctl"));
+}
+
+#[test]
+fn list_shares_only_authorized_addresses_and_distinguishes_dns_from_literals() {
+    let (_dir, store) = sample();
+    let mut state = store.ssh_snapshot().unwrap();
+    for (host, name, port) in [
+        ("192.0.2.1", "192.0.2.1", 8320),
+        ("[2001:db8::1]", "IPv6 node", 0),
+        ("app.example.org", "测试 app.example.org", 2200),
+        ("ssh://user:private-info@unsafe.invalid", "bad URL", 22),
+        ("user@other.invalid", "bad userinfo", 22),
+        ("other.invalid", "bad port", 65536),
+    ] {
+        let mut target = state.connections[0].clone();
+        target.id = host.into();
+        target.name = name.into();
+        target.port = port;
+        target.host = host.into();
+        state.connections.push(target);
+    }
+    state.connections[1].host = "hidden.invalid".into();
+    fs::write(store.path(), serde_json::to_vec(&state).unwrap()).unwrap();
+    let (_service, _events) = Service::start(store.clone()).unwrap();
+    let result = request(&store, Call::ListServers, &AtomicBool::new(false)).unwrap();
+    let rows = result["servers"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[1]["name"], "192.0.2.1");
+    assert_eq!(rows[1]["host"], "192.0.2.1");
+    assert_eq!(rows[1]["ip"], "192.0.2.1");
+    assert_eq!(rows[1]["port"], 8320);
+    assert_eq!(rows[2]["ip"], "2001:db8::1");
+    assert_eq!(rows[2]["port"], 22);
+    assert_eq!(rows[3]["name"], "测试 app.example.org");
+    assert_eq!(rows[3]["host"], "app.example.org");
+    assert_eq!(rows[3]["ip"], Value::Null);
+    assert_eq!(rows[3]["port"], 2200);
+    for marker in [
+        "hidden",
+        "private-info",
+        "unsafe.invalid",
+        "other.invalid",
+        "username",
+        "password",
+        "passphrase",
+        "internal-id",
+        "/private",
+        "ops",
+    ] {
+        assert!(!result.to_string().contains(marker), "returned {marker}");
+    }
+}
+
+#[test]
+fn broker_rejects_invalid_operations_before_approval_or_ssh() {
+    let (_dir, store) = sample();
+    let (_service, events) = Service::start(store.clone()).unwrap();
+    let send = |call| request(&store, call, &AtomicBool::new(false));
+    let id = send(Call::ListServers).unwrap()["servers"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for line in [
+        "date\nls",
+        "ls\u{202e}",
+        &format!("echo {}", "a".repeat(4100)),
+    ] {
+        let call = Call::ExecCommand {
+            server_id: id.clone(),
+            command: line.into(),
+            return_output: true,
+            session_id: None,
+        };
+        assert_eq!(send(call), Err("INVALID_COMMAND".into()));
+    }
+    assert_eq!(
+        send(Call::UploadFile {
+            server_id: id.clone(),
+            local_path: "relative".into(),
+            remote_path: "/tmp/app".into(),
+            overwrite: true
+        }),
+        Err("INVALID_LOCAL_PATH".into())
+    );
+    assert_eq!(
+        send(Call::ExecCommand {
+            server_id: "unshared".into(),
+            command: "uptime".into(),
+            return_output: false,
+            session_id: None
+        }),
+        Err("NOT_AVAILABLE".into())
+    );
+    while let Ok(event) = events.try_recv() {
+        assert!(matches!(event, Event::Record(_)));
+    }
+}
+
+#[test]
+fn all_ssh_includes_new_profiles_and_restores_individual_grants_when_disabled() {
+    let (_dir, store) = sample();
+    let mut saved = store.ssh_snapshot().unwrap();
+    for conn in &mut saved.connections[1..] {
+        conn.host = "secondary.invalid".into();
+        conn.username = "ops".into();
+    }
+    fs::write(store.path(), serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (service, _events) = Service::start(store.clone()).unwrap();
+    let list = || {
+        let result = request(&store, Call::ListServers, &AtomicBool::new(false)).unwrap();
+        let mut names: Vec<_> = result["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let toggle = |on| {
+        store
+            .save_preferences(
+                &kun_proto::Settings {
+                    mcp_allow_all_ssh: on,
+                    ..Default::default()
+                },
+                &["mcpAllowAllSsh"],
+            )
+            .unwrap();
+        service.refresh_access();
+    };
+    let grants = || {
+        store
+            .ssh_snapshot()
+            .unwrap()
+            .connections
+            .into_iter()
+            .filter(|c| c.mcp_allowed)
+            .map(|c| c.id)
+            .collect::<Vec<_>>()
+    };
+    let before = grants();
+    assert_eq!(list(), ["cluster"]);
+    toggle(true);
+    assert_eq!(list(), ["cluster", "hidden"]);
+    store
+        .save_connection(kun_proto::Connection {
+            name: "added".into(),
+            host: "new.invalid".into(),
+            protocol: "ssh".into(),
+            port: 22,
+            username: "ops".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(list(), ["added", "cluster", "hidden"]);
+    assert_eq!(grants(), before);
+    toggle(false);
+    assert_eq!(list(), ["cluster"]);
+    assert_eq!(grants(), before);
 }

@@ -18,8 +18,8 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, InteractiveElementExt, Selectable, Sizable};
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla,
-    MouseButton, Role, SharedString, Window, div, prelude::*, px,
+    Anchor, AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, Hsla, MouseButton,
+    Role, SharedString, Window, div, prelude::*, px,
 };
 use kun_core::forward::PortForwardRuleSummary;
 use kun_core::{
@@ -29,8 +29,8 @@ use kun_core::{
 use kun_proto::{CommandState, Connection, JumpHostMode, PortForwardDirection, PortForwardRule};
 
 use super::controls::{
-    Button, action_button, compact_button, enter_backdrop, enter_feedback,
-    enter_floating_popover, icon_button, micro_button, small_icon_button, toggle_button,
+    Button, action_button, compact_button, enter_backdrop, enter_feedback, enter_floating_popover,
+    icon_button, micro_button, small_icon_button, toggle_button,
 };
 use crate::app::connections::{
     ConnectionAction, ConnectionConfirmation, ConnectionFilter, ConnectionUi, SshOperation,
@@ -52,15 +52,16 @@ impl gpui_kit::RenderOnce for ListScrollbar {
         }
         let Self(bar, ink) = self;
         let clear = gpui_kit::transparent_black();
-        div().absolute().inset_0().child(
-            bar.viewport_from_layout().styles(|styles| {
+        div()
+            .absolute()
+            .inset_0()
+            .child(bar.viewport_from_layout().styles(|styles| {
                 styles
                     .track(|s| s.bg(clear).border_color(clear))
                     .thumb(|s| s.width(px(3.)).radius(px(3.)).bg(ink.opacity(0.32)))
                     .thumb_hover(|s| s.width(px(5.)).bg(ink.opacity(0.52)))
                     .thumb_active(|s| s.width(px(5.)).bg(ink.opacity(0.68)))
-            }),
-        )
+            }))
     }
 }
 
@@ -125,9 +126,13 @@ fn matches_connection_query(
     if query.is_empty() {
         return true;
     }
-    if [conn.name.as_str(), conn.host.as_str(), conn.username.as_str()]
-        .iter()
-        .any(|text| text.to_lowercase().contains(query))
+    if [
+        conn.name.as_str(),
+        conn.host.as_str(),
+        conn.username.as_str(),
+    ]
+    .iter()
+    .any(|text| text.to_lowercase().contains(query))
     {
         return true;
     }
@@ -321,8 +326,10 @@ impl GroupEditor {
         let initial = renaming.clone().unwrap_or_default();
         let name = cx.new(|cx| InputState::new(window, cx).default_value(initial));
         crate::i18n::placeholder(&name, "例如 生产环境", window, cx);
-        cx.subscribe_in(&name, window, |app, _, event: &InputEvent, window, cx| {
-            match event {
+        cx.subscribe_in(
+            &name,
+            window,
+            |app, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     app.clear_group_editor_error();
                     cx.notify();
@@ -331,8 +338,8 @@ impl GroupEditor {
                     app.handle_connection_action(ConnectionAction::SaveGroupDialog, window, cx);
                 }
                 _ => {}
-            }
-        })
+            },
+        )
         .detach();
         Self {
             renaming,
@@ -558,7 +565,12 @@ impl ConnectionEditor {
             .map(i32::from)
             .ok_or_else(|| "端口须为 1 到 65535 之间的整数。".to_string())?;
         conn.group = trimmed(&self.group);
-        conn.protocol = if is_ftp(&self.original) || conn.port == 21 { "ftp" } else { "ssh" }.to_string();
+        conn.protocol = if is_ftp(&self.original) || conn.port == 21 {
+            "ftp"
+        } else {
+            "ssh"
+        }
+        .to_string();
         conn.auth_type = if self.use_key { "key" } else { "password" }.to_string();
         if self.use_key {
             let path = trimmed(&self.key_path);
@@ -619,16 +631,18 @@ pub(crate) fn visible_connections<'a>(
                 ConnectionFilter::Connected => connected_ids.contains(&conn.id),
                 ConnectionFilter::Group(group) => group == group_name(conn),
             };
-            matches_filter
-                && matches_connection_query(conn, query, connections, group_jump_hosts)
+            matches_filter && matches_connection_query(conn, query, connections, group_jump_hosts)
         })
         .collect();
-    state.columns.sort(&mut filtered, connected_ids, connections, group_jump_hosts);
+    state
+        .columns
+        .sort(&mut filtered, connected_ids, connections, group_jump_hosts);
     filtered
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_connections_view(
+    settings: &kun_proto::Settings,
     connections: &[Connection],
     explicit_groups: &[String],
     group_jump_hosts: &BTreeMap<String, String>,
@@ -663,8 +677,11 @@ pub(crate) fn render_connections_view(
         .filter(|conn| conn.marks.favorite)
         .count();
     let filtered = visible_connections(connections, group_jump_hosts, connected_ids, state, &query);
-    let selected: Vec<_> = filtered.iter().copied()
-        .filter(|conn| state.selected.contains(&conn.id)).collect();
+    let selected: Vec<_> = filtered
+        .iter()
+        .copied()
+        .filter(|conn| state.selected.contains(&conn.id))
+        .collect();
 
     let drag = drag::Sources::new(&selected, &sidebar_groups, state, &query, cx);
     let show_group_badge = !matches!(state.filter, ConnectionFilter::Group(_));
@@ -685,22 +702,24 @@ pub(crate) fn render_connections_view(
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(sidebar_nav_item(
-                    "connection-nav-all",
-                    Icon::new(IconName::Server).size(px(14.0)),
-                    tr("全部连接"),
-                    total_count,
-                    matches!(state.filter, ConnectionFilter::All),
-                    theme,
+                .child(
+                    sidebar_nav_item(
+                        "connection-nav-all",
+                        Icon::new(IconName::Server).size(px(14.0)),
+                        tr("全部连接"),
+                        total_count,
+                        matches!(state.filter, ConnectionFilter::All),
+                        theme,
+                    )
+                    .test_support()
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.handle_connection_action(
+                            ConnectionAction::Filter(ConnectionFilter::All),
+                            window,
+                            cx,
+                        );
+                    })),
                 )
-                .test_support()
-                .on_click(cx.listener(|app, _, window, cx| {
-                    app.handle_connection_action(
-                        ConnectionAction::Filter(ConnectionFilter::All),
-                        window,
-                        cx,
-                    );
-                })))
                 .child(
                     sidebar_nav_item(
                         "connection-nav-favorites",
@@ -900,9 +919,13 @@ pub(crate) fn render_connections_view(
                 ),
         )
         .children(shared_strip)
-        .when(selected.len() > 1, |el| {
-            el.child(organize::toolbar(&selected, &available_groups, busy, theme, cx))
-        })
+        .child(organize::toolbar(
+            &selected,
+            &available_groups,
+            busy,
+            theme,
+            cx,
+        ))
         .when_some(state.undo_move.as_deref(), |el, moves| {
             el.child(organize::undo_bar(moves, busy, theme, cx))
         })
@@ -931,11 +954,16 @@ pub(crate) fn render_connections_view(
                         .min_w(px(state.columns.min_width()))
                         .flex()
                         .flex_col()
-                        .child(state.columns.header(theme, cx))
+                        .child(
+                            state
+                                .columns
+                                .header(selected.len(), filtered.len(), theme, cx),
+                        )
                         .child(if filtered.is_empty() {
                             let empty_all = connections.is_empty();
-                            let empty_connected = matches!(state.filter, ConnectionFilter::Connected)
-                                && query.is_empty();
+                            let empty_connected =
+                                matches!(state.filter, ConnectionFilter::Connected)
+                                    && query.is_empty();
                             let empty_group = matches!(state.filter, ConnectionFilter::Group(_))
                                 && query.is_empty();
                             let empty_text = if empty_all {
@@ -1016,6 +1044,7 @@ pub(crate) fn render_connections_view(
                                 .children(filtered.into_iter().enumerate().map(|(index, conn)| {
                                     render_connection_row(
                                         conn,
+                                        settings,
                                         index,
                                         &drag,
                                         connections,
@@ -1030,7 +1059,14 @@ pub(crate) fn render_connections_view(
                                         cx,
                                     )
                                 }))
-                                .map(|el| drag::viewport("connections-viewport", el, &state.drag.rows, theme))
+                                .map(|el| {
+                                    drag::viewport(
+                                        "connections-viewport",
+                                        el,
+                                        &state.drag.rows,
+                                        theme,
+                                    )
+                                })
                                 .into_any_element()
                         }),
                 )
@@ -1168,7 +1204,9 @@ fn group_menu_item(
         .line_height(px(16.0))
         .text_color(text_color)
         .when(disabled, |el| el.opacity(0.45))
-        .when(!disabled, |el| el.cursor_pointer().hover(move |s| s.bg(hover_bg)))
+        .when(!disabled, |el| {
+            el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+        })
         .child(
             Icon::new(icon)
                 .size(px(13.0))
@@ -1198,9 +1236,17 @@ fn render_group_sidebar_item(
     })
     .size(px(14.0))
     .flex_shrink_0()
-    .text_color(group_color::current(&item.key, cx).color().unwrap_or_else(|| {
-        if selected { theme.accent_text() } else { theme.secondary_text() }
-    }));
+    .text_color(
+        group_color::current(&item.key, cx)
+            .color()
+            .unwrap_or_else(|| {
+                if selected {
+                    theme.accent_text()
+                } else {
+                    theme.secondary_text()
+                }
+            }),
+    );
 
     let jump_indicator = item.jump_host_name.clone().map(|jump_name| {
         let tip = if crate::i18n::english() {
@@ -1290,28 +1336,23 @@ fn render_group_sidebar_item(
                         .child(format_group_connection_count(item.connection_count)),
                 )
                 .when(item.shared_forward_count > 0, |el| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(theme.muted)
-                            .child("·"),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(3.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent_text())
-                            .child(
-                                Icon::new(IconName::ArrowLeftRight)
-                                    .size(px(10.5))
-                                    .flex_shrink_0()
-                                    .text_color(theme.accent_text()),
-                            )
-                            .child(format_group_forward_count(item.shared_forward_count)),
-                    )
+                    el.child(div().flex_shrink_0().text_color(theme.muted).child("·"))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent_text())
+                                .child(
+                                    Icon::new(IconName::ArrowLeftRight)
+                                        .size(px(10.5))
+                                        .flex_shrink_0()
+                                        .text_color(theme.accent_text()),
+                                )
+                                .child(format_group_forward_count(item.shared_forward_count)),
+                        )
                 }),
         );
 
@@ -1706,7 +1747,9 @@ fn render_group_jump_host_picker(
                     .items_center()
                     .gap(px(7.0))
                     .when(is_direct, |el| el.bg(picker_theme.primary_soft))
-                    .when(!is_direct, |el| el.hover(|s| s.bg(picker_theme.surface_hover)))
+                    .when(!is_direct, |el| {
+                        el.hover(|s| s.bg(picker_theme.surface_hover))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -2086,7 +2129,9 @@ fn render_group_shared_forwards_strip(
                                     .on_click(move |_, window, cx| {
                                         let _ = app_d.update(cx, |app, cx| {
                                             app.handle_connection_action(
-                                                ConnectionAction::DeleteSharedForward(del_r.clone()),
+                                                ConnectionAction::DeleteSharedForward(
+                                                    del_r.clone(),
+                                                ),
                                                 window,
                                                 cx,
                                             );
@@ -2096,25 +2141,28 @@ fn render_group_shared_forwards_strip(
                         })
                 })),
         )
-        .when(!shared_rules.is_empty() && group_jump_name.is_some(), |el| {
-            let jh_name = group_jump_name.unwrap_or_default();
-            let note = if crate::i18n::english() {
-                format!("Via “{jh_name}”")
-            } else {
-                format!("将经由「{jh_name}」转发")
-            };
-            el.child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .text_size(px(11.0))
-                    .text_color(theme.accent_text())
-                    .child(Icon::new(IconName::CornerDownRight).size(px(11.5)))
-                    .child(note),
-            )
-        })
+        .when(
+            !shared_rules.is_empty() && group_jump_name.is_some(),
+            |el| {
+                let jh_name = group_jump_name.unwrap_or_default();
+                let note = if crate::i18n::english() {
+                    format!("Via “{jh_name}”")
+                } else {
+                    format!("将经由「{jh_name}」转发")
+                };
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.accent_text())
+                        .child(Icon::new(IconName::CornerDownRight).size(px(11.5)))
+                        .child(note),
+                )
+            },
+        )
         .child(
             micro_button("connection-group-add-pf", tr("新建共享转发"))
                 .h(px(24.0))
@@ -2140,6 +2188,7 @@ fn render_group_shared_forwards_strip(
 #[allow(clippy::too_many_arguments)]
 fn render_connection_row(
     conn: &Connection,
+    settings: &kun_proto::Settings,
     index: usize,
     drag: &drag::Sources,
     all_connections: &[Connection],
@@ -2168,16 +2217,16 @@ fn render_connection_row(
     let auth = columns::auth(conn);
     let deps = bastion_dependents(&conn.id, all_connections, group_jump_hosts);
     let jump_cell: AnyElement = if ftp || !cols.visible(Field::Jump) {
-        div()
-            .text_color(theme.muted)
-            .child("—")
-            .into_any_element()
+        div().text_color(theme.muted).child("—").into_any_element()
     } else {
         match resolve_jump_chain(conn, all_connections, group_jump_hosts) {
             Err(err) => {
                 let err_tip = err.to_user_message();
                 div()
-                    .id(SharedString::from(format!("connection-jump-err-{}", conn.id)))
+                    .id(SharedString::from(format!(
+                        "connection-jump-err-{}",
+                        conn.id
+                    )))
                     .max_w_full()
                     .px(px(6.0))
                     .py(px(2.0))
@@ -2213,7 +2262,10 @@ fn render_connection_row(
                     (theme.warning_soft, theme.warning_text())
                 };
                 div()
-                    .id(SharedString::from(format!("connection-jump-cell-{}", conn.id)))
+                    .id(SharedString::from(format!(
+                        "connection-jump-cell-{}",
+                        conn.id
+                    )))
                     .max_w_full()
                     .px(px(6.0))
                     .py(px(2.0))
@@ -2226,7 +2278,11 @@ fn render_connection_row(
                     .items_center()
                     .gap(px(4.0))
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(Icon::new(IconName::CornerDownRight).size(px(11.0)).flex_shrink_0())
+                    .child(
+                        Icon::new(IconName::CornerDownRight)
+                            .size(px(11.0))
+                            .flex_shrink_0(),
+                    )
                     .child(div().truncate().child(label))
                     .into_any_element()
             }
@@ -2262,6 +2318,7 @@ fn render_connection_row(
         .flex_shrink_0()
         .when(selected, |el| el.bg(theme.primary_soft))
         .when(!selected, |el| el.hover(|el| el.bg(theme.surface_hover)))
+        .child(columns::row_checkbox(conn, selected, theme, cx))
         .child(marks::row_buttons(conn, busy, theme, cx))
         .child(
             div()
@@ -2280,13 +2337,17 @@ fn render_connection_row(
                 }))
                 .child(
                     cols.identity()
-                        .id(SharedString::from(format!("connection-identity-{}", conn.id)))
+                        .id(SharedString::from(format!(
+                            "connection-identity-{}",
+                            conn.id
+                        )))
                         .flex()
                         .flex_col()
                         .gap(px(if cols.compact { 0.0 } else { 3.0 }))
                         .when(cols.compact, |el| el.line_height(px(16.0)))
                         .tooltip({
-                            let label = format!("{} · {}@{}:{port}", conn.name, conn.username, conn.host);
+                            let label =
+                                format!("{} · {}@{}:{port}", conn.name, conn.username, conn.host);
                             move |window, cx| Tooltip::new(label.clone()).build(window, cx)
                         })
                         .test_support()
@@ -2301,13 +2362,19 @@ fn render_connection_row(
                                         theme,
                                     ))
                                 })
-                                .when(conn.mcp_allowed && !is_ftp(conn), |el| {
-                                    el.child(crate::views::controls::mcp_badge(theme))
+                                .when(kun_core::mcp::shared(conn, settings), |el| {
+                                    el.child(organize::mcp_badge(conn, settings, theme))
                                 })
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .map(|el| if cols.compact { el.text_xs() } else { el.text_sm() })
+                                        .map(|el| {
+                                            if cols.compact {
+                                                el.text_xs()
+                                            } else {
+                                                el.text_sm()
+                                            }
+                                        })
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .truncate()
                                         .child(conn.name.clone()),
@@ -2356,8 +2423,7 @@ fn render_connection_row(
                                                 Tooltip::new(tip.clone()).build(window, cx)
                                             })
                                             .child(
-                                                Icon::new(IconName::CornerDownRight)
-                                                    .size(px(10.0)),
+                                                Icon::new(IconName::CornerDownRight).size(px(10.0)),
                                             )
                                             .child(format!("{} · {count}", tr("跳板"))),
                                     )
@@ -2658,7 +2724,11 @@ pub(crate) fn render_connection_modal(
         None => {
             if let Some(group_editor) = &state.group_editor {
                 let title = if group_editor.renaming.is_some() {
-                    if crate::i18n::english() { "Edit group" } else { "编辑分组" }
+                    if crate::i18n::english() {
+                        "Edit group"
+                    } else {
+                        "编辑分组"
+                    }
                 } else {
                     tr("新建分组")
                 };
@@ -2748,7 +2818,7 @@ pub(crate) fn render_connection_modal(
                                     ConnectionAction::Cancel,
                                     cx,
                                 )
-                                    .disabled(state.progress.is_some()),
+                                .disabled(state.progress.is_some()),
                             ),
                     )
                     .child(
@@ -2803,14 +2873,9 @@ fn group_editor_body(
             });
         }))
         .when(editor.renaming.is_some(), |el| {
-            el.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.secondary_text())
-                    .child(tr(
-                        "重命名后，分组内所有连接、默认跳板机与共享端口转发规则将自动同步更新。",
-                    )),
-            )
+            el.child(div().text_xs().text_color(theme.secondary_text()).child(tr(
+                "重命名后，分组内所有连接、默认跳板机与共享端口转发规则将自动同步更新。",
+            )))
         })
         .children(render_feedback(
             "group-editor-feedback-enter",
@@ -3001,7 +3066,13 @@ fn editor_fields(
     let draft_group = editor.group.read(cx).value().trim().to_owned();
     let draft_name = editor.name.read(cx).value().trim().to_owned();
     let draft_host = editor.host.read(cx).value().trim().to_owned();
-    let draft_port = editor.port.read(cx).value().trim().parse::<i32>().unwrap_or(22);
+    let draft_port = editor
+        .port
+        .read(cx)
+        .value()
+        .trim()
+        .parse::<i32>()
+        .unwrap_or(22);
     let draft_is_ftp = is_ftp(&editor.original) || draft_port == 21;
     let draft_target_label = if !draft_name.is_empty() {
         draft_name
@@ -3048,7 +3119,12 @@ fn editor_fields(
         let trigger_text = match selected_jh {
             Some(jh) => {
                 let port = if jh.port > 0 { jh.port } else { 22 };
-                format!("{} ({}@{}:{port})", conn_short_label(jh), jh.username, jh.host)
+                format!(
+                    "{} ({}@{}:{port})",
+                    conn_short_label(jh),
+                    jh.username,
+                    jh.host
+                )
             }
             None => tr("请选择 SSH 跳板机…").to_owned(),
         };
@@ -3111,7 +3187,13 @@ fn editor_fields(
                         } else {
                             trigger_theme.secondary_text()
                         })
-                        .child(div().flex_1().min_w_0().truncate().child(trigger_label.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(trigger_label.clone()),
+                        )
                         .child(
                             Icon::new(if open {
                                 IconName::ChevronUp
@@ -3261,118 +3343,119 @@ fn editor_fields(
                 .into_any_element()
         };
 
-        let preview_box: AnyElement = match resolve_jump_chain(&draft_conn, all_connections, group_jump_hosts) {
-            Err(err) => div()
-                .p(px(8.0))
-                .rounded(px(6.0))
-                .bg(theme.danger_soft)
-                .text_xs()
-                .text_color(theme.error_text())
-                .child(err.to_user_message())
-                .into_any_element(),
-            Ok(chain) if !chain.hops.is_empty() => {
-                let hop_count = chain.hops.len();
-                let mut nodes: Vec<AnyElement> = Vec::new();
-                let chip = |label: String, highlight: bool| {
-                    div()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .bg(if highlight {
-                            theme.primary_soft
+        let preview_box: AnyElement =
+            match resolve_jump_chain(&draft_conn, all_connections, group_jump_hosts) {
+                Err(err) => div()
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(theme.danger_soft)
+                    .text_xs()
+                    .text_color(theme.error_text())
+                    .child(err.to_user_message())
+                    .into_any_element(),
+                Ok(chain) if !chain.hops.is_empty() => {
+                    let hop_count = chain.hops.len();
+                    let mut nodes: Vec<AnyElement> = Vec::new();
+                    let chip = |label: String, highlight: bool| {
+                        div()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(if highlight {
+                                theme.primary_soft
+                            } else {
+                                theme.surface
+                            })
+                            .border_1()
+                            .border_color(if highlight { theme.primary } else { theme.line })
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if highlight {
+                                theme.accent_text()
+                            } else {
+                                theme.text
+                            })
+                            .child(label)
+                            .into_any_element()
+                    };
+                    nodes.push(chip(
+                        if crate::i18n::english() {
+                            "Local".into()
                         } else {
-                            theme.surface
-                        })
-                        .border_1()
-                        .border_color(if highlight {
-                            theme.primary
-                        } else {
-                            theme.line
-                        })
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if highlight {
-                            theme.accent_text()
-                        } else {
-                            theme.text
-                        })
-                        .child(label)
-                        .into_any_element()
-                };
-                nodes.push(chip(
-                    if crate::i18n::english() { "Local".into() } else { "本地".into() },
-                    false,
-                ));
-                for hop in &chain.hops {
+                            "本地".into()
+                        },
+                        false,
+                    ));
+                    for hop in &chain.hops {
+                        nodes.push(
+                            Icon::new(IconName::ArrowRight)
+                                .size(px(11.0))
+                                .text_color(theme.muted)
+                                .into_any_element(),
+                        );
+                        nodes.push(chip(conn_short_label(hop), false));
+                    }
                     nodes.push(
                         Icon::new(IconName::ArrowRight)
                             .size(px(11.0))
                             .text_color(theme.muted)
                             .into_any_element(),
                     );
-                    nodes.push(chip(conn_short_label(hop), false));
-                }
-                nodes.push(
-                    Icon::new(IconName::ArrowRight)
-                        .size(px(11.0))
-                        .text_color(theme.muted)
-                        .into_any_element(),
-                );
-                nodes.push(chip(draft_target_label.clone(), true));
+                    nodes.push(chip(draft_target_label.clone(), true));
 
-                let hop_badge = if crate::i18n::english() {
-                    if hop_count == 1 {
-                        "1 hop".to_owned()
+                    let hop_badge = if crate::i18n::english() {
+                        if hop_count == 1 {
+                            "1 hop".to_owned()
+                        } else {
+                            format!("{hop_count} hops")
+                        }
                     } else {
-                        format!("{hop_count} hops")
-                    }
-                } else {
-                    format!("经 {hop_count} 级跳板")
-                };
+                        format!("经 {hop_count} 级跳板")
+                    };
 
-                div()
+                    div()
+                        .p(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(theme.canvas)
+                        .border_1()
+                        .border_color(theme.line)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .flex_wrap()
+                                .children(nodes),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded_full()
+                                .bg(theme.surface_strong)
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.muted_strong)
+                                .child(hop_badge),
+                        )
+                        .into_any_element()
+                }
+                Ok(_) => div()
                     .p(px(8.0))
                     .rounded(px(6.0))
                     .bg(theme.canvas)
                     .border_1()
                     .border_color(theme.line)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .flex_wrap()
-                            .children(nodes),
-                    )
-                    .child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded_full()
-                            .bg(theme.surface_strong)
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted_strong)
-                            .child(hop_badge),
-                    )
-                    .into_any_element()
-            }
-            Ok(_) => div()
-                .p(px(8.0))
-                .rounded(px(6.0))
-                .bg(theme.canvas)
-                .border_1()
-                .border_color(theme.line)
-                .text_xs()
-                .text_color(theme.secondary_text())
-                .child(tr("尚未选择跳板机"))
-                .into_any_element(),
-        };
+                    .text_xs()
+                    .text_color(theme.secondary_text())
+                    .child(tr("尚未选择跳板机"))
+                    .into_any_element(),
+            };
 
         div()
             .flex()
@@ -3388,7 +3471,8 @@ fn editor_fields(
                 Some(jh) if !editor.original.id.is_empty() && jh.id == editor.original.id => {
                     tr("当前连接即该分组默认跳板机，连接自身时自动直连。").to_owned()
                 }
-                Some(_) => match resolve_jump_chain(&draft_conn, all_connections, group_jump_hosts) {
+                Some(_) => match resolve_jump_chain(&draft_conn, all_connections, group_jump_hosts)
+                {
                     Ok(chain) if !chain.hops.is_empty() => format!(
                         "{}「{draft_group}」：{}",
                         tr("跟随"),
@@ -3424,7 +3508,9 @@ fn editor_fields(
         .when(!bastion_deps.is_empty(), |el| {
             let summary = format_bastion_dependents_summary(&bastion_deps);
             let notice = if crate::i18n::english() {
-                format!("Acting as jump host for {summary}. Host/credential edits affect those routes.")
+                format!(
+                    "Acting as jump host for {summary}. Host/credential edits affect those routes."
+                )
             } else {
                 format!("该连接正作为跳板机服务于 {summary}，修改主机或认证信息将同步生效。")
             };
@@ -3447,12 +3533,20 @@ fn editor_fields(
                     .child(notice),
             )
         })
-        .child(field(crate::i18n::tr("连接别名"), input(&editor.name), theme))
+        .child(field(
+            crate::i18n::tr("连接别名"),
+            input(&editor.name),
+            theme,
+        ))
         .child(
             div()
                 .flex()
                 .gap(px(12.0))
-                .child(field(crate::i18n::tr("主机"), input(&editor.host), theme).flex_1().min_w_0())
+                .child(
+                    field(crate::i18n::tr("主机"), input(&editor.host), theme)
+                        .flex_1()
+                        .min_w_0(),
+                )
                 .child(field(crate::i18n::tr("端口"), input(&editor.port), theme).w(px(96.0))),
         )
         .child(
@@ -3515,8 +3609,20 @@ fn editor_fields(
                     div()
                         .flex()
                         .gap(px(6.0))
-                        .child(auth(false, crate::i18n::tr("密码"), IconName::Lock, "auth-password", cx))
-                        .child(auth(true, crate::i18n::tr("私钥"), IconName::KeyRound, "auth-key", cx)),
+                        .child(auth(
+                            false,
+                            crate::i18n::tr("密码"),
+                            IconName::Lock,
+                            "auth-password",
+                            cx,
+                        ))
+                        .child(auth(
+                            true,
+                            crate::i18n::tr("私钥"),
+                            IconName::KeyRound,
+                            "auth-key",
+                            cx,
+                        )),
                 ),
         )
         .when(editor.use_key, |el| {
@@ -3851,7 +3957,13 @@ fn host_key_details(conflict: &HostKeyConflict, theme: &KunTheme) -> impl IntoEl
                         .text_color(icon_color)
                         .child(Icon::new(IconName::TriangleAlert).size(px(16.0))),
                 )
-                .child(div().flex_1().min_w_0().line_height(px(20.0)).child(warning)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(px(20.0))
+                        .child(warning),
+                ),
         )
         .child(
             div()
@@ -3935,11 +4047,7 @@ fn render_feedback(
                 IconName::CircleCheck,
             )
         } else {
-            (
-                theme.danger_soft,
-                theme.error_text(),
-                IconName::CircleAlert,
-            )
+            (theme.danger_soft, theme.error_text(), IconName::CircleAlert)
         };
         (
             color,
@@ -3951,24 +4059,22 @@ fn render_feedback(
                 .into_any_element(),
         )
     };
-    Some(
-        enter_feedback(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(16.0))
-                .py(px(8.0))
-                .bg(color)
-                .text_color(text_color)
-                .text_xs()
-                .child(div().flex_shrink_0().child(icon))
-                .child(message),
-            id,
-            cx,
-        ),
-    )
+    Some(enter_feedback(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(16.0))
+            .py(px(8.0))
+            .bg(color)
+            .text_color(text_color)
+            .text_xs()
+            .child(div().flex_shrink_0().child(icon))
+            .child(message),
+        id,
+        cx,
+    ))
 }
 
 fn dispatch_button(
@@ -4289,8 +4395,14 @@ mod locale_tests {
         assert!(!matches_connection_query(&conn, "staging", &all, &jumps));
 
         if crate::i18n::english() {
-            assert_eq!(format_search_in_all_label(1), "Show 1 match in All connections");
-            assert_eq!(format_search_in_all_label(3), "Show 3 matches in All connections");
+            assert_eq!(
+                format_search_in_all_label(1),
+                "Show 1 match in All connections"
+            );
+            assert_eq!(
+                format_search_in_all_label(3),
+                "Show 3 matches in All connections"
+            );
         } else {
             assert_eq!(format_search_in_all_label(2), "在全部连接中查看（2）");
         }

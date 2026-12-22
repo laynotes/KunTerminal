@@ -135,6 +135,9 @@ pub struct Connection {
     pub auto_reconnect: Option<bool>,
     #[serde(default)]
     pub mcp_allowed: bool,
+    /// An explicit policy belongs to a manual grant. Legacy grants follow Settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_policy: Option<McpPolicy>,
 }
 
 fn default_ssh_port() -> i32 {
@@ -306,11 +309,7 @@ pub struct AIProviderSettings {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub openai_models: Vec<String>,
-    #[serde(
-        default,
-        rename = "openAIMultiModal",
-        alias = "openaiMultiModal"
-    )]
+    #[serde(default, rename = "openAIMultiModal", alias = "openaiMultiModal")]
     pub openai_multi_modal: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<AiApiProvider>,
@@ -326,6 +325,17 @@ impl std::fmt::Debug for AIProviderSettings {
             .field("providers", &self.providers)
             .finish_non_exhaustive()
     }
+}
+
+/// Desktop-owned approval policy. Older configurations use Standard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpPolicy {
+    #[default]
+    Standard,
+    Open,
+    #[serde(other)]
+    Strict,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,6 +369,11 @@ pub struct Settings {
     pub background_session_service: bool,
     #[serde(default)]
     pub mcp_enabled: bool,
+    /// A live overlay, independent of saved per-connection grants.
+    #[serde(default)]
+    pub mcp_allow_all_ssh: bool,
+    #[serde(default)]
+    pub mcp_policy: McpPolicy,
     /// Shortcut overrides keyed by shortcut id, e.g. `{"findInTerminal": "ctrl-alt-f"}`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keybindings: BTreeMap<String, String>,
@@ -383,6 +398,8 @@ impl Default for Settings {
             language: default_language(),
             background_session_service: false,
             mcp_enabled: false,
+            mcp_allow_all_ssh: false,
+            mcp_policy: McpPolicy::default(),
             keybindings: BTreeMap::new(),
             ai: AIProviderSettings::default(),
         }
@@ -438,7 +455,8 @@ fn default_font_size() -> i32 {
     14
 }
 
-pub const DEFAULT_TERMINAL_FONT_FAMILY: &str = "JetBrains Mono, SFMono-Regular, Consolas, monospace";
+pub const DEFAULT_TERMINAL_FONT_FAMILY: &str =
+    "JetBrains Mono, SFMono-Regular, Consolas, monospace";
 
 fn default_font_family() -> String {
     DEFAULT_TERMINAL_FONT_FAMILY.to_owned()

@@ -29,7 +29,9 @@ use crate::session::CoreError;
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock_config() -> Result<MutexGuard<'static, ()>, CoreError> {
-    CONFIG_WRITE_LOCK.lock().map_err(|_| CoreError::Internal("配置写入锁不可用".into()))
+    CONFIG_WRITE_LOCK
+        .lock()
+        .map_err(|_| CoreError::Internal("配置写入锁不可用".into()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,14 +238,28 @@ impl ConfigStore {
         auto_retry: bool,
         disk: LegacyConfigState,
     ) -> Result<SavedSshRoute, CoreError> {
-        let mut target = disk.connections.iter().find(|c| {
-            !expected.id.is_empty() && c.id == expected.id && is_ssh_capable(c)
-                && c.host == expected.host && c.port == expected.port && c.username == expected.username
-                && (!auto_retry || (c.auto_reconnect.unwrap_or(disk.settings.ssh_reconnect.enabled)
-                    && c.login_command_id == expected.login_command_id))
-        }).cloned().ok_or_else(|| CoreError::Validation("SSH 连接或自动重连设置已更改".into()))?;
-        let secret = |value: &str| decrypt_secret(self.config_dir(), value)
-            .map_err(|_| CoreError::Validation("无法读取 SSH 凭据".into()));
+        let mut target = disk
+            .connections
+            .iter()
+            .find(|c| {
+                !expected.id.is_empty()
+                    && c.id == expected.id
+                    && is_ssh_capable(c)
+                    && c.host == expected.host
+                    && c.port == expected.port
+                    && c.username == expected.username
+                    && (!auto_retry
+                        || (c
+                            .auto_reconnect
+                            .unwrap_or(disk.settings.ssh_reconnect.enabled)
+                            && c.login_command_id == expected.login_command_id))
+            })
+            .cloned()
+            .ok_or_else(|| CoreError::Validation("SSH 连接或自动重连设置已更改".into()))?;
+        let secret = |value: &str| {
+            decrypt_secret(self.config_dir(), value)
+                .map_err(|_| CoreError::Validation("无法读取 SSH 凭据".into()))
+        };
         target.password = secret(&target.password)?;
         target.passphrase = secret(&target.passphrase)?;
         let (target, hops) = self.resolve_route(target, &disk)?;
@@ -336,7 +352,11 @@ impl ConfigStore {
         Ok(())
     }
 
-    pub fn save_preferences(&self, preferences: &Settings, fields: &[&str]) -> Result<Settings, CoreError> {
+    pub fn save_preferences(
+        &self,
+        preferences: &Settings,
+        fields: &[&str],
+    ) -> Result<Settings, CoreError> {
         let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
         let settings = state
@@ -435,8 +455,10 @@ impl ConfigStore {
             if command.mcp_allowed {
                 command.mcp_allowed = crate::mcp_command_eligible(command)
                     && stored.commands.iter().any(|old| {
-                        old.id == command.id && old.command == command.command
-                            && old.title == command.title && old.name == command.name
+                        old.id == command.id
+                            && old.command == command.command
+                            && old.title == command.title
+                            && old.name == command.name
                             && old.steps.is_empty()
                     });
             }
@@ -535,12 +557,22 @@ impl ConfigStore {
         Ok(rules)
     }
 
-    pub fn update_ai_records(&self, collection: AiCollection, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), CoreError> {
+    pub fn update_ai_records(
+        &self,
+        collection: AiCollection,
+        edit: impl FnOnce(&mut Vec<Value>),
+    ) -> Result<(), CoreError> {
         let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
-        let value = state.entry(collection.key()).or_insert_with(|| Value::Array(Vec::new()));
-        if value.is_null() { *value = Value::Array(Vec::new()); }
-        let items = value.as_array_mut().ok_or_else(|| CoreError::Internal("AI 配置集合必须为数组。".into()))?;
+        let value = state
+            .entry(collection.key())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if value.is_null() {
+            *value = Value::Array(Vec::new());
+        }
+        let items = value
+            .as_array_mut()
+            .ok_or_else(|| CoreError::Internal("AI 配置集合必须为数组。".into()))?;
         edit(items);
         self.write_raw_state(&state)
     }
@@ -595,10 +627,14 @@ impl ConfigStore {
             conn.id = format!("conn-{}", Uuid::new_v4());
         }
         let existing_conns = parse_raw_connections(&state)?;
-        // Only ConnectionChange::Mcp can grant access. An editor opened before
-        // revocation must not restore it, nor can a copy inherit a grant.
-        conn.mcp_allowed = is_ssh_capable(&conn)
-            && existing_conns.iter().any(|old| old.id == conn.id && old.mcp_allowed);
+        // Editors can hold stale grants and policies. Only keep the current
+        // on-disk grant for this profile, never one supplied by a copy.
+        let grant = existing_conns
+            .iter()
+            .find(|old| old.id == conn.id)
+            .filter(|old| old.mcp_allowed && crate::mcp::eligible(&conn));
+        conn.mcp_allowed = grant.is_some();
+        conn.mcp_policy = grant.and_then(|old| old.mcp_policy);
         let group_jumps = read_group_jump_hosts(&state);
         if !conn.login_command_id.is_empty()
             && !parse_commands(&state)?
@@ -621,12 +657,11 @@ impl ConfigStore {
                             "不能将当前连接设为自身的跳板机".into(),
                         ));
                     }
-                    let Some(jump_host) =
-                        existing_conns.iter().find(|c| c.id.trim() == conn.jump_host_id)
+                    let Some(jump_host) = existing_conns
+                        .iter()
+                        .find(|c| c.id.trim() == conn.jump_host_id)
                     else {
-                        return Err(CoreError::Validation(
-                            "找不到指定的跳板机连接".into(),
-                        ));
+                        return Err(CoreError::Validation("找不到指定的跳板机连接".into()));
                     };
                     if !is_ssh_capable(jump_host) {
                         return Err(CoreError::Validation(
@@ -639,12 +674,12 @@ impl ConfigStore {
                         &existing_conns,
                         &group_jumps,
                     ) {
-                        return Err(CoreError::Validation(
-                            "跳板机引用不能构成循环".into(),
-                        ));
+                        return Err(CoreError::Validation("跳板机引用不能构成循环".into()));
                     }
                 }
-                JumpHostMode::Inherit if !conn.group.is_empty() && group_jumps.contains_key(&conn.group) => {
+                JumpHostMode::Inherit
+                    if !conn.group.is_empty() && group_jumps.contains_key(&conn.group) =>
+                {
                     let mut sim = existing_conns;
                     if let Some(slot) = sim.iter_mut().find(|c| c.id == conn.id) {
                         *slot = conn.clone();
@@ -655,9 +690,7 @@ impl ConfigStore {
                         resolve_jump_chain(&conn, &sim, &group_jumps),
                         Err(JumpChainError::Cycle(_) | JumpChainError::TooDeep(_))
                     ) {
-                        return Err(CoreError::Validation(
-                            "跳板机引用不能构成循环".into(),
-                        ));
+                        return Err(CoreError::Validation("跳板机引用不能构成循环".into()));
                     }
                 }
                 _ => {}
@@ -707,6 +740,7 @@ impl ConfigStore {
                 "jumpHostId",
                 "loginCommandId",
                 "autoReconnect",
+                "mcpPolicy",
             ] {
                 existing.remove(field);
             }
@@ -717,6 +751,7 @@ impl ConfigStore {
 
         if self.write_route_change(&mut state)?.contains(&conn.id) {
             conn.mcp_allowed = false;
+            conn.mcp_policy = None;
         }
         Ok(redact_connection(conn))
     }
@@ -840,7 +875,11 @@ impl ConfigStore {
             .map_err(|err| CoreError::Internal(format!("读取分组变更失败: {err}")))?;
         Ok(GroupMutationResult {
             groups,
-            connections: parsed.connections.into_iter().map(redact_connection).collect(),
+            connections: parsed
+                .connections
+                .into_iter()
+                .map(redact_connection)
+                .collect(),
             port_forwards: parsed.port_forwards,
             group_jump_hosts: parsed.group_jump_hosts,
         })
@@ -885,7 +924,11 @@ impl ConfigStore {
             .map_err(|err| CoreError::Internal(format!("读取分组变更失败: {err}")))?;
         Ok(GroupMutationResult {
             groups,
-            connections: parsed.connections.into_iter().map(redact_connection).collect(),
+            connections: parsed
+                .connections
+                .into_iter()
+                .map(redact_connection)
+                .collect(),
             port_forwards: parsed.port_forwards,
             group_jump_hosts: parsed.group_jump_hosts,
         })
@@ -914,6 +957,7 @@ impl ConfigStore {
         };
         if self.write_route_change(&mut state)?.contains(id) {
             updated.mcp_allowed = false;
+            updated.mcp_policy = None;
         }
         Ok(redact_connection(updated))
     }
@@ -968,7 +1012,11 @@ impl ConfigStore {
             .map_err(|err| CoreError::Internal(format!("读取配置变更失败: {err}")))?;
         Ok(GroupMutationResult {
             groups,
-            connections: parsed.connections.into_iter().map(redact_connection).collect(),
+            connections: parsed
+                .connections
+                .into_iter()
+                .map(redact_connection)
+                .collect(),
             port_forwards: parsed.port_forwards,
             group_jump_hosts: parsed.group_jump_hosts,
         })
@@ -1189,16 +1237,34 @@ mod tests {
     fn retry_credentials_and_policy_are_resolved_from_the_same_saved_target() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::at(dir.path().join("config.json"));
-        let profile = store.save_connection(Connection {
-            host: "old.invalid".into(), name: "App".into(), username: "test".into(),
-            password: "test-only".into(), auto_reconnect: Some(true),
-            ..Default::default()
-        }).unwrap();
-        assert_eq!(store.saved_ssh_route(&profile, true).unwrap().target.password, "test-only");
-        store.update_port_forwards(|rules| rules.push(PortForwardRule {
-            id: "tunnel".into(), connection_id: profile.id.clone(), auto_start: true,
-            ..Default::default()
-        })).unwrap();
+        let profile = store
+            .save_connection(Connection {
+                host: "old.invalid".into(),
+                name: "App".into(),
+                username: "test".into(),
+                password: "test-only".into(),
+                auto_reconnect: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .saved_ssh_route(&profile, true)
+                .unwrap()
+                .target
+                .password,
+            "test-only"
+        );
+        store
+            .update_port_forwards(|rules| {
+                rules.push(PortForwardRule {
+                    id: "tunnel".into(),
+                    connection_id: profile.id.clone(),
+                    auto_start: true,
+                    ..Default::default()
+                })
+            })
+            .unwrap();
         assert!(store.saved_ssh_route(&profile, true).unwrap().port_forwards[0].auto_start);
         store.update_port_forwards(|rules| rules.clear()).unwrap();
         assert!(
@@ -1586,7 +1652,10 @@ mod tests {
         assert_eq!(provider.local_command, "claude");
         provider.mode = "openai".into();
         store.save_ai_provider(provider).unwrap();
-        assert_eq!(store.load_ai_provider().unwrap().openai_api_key, "example-key");
+        assert_eq!(
+            store.load_ai_provider().unwrap().openai_api_key,
+            "example-key"
+        );
     }
 
     #[test]
@@ -1613,9 +1682,11 @@ mod tests {
         };
         let saved = store.save_ai_provider(settings).unwrap();
         assert!(saved.providers[0].api_key.is_empty());
-        assert!(store.load_readonly().state.settings.ai.providers[0]
-            .api_key
-            .is_empty());
+        assert!(
+            store.load_readonly().state.settings.ai.providers[0]
+                .api_key
+                .is_empty()
+        );
 
         let disk_raw = fs::read_to_string(store.path()).unwrap();
         assert!(disk_raw.contains(ENCRYPTED_SECRET_PREFIX));
@@ -1682,7 +1753,9 @@ mod tests {
         assert!(settings.enable_animate);
 
         settings.enable_animate = false;
-        store.save_preferences(&settings, &["enableAnimate"]).unwrap();
+        store
+            .save_preferences(&settings, &["enableAnimate"])
+            .unwrap();
         assert!(!store.load_readonly().state.settings.enable_animate);
     }
 
@@ -1969,7 +2042,8 @@ mod tests {
     }
 
     #[test]
-    fn adds_renames_and_deletes_connection_groups_preserving_secrets_and_updating_shared_forwards() {
+    fn adds_renames_and_deletes_connection_groups_preserving_secrets_and_updating_shared_forwards()
+    {
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.json");
         let store = ConfigStore::at(&config_path);
@@ -2207,7 +2281,11 @@ mod tests {
         let raw_after: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
         assert_eq!(raw_after["connections"][0]["customTag"], "keep-me");
         assert_eq!(raw_after["connectionGroups"], serde_json::json!(["Prod"]));
-        assert!(store.move_connection_to_group("missing-id", "Prod").is_err());
+        assert!(
+            store
+                .move_connection_to_group("missing-id", "Prod")
+                .is_err()
+        );
     }
 
     #[test]
@@ -2262,10 +2340,15 @@ mod tests {
         let jumps = store
             .set_group_jump_host("Prod", Some(&bastion_pub.id))
             .unwrap();
-        assert_eq!(jumps.get("Prod").map(String::as_str), Some(bastion_pub.id.as_str()));
+        assert_eq!(
+            jumps.get("Prod").map(String::as_str),
+            Some(bastion_pub.id.as_str())
+        );
 
         // Resolve inherited route -> 1 hop with decrypted bastion password
-        let (resolved_t, resolved_hops) = store.resolve_ssh_route_with_secrets(target.clone()).unwrap();
+        let (resolved_t, resolved_hops) = store
+            .resolve_ssh_route_with_secrets(target.clone())
+            .unwrap();
         assert_eq!(resolved_t.password, "db-secret-pw");
         assert_eq!(resolved_hops.len(), 1);
         assert_eq!(resolved_hops[0].id, bastion_pub.id);
@@ -2276,7 +2359,9 @@ mod tests {
         target.jump_host_id = bastion_inner.id.clone();
         let saved_custom = store.save_connection(target.clone()).unwrap();
         assert_eq!(saved_custom.jump_mode, JumpHostMode::Custom);
-        let (_, hops2) = store.resolve_ssh_route_with_secrets(saved_custom.clone()).unwrap();
+        let (_, hops2) = store
+            .resolve_ssh_route_with_secrets(saved_custom.clone())
+            .unwrap();
         assert_eq!(hops2.len(), 2);
         assert_eq!(hops2[0].id, bastion_pub.id);
         assert_eq!(hops2[0].password, "pub-secret-pw");
@@ -2311,7 +2396,10 @@ mod tests {
         // Rename group migrates groupJumpHosts
         let renamed = store.rename_connection_group("Prod", "Production").unwrap();
         assert_eq!(
-            renamed.group_jump_hosts.get("Production").map(String::as_str),
+            renamed
+                .group_jump_hosts
+                .get("Production")
+                .map(String::as_str),
             Some(bastion_pub.id.as_str())
         );
         assert!(!renamed.group_jump_hosts.contains_key("Prod"));

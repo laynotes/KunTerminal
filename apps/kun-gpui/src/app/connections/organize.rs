@@ -5,6 +5,7 @@ mod moves;
 mod tests;
 
 use super::*;
+use crate::app::mcp::{policy_hint, policy_label};
 use crate::i18n::english;
 use crate::persistence::DesktopRuntime;
 use crate::views::connections::visible_connections;
@@ -12,7 +13,7 @@ use crate::views::controls::{notice_notification, warning_notification};
 use gpui_kit::component::WindowExt;
 use gpui_kit::{ClickEvent, ClipboardItem, KeyDownEvent, Modifiers, PromptLevel};
 use kun_core::ConnectionChange;
-use kun_proto::LegacyConfigState;
+use kun_proto::{LegacyConfigState, McpPolicy};
 use std::time::Duration;
 
 #[derive(Clone)]
@@ -23,7 +24,39 @@ pub(crate) enum BatchAction {
     Jump(JumpHostMode, String),
     Login(String),
     Reconnect(Option<bool>),
-    Mcp(bool),
+    Mcp(McpAccess),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum McpAccess {
+    Deny,
+    Inherit,
+    Mode(McpPolicy),
+}
+
+impl McpAccess {
+    pub(crate) fn from_connection(conn: &Connection) -> Self {
+        if conn.mcp_allowed {
+            conn.mcp_policy.map_or(Self::Inherit, Self::Mode)
+        } else {
+            Self::Deny
+        }
+    }
+
+    pub(crate) fn label(self, global: McpPolicy) -> String {
+        match self {
+            Self::Deny => t("禁止", "Deny").into(),
+            Self::Inherit => {
+                let mode = policy_label(global);
+                if english() {
+                    format!("Use default ({mode})")
+                } else {
+                    format!("跟随全局（{mode}）")
+                }
+            }
+            Self::Mode(mode) => policy_label(mode).into(),
+        }
+    }
 }
 
 struct ListChanged(gpui_kit::EntityId);
@@ -126,6 +159,18 @@ impl KunTerminalApp {
         cx.notify();
     }
 
+    pub(crate) fn select_all_visible_connections(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = self.visible_connection_ids(cx);
+        self.connection_ui.selection_anchor = ids.first().cloned();
+        self.connection_ui.selected = ids.into_iter().collect();
+        window.focus(&self.connection_ui.table_focus, cx);
+        cx.notify();
+    }
+
     pub(crate) fn connection_list_key(
         &mut self,
         event: &KeyDownEvent,
@@ -139,9 +184,7 @@ impl KunTerminalApp {
             Modifiers::control()
         };
         if key.key == "a" && key.modifiers == select_all {
-            let ids = self.visible_connection_ids(cx);
-            self.connection_ui.selection_anchor = ids.first().cloned();
-            self.connection_ui.selected = ids.into_iter().collect();
+            self.select_all_visible_connections(window, cx);
         } else if key.key == "escape"
             && !key.modifiers.modified()
             && !self.connection_ui.selected.is_empty()
@@ -152,7 +195,6 @@ impl KunTerminalApp {
         }
         window.prevent_default();
         cx.stop_propagation();
-        cx.notify();
     }
 
     pub(crate) fn click_connection(
@@ -169,8 +211,19 @@ impl KunTerminalApp {
             self.handle_connection_action(ConnectionAction::OpenOrConnect(id.into()), window, cx);
             return;
         }
+        self.select_connection(id, toggle, mods.shift, window, cx);
+    }
+
+    pub(crate) fn select_connection(
+        &mut self,
+        id: &str,
+        toggle: bool,
+        range: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let order = self.visible_connection_ids(cx);
-        self.connection_ui.select(id, &order, toggle, mods.shift);
+        self.connection_ui.select(id, &order, toggle, range);
         window.focus(&self.connection_ui.table_focus, cx);
         cx.notify();
     }
@@ -218,8 +271,25 @@ impl KunTerminalApp {
         {
             self.refresh_list(cx);
         }
+        Self::publish_route_change(cx);
+    }
+
+    /// A single notification for the broker and all sibling windows. The
+    /// originating window either applied a mutation result or reloaded the list.
+    pub(super) fn publish_route_change(cx: &mut Context<Self>) {
+        if let Some(service) = cx
+            .try_global::<crate::app::mcp::State>()
+            .and_then(|state| state.service.as_ref())
+        {
+            service.refresh_access();
+        }
         let origin = cx.entity_id();
         cx.set_global(ListChanged(origin));
+    }
+
+    pub(in crate::app) fn refresh_mcp_connections(&mut self, cx: &mut Context<Self>) {
+        self.refresh_list(cx);
+        Self::publish_route_change(cx);
     }
 
     fn commit_organization(
@@ -243,9 +313,7 @@ impl KunTerminalApp {
             return false;
         }
         self.connection_ui.feedback = None;
-        self.refresh_list(cx);
-        let origin = cx.entity_id();
-        cx.set_global(ListChanged(origin));
+        self.refresh_mcp_connections(cx);
         true
     }
 
@@ -258,6 +326,11 @@ impl KunTerminalApp {
             connection_groups: state.connection_groups.clone(),
             group_jump_hosts: state.group_jump_hosts.clone(),
             port_forwards: state.port_forwards.clone(),
+            settings: kun_proto::Settings {
+                mcp_policy: state.settings.mcp_policy,
+                mcp_allow_all_ssh: state.settings.mcp_allow_all_ssh,
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
@@ -335,7 +408,12 @@ impl KunTerminalApp {
         if ids.is_empty() || self.connection_ui.progress.is_some() {
             return;
         }
-        let visible = self.visible_connection_ids(cx);
+        if matches!(&action, BatchAction::Mcp(_))
+            && self.config_info.state.settings.mcp_allow_all_ssh
+        {
+            return;
+        }
+        let visible: BTreeSet<_> = self.visible_connection_ids(cx).into_iter().collect();
         if !ids.iter().all(|id| visible.contains(id)) {
             window.push_notification(
                 warning_notification(
@@ -355,7 +433,11 @@ impl KunTerminalApp {
             BatchAction::Jump(mode, host) => Some(ConnectionChange::Jump(ids.clone(), mode, host)),
             BatchAction::Login(command) => Some(ConnectionChange::Login(ids.clone(), command)),
             BatchAction::Reconnect(value) => Some(ConnectionChange::Reconnect(ids.clone(), value)),
-            BatchAction::Mcp(enabled) => Some(ConnectionChange::Mcp(ids.clone(), enabled)),
+            BatchAction::Mcp(McpAccess::Mode(mode)) => {
+                Some(ConnectionChange::McpPolicy(ids.clone(), mode))
+            }
+            BatchAction::Mcp(McpAccess::Inherit) => Some(ConnectionChange::Mcp(ids.clone(), true)),
+            BatchAction::Mcp(McpAccess::Deny) => Some(ConnectionChange::Mcp(ids.clone(), false)),
             BatchAction::Connect => None,
         };
         let targets: Vec<_> = ids
@@ -369,6 +451,7 @@ impl KunTerminalApp {
         if matches!(change, Some(ConnectionChange::Login(..))) {
             expected.commands = self.config_store.load_readonly().state.commands;
         }
+        let mut grant_policy = None;
         let title = match &change {
             Some(ConnectionChange::Login(_, id)) if !id.is_empty() => {
                 let Some(cmd) = expected.commands.commands.iter().find(|cmd| &cmd.id == id) else {
@@ -412,17 +495,13 @@ impl KunTerminalApp {
                 }
             }
             Some(ConnectionChange::Mcp(_, true)) => {
-                if english() {
-                    format!(
-                        "Allow MCP clients to see aliases and check the health of {} servers? Actions still require confirmation.",
-                        ids.len()
-                    )
-                } else {
-                    format!(
-                        "允许 MCP 客户端查看 {} 台服务器的别名并查询运行状态？执行操作仍需确认。",
-                        ids.len()
-                    )
-                }
+                let global = expected.settings.mcp_policy;
+                grant_policy = Some(global);
+                mcp_grant_title(McpAccess::Inherit.label(global), ids.len())
+            }
+            Some(ConnectionChange::McpPolicy(_, mode)) => {
+                grant_policy = Some(*mode);
+                mcp_grant_title(policy_label(*mode), ids.len())
             }
             Some(ConnectionChange::Mcp(_, false)) => {
                 if self.commit_organization(change.unwrap(), &expected, cx) {
@@ -466,8 +545,17 @@ impl KunTerminalApp {
                 format!("另有 {remaining} 台")
             });
         }
+        if let Some(mode) = grant_policy {
+            lines.insert(0, policy_hint(mode).into());
+            lines.insert(0, t(
+                "本机 MCP 客户端可查看以下连接的别名、主机地址和端口。此设置在重启后仍然有效。",
+                "Local MCP clients can see the following aliases, host addresses and ports. This setting persists after restart.",
+            ).into());
+        }
         let details = lines.join("\n");
-        let confirm = if change.is_none() {
+        let confirm = if grant_policy == Some(McpPolicy::Open) {
+            t("启用放开模式", "Enable open mode")
+        } else if change.is_none() {
             tr("连接")
         } else {
             tr("保存")
@@ -485,6 +573,9 @@ impl KunTerminalApp {
             }
             let _ = this.update_in(cx, |app, window, cx| {
                 if let Some(change) = change {
+                    if grant_policy.is_some() && app.config_info.state.settings.mcp_allow_all_ssh {
+                        return;
+                    }
                     if app.commit_organization(change, &expected, cx) {
                         window.push_notification(
                             notice_notification(
@@ -583,16 +674,30 @@ impl KunTerminalApp {
 fn t(zh: &'static str, en: &'static str) -> &'static str {
     if english() { en } else { zh }
 }
+fn mcp_grant_title(label: impl std::fmt::Display, count: usize) -> String {
+    if english() {
+        let noun = if count == 1 {
+            "connection"
+        } else {
+            "connections"
+        };
+        format!("Set MCP access to “{label}” for {count} SSH {noun}?")
+    } else {
+        format!("将 {count} 个 SSH 连接的 MCP 访问设为「{label}」？")
+    }
+}
+
 fn endpoint(c: &Connection) -> String {
     let production = if c.marks.production {
         t("[生产] ", "[PROD] ")
     } else {
         ""
     };
-    format!(
+    let line = format!(
         "{production}{}  ·  {}@{}:{}",
         c.name, c.username, c.host, c.port
-    )
+    );
+    crate::app::mcp::preview(&line, false)
 }
 
 fn ssh_command(conn: &Connection, hops: &[Connection]) -> Option<String> {

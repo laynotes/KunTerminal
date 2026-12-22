@@ -1,4 +1,5 @@
 //! Short-lived exec channels for MCP. No PTY, terminal buffers or session daemon.
+use std::collections::VecDeque;
 use std::path::Path;
 use std::time::Duration;
 
@@ -6,21 +7,92 @@ use russh::{Channel, ChannelMsg, Disconnect, client};
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout, timeout_at};
 
-use super::{SshForwardHooks, connect_authenticated_with_hops, disconnect_jump_handles};
+use super::{
+    AuthenticatedSsh, SshForwardHooks, connect_authenticated_with_hops, disconnect_jump_handles,
+};
 use crate::config::SavedSshRoute;
 use crate::session::CoreError;
 
-pub(crate) enum Operation {
+// Only tools that return text capture a bounded 16 KiB preview.
+#[derive(Default)]
+pub(crate) struct Preview {
+    pub text: String,
+    pub truncated: bool,
+}
+
+impl Preview {
+    pub(crate) fn from_bytes(data: &[u8], route: &SavedSshRoute) -> Self {
+        const LIMIT: usize = 16 * 1024;
+        let Ok(text) = std::str::from_utf8(data) else {
+            return Self::default();
+        };
+        if text.contains('\0') || text.contains("PRIVATE KEY") {
+            return Self::default();
+        }
+        // Redact the entire stream before cutting a preview, even for tokens
+        // split across SSH packets. Suppress any line echoing login secrets.
+        let credentials = route
+            .hops
+            .iter()
+            .chain([&route.target])
+            .flat_map(|c| [&c.password, &c.passphrase, &c.private_key_path])
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        let mut safe = String::new();
+        for line in text.lines() {
+            if crate::sensitive_command(line)
+                || credentials.iter().any(|s| line.contains(s.as_str()))
+                || line
+                    .chars()
+                    .any(|c| c != '\t' && crate::mcp::unsafe_char(c))
+            {
+                safe.push_str("[REDACTED]");
+            } else {
+                safe.push_str(&line.replace('\t', "    "));
+            }
+            safe.push('\n');
+        }
+        let mut text = crate::ai::redact(safe.trim_end());
+        let truncated = text.len() > LIMIT;
+        if truncated {
+            text.truncate(text.floor_char_boundary(LIMIT - 4));
+            text.push_str("\n…");
+        }
+        Self { text, truncated }
+    }
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct CheckRequest {
+    /// Legacy single `service` argument, also reported as `serviceState`.
+    pub primary: Option<String>,
+    pub services: Vec<String>,
+    pub mounts: Vec<String>,
+    pub top_processes: Option<u8>,
+    pub journal: Option<Journal>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Journal {
+    pub unit: String,
+    pub lines: u16,
+}
+
+pub(crate) enum Operation<'a> {
     Check {
-        service: Option<String>,
+        request: &'a CheckRequest,
     },
-    /// Only constructed from a saved command approved in the desktop app.
+    /// Only constructed from a shared, saved command after checking the policy.
     Action {
         command: String,
     },
+    Exec {
+        command: String,
+        preview: Option<&'a mut Preview>,
+    },
 }
 
-const MAX_OUTPUT: usize = 16 * 1024;
+const MAX_OUTPUT: usize = 64 * 1024;
 const BAD_METRICS: &str = "INVALID_CHECK_RESULT";
 const UNKNOWN: &str = "ACTION_RESULT_UNKNOWN";
 type Response = Result<Value, &'static str>;
@@ -37,150 +109,357 @@ pub(crate) fn valid_service(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_@.-".contains(&c))
 }
 
-// The first eight counters exclude guest time, already included in user and nice.
-// Take two samples so the CPU reading describes recent activity, not time since boot.
-const HEALTH: &str = r#"set -e
+pub(crate) fn valid_mount(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 256
+        && path.starts_with('/')
+        && !path.contains("//")
+        && !path.contains("..")
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+}
+
+fn unit_name(name: &str) -> Result<String, &'static str> {
+    if !valid_service(name) {
+        return Err("INVALID_SERVICE");
+    }
+    Ok(if name.ends_with(".service") {
+        name.to_owned()
+    } else {
+        format!("{name}.service")
+    })
+}
+
+fn health_command(request: &CheckRequest) -> Result<String, &'static str> {
+    // /bin/sh has no portable pipefail. Run each probe separately so a
+    // successful formatter cannot conceal a missing utility or failed check.
+    let mut script = String::from(
+        r#"set -e
 export LC_ALL=C
 snapshot() {
-  awk '$1 == "cpu" {printf "%.0f %.0f\n", $2+$3+$4+$5+$6+$7+$8+$9, $5+$6; exit}' /proc/stat
+  awk '$1 == "cpu" {if (NF < 9) exit 1; printf "cpu %.0f %.0f\n", $2+$3+$4+$5+$6+$7+$8+$9, $5+$6; exit}' /proc/stat
 }
 snapshot
 sleep 1
 snapshot
-awk '$1 == "MemTotal:" {t=$2} $1 == "MemAvailable:" {a=$2} END {print t,a}' /proc/meminfo
-df -Pk / | awk 'NR==2 {print $(NF-1)}'
-awk '{print $1,$2,$3}' /proc/loadavg
-"#;
-
-fn health_command(service: Option<&str>) -> Result<String, &'static str> {
-    let mut script = HEALTH.to_owned();
-    if let Some(name) = service {
-        if !valid_service(name) {
-            return Err("INVALID_SERVICE");
+awk '$1 == "MemTotal:" {t=$2} $1 == "MemAvailable:" {a=$2} END {if (t !~ /^[0-9]+$/ || a !~ /^[0-9]+$/) exit 1; print "mem", t, a}' /proc/meminfo
+disk=$(df -Pk /)
+printf '%s\n' "$disk" | awk 'NR==2 {print "disk", "/", $(NF-1)}'
+awk '{print "load", $1, $2, $3}' /proc/loadavg
+"#,
+    );
+    for mount in &request.mounts {
+        if mount == "/" {
+            continue;
         }
-        // A single literal unit. Block globs, option prefixes, spaces and shell syntax.
-        let suffix = if name.ends_with(".service") {
-            ""
-        } else {
-            ".service"
-        };
+        if !valid_mount(mount) {
+            return Err("INVALID_MOUNT");
+        }
         script.push_str(&format!(
-            "systemctl --no-pager show -p LoadState -p ActiveState -- '{name}{suffix}'"
+            "disk=$(df -Pk {})\nprintf '%s\\n' \"$disk\" | awk -v m={} 'NR==2 {{print \"disk\", m, $(NF-1)}}'\n",
+            shell_words::quote(mount),
+            shell_words::quote(mount),
+        ));
+    }
+    // Some versions return a nonzero status even with an explicit not-found
+    // state. Only accept that specific failure as a useful service result.
+    let show = r#"/^LoadState=/ {l=$0} /^ActiveState=/ {a=$0}
+END {if (rc && l != "LoadState=not-found") exit 1; print "svc", u, l, a}"#;
+    for service in &request.services {
+        let unit = unit_name(service)?;
+        script.push_str(&format!(
+            "rc=0\nunit=$(systemctl --no-pager show -p LoadState -p ActiveState -- {}) || rc=$?\nprintf '%s\\n' \"$unit\" | awk -v rc=\"$rc\" -v u={} {}\n",
+            shell_words::quote(&unit),
+            shell_words::quote(service),
+            shell_words::quote(show),
+        ));
+    }
+    if let Some(limit) = request.top_processes {
+        if !(1..=20).contains(&limit) {
+            return Err("INVALID_CHECK");
+        }
+        script.push_str(&format!(
+            "procs=$(ps -eo pid=,pcpu=,pmem=,comm= --sort=-pcpu)\nprintf '%s\\n' \"$procs\" | awk 'NR<={limit} {{print \"top\", $1, $2, $3, $4}}'\n"
+        ));
+    }
+    if let Some(journal) = &request.journal {
+        if !(1..=200).contains(&journal.lines) {
+            return Err("INVALID_CHECK");
+        }
+        let unit = unit_name(&journal.unit)?;
+        // Leave journalctl last, with no pipeline. Even an empty journal has
+        // an explicit boundary, and log lines cannot become probe fields.
+        script.push_str(&format!(
+            "printf 'journal\\n'\njournalctl --no-pager -n {} -o cat -u {} --quiet\n",
+            journal.lines,
+            shell_words::quote(&unit),
         ));
     }
     Ok(format!("/bin/sh -c {}", shell_words::quote(&script)))
 }
 
-fn parse_metrics(data: &[u8], service: bool) -> Response {
-    let mut fields = std::str::from_utf8(data)
-        .map_err(|_| BAD_METRICS)?
-        .split_ascii_whitespace();
-    let mut number = || fields.next()?.parse::<u64>().ok();
-    let total0 = number().ok_or(BAD_METRICS)?;
-    let idle0 = number().ok_or(BAD_METRICS)?;
-    let elapsed = number()
-        .and_then(|n| n.checked_sub(total0))
-        .ok_or(BAD_METRICS)?;
-    let idle = number()
-        .and_then(|n| n.checked_sub(idle0))
-        .ok_or(BAD_METRICS)?;
-    let memory = number().ok_or(BAD_METRICS)?;
-    let available = number().ok_or(BAD_METRICS)?;
-    let disk = fields
-        .next()
-        .and_then(|v| v.strip_suffix('%'))
-        .and_then(|v| v.parse::<u8>().ok())
-        .ok_or(BAD_METRICS)?;
-    if elapsed == 0
-        || idle0 > total0
-        || idle > elapsed
-        || memory == 0
-        || available > memory
-        || disk > 100
+fn parse_metrics(data: &[u8], request: &CheckRequest) -> Response {
+    let text = std::str::from_utf8(data).map_err(|_| BAD_METRICS)?;
+    let mut cpu: Vec<(u64, u64)> = Vec::new();
+    let mut memory: Option<(u64, u64)> = None;
+    let mut root: Option<u8> = None;
+    let mut disks: Vec<Value> = Vec::new();
+    let mut load: Option<[f64; 3]> = None;
+    let mut services: Vec<Value> = Vec::new();
+    let mut primary_state: Option<&str> = None;
+    let mut top: Vec<Value> = Vec::new();
+    let (text, logs) = if let Some(journal) = &request.journal {
+        let (metrics, logs) = text.split_once("\njournal\n").ok_or(BAD_METRICS)?;
+        if logs.lines().count() > usize::from(journal.lines) {
+            return Err(BAD_METRICS);
+        }
+        (metrics, Some(logs))
+    } else {
+        (text, None)
+    };
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("cpu ") {
+            let mut fields = rest.split_ascii_whitespace();
+            let (Some(total), Some(idle)) = (
+                fields.next().and_then(|v| v.parse::<u64>().ok()),
+                fields.next().and_then(|v| v.parse::<u64>().ok()),
+            ) else {
+                return Err(BAD_METRICS);
+            };
+            if fields.next().is_some() || cpu.len() >= 2 {
+                return Err(BAD_METRICS);
+            }
+            cpu.push((total, idle));
+        } else if let Some(rest) = line.strip_prefix("mem ") {
+            let mut fields = rest.split_ascii_whitespace();
+            let (Some(total), Some(available)) = (
+                fields.next().and_then(|v| v.parse::<u64>().ok()),
+                fields.next().and_then(|v| v.parse::<u64>().ok()),
+            ) else {
+                return Err(BAD_METRICS);
+            };
+            if fields.next().is_some() || total == 0 || available > total || memory.is_some() {
+                return Err(BAD_METRICS);
+            }
+            memory = Some((total, available));
+        } else if let Some(rest) = line.strip_prefix("disk ") {
+            let (mount, pct) = rest.rsplit_once(' ').ok_or(BAD_METRICS)?;
+            let pct = pct
+                .strip_suffix('%')
+                .and_then(|v| v.parse::<u8>().ok())
+                .filter(|v| *v <= 100)
+                .ok_or(BAD_METRICS)?;
+            if (mount != "/" && !request.mounts.iter().any(|m| m == mount))
+                || disks.iter().any(|entry| entry["mount"] == mount)
+            {
+                return Err(BAD_METRICS);
+            }
+            if mount == "/" {
+                root = Some(pct);
+            }
+            disks.push(json!({"mount": mount, "usedPct": pct}));
+        } else if let Some(rest) = line.strip_prefix("load ") {
+            let mut values = [0.0; 3];
+            let mut fields = rest.split_ascii_whitespace();
+            for value in &mut values {
+                *value = fields
+                    .next()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|n| (0.0..=10_000_000.0).contains(n))
+                    .ok_or(BAD_METRICS)?;
+            }
+            if fields.next().is_some() || load.replace(values).is_some() {
+                return Err(BAD_METRICS);
+            }
+        } else if let Some(rest) = line.strip_prefix("svc ") {
+            let mut fields = rest.split_ascii_whitespace();
+            let name = fields.next().ok_or(BAD_METRICS)?;
+            let (mut load_state, mut active) = (None, None);
+            for token in fields {
+                if let Some(value) = token.strip_prefix("LoadState=") {
+                    if value.is_empty() || load_state.replace(value).is_some() {
+                        return Err(BAD_METRICS);
+                    }
+                } else if let Some(value) = token.strip_prefix("ActiveState=") {
+                    if value.is_empty() || active.replace(value).is_some() {
+                        return Err(BAD_METRICS);
+                    }
+                } else {
+                    return Err(BAD_METRICS);
+                }
+            }
+            let state = match (load_state, active) {
+                (Some("not-found"), Some(_)) => "not_found",
+                (
+                    Some(_),
+                    Some(
+                        s @ ("active" | "inactive" | "failed" | "reloading" | "activating"
+                        | "deactivating" | "maintenance" | "refreshing"),
+                    ),
+                ) => s,
+                _ => return Err(BAD_METRICS),
+            };
+            if !request.services.iter().any(|s| s == name)
+                || services.iter().any(|entry| entry["name"] == name)
+            {
+                return Err(BAD_METRICS);
+            }
+            if request.primary.as_deref() == Some(name) {
+                primary_state = Some(state);
+            }
+            services.push(json!({"name": name, "state": state}));
+        } else if let Some(rest) = line.strip_prefix("top ") {
+            let mut fields = rest.split_ascii_whitespace();
+            let pid = fields
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|v| *v <= u32::MAX as u64)
+                .ok_or(BAD_METRICS)?;
+            let cpu = fields
+                .next()
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| (0.0..=1_000_000.0).contains(v))
+                .ok_or(BAD_METRICS)?;
+            let memory = fields
+                .next()
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| (0.0..=100.0).contains(v))
+                .ok_or(BAD_METRICS)?;
+            let name = fields.next().ok_or(BAD_METRICS)?;
+            if fields.next().is_some()
+                || top.len() >= request.top_processes.unwrap_or(0) as usize
+                || name.chars().any(crate::mcp::unsafe_char)
+            {
+                return Err(BAD_METRICS);
+            }
+            top.push(json!({
+                "pid": pid, "cpuPct": cpu, "memoryPct": memory, "name": name,
+            }));
+        } else {
+            return Err(BAD_METRICS);
+        }
+    }
+    if cpu.len() != 2
+        || memory.is_none()
+        || load.is_none()
+        || root.is_none()
+        || request.top_processes.is_some() && top.is_empty()
+        || request
+            .mounts
+            .iter()
+            .any(|mount| !disks.iter().any(|entry| entry["mount"] == mount.as_str()))
+        || request.primary.is_some() && primary_state.is_none()
+        || request
+            .services
+            .iter()
+            .any(|name| !services.iter().any(|entry| entry["name"] == name.as_str()))
     {
         return Err(BAD_METRICS);
     }
-    let mut load = [0.0; 3];
-    for n in &mut load {
-        *n = fields
-            .next()
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|n| (0.0..=10_000_000.0).contains(n))
-            .ok_or(BAD_METRICS)?;
-    }
-    let used_pct =
-        |total: u64, free| ((total - free) as f64 * 1000.0 / total as f64).round() / 10.0;
-    let mut value = json!({
-        "cpuUsedPct": used_pct(elapsed, idle),
-        "memoryTotalKiB": memory,
-        "memoryAvailableKiB": available,
-        "memoryUsedPct": used_pct(memory, available),
-        "rootDiskUsedPct": disk,
-        "load1m": load[0], "load5m": load[1], "load15m": load[2],
-    });
-    if service {
-        let first = fields.next().ok_or(BAD_METRICS)?;
-        let second = fields.next().ok_or(BAD_METRICS)?;
-        let props = [first, second];
-        let load_state = props.iter().find_map(|v| v.strip_prefix("LoadState="));
-        let active = props.iter().find_map(|v| v.strip_prefix("ActiveState="));
-        value["serviceState"] = match (load_state, active) {
-            (Some("not-found"), Some(_)) => json!("not_found"),
-            (
-                Some(_),
-                Some(
-                    s @ ("active" | "inactive" | "failed" | "reloading" | "activating"
-                    | "deactivating" | "maintenance" | "refreshing"),
-                ),
-            ) => json!(s),
-            _ => return Err(BAD_METRICS),
-        };
-    }
-    if fields.next().is_some() {
+    let (total0, idle0) = cpu[0];
+    let (total1, idle1) = cpu[1];
+    let elapsed = total1
+        .checked_sub(total0)
+        .filter(|v| *v > 0)
+        .ok_or(BAD_METRICS)?;
+    let idle = idle1.checked_sub(idle0).ok_or(BAD_METRICS)?;
+    if idle0 > total0 || idle > elapsed {
         return Err(BAD_METRICS);
     }
+    let (mem_total, mem_available) = memory.unwrap();
+    let used_pct =
+        |total: u64, free: u64| ((total - free) as f64 * 1000.0 / total as f64).round() / 10.0;
+    let load = load.unwrap();
+    let mut value = json!({
+        "cpuUsedPct": used_pct(elapsed, idle),
+        "memoryTotalKiB": mem_total,
+        "memoryAvailableKiB": mem_available,
+        "memoryUsedPct": used_pct(mem_total, mem_available),
+        "rootDiskUsedPct": root.unwrap(),
+        "disks": disks,
+        "load1m": load[0], "load5m": load[1], "load15m": load[2],
+    });
+    if !services.is_empty() {
+        value["services"] = json!(services);
+    }
+    if let Some(state) = primary_state {
+        value["serviceState"] = json!(state);
+    }
+    if request.top_processes.is_some() {
+        value["topProcesses"] = json!(top);
+    }
+    if let Some(logs) = logs {
+        value["logs"] = json!(logs);
+    }
     Ok(value)
+}
+
+pub(crate) async fn connect(
+    route: &SavedSshRoute,
+    known_hosts: &Path,
+) -> Result<AuthenticatedSsh, &'static str> {
+    connect_authenticated_with_hops(
+        &route.target,
+        &route.hops,
+        route.keepalive,
+        known_hosts,
+        SshForwardHooks::default(),
+        None,
+    )
+    .await
+    .map_err(|err| match err {
+        CoreError::HostKeyConflict(_) => "HOST_KEY_REQUIRED",
+        CoreError::Auth(_) => "AUTH_FAILED",
+        _ => "SSH_FAILED",
+    })
 }
 
 pub(crate) async fn execute(
     route: SavedSshRoute,
     known_hosts: &Path,
-    op: Operation,
+    op: Operation<'_>,
     before_exec: impl FnOnce() -> bool,
+    shared: Option<&AuthenticatedSsh>,
 ) -> Response {
-    let (command, action, service) = match op {
-        Operation::Check { service } => (
-            health_command(service.as_deref())?,
-            false,
-            service.is_some(),
-        ),
-        Operation::Action { command } => (command, true, false),
+    let (command, action, check, preview) = match op {
+        Operation::Check { request } => (health_command(request)?, false, Some(request), None),
+        Operation::Action { command } => (command, true, None, None),
+        Operation::Exec { command, preview } => (command, true, None, preview),
     };
-    let deadline = Instant::now() + Duration::from_secs(if action { 30 } else { 15 });
-    let ssh = timeout_at(
-        deadline,
-        connect_authenticated_with_hops(
-            &route.target,
-            &route.hops,
-            route.keepalive,
-            known_hosts,
-            SshForwardHooks::default(),
-            None,
-        ),
-    )
-    .await
-    .map_err(|_| "TIMEOUT")?
-    .map_err(|err| match err {
-        CoreError::HostKeyConflict(_) => "HOST_KEY_REQUIRED",
-        CoreError::Auth(_) => "AUTH_FAILED",
-        _ => "SSH_FAILED",
-    })?;
-    drop(route);
-
+    let mut live_route = None;
+    let deadline = Instant::now() + Duration::from_secs(if action { 120 } else { 15 });
+    // `client::Handle` is not `Clone`: a reused session is borrowed for the
+    // duration of the call, so the broker must keep it alive (and unchanged).
+    let handle = match shared {
+        Some(shared) => &shared.handle,
+        None => {
+            let ssh = timeout_at(
+                deadline,
+                connect_authenticated_with_hops(
+                    &route.target,
+                    &route.hops,
+                    route.keepalive,
+                    known_hosts,
+                    SshForwardHooks::default(),
+                    None,
+                ),
+            )
+            .await
+            .map_err(|_| "TIMEOUT")?
+            .map_err(|err| match err {
+                CoreError::HostKeyConflict(_) => "HOST_KEY_REQUIRED",
+                CoreError::Auth(_) => "AUTH_FAILED",
+                _ => "SSH_FAILED",
+            })?;
+            live_route = Some(ssh);
+            &live_route.as_ref().expect("route present").handle
+        }
+    };
+    let mut captured = Vec::new();
     let mut dispatched = false;
     let result = timeout_at(deadline, async {
-        let mut channel = ssh
-            .handle
+        let mut channel = handle
             .channel_open_session()
             .await
             .map_err(|_| "SSH_FAILED")?;
@@ -197,7 +476,13 @@ pub(crate) async fn execute(
         dispatched = true;
         // Even a saved action which unexpectedly reads stdin should receive EOF.
         let _ = channel.eof().await;
-        receive(&mut channel, action, service).await
+        receive(
+            &mut channel,
+            action,
+            check,
+            preview.is_some().then_some(&mut captured),
+        )
+        .await
     })
     .await
     .unwrap_or(Err(if action && dispatched {
@@ -206,19 +491,42 @@ pub(crate) async fn execute(
         "TIMEOUT"
     }));
 
+    let mut result = result;
+    if result.is_ok()
+        && let Some(preview) = preview
+    {
+        *preview = Preview::from_bytes(&captured, &route);
+    }
+    if let Ok(value) = &mut result
+        && let Some(journal) = check.and_then(|request| request.journal.as_ref())
+    {
+        let _ = journal;
+        let raw = value["logs"].as_str().unwrap_or_default().to_owned();
+        let preview = Preview::from_bytes(raw.as_bytes(), &route);
+        value["logs"] = json!(preview.text);
+        value["logsTruncated"] = json!(preview.truncated);
+    }
+    drop(route);
     // Preserve a known execution result even if the peer stalls during disconnect.
-    let _ = timeout(Duration::from_millis(400), async {
-        let _ = ssh
-            .handle
-            .disconnect(Disconnect::ByApplication, "done", "en")
-            .await;
-        disconnect_jump_handles(ssh.jump_handles).await;
-    })
-    .await;
+    if let Some(ssh) = live_route {
+        let _ = timeout(Duration::from_millis(400), async {
+            let _ = ssh
+                .handle
+                .disconnect(Disconnect::ByApplication, "done", "en")
+                .await;
+            disconnect_jump_handles(ssh.jump_handles).await;
+        })
+        .await;
+    }
     result
 }
 
-async fn receive(channel: &mut Channel<client::Msg>, action: bool, service: bool) -> Response {
+async fn receive(
+    channel: &mut Channel<client::Msg>,
+    action: bool,
+    check: Option<&CheckRequest>,
+    mut capture: Option<&mut Vec<u8>>,
+) -> Response {
     let uncertain = if action { UNKNOWN } else { "CHECK_FAILED" };
     let mut accepted = false;
     let mut status = None;
@@ -233,10 +541,15 @@ async fn receive(channel: &mut Channel<client::Msg>, action: bool, service: bool
                 remaining = remaining.checked_sub(data.len()).ok_or(uncertain)?;
                 if !action {
                     stdout.extend_from_slice(&data);
+                } else if let Some(bytes) = &mut capture {
+                    bytes.extend_from_slice(&data);
                 }
             }
             Some(ChannelMsg::ExtendedData { data, .. }) => {
                 remaining = remaining.checked_sub(data.len()).ok_or(uncertain)?;
+                if let Some(bytes) = &mut capture {
+                    bytes.extend_from_slice(&data);
+                }
             }
             Some(ChannelMsg::ExitStatus { exit_status }) => {
                 if status.replace(exit_status).is_some() {
@@ -254,7 +567,124 @@ async fn receive(channel: &mut Channel<client::Msg>, action: bool, service: bool
     } else if exit != 0 {
         Err("CHECK_FAILED")
     } else {
-        parse_metrics(&stdout, service)
+        parse_metrics(&stdout, check.ok_or(BAD_METRICS)?)
+    }
+}
+
+/// A single PTY shell channel owned by the desktop broker for interactive tools.
+pub(crate) struct TerminalChannel {
+    channel: Channel<client::Msg>,
+    buffer: VecDeque<u8>,
+    closed: bool,
+}
+
+async fn wait_reply(channel: &mut Channel<client::Msg>) -> Result<(), &'static str> {
+    loop {
+        match timeout(Duration::from_secs(10), channel.wait()).await {
+            Ok(Some(ChannelMsg::Success)) => return Ok(()),
+            Ok(Some(ChannelMsg::Failure)) => return Err("EXEC_REFUSED"),
+            Ok(Some(ChannelMsg::Close)) | Ok(None) => return Err("SSH_FAILED"),
+            Ok(Some(_)) => continue,
+            Err(_) => return Err("TIMEOUT"),
+        }
+    }
+}
+
+impl TerminalChannel {
+    pub(crate) async fn open(ssh: &AuthenticatedSsh) -> Result<Self, &'static str> {
+        let mut channel = timeout(Duration::from_secs(10), ssh.handle.channel_open_session())
+            .await
+            .map_err(|_| "TIMEOUT")?
+            .map_err(|_| "SSH_FAILED")?;
+        channel
+            .request_pty(true, "xterm-256color", 120, 32, 0, 0, &[])
+            .await
+            .map_err(|_| "SSH_FAILED")?;
+        wait_reply(&mut channel).await?;
+        channel
+            .request_shell(true)
+            .await
+            .map_err(|_| "SSH_FAILED")?;
+        wait_reply(&mut channel).await?;
+        Ok(Self {
+            channel,
+            buffer: VecDeque::new(),
+            closed: false,
+        })
+    }
+
+    pub(crate) async fn send(&mut self, input: &str) -> Result<(), &'static str> {
+        if self.closed {
+            return Err("TERMINAL_CLOSED");
+        }
+        self.channel
+            .data(input.as_bytes())
+            .await
+            .map_err(|_| "SSH_FAILED")
+    }
+
+    /// Drain buffered and newly arrived output. Waits up to `wait` for the
+    /// first byte and stops after `idle` quiet time once output starts.
+    pub(crate) async fn collect(
+        &mut self,
+        wait: Duration,
+        idle: Duration,
+        limit: usize,
+    ) -> (Vec<u8>, bool) {
+        let start = Instant::now();
+        let mut out = Vec::new();
+        while out.len() < limit && !self.buffer.is_empty() {
+            out.push(self.buffer.pop_front().unwrap());
+        }
+        let mut last = Instant::now();
+        while out.len() < limit && !self.closed {
+            let total_left = wait.saturating_sub(start.elapsed());
+            if total_left.is_zero() {
+                break;
+            }
+            let step = if out.is_empty() {
+                total_left
+            } else {
+                total_left.min(idle.saturating_sub(last.elapsed()))
+            };
+            if step.is_zero() {
+                break;
+            }
+            match timeout(step, self.channel.wait()).await {
+                Ok(Some(ChannelMsg::Data { data })) => {
+                    last = Instant::now();
+                    append_capped(&mut out, &mut self.buffer, &data, limit);
+                }
+                Ok(Some(ChannelMsg::ExtendedData { data, .. })) => {
+                    last = Instant::now();
+                    append_capped(&mut out, &mut self.buffer, &data, limit);
+                }
+                Ok(Some(ChannelMsg::Close)) | Ok(Some(ChannelMsg::Eof)) | Ok(None) => {
+                    self.closed = true;
+                    break;
+                }
+                Ok(Some(_)) => {}
+                Err(_) => {
+                    if !out.is_empty() || start.elapsed() >= wait {
+                        break;
+                    }
+                }
+            }
+        }
+        (out, self.closed)
+    }
+}
+
+fn append_capped(out: &mut Vec<u8>, buffer: &mut VecDeque<u8>, data: &[u8], limit: usize) {
+    let room = limit.saturating_sub(out.len());
+    let take = room.min(data.len());
+    out.extend_from_slice(&data[..take]);
+    let rest = &data[take..];
+    for byte in rest.iter().rev() {
+        buffer.push_front(*byte);
+    }
+    while buffer.len() > MAX_OUTPUT {
+        buffer.pop_back();
     }
 }
 

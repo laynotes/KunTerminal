@@ -3,7 +3,7 @@
 //! must never serialize its own snapshots back over the saved profiles.
 
 use super::*;
-use kun_proto::ConnectionMarks;
+use kun_proto::{ConnectionMarks, McpPolicy};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -25,14 +25,63 @@ pub enum ConnectionChange {
     Jump(Vec<String>, JumpHostMode, String),
     Login(Vec<String>, String),
     Reconnect(Vec<String>, Option<bool>),
+    /// Grant using the global policy, or revoke and forget any override.
     Mcp(Vec<String>, bool),
+    /// Grant access with an explicit policy, including for an existing grant.
+    McpPolicy(Vec<String>, McpPolicy),
 }
 
 fn stale() -> CoreError {
     CoreError::Validation("连接或分组配置已变化，请刷新后重试。".into())
 }
 
+fn patch_mcp(fields: &mut Map<String, Value>, allowed: bool, policy: Option<McpPolicy>) {
+    fields.insert("mcpAllowed".into(), Value::Bool(allowed));
+    if let Some(policy) = policy {
+        fields.insert("mcpPolicy".into(), serde_json::json!(policy));
+    } else {
+        fields.remove("mcpPolicy");
+    }
+}
+
 impl ConfigStore {
+    /// Settings applies to every saved SSH connection, independently of the
+    /// invoking window's last refresh. Resolve the targets under the write lock.
+    pub fn set_all_mcp_connections(&self, allowed: bool) -> Result<(), CoreError> {
+        let _lock = lock_config()?;
+        let mut state = self.read_raw_state_or_default()?;
+        if state
+            .get("settings")
+            .is_some_and(|s| s["mcpAllowAllSsh"] == true)
+        {
+            return Err(stale());
+        }
+        let connections = parse_raw_connections(&state)?;
+        let rows = raw_connections(&mut state)?;
+        let mut changed = false;
+        let mut ids = HashSet::new();
+        for (row, conn) in rows.iter_mut().zip(&connections) {
+            if allowed {
+                if !crate::mcp::eligible(conn) {
+                    continue;
+                }
+                if !ids.insert(&conn.id) {
+                    return Err(stale());
+                }
+            }
+            // Granting all leaves existing overrides intact. Revocation also
+            // clears obsolete grants and policies on invalid legacy rows.
+            if conn.mcp_allowed != allowed || (!allowed && conn.mcp_policy.is_some()) {
+                patch_mcp(row.as_object_mut().ok_or_else(stale)?, allowed, None);
+                changed = true;
+            }
+        }
+        if changed {
+            self.write_raw_state(&state)?;
+        }
+        Ok(())
+    }
+
     pub fn apply_connection_change(&self, change: &ConnectionChange) -> Result<(), CoreError> {
         self.change_connections(change, None)
     }
@@ -104,7 +153,7 @@ impl ConfigStore {
                             && a.hops.iter().zip(&b.hops).all(|(a, b)| same_login(a, b)))
                     });
                 if !unchanged {
-                    rows[i]["mcpAllowed"] = Value::Bool(false);
+                    patch_mcp(rows[i].as_object_mut().ok_or_else(stale)?, false, None);
                     revoked.insert(profile.id.clone());
                 }
             }
@@ -131,6 +180,12 @@ impl ConnectionChange {
         disk: &mut LegacyConfigState,
         expected: &LegacyConfigState,
     ) -> Result<(), CoreError> {
+        // A "follow global" confirmation describes the policy at preview time.
+        if matches!(self, Self::Mcp(_, true))
+            && disk.settings.mcp_policy != expected.settings.mcp_policy
+        {
+            return Err(stale());
+        }
         // A live session can update its last-connected time while a prompt is open.
         for (saved, old) in disk.connections.iter_mut().zip(&expected.connections) {
             saved.password.clear();
@@ -191,7 +246,11 @@ impl ConnectionChange {
             }
             if matches!(
                 self,
-                Self::Jump(..) | Self::Login(..) | Self::Reconnect(..) | Self::Mcp(..)
+                Self::Jump(..)
+                    | Self::Login(..)
+                    | Self::Reconnect(..)
+                    | Self::Mcp(..)
+                    | Self::McpPolicy(..)
             ) && !is_ssh_capable(&disk.connections[i])
             {
                 return Err(CoreError::Validation("此设置仅适用于 SSH 连接。".into()));
@@ -280,18 +339,23 @@ impl ConnectionChange {
                     }
                 }
             }
-            Self::Mcp(ids, allowed) => {
+            Self::Mcp(ids, _) | Self::McpPolicy(ids, _) => {
+                // The all-SSH overlay preserves each manual choice, even if it
+                // was enabled after the user opened the access menu.
+                if disk.settings.mcp_allow_all_ssh {
+                    return Err(stale());
+                }
+                let allowed = !matches!(self, Self::Mcp(_, false));
+                let policy = match self {
+                    Self::McpPolicy(_, policy) => Some(*policy),
+                    _ => None,
+                };
                 for id in ids {
                     let i = locate(id)?;
-                    let conn = &disk.connections[i];
-                    let protocol = conn.protocol.trim();
-                    if *allowed
-                        && (conn.demo
-                            || (!protocol.is_empty() && !protocol.eq_ignore_ascii_case("ssh")))
-                    {
+                    if allowed && !crate::mcp::eligible(&disk.connections[i]) {
                         return Err(CoreError::Validation("此设置仅适用于 SSH 连接。".into()));
                     }
-                    rows[i]["mcpAllowed"] = Value::Bool(*allowed);
+                    patch_mcp(rows[i].as_object_mut().ok_or_else(stale)?, allowed, policy);
                 }
             }
             Self::Reconnect(ids, value) => {

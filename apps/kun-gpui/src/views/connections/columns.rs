@@ -1,5 +1,7 @@
 //! Window table preferences. Sorting changes the view only, never the saved drag order.
 use super::*;
+use crate::views::controls::styled_checkbox;
+use gpui_kit::base::{Checkbox, CheckboxState};
 use gpui_kit::{CursorStyle, DragMoveEvent};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -29,9 +31,50 @@ const EXTRA: [Field; 5] = [
     Field::Recent,
     Field::Status,
 ];
+const SELECTION: f32 = 24.;
 const MARKS: f32 = 56.;
 const PADDING: f32 = 20.;
 const GRIP: f32 = 10.;
+
+fn selection_checkbox(
+    id: impl Into<gpui_kit::ElementId>,
+    state: CheckboxState,
+    disabled: bool,
+    theme: &KunTheme,
+) -> Checkbox {
+    styled_checkbox(id, state, disabled, theme)
+        .size(px(SELECTION))
+        .flex_shrink_0()
+        .justify_center()
+        .when(!disabled, |el| el.cursor_pointer())
+}
+
+pub(super) fn row_checkbox(
+    conn: &Connection,
+    selected: bool,
+    theme: &KunTheme,
+    cx: &Context<KunTerminalApp>,
+) -> Checkbox {
+    let owner = cx.weak_entity();
+    let id = conn.id.clone();
+    let state = if selected {
+        CheckboxState::Checked
+    } else {
+        CheckboxState::Unchecked
+    };
+    selection_checkbox(
+        SharedString::from(format!("connection-select-{id}")),
+        state,
+        false,
+        theme,
+    )
+    .accessibility_label(format!("{} {}", tr("选择"), conn.name))
+    .on_change(move |_, event, window, cx| {
+        let _ = owner.update(cx, |app, cx| {
+            app.select_connection(&id, true, event.modifiers().shift, window, cx)
+        });
+    })
+}
 
 impl Field {
     fn key(self) -> &'static str {
@@ -237,6 +280,7 @@ impl Columns {
 
     fn fixed_width(&self) -> f32 {
         2. * PADDING
+            + SELECTION
             + actions_width()
             + EXTRA
                 .into_iter()
@@ -294,8 +338,10 @@ impl Columns {
                     .map(|f| self.width(f))
                     .sum::<f32>()
         };
-        self.widths
-            .insert(field, field.clamp(x - PADDING - before + GRIP / 2.) as u16);
+        self.widths.insert(
+            field,
+            field.clamp(x - PADDING - SELECTION - before + GRIP / 2.) as u16,
+        );
     }
 
     pub(super) fn menu(&self, cx: &Context<KunTerminalApp>) -> impl IntoElement + use<> {
@@ -486,7 +532,32 @@ impl Columns {
             .into_any_element()
     }
 
-    pub(super) fn header(&self, theme: &KunTheme, cx: &Context<KunTerminalApp>) -> AnyElement {
+    pub(super) fn header(
+        &self,
+        selected: usize,
+        visible: usize,
+        theme: &KunTheme,
+        cx: &Context<KunTerminalApp>,
+    ) -> AnyElement {
+        let owner = cx.weak_entity();
+        let state = if selected == 0 {
+            CheckboxState::Unchecked
+        } else if selected == visible {
+            CheckboxState::Checked
+        } else {
+            CheckboxState::Indeterminate
+        };
+        let select_all = selection_checkbox("connections-select-all", state, visible == 0, theme)
+            .accessibility_label(tr("选择当前列表中的所有条目"))
+            .on_change(move |value, _, window, cx| {
+                let _ = owner.update(cx, |app, cx| {
+                    if value == CheckboxState::Checked {
+                        app.select_all_visible_connections(window, cx);
+                    } else {
+                        app.clear_connection_selection(window, cx);
+                    }
+                });
+            });
         table_line(theme)
             .id("connections-header")
             .flex_shrink_0()
@@ -506,6 +577,7 @@ impl Columns {
                 cx.notify();
             }))
             .on_click(|_, _, cx| cx.stop_propagation())
+            .child(select_all)
             .child(self.header_cell(Field::Name, theme, cx))
             .children(
                 EXTRA

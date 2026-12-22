@@ -1,15 +1,22 @@
 //! The stdio child speaks MCP. Only the running desktop can authorize requests,
 //! read saved profiles, ask for approval, or start an SSH connection.
+mod files;
 mod ipc;
+mod live;
+mod policy;
+mod prepare;
 mod protocol;
+mod upload;
 
 #[cfg(test)]
 pub(crate) use ipc::request;
 pub use ipc::{Service, serve_stdio};
 
 use crate::ssh::mcp::{self as ssh, Operation};
+use crate::ssh::{AuthenticatedSsh, disconnect_jump_refs};
 use crate::{ConfigStore, is_ssh_capable, mcp_command_eligible, resolve_jump_chain};
-use kun_proto::{Connection, CustomCommand, LegacyConfigState};
+use kun_proto::{Connection, CustomCommand, LegacyConfigState, McpPolicy, Settings};
+use russh::Disconnect;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -21,16 +28,78 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, oneshot};
 
 #[derive(Serialize, Deserialize)]
+pub(crate) struct JournalQuery {
+    pub unit: String,
+    pub lines: u16,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "tool", deny_unknown_fields)]
 pub(crate) enum Call {
     ListServers,
     CheckServer {
         server_id: String,
         service: Option<String>,
+        services: Vec<String>,
+        mounts: Vec<String>,
+        top_processes: Option<u8>,
+        journal: Option<JournalQuery>,
     },
     RunAction {
         server_id: String,
         action_id: String,
+    },
+    ExecCommand {
+        server_id: String,
+        command: String,
+        return_output: bool,
+        session_id: Option<String>,
+    },
+    UploadFile {
+        server_id: String,
+        local_path: String,
+        remote_path: String,
+        overwrite: bool,
+    },
+    ReadFile {
+        server_id: String,
+        remote_path: String,
+        max_bytes: u32,
+    },
+    WriteFile {
+        server_id: String,
+        remote_path: String,
+        content: String,
+        overwrite: bool,
+    },
+    ListFiles {
+        server_id: String,
+        path: String,
+    },
+    DownloadFile {
+        server_id: String,
+        remote_path: String,
+        local_path: String,
+        overwrite: bool,
+    },
+    OpenSession {
+        server_id: String,
+    },
+    CloseSession {
+        session_id: String,
+    },
+    OpenTerminal {
+        server_id: String,
+    },
+    SendTerminalInput {
+        terminal_id: String,
+        input: String,
+    },
+    ReadTerminalOutput {
+        terminal_id: String,
+    },
+    CloseTerminal {
+        terminal_id: String,
     },
 }
 
@@ -40,6 +109,18 @@ impl Call {
             Self::ListServers => "list_servers",
             Self::CheckServer { .. } => "check_server",
             Self::RunAction { .. } => "run_action",
+            Self::ExecCommand { .. } => "exec_command",
+            Self::UploadFile { .. } => "upload_file",
+            Self::ReadFile { .. } => "read_file",
+            Self::WriteFile { .. } => "write_file",
+            Self::ListFiles { .. } => "list_files",
+            Self::DownloadFile { .. } => "download_file",
+            Self::OpenSession { .. } => "open_session",
+            Self::CloseSession { .. } => "close_session",
+            Self::OpenTerminal { .. } => "open_terminal",
+            Self::SendTerminalInput { .. } => "send_terminal_input",
+            Self::ReadTerminalOutput { .. } => "read_terminal_output",
+            Self::CloseTerminal { .. } => "close_terminal",
         }
     }
 }
@@ -56,11 +137,50 @@ pub enum Event {
     Record(Record),
 }
 
+pub enum ApprovalKind {
+    Action {
+        command: String,
+    },
+    Exec {
+        command: String,
+        return_output: bool,
+        sensitive: bool,
+    },
+    Upload {
+        local_path: String,
+        remote_path: String,
+        overwrite: bool,
+    },
+    ReadFile {
+        remote_path: String,
+        max_bytes: usize,
+    },
+    WriteFile {
+        remote_path: String,
+        bytes: usize,
+        preview: String,
+        overwrite: bool,
+    },
+    Download {
+        remote_path: String,
+        local_path: String,
+        overwrite: bool,
+    },
+    Journal {
+        unit: String,
+        lines: u16,
+    },
+    TerminalOpen,
+    TerminalInput {
+        input: String,
+    },
+}
+
 pub struct Approval {
     pub server: String,
     pub endpoint: String,
     pub production: bool,
-    pub command: String,
+    pub kind: ApprovalKind,
     reply: oneshot::Sender<Result<(), &'static str>>,
 }
 
@@ -80,6 +200,8 @@ pub struct Record {
     pub tool: &'static str,
     pub server: Option<String>,
     pub status: &'static str,
+    pub duration_ms: u64,
+    pub detail: Option<String>,
 }
 
 struct Broker {
@@ -87,51 +209,126 @@ struct Broker {
     events: async_channel::Sender<Event>,
     salt: [u8; 32],
     active: Arc<AtomicBool>,
-    // Prevent concurrent approval dialogs and duplicate action dispatches.
+    // Only manual decisions occupy the desktop prompt. Automatic queries
+    // can proceed while a different call waits for the user.
     action: Semaphore,
+    live: live::Registry,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Grant {
     target: Connection,
     hops: Vec<Connection>,
     action: Option<CustomCommand>,
+    policy: McpPolicy,
 }
 
-fn allowed(c: &Connection) -> bool {
-    c.mcp_allowed
-        && !c.demo
-        && !c.id.trim().is_empty()
-        && is_ssh_capable(c)
-        && matches!(c.protocol.trim().to_ascii_lowercase().as_str(), "" | "ssh")
+pub(crate) fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+// All presets enforce framing and length. The desktop evaluates command
+// risk separately, after resolving saved actions and connection permissions.
+pub(crate) fn valid_command(line: &str) -> bool {
+    !line.trim().is_empty()
+        && line.len() <= 4096
+        && !line.chars().any(|c| c.is_control() || unsafe_char(c))
+}
+
+fn summarize(value: &str) -> String {
+    value
+        .chars()
+        .take(160)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+// Only return a hostname or IP literal. Never echo a connection URL, userinfo,
+// query string or a malformed host field as a public server address.
+fn address(c: &Connection) -> Option<(String, u16, Option<std::net::IpAddr>)> {
+    let (host, port, _) = crate::ssh::normalized_host_port(c).ok()?;
+    let ip = host.parse::<std::net::IpAddr>().ok();
+    if ip.is_none()
+        && (host.len() > 253
+            || host
+                .chars()
+                .any(|ch| !ch.is_alphanumeric() && !matches!(ch, '.' | '_' | '-')))
+    {
+        return None;
+    }
+    Some((host, port, ip))
+}
+
+/// Saved SSH profiles which can participate in manual or global sharing.
+pub fn eligible(conn: &Connection) -> bool {
+    let protocol = conn.protocol.trim();
+    !conn.demo
+        && !conn.id.trim().is_empty()
+        && is_ssh_capable(conn)
+        && (protocol.is_empty() || protocol.eq_ignore_ascii_case("ssh"))
+}
+
+/// The global switch never rewrites individual choices. The server's
+/// master switch is checked separately in Broker::snapshot.
+pub fn shared(c: &Connection, settings: &Settings) -> bool {
+    (settings.mcp_allow_all_ssh || c.mcp_allowed) && eligible(c) && address(c).is_some()
+}
+
+/// Only a manual grant can override the default. Sharing all SSH profiles
+/// neither replaces those choices nor activates stale overrides on other rows.
+pub fn effective_policy(c: &Connection, settings: &Settings) -> McpPolicy {
+    match c.mcp_policy {
+        Some(policy) if c.mcp_allowed => policy,
+        _ => settings.mcp_policy,
+    }
 }
 
 fn action_allowed(c: &CustomCommand) -> bool {
     c.mcp_allowed && mcp_command_eligible(c)
 }
 
-// Public labels come from explicitly shared names, never the endpoint, command
-// body or ID. Suppress labels which look like login strings or secrets.
-fn label<'a>(name: &'a str, profiles: &[Connection], fallback: &'a str) -> &'a str {
+// A shared server may use its own address as its alias. Keep filtering login
+// strings, other profiles' hosts and suspicious labels, including action titles.
+fn label<'a>(
+    name: &'a str,
+    profiles: &[Connection],
+    own_host: Option<&str>,
+    fallback: &'a str,
+) -> &'a str {
     let name = name.trim();
     let lower = name.to_ascii_lowercase();
     if name.is_empty()
         || name.len() > 256
         || name.contains(['@', '/', '\\', ':'])
-        || name.chars().any(|c| {
-            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
+        || name.chars().any(unsafe_char)
         || crate::sensitive_command(name)
         || profiles.iter().any(|c| {
             let host = c.host.trim();
             name.eq_ignore_ascii_case(c.username.trim())
-                || (!host.is_empty() && lower.contains(&host.to_ascii_lowercase()))
+                || (!host.is_empty()
+                    && !own_host.is_some_and(|own| own.eq_ignore_ascii_case(host))
+                    && lower.contains(&host.to_ascii_lowercase()))
         })
     {
         fallback
     } else {
         name
     }
+}
+
+fn disconnect_ssh(ssh: Arc<AuthenticatedSsh>, reason: &'static str) {
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_millis(400), async {
+            let _ = ssh
+                .handle
+                .disconnect(Disconnect::ByApplication, reason, "en")
+                .await;
+            disconnect_jump_refs(&ssh.jump_handles).await;
+        })
+        .await;
+    });
 }
 
 impl Broker {
@@ -160,7 +357,10 @@ impl Broker {
 
     fn list(&self, state: &LegacyConfigState) -> Result<Value, &'static str> {
         let profiles = &state.connections;
-        let mut targets = profiles.iter().filter(|c| allowed(c)).peekable();
+        let mut targets = profiles
+            .iter()
+            .filter(|c| shared(c, &state.settings))
+            .peekable();
         if targets.peek().is_none() {
             return Ok(json!({"servers":[]}));
         }
@@ -177,7 +377,7 @@ impl Broker {
             let name = if title.trim() == action.command.trim() {
                 "Action"
             } else {
-                label(title, profiles, "Action")
+                label(title, profiles, None, "Action")
             };
             action_size += name.len() + 64;
             if action_size > ipc::MAX_RESPONSE {
@@ -188,13 +388,15 @@ impl Broker {
         let mut servers = vec![];
         let mut size = 0;
         for target in targets {
-            let name = label(&target.name, profiles, "Server");
-            size += action_size + name.len() + 80;
+            let (host, port, ip) = address(target).ok_or("NOT_AVAILABLE")?;
+            let name = label(&target.name, profiles, Some(target.host.trim()), &host);
+            size += action_size + name.len() + host.len() + 160;
             if size > ipc::MAX_RESPONSE {
                 return Err("TOO_MANY_RESULTS");
             }
             servers.push(
-                json!({"id": self.id("server", &target.id), "name": name, "actions": actions}),
+                json!({"id": self.id("server", &target.id), "name": name, "host": host,
+                    "ip":ip, "port":port, "actions": actions}),
             );
         }
         Ok(json!({"servers":servers}))
@@ -202,26 +404,48 @@ impl Broker {
 
     fn grant(&self, state: &LegacyConfigState, call: &Call) -> Result<Grant, &'static str> {
         let server_id = match call {
-            Call::ListServers => return Err("INVALID_ARGUMENTS"),
-            Call::CheckServer { server_id, .. } | Call::RunAction { server_id, .. } => server_id,
+            Call::ListServers
+            | Call::CloseSession { .. }
+            | Call::CloseTerminal { .. }
+            | Call::SendTerminalInput { .. }
+            | Call::ReadTerminalOutput { .. } => return Err("INVALID_ARGUMENTS"),
+            Call::CheckServer { server_id, .. }
+            | Call::RunAction { server_id, .. }
+            | Call::ExecCommand { server_id, .. }
+            | Call::UploadFile { server_id, .. }
+            | Call::ReadFile { server_id, .. }
+            | Call::WriteFile { server_id, .. }
+            | Call::ListFiles { server_id, .. }
+            | Call::DownloadFile { server_id, .. }
+            | Call::OpenSession { server_id }
+            | Call::OpenTerminal { server_id } => server_id,
         };
-        let mut matches = state
-            .connections
-            .iter()
-            .filter(|c| self.id("server", &c.id) == *server_id);
+        let action_id = match call {
+            Call::RunAction { action_id, .. } => Some(action_id.as_str()),
+            _ => None,
+        };
+        Self::resolve_grant(
+            state,
+            |c| self.id("server", &c.id) == *server_id,
+            action_id.map(|id| move |cmd: &CustomCommand| self.id("action", &cmd.id) == id),
+        )
+    }
+
+    fn resolve_grant(
+        state: &LegacyConfigState,
+        target_matches: impl Fn(&Connection) -> bool,
+        action_matches: Option<impl Fn(&CustomCommand) -> bool>,
+    ) -> Result<Grant, &'static str> {
+        let mut matches = state.connections.iter().filter(|c| target_matches(c));
         let target = matches
             .next()
-            .filter(|c| allowed(c))
+            .filter(|c| shared(c, &state.settings))
             .ok_or("NOT_AVAILABLE")?;
         if matches.next().is_some() {
             return Err("NOT_AVAILABLE");
         }
-        let action = if let Call::RunAction { action_id, .. } = call {
-            let mut matches = state
-                .commands
-                .commands
-                .iter()
-                .filter(|a| self.id("action", &a.id) == *action_id);
+        let action = if let Some(action_matches) = action_matches {
+            let mut matches = state.commands.commands.iter().filter(|a| action_matches(a));
             let command = matches
                 .next()
                 .filter(|c| action_allowed(c))
@@ -246,84 +470,292 @@ impl Broker {
             c
         };
         Ok(Grant {
+            policy: effective_policy(target, &state.settings),
             target: identity(target.clone()),
             hops: hops.into_iter().map(identity).collect(),
             action,
         })
     }
 
-    fn recheck(&self, call: &Call, grant: &Grant) -> Result<LegacyConfigState, &'static str> {
-        let state = self.snapshot()?;
-        if self.grant(&state, call)? != *grant {
+    // Once the client's opaque IDs have been resolved, the caller cannot
+    // retarget the immutable request. Reuse the saved IDs for subsequent
+    // lookups instead of hashing every profile for every transfer chunk.
+    fn verify(state: &LegacyConfigState, grant: &Grant) -> Result<(), &'static str> {
+        let current = Self::resolve_grant(
+            state,
+            |c| c.id == grant.target.id,
+            grant
+                .action
+                .as_ref()
+                .map(|action| move |cmd: &CustomCommand| cmd.id == action.id),
+        )?;
+        if current != *grant {
             return Err("AUTHORIZATION_CHANGED");
         }
+        Ok(())
+    }
+
+    fn recheck(&self, grant: &Grant) -> Result<LegacyConfigState, &'static str> {
+        let state = self.snapshot()?;
+        Self::verify(&state, grant)?;
         Ok(state)
+    }
+
+    async fn approve(&self, grant: &Grant, kind: ApprovalKind) -> Result<(), &'static str> {
+        if !kind.requires_confirmation(grant.policy) {
+            return Ok(());
+        }
+        let _prompt = self.action.try_acquire().map_err(|_| "BUSY")?;
+        let target = &grant.target;
+        let (host, port, ip) = address(target).ok_or("NOT_AVAILABLE")?;
+        let host = if matches!(ip, Some(std::net::IpAddr::V6(_))) {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        let (reply, decision) = oneshot::channel();
+        self.events
+            .try_send(Event::Confirm(Approval {
+                server: target.name.clone(),
+                endpoint: format!("{}@{host}:{port}", target.username.trim()),
+                production: target.marks.production,
+                kind,
+                reply,
+            }))
+            .map_err(|_| "APPROVAL_UNAVAILABLE")?;
+        match tokio::time::timeout(Duration::from_secs(120), decision).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("APPROVAL_UNAVAILABLE"),
+            Err(_) => Err("APPROVAL_EXPIRED"),
+        }
     }
 
     async fn invoke(
         &self,
         call: &Call,
         server: &mut Option<String>,
+        detail: &mut Option<String>,
     ) -> Result<Value, &'static str> {
+        match call {
+            Call::CloseSession { session_id: id } | Call::CloseTerminal { terminal_id: id } => {
+                *server = self
+                    .live
+                    .close(id, matches!(call, Call::CloseTerminal { .. }))?;
+                return Ok(json!({"success":true,"closed":server.is_some()}));
+            }
+            Call::SendTerminalInput { terminal_id, .. }
+            | Call::ReadTerminalOutput { terminal_id } => {
+                return self.terminal_call(call, terminal_id, server, detail).await;
+            }
+            _ => {}
+        }
         let state = self.snapshot()?;
         if matches!(call, Call::ListServers) {
             return self.list(&state);
         }
         let grant = self.grant(&state, call)?;
         let target = &grant.target;
-        *server = Some(label(&target.name, &state.connections, "Server").to_owned());
+        *server = Some(
+            label(
+                &target.name,
+                &state.connections,
+                Some(target.host.trim()),
+                "Server",
+            )
+            .to_owned(),
+        );
+        *detail = call.summary(&grant);
         drop(state);
-        let _permit;
-        let operation = if let Some(command) = &grant.action {
-            _permit = self.action.try_acquire().map_err(|_| "BUSY")?;
-            let (reply, decision) = oneshot::channel();
-            self.events
-                .try_send(Event::Confirm(Approval {
-                    server: target.name.clone(),
-                    endpoint: format!("{}@{}:{}", target.username, target.host, target.port),
-                    production: target.marks.production,
-                    command: command.command.clone(),
-                    reply,
-                }))
-                .map_err(|_| "APPROVAL_UNAVAILABLE")?;
-            match tokio::time::timeout(Duration::from_secs(45), decision).await {
-                Ok(Ok(result)) => result?,
-                Ok(Err(_)) => return Err("APPROVAL_UNAVAILABLE"),
-                Err(_) => return Err("APPROVAL_EXPIRED"),
-            }
-            Operation::Action {
-                command: command.command.clone(),
-            }
-        } else if let Call::CheckServer { service, .. } = call {
-            if service.as_deref().is_some_and(|s| !ssh::valid_service(s)) {
-                return Err("INVALID_SERVICE");
-            }
-            Operation::Check {
-                service: service.clone(),
-            }
+
+        // Resolve a reused session before prompting, so stale IDs fail fast.
+        let shared = if let Call::ExecCommand {
+            server_id,
+            session_id: Some(session_id),
+            ..
+        } = call
+        {
+            Some(self.live.session(session_id, server_id, &grant)?)
         } else {
-            return Err("INVALID_ARGUMENTS");
+            None
         };
 
-        // Never trust a profile supplied by the bridge. Bind credentials to the
-        // exact snapshot checked after approval, then recheck before SSH exec.
-        let state = self.recheck(call, &grant)?;
+        let (approval, check_request) = call.prepare(&grant)?;
+        if matches!(call, Call::OpenTerminal { .. }) && self.live.at_capacity() {
+            return Err("SESSION_LIMIT");
+        }
+        if let Some(kind) = approval {
+            self.approve(&grant, kind).await?;
+        }
+
+        if shared.as_ref().is_some_and(|session| !session.active()) {
+            return Err("SESSION_NOT_FOUND");
+        }
+
+        // No caller-supplied credentials or endpoints. Bind every operation to
+        // the approved route, and invalidate it if a user revokes access.
+        let state = self.recheck(&grant)?;
         let route = self
             .config
             .saved_route_from_snapshot(target, false, state)
             .map_err(|_| "ROUTE_UNAVAILABLE")?;
         let known_hosts = self.config.config_dir().join("known_hosts");
-        let result = ssh::execute(route, &known_hosts, operation, || {
-            self.recheck(call, &grant).is_ok()
-        })
+        let authorized =
+            || shared.as_ref().is_none_or(|s| s.active()) && self.recheck(&grant).is_ok();
+        match call {
+            Call::UploadFile {
+                local_path,
+                remote_path,
+                overwrite,
+                ..
+            } => {
+                let result = upload::execute(
+                    route,
+                    &known_hosts,
+                    local_path,
+                    remote_path,
+                    *overwrite,
+                    authorized,
+                )
+                .await?;
+                return if authorized() {
+                    Ok(result)
+                } else {
+                    Err("UPLOAD_RESULT_UNKNOWN")
+                };
+            }
+            Call::ReadFile {
+                remote_path,
+                max_bytes,
+                ..
+            } => {
+                let result = files::read(
+                    route,
+                    &known_hosts,
+                    remote_path,
+                    *max_bytes as usize,
+                    authorized,
+                )
+                .await?;
+                return if authorized() {
+                    Ok(result)
+                } else {
+                    Err("NOT_AVAILABLE")
+                };
+            }
+            Call::WriteFile {
+                remote_path,
+                content,
+                overwrite,
+                ..
+            } => {
+                let result = files::write(
+                    route,
+                    &known_hosts,
+                    remote_path,
+                    content,
+                    *overwrite,
+                    authorized,
+                )
+                .await?;
+                return if authorized() {
+                    Ok(result)
+                } else {
+                    Err("ACTION_RESULT_UNKNOWN")
+                };
+            }
+            Call::ListFiles { path, .. } => {
+                let result = files::list(route, &known_hosts, path, authorized).await?;
+                return if authorized() {
+                    Ok(result)
+                } else {
+                    Err("NOT_AVAILABLE")
+                };
+            }
+            Call::DownloadFile {
+                remote_path,
+                local_path,
+                overwrite,
+                ..
+            } => {
+                let result = files::download(
+                    route,
+                    &known_hosts,
+                    remote_path,
+                    local_path,
+                    *overwrite,
+                    authorized,
+                )
+                .await?;
+                return if authorized() {
+                    Ok(result)
+                } else {
+                    Err("ACTION_RESULT_UNKNOWN")
+                };
+            }
+            Call::OpenSession { server_id } | Call::OpenTerminal { server_id } => {
+                return self
+                    .open_live(
+                        server_id,
+                        server.clone().unwrap_or_default(),
+                        grant,
+                        route,
+                        matches!(call, Call::OpenTerminal { .. }),
+                    )
+                    .await;
+            }
+            _ => {}
+        }
+
+        let mut preview = ssh::Preview::default();
+        let operation = match call {
+            Call::CheckServer { .. } => Operation::Check {
+                request: check_request.as_ref().expect("check request"),
+            },
+            Call::RunAction { .. } => Operation::Action {
+                command: grant
+                    .action
+                    .as_ref()
+                    .ok_or("NOT_AVAILABLE")?
+                    .command
+                    .clone(),
+            },
+            Call::ExecCommand {
+                command,
+                return_output,
+                ..
+            } => Operation::Exec {
+                command: command.clone(),
+                preview: return_output.then_some(&mut preview),
+            },
+            _ => unreachable!(),
+        };
+        let mut result = ssh::execute(
+            route,
+            &known_hosts,
+            operation,
+            authorized,
+            shared.as_ref().map(|s| s.ssh.as_ref()),
+        )
         .await?;
-        if let Err(error) = self.recheck(call, &grant) {
-            // Once dispatch has happened, do not imply that execution was prevented.
-            return Err(if grant.action.is_some() {
-                "ACTION_RESULT_UNKNOWN"
+        if !authorized() {
+            return Err(if matches!(call, Call::CheckServer { .. }) {
+                "NOT_AVAILABLE"
             } else {
-                error
+                "ACTION_RESULT_UNKNOWN"
             });
+        }
+        if let Call::ExecCommand { return_output, .. } = call {
+            // Output follows the command decision. Never ask a second time.
+            let status = if !return_output {
+                "not_requested"
+            } else if preview.text.is_empty() {
+                "empty"
+            } else {
+                result["output"] = json!(preview.text);
+                result["truncated"] = json!(preview.truncated);
+                "shared"
+            };
+            result["outputStatus"] = json!(status);
         }
         Ok(result)
     }

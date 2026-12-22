@@ -148,8 +148,10 @@ impl PreferenceInputs {
                 .step(1.)
                 .validate(|text, _| text.is_empty() || text.bytes().all(|b| b.is_ascii_digit()))
         });
-        cx.subscribe_in(&frequency_min, window, |app, input, event, window, cx| {
-            match event {
+        cx.subscribe_in(
+            &frequency_min,
+            window,
+            |app, input, event, window, cx| match event {
                 InputEvent::Change => {
                     app.preferences.frequency_autosave = (!input.read(cx).value().is_empty())
                         .then(|| delayed_save(window, cx, KunTerminalApp::save_frequency_min));
@@ -158,8 +160,8 @@ impl PreferenceInputs {
                     app.save_frequency_min(window, cx);
                 }
                 _ => {}
-            }
-        })
+            },
+        )
         .detach();
         for field in [
             &keepalive,
@@ -177,8 +179,11 @@ impl PreferenceInputs {
                     }
                     InputEvent::Change => {
                         app.preferences.connection_error = None;
-                        app.preferences.connection_autosave =
-                            Some(delayed_save(window, cx, KunTerminalApp::save_connection_edits));
+                        app.preferences.connection_autosave = Some(delayed_save(
+                            window,
+                            cx,
+                            KunTerminalApp::save_connection_edits,
+                        ));
                         cx.notify();
                     }
                     _ => {}
@@ -355,7 +360,9 @@ impl KunTerminalApp {
 
     pub(crate) fn refresh_daemon_status(&mut self, cx: &mut Context<Self>) {
         let dir = self.config_store.config_dir().join("run");
-        let work = cx.background_executor().spawn(async move { DaemonBackend::status(&dir) });
+        let work = cx
+            .background_executor()
+            .spawn(async move { DaemonBackend::status(&dir) });
         self.preferences.daemon_probe = Some(cx.spawn(async move |this, cx| {
             let status = work.await;
             let _ = this.update(cx, |app, cx| {
@@ -383,10 +390,7 @@ impl KunTerminalApp {
             } else {
                 crate::i18n::tr("已保存")
             };
-            window.push_notification(
-                crate::views::controls::notice_notification(message, cx),
-                cx,
-            );
+            window.push_notification(crate::views::controls::notice_notification(message, cx), cx);
             self.refresh_daemon_status(cx);
         }
     }
@@ -403,7 +407,9 @@ impl KunTerminalApp {
         self.preferences.daemon_error = None;
         cx.notify();
         let dir = self.config_store.config_dir().join("run");
-        let work = cx.background_executor().spawn(async move { DaemonBackend::shutdown(&dir) });
+        let work = cx
+            .background_executor()
+            .spawn(async move { DaemonBackend::shutdown(&dir) });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |app, window, cx| {
@@ -435,11 +441,11 @@ impl KunTerminalApp {
                     }
                     Err(err) => {
                         let detail = err.to_string();
-                        app.preferences.daemon_error = Some(Timed::new(detail.clone(), cx, |app| {
-                            app.preferences.daemon_error = None;
-                        }));
-                        let message =
-                            crate::i18n::Message::Failure("停止后台服务失败。", detail);
+                        app.preferences.daemon_error =
+                            Some(Timed::new(detail.clone(), cx, |app| {
+                                app.preferences.daemon_error = None;
+                            }));
+                        let message = crate::i18n::Message::Failure("停止后台服务失败。", detail);
                         window.push_notification(
                             crate::views::controls::error_notification(message.text(), cx),
                             cx,
@@ -498,9 +504,13 @@ impl KunTerminalApp {
             }
             Err(err) => {
                 self.push_log("danger", err.to_string(), cx);
-                self.preferences.error = Some(FormError::Operation(Timed::new(err.to_string(), cx, |app| {
-                    app.preferences.error = None;
-                })));
+                self.preferences.error = Some(FormError::Operation(Timed::new(
+                    err.to_string(),
+                    cx,
+                    |app| {
+                        app.preferences.error = None;
+                    },
+                )));
                 false
             }
         }
@@ -554,7 +564,10 @@ mod tests {
             window.render_frame(cx);
             window.click("settings-tab-5", cx);
             window.render_frame(cx);
-            assert_eq!(app.read(cx).settings_tab, crate::views::settings::SettingsTab::Mcp);
+            assert_eq!(
+                app.read(cx).settings_tab,
+                crate::views::settings::SettingsTab::Mcp
+            );
             window.click("mcp-copy", cx);
             let text = cx.read_from_clipboard().unwrap().text().unwrap();
             let config: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -565,6 +578,7 @@ mod tests {
             window.click("mcp-copy-codex", cx);
             let toml = cx.read_from_clipboard().unwrap().text().unwrap();
             assert!(toml.starts_with("[mcp_servers.kunterminal]"));
+            assert!(toml.contains("tool_timeout_sec = 300"));
             assert!(toml.contains(&format!("command = {}", entry["command"])));
             assert!(toml.contains(r#"args = ["--mcp-stdio"]"#));
             window.click("mcp-enabled", cx);
@@ -581,6 +595,213 @@ mod tests {
         cx.run_until_parked();
         assert!(!endpoint.exists());
         assert!(!store.load_readonly().state.settings.mcp_enabled);
+    }
+
+    #[gpui_kit::test]
+    fn mcp_settings_bulk_grant_and_revoke_connections(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        for id in ["a", "b"] {
+            store
+                .save_connection(Connection {
+                    id: id.into(),
+                    name: id.into(),
+                    host: format!("{id}.invalid"),
+                    protocol: "ssh".into(),
+                    username: "ops".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let (first, cx) = preferences_window(cx, &store);
+        let mut second = None;
+        let (_, other) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut app = KunTerminalApp::new(None, None, window, cx);
+                app.current_tab = MainTab::Settings;
+                app
+            });
+            second = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let mut other = other.clone();
+        let second = second.unwrap();
+        other.simulate_resize(size(px(1260.), px(950.)));
+        let access = || {
+            let state = store.load_readonly().state;
+            ["a", "b"].map(|id| {
+                state
+                    .connections
+                    .iter()
+                    .find(|c| c.id == id)
+                    .unwrap()
+                    .mcp_allowed
+            })
+        };
+        assert_eq!(access(), [false, false]);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("settings-tab-5", cx);
+            window.render_frame(cx);
+            window.click("mcp-allow-all", cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(access(), [true, true]);
+        other.update(|_, cx| {
+            assert!(
+                second
+                    .read(cx)
+                    .config_info
+                    .state
+                    .connections
+                    .iter()
+                    .all(|c| c.mcp_allowed)
+            );
+        });
+        // A profile just saved outside this window's snapshot must be covered
+        // too, even before the UI receives the next list notification.
+        store
+            .save_connection(Connection {
+                id: "c".into(),
+                name: "C".into(),
+                host: "c.invalid".into(),
+                protocol: "ssh".into(),
+                username: "ops".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .apply_connection_change(&kun_core::ConnectionChange::Mcp(vec!["c".into()], true))
+            .unwrap();
+        other.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("settings-tab-5", cx);
+            window.render_frame(cx);
+            window.click("mcp-revoke-all", cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(access(), [false, false]);
+        assert!(
+            store
+                .load_readonly()
+                .state
+                .connections
+                .iter()
+                .all(|c| !c.mcp_allowed)
+        );
+        cx.update(|_, cx| {
+            for app in [&first, &second] {
+                let rows = &app.read(cx).config_info.state.connections;
+                assert_eq!(rows.len(), 3);
+                assert!(rows.iter().all(|c| !c.mcp_allowed));
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn mcp_scope_and_policy_persist_and_sync_across_windows(cx: &mut TestAppContext) {
+        use crate::app::mcp::{State, t};
+        use kun_proto::McpPolicy;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let save = |id: &str| {
+            store
+                .save_connection(Connection {
+                    id: id.into(),
+                    name: id.into(),
+                    host: format!("{id}.invalid"),
+                    protocol: "ssh".into(),
+                    username: "ops".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        };
+        save("manual");
+        save("private");
+        store
+            .apply_connection_change(&kun_core::ConnectionChange::Mcp(
+                vec!["manual".into()],
+                true,
+            ))
+            .unwrap();
+        let (first, cx) = preferences_window(cx, &store);
+        let mut second = None;
+        let (_, other) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut app = KunTerminalApp::new(None, None, window, cx);
+                app.current_tab = MainTab::Settings;
+                app
+            });
+            second = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let mut other = other.clone();
+        let second = second.unwrap();
+        other.simulate_resize(size(px(1260.), px(950.)));
+        let click = |cx: &mut VisualTestContext, id: &'static str| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.click(id, cx);
+            });
+            cx.run_until_parked();
+        };
+        let verify = |cx: &mut VisualTestContext, policy, all_ssh| {
+            let saved = store.load_readonly().state.settings;
+            assert_eq!(saved.mcp_policy, policy);
+            assert_eq!(saved.mcp_allow_all_ssh, all_ssh);
+            assert!(!saved.mcp_enabled);
+            cx.update(|_, cx| {
+                assert_eq!(cx.global::<State>().policy, policy);
+                assert_eq!(cx.global::<State>().allow_all_ssh, all_ssh);
+                for app in [&first, &second] {
+                    let settings = &app.read(cx).config_info.state.settings;
+                    assert_eq!(settings.mcp_allow_all_ssh, all_ssh);
+                    assert_eq!(settings.mcp_policy, policy);
+                }
+            });
+        };
+        verify(cx, McpPolicy::Standard, false);
+        click(cx, "settings-tab-5");
+        click(&mut other, "settings-tab-5");
+        click(cx, "mcp-allow-all-ssh");
+        verify(cx, McpPolicy::Standard, true);
+        save("added-later");
+        let shared = || {
+            let state = store.load_readonly().state;
+            state
+                .connections
+                .iter()
+                .filter(|row| kun_core::mcp::shared(row, &state.settings))
+                .map(|row| row.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shared().len(), 3);
+        click(&mut other, "mcp-policy-strict");
+        verify(cx, McpPolicy::Strict, true);
+        click(&mut other, "mcp-allow-all-ssh");
+        verify(cx, McpPolicy::Strict, false);
+        assert_eq!(shared(), ["manual"]);
+        click(cx, "mcp-policy-open");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(t("取消", "Cancel"));
+        cx.run_until_parked();
+        verify(cx, McpPolicy::Strict, false);
+        click(cx, "mcp-policy-open");
+        // The other window changed the policy while the warning was visible.
+        click(&mut other, "mcp-policy-standard");
+        cx.simulate_prompt_answer(t("启用放开模式", "Enable open mode"));
+        cx.run_until_parked();
+        verify(cx, McpPolicy::Standard, false);
+        click(cx, "mcp-policy-open");
+        cx.simulate_prompt_answer(t("启用放开模式", "Enable open mode"));
+        cx.run_until_parked();
+        verify(cx, McpPolicy::Open, false);
+        assert_eq!(shared(), ["manual"]);
+        click(cx, "mcp-policy-open");
+        assert!(!cx.has_pending_prompt());
+        click(&mut other, "mcp-policy-standard");
+        verify(cx, McpPolicy::Standard, false);
     }
 
     #[gpui_kit::test]
@@ -721,10 +942,20 @@ mod tests {
         });
         let settings = store.load_readonly().state.settings;
         assert!(settings.ssh_reconnect.enabled);
-        assert_eq!(settings.ssh_reconnect.attempts,3);
-        for (button,value) in [("retry-off",Some(false)),("retry-on",Some(true)),("retry-inherit",None)] {
-            cx.update(|window,cx| {
-                app.update(cx,|app,cx|app.handle_connection_action(ConnectionAction::Edit(profile.id.clone()),window,cx));
+        assert_eq!(settings.ssh_reconnect.attempts, 3);
+        for (button, value) in [
+            ("retry-off", Some(false)),
+            ("retry-on", Some(true)),
+            ("retry-inherit", None),
+        ] {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.handle_connection_action(
+                        ConnectionAction::Edit(profile.id.clone()),
+                        window,
+                        cx,
+                    )
+                });
                 window.render_frame(cx);
                 window.click(button, cx);
                 window.click("connection-save", cx);

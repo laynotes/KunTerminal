@@ -36,9 +36,9 @@ impl TerminalWorkspace {
         }
         if !kun_core::mcp_command_eligible(&command) {
             let message = if english() {
-                "Use a named, single-line command with fixed arguments. Remove secrets, shell operators, and interactive steps."
+                "Use a named, single-line command without interactive prompts or control characters. Shell syntax is supported."
             } else {
-                "请选择有名称的单行固定命令，移除敏感内容、Shell 运算符和交互步骤。"
+                "请选择有名称的单行命令，不支持交互式步骤和控制字符。可使用管道等 Shell 语法。"
             };
             window.push_notification(warning_notification(message, cx), cx);
             return;
@@ -46,13 +46,13 @@ impl TerminalWorkspace {
         let (title, note, action) = if english() {
             (
                 "Allow MCP clients to request this command on any shared server?",
-                "Clients can see its name. Check for sensitive information. Each run requires confirmation.",
+                "Clients can see its name. Check for sensitive information. Depending on your MCP policy, this command can run without further approval.",
                 "Allow",
             )
         } else {
             (
                 "允许 MCP 客户端在所有已授权服务器上申请执行此命令？",
-                "客户端将看到命令名称。请确认不含敏感信息。每次执行仍需确认。",
+                "客户端可看到命令名称。请确认不含敏感信息。根据当前 MCP 限制程度，命令可能无需再次确认即可执行。",
                 "允许",
             )
         };

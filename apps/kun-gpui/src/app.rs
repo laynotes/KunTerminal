@@ -1,15 +1,15 @@
-pub(crate) mod ai_settings;
 mod actions;
+pub(crate) mod ai_settings;
 pub(crate) mod connections;
 pub(crate) mod diagnostics;
 pub(crate) mod ide;
 pub(crate) mod mcp;
+mod menu_bar;
 pub(crate) mod preferences;
 mod quick_open;
-mod menu_bar;
+pub(crate) mod sftp;
 pub(crate) mod shortcuts;
 pub(crate) mod updates;
-pub(crate) mod sftp;
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -28,19 +28,19 @@ use gpui_kit::{
 use kun_core::{ConfigLoadResult, ConfigStore, SessionBackend};
 
 use self::connections::{ConnectedProfiles, ConnectionUi};
-use self::sftp::SftpUi;
 use self::menu_bar::AppMenuBar as TitleMenuBar;
-use crate::terminal_workspace::TerminalWorkspace;
+use self::preferences::PreferenceInputs;
+use self::sftp::SftpUi;
 use crate::i18n::{Message, tr};
+use crate::persistence::{AutoApplyAliases, DesktopRuntime, SavedBounds, SavedWindow};
+use crate::terminal_workspace::TerminalWorkspace;
 use crate::theme::{AppearanceMode, KunTheme, ThemeChoice, ThemeMode, ThemeSkin};
 use crate::views::connections::{render_connection_modal, render_connections_view};
 use crate::views::controls::{icon_button, micro_button, toolbar_icon};
-use crate::persistence::{AutoApplyAliases, DesktopRuntime, SavedBounds, SavedWindow};
 use crate::views::ide::render_ide_view;
 use crate::views::settings::{SettingsTab, render_settings_view};
-use self::preferences::PreferenceInputs;
 use crate::views::sftp::{
-    render_file_operation, render_shortcut_editor, render_sftp_view, render_transfer_conflict,
+    render_file_operation, render_sftp_view, render_shortcut_editor, render_transfer_conflict,
 };
 
 pub(crate) const SIDEBAR_WIDTH: f32 = 56.0;
@@ -175,14 +175,21 @@ pub struct KunTerminalApp {
 }
 
 impl KunTerminalApp {
-    pub fn new(initial_connection: Option<String>, saved: Option<SavedWindow>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        initial_connection: Option<String>,
+        saved: Option<SavedWindow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let config_store = cx.global::<DesktopRuntime>().config.clone();
         let mut config_info = config_store.load_readonly();
-        mcp::register_window(config_info.state.settings.mcp_enabled, cx);
+        mcp::register_window(&mut config_info.state.settings, cx);
         if let Some(setting) = cx.try_global::<AutoApplyAliases>() {
             config_info.state.settings.auto_apply_aliases = setting.0;
         } else {
-            cx.set_global(AutoApplyAliases(config_info.state.settings.auto_apply_aliases));
+            cx.set_global(AutoApplyAliases(
+                config_info.state.settings.auto_apply_aliases,
+            ));
         }
         cx.observe_global::<AutoApplyAliases>(|app, cx| {
             app.config_info.state.settings.auto_apply_aliases = cx.global::<AutoApplyAliases>().0;
@@ -190,7 +197,8 @@ impl KunTerminalApp {
         })
         .detach();
         cx.observe_global::<crate::terminal_view::history::History>(|app, cx| {
-            if app.current_tab == MainTab::Settings && app.settings_tab == SettingsTab::QuickActions {
+            if app.current_tab == MainTab::Settings && app.settings_tab == SettingsTab::QuickActions
+            {
                 cx.notify();
             }
         })
@@ -205,15 +213,17 @@ impl KunTerminalApp {
             app.config_info.state.settings.language = cx.global::<crate::i18n::Language>().0.into();
             app.sync_menus_forced(cx);
             cx.notify();
-        }).detach();
+        })
+        .detach();
         actions::bind_keys(cx, &config_info.state.settings.keybindings);
         menu_bar::init(cx);
         let root_focus = cx.focus_handle();
-        let menu_bar = if cfg!(target_os = "macos") || !cx.has_global::<gpui_kit::base::GlobalState>() {
-            None
-        } else {
-            Some(TitleMenuBar::new(cx))
-        };
+        let menu_bar =
+            if cfg!(target_os = "macos") || !cx.has_global::<gpui_kit::base::GlobalState>() {
+                None
+            } else {
+                Some(TitleMenuBar::new(cx))
+            };
         let (initial_choice, initial_skin) = Appearance::init(
             ThemeChoice::from_settings(&config_info.state.settings),
             window.appearance(),
@@ -276,7 +286,10 @@ impl KunTerminalApp {
 
         let backend = cx.global::<DesktopRuntime>().backend.clone();
         let startup_error = cx.global::<DesktopRuntime>().startup_error.clone();
-        let layout_id = saved.as_ref().map(|layout| layout.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let layout_id = saved
+            .as_ref()
+            .map(|layout| layout.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let layout_bounds = saved_bounds(window);
         let window_id = window.window_handle().window_id();
         let app_weak = cx.entity().downgrade();
@@ -310,31 +323,48 @@ impl KunTerminalApp {
             app.present_ssh_confirmation(window, cx);
             app.sync_menus(cx);
             cx.notify();
-        }).detach();
+        })
+        .detach();
         // When the focused element unmounts (switching to a page without its
         // own input, closing a dialog, ...), fall back to the app root so
         // title-bar menu actions still have a dispatch path.
         cx.on_focus_lost(window, |app, window, cx| {
             window.focus(&app.root_focus, cx);
-        }).detach();
-        cx.subscribe_in(&terminal_workspace, window, |app, ws, due: &crate::terminal_workspace::RetryDue, window, cx| {
-            if let Some(conn) = ws.update(cx, |ws, cx| ws.begin_retry(due, cx)) {
-                app.connect_ssh_pane(due.pane.clone(), conn, window, cx);
-            }
-        }).detach();
+        })
+        .detach();
+        cx.subscribe_in(
+            &terminal_workspace,
+            window,
+            |app, ws, due: &crate::terminal_workspace::RetryDue, window, cx| {
+                if let Some(conn) = ws.update(cx, |ws, cx| ws.begin_retry(due, cx)) {
+                    app.connect_ssh_pane(due.pane.clone(), conn, window, cx);
+                }
+            },
+        )
+        .detach();
         cx.observe_window_bounds(window, |app, window, cx| {
             app.layout_bounds = saved_bounds(window);
             app.record_layout(cx);
-        }).detach();
+        })
+        .detach();
 
         let mut logs = vec![ConsoleLog {
             time: formatted_hms(),
             level: "info".to_string(),
-            message: if backend.is_daemon() { "KunTerminal 会话服务已连接" } else { "KunTerminal 核心已启动（同进程模式）" }.into(),
+            message: if backend.is_daemon() {
+                "KunTerminal 会话服务已连接"
+            } else {
+                "KunTerminal 核心已启动（同进程模式）"
+            }
+            .into(),
         }];
         if let Some(error) = startup_error {
             crate::diagnostics::record(crate::diagnostics::Kind::ServiceError);
-            logs.push(ConsoleLog { time: formatted_hms(), level: "warning".into(), message: error.into() });
+            logs.push(ConsoleLog {
+                time: formatted_hms(),
+                level: "warning".into(),
+                message: error.into(),
+            });
         }
         if config_info.loaded_from_disk {
             logs.push(ConsoleLog {
@@ -389,7 +419,11 @@ impl KunTerminalApp {
             terminal_workspace,
             console_expanded: false,
             logs,
-            layout_id, window_id, layout_bounds, layout_ready: false, pending_layout_save: None,
+            layout_id,
+            window_id,
+            layout_bounds,
+            layout_ready: false,
+            pending_layout_save: None,
             menu_bar,
             menu_state: None,
             root_focus,
@@ -413,7 +447,11 @@ impl KunTerminalApp {
             has_terminal_tab: ws.tab_count() > 0,
             can_reopen_tab: ws.can_reopen_closed_tab(),
             terminal_font: self.terminal_font_visible(),
-            drawer: if terminal_page { ws.active_drawer() } else { None },
+            drawer: if terminal_page {
+                ws.active_drawer()
+            } else {
+                None
+            },
         }
     }
 
@@ -443,18 +481,32 @@ impl KunTerminalApp {
     }
 
     fn record_layout(&mut self, cx: &mut Context<Self>) {
-        if !self.layout_ready { return; }
-        let mut state = self.terminal_workspace.read(cx).layout(self.layout_id.clone(), self.layout_bounds);
+        if !self.layout_ready {
+            return;
+        }
+        let mut state = self
+            .terminal_workspace
+            .read(cx)
+            .layout(self.layout_id.clone(), self.layout_bounds);
         if !self.backend.is_daemon() {
             state.tabs.clear();
             state.active = None;
         }
-        if cx.global_mut::<DesktopRuntime>().record(self.window_id, state) {
+        if cx
+            .global_mut::<DesktopRuntime>()
+            .record(self.window_id, state)
+        {
             self.pending_layout_save = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
                 let _ = this.update(cx, |app, cx| {
                     if let Err(err) = cx.global_mut::<DesktopRuntime>().flush() {
-                        app.push_log("warning", Message::Failure("保存窗口布局失败。", err.to_string()), cx);
+                        app.push_log(
+                            "warning",
+                            Message::Failure("保存窗口布局失败。", err.to_string()),
+                            cx,
+                        );
                     }
                 });
             }));
@@ -707,7 +759,12 @@ impl KunTerminalApp {
             cx,
         );
         let nav_items = [
-            (MainTab::Connections, IconName::Server, crate::i18n::tr("连接管理"), false),
+            (
+                MainTab::Connections,
+                IconName::Server,
+                crate::i18n::tr("连接管理"),
+                false,
+            ),
             (
                 MainTab::Terminal,
                 IconName::Terminal,
@@ -721,7 +778,12 @@ impl KunTerminalApp {
                 false,
             ),
             (MainTab::Ide, IconName::Code, "Cloud IDE", false),
-            (MainTab::Settings, IconName::Settings, crate::i18n::tr("系统设置"), updates::has_badge(cx)),
+            (
+                MainTab::Settings,
+                IconName::Settings,
+                crate::i18n::tr("系统设置"),
+                updates::has_badge(cx),
+            ),
         ];
 
         div()
@@ -860,7 +922,11 @@ impl KunTerminalApp {
         );
         let chevron_rot = motion::transition(
             "console-chevron-rot",
-            if self.console_expanded { 0.5_f32 } else { 0.0_f32 },
+            if self.console_expanded {
+                0.5_f32
+            } else {
+                0.0_f32
+            },
             rot_transition,
             window,
             cx,
@@ -904,7 +970,11 @@ impl KunTerminalApp {
                                     .text_xs()
                                     .font_weight(gpui_kit::FontWeight::BOLD)
                                     .text_color(theme.muted)
-                                    .child(format!("{} ({})", tr("通信监视控制台"), self.logs.len())),
+                                    .child(format!(
+                                        "{} ({})",
+                                        tr("通信监视控制台"),
+                                        self.logs.len()
+                                    )),
                             ),
                     )
                     .child(
@@ -1189,6 +1259,7 @@ impl Render for KunTerminalApp {
         let main_content: AnyElement = match self.current_tab {
             MainTab::Terminal => self.terminal_workspace.clone().into_any_element(),
             MainTab::Connections => render_connections_view(
+                &self.config_info.state.settings,
                 &self.config_info.state.connections,
                 &self.config_info.state.connection_groups,
                 &self.config_info.state.group_jump_hosts,
@@ -1210,7 +1281,9 @@ impl Render for KunTerminalApp {
                 window.viewport_size().width,
                 cx,
             ),
-            MainTab::Ide => render_ide_view(&self.ide, &self.config_info.state.connections, &theme, cx),
+            MainTab::Ide => {
+                render_ide_view(&self.ide, &self.config_info.state.connections, &theme, cx)
+            }
             MainTab::Settings => {
                 let font_size = self.terminal_workspace.read(cx).font_size();
                 let app_for_tab = cx.entity().downgrade();
@@ -1318,8 +1391,7 @@ impl Render for KunTerminalApp {
                 el.on_action(cx.listener(Self::on_open_diagnostics))
                     .on_action(cx.listener(Self::on_open_about))
             });
-        root
-            .children(self.render_titlebar(window, &theme))
+        root.children(self.render_titlebar(window, &theme))
             .child(
                 div()
                     .flex_1()
@@ -1363,17 +1435,13 @@ impl Render for KunTerminalApp {
                 &theme,
                 cx,
             ))
-            .children(
-                self.terminal_workspace
-                    .read(cx)
-                    .render_port_forward_modal(
-                        self.terminal_workspace.downgrade(),
-                        &self.config_info.state.connections,
-                        &self.config_info.state.connection_groups,
-                        &theme,
-                        cx,
-                    ),
-            )
+            .children(self.terminal_workspace.read(cx).render_port_forward_modal(
+                self.terminal_workspace.downgrade(),
+                &self.config_info.state.connections,
+                &self.config_info.state.connection_groups,
+                &theme,
+                cx,
+            ))
             .when(self.current_tab == MainTab::Sftp, |el| {
                 el.children(render_file_operation(&self.sftp, &theme, cx))
                     .children(render_shortcut_editor(&self.sftp, &theme, cx))
@@ -1387,8 +1455,10 @@ impl Render for KunTerminalApp {
 fn saved_bounds(window: &Window) -> SavedBounds {
     let bounds = window.bounds();
     SavedBounds {
-        x: bounds.origin.x.into(), y: bounds.origin.y.into(),
-        width: bounds.size.width.into(), height: bounds.size.height.into(),
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
     }
 }
 
@@ -1400,11 +1470,15 @@ mod tests {
 
     #[gpui_kit::test]
     fn notifications_fit_each_message_and_wrap_at_the_stack_width(cx: &mut TestAppContext) {
-        use crate::views::controls::{error_notification, notice_notification, warning_notification};
+        use crate::views::controls::{
+            error_notification, notice_notification, warning_notification,
+        };
 
         cx.update(|cx| {
             gpui_kit::init(cx);
-            ComponentTheme::update(cx, |theme| apply_component_palette(theme, &KunTheme::light()));
+            ComponentTheme::update(cx, |theme| {
+                apply_component_palette(theme, &KunTheme::light())
+            });
         });
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|_| gpui_kit::EmptyView);
@@ -1459,12 +1533,15 @@ mod tests {
                 let mut view = KunTerminalApp::new(None, None, window, cx);
                 view.current_tab = MainTab::Connections;
                 // An empty username fails validation before any network I/O.
-                view.config_info.state.connections.push(kun_proto::Connection {
-                    id: "direct".into(),
-                    host: "127.0.0.1".into(),
-                    protocol: "ssh".into(),
-                    ..Default::default()
-                });
+                view.config_info
+                    .state
+                    .connections
+                    .push(kun_proto::Connection {
+                        id: "direct".into(),
+                        host: "127.0.0.1".into(),
+                        protocol: "ssh".into(),
+                        ..Default::default()
+                    });
                 view
             });
             app = Some(view.clone());
@@ -1485,7 +1562,10 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             let ws = app.read(cx).terminal_workspace.read(cx);
-            assert_eq!(ws.ssh_profiles(TerminalSessionStatus::Closed, cx), ["direct"]);
+            assert_eq!(
+                ws.ssh_profiles(TerminalSessionStatus::Closed, cx),
+                ["direct"]
+            );
             window.press("enter", cx);
         });
         cx.update(|_, cx| {

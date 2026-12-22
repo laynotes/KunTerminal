@@ -140,6 +140,78 @@ fn click_range_toggle_blank_and_select_all_use_visible_order(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn connection_checkboxes_select_only_visible_profiles(cx: &mut TestAppContext) {
+    let (f, cx) = Fixture::setup(cx);
+    const ALL: &str = "connections-select-all";
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let row = window.find("connection-open-a").bounds();
+        assert_eq!(window.find(ALL).checked(), Some(false));
+        window.click("connection-select-a", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("connection-open-a").bounds(), row);
+        assert_eq!(window.find("connection-select-a").checked(), Some(true));
+        assert_eq!(window.find(ALL).indeterminate(), Some(true));
+        window.click("connection-select-c", cx);
+        assert_eq!(f.app.read(cx).connection_ui.selected.len(), 2);
+        window.click("connection-select-a", cx);
+        assert_eq!(f.app.read(cx).connection_ui.selected.len(), 1);
+        window.click("connections-batch-favorite", cx);
+        assert!(f.app.read(cx).saved_connection("c").unwrap().marks.favorite);
+        assert!(!f.app.read(cx).saved_connection("a").unwrap().marks.favorite);
+
+        window.click("connection-select-a", cx);
+        window.click_with_modifiers("connection-select-c", Modifiers::shift(), cx);
+        assert_eq!(f.app.read(cx).connection_ui.selected.len(), 3);
+        window.click(ALL, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(ALL).checked(), Some(true));
+        assert_eq!(f.app.read(cx).connection_ui.selected.len(), 4);
+        window.click(ALL, cx);
+        assert!(f.app.read(cx).connection_ui.selected.is_empty());
+
+        window.click("connection-nav-favorites", cx);
+        window.click(ALL, cx);
+        assert_eq!(f.app.read(cx).connection_ui.selected, ["c".into()].into());
+        let input = f.app.read(cx).connection_ui.search.clone();
+        input.update(cx, |field, cx| field.replace_all("gateway", window, cx));
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(ALL).disabled(), Some(true));
+        assert!(f.app.read(cx).connection_ui.selected.is_empty());
+        window.click("connection-nav-all", cx);
+        window.click(ALL, cx);
+        assert_eq!(
+            f.app.read(cx).connection_ui.selected,
+            ["gateway".into()].into()
+        );
+        window.press("escape", cx);
+        assert!(f.app.read(cx).connection_ui.selected.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn first_selection_preserves_row_position_in_narrow_windows(cx: &mut TestAppContext) {
+    let (_fixture, cx) = Fixture::setup(cx);
+    for width in [860., 900., 960., 1024., 1100., 1160.] {
+        cx.simulate_resize(size(px(width), px(580.)));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let row = window.find("connection-select-a").bounds();
+            window.click("connection-select-a", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("connection-select-a").bounds(),
+                row,
+                "window width {width}"
+            );
+            window.press("escape", cx);
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn inherited_route_requires_confirmation_and_undo_returns_each_original_group(
     cx: &mut TestAppContext,
 ) {
@@ -454,10 +526,10 @@ fn expiring_move_notice_keeps_the_move_and_open_form(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn mcp_grant_requires_confirmation_and_revocation_is_immediate(cx: &mut TestAppContext) {
     let (f, cx) = Fixture::setup(cx);
-    let change = |ids: Vec<String>, enabled, cx: &mut VisualTestContext| {
+    let change = |ids: Vec<String>, access, cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
             f.app.update(cx, |app, cx| {
-                app.run_batch(ids, BatchAction::Mcp(enabled), window, cx)
+                app.run_batch(ids, BatchAction::Mcp(access), window, cx)
             });
         });
     };
@@ -471,16 +543,214 @@ fn mcp_grant_requires_confirmation_and_revocation_is_immediate(cx: &mut TestAppC
             .collect::<Vec<_>>()
     };
     let selection = vec!["a".to_owned(), "b".to_owned()];
-    change(selection.clone(), true, cx);
+    change(selection.clone(), McpAccess::Inherit, cx);
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer(tr("取消"));
     cx.run_until_parked();
     assert_eq!(access(), [false; 4]);
-    change(selection, true, cx);
+    change(selection, McpAccess::Inherit, cx);
     cx.simulate_prompt_answer(tr("保存"));
     cx.run_until_parked();
     assert_eq!(access(), [true, true, false, false]);
-    change(vec!["a".into()], false, cx);
+    change(vec!["a".into()], McpAccess::Deny, cx);
     assert!(!cx.has_pending_prompt());
     assert_eq!(access(), [false, true, false, false]);
+}
+
+#[gpui_kit::test]
+fn mcp_toolbar_only_changes_selected_visible_ssh_profiles(cx: &mut TestAppContext) {
+    let (f, cx) = Fixture::setup(cx);
+    let mut ftp = profile("ftp", "Prod");
+    ftp.protocol = "ftp".into();
+    ftp.port = 21;
+    f.store.save_connection(ftp).unwrap();
+    cx.update(|window, cx| {
+        f.app.update(cx, |app, cx| {
+            app.refresh_list(cx);
+            app.connection_ui.filter = ConnectionFilter::Group("Prod".into());
+        });
+        window.render_frame(cx);
+        assert_eq!(window.find("connections-batch-mcp").disabled(), Some(true));
+        window.click("connection-select-ftp", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("connections-batch-mcp").disabled(), Some(true));
+        window.click("connections-select-all", cx);
+        window.render_frame(cx);
+        assert_eq!(f.app.read(cx).connection_ui.selected.len(), 3);
+        window.click("connections-batch-mcp", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        // Use default, Strict, Standard, Open.
+        for _ in 0..4 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    let (title, details) = cx.pending_prompt().expect("missing mode confirmation");
+    assert!(title.contains(policy_label(McpPolicy::Open)) && title.contains('2'));
+    assert!(details.contains(policy_hint(McpPolicy::Open)));
+    assert!(details.contains("a.invalid") && details.contains("c.invalid"));
+    assert!(!details.contains("ftp.invalid") && !details.contains("b.invalid"));
+    cx.simulate_prompt_answer(t("启用放开模式", "Enable open mode"));
+    cx.run_until_parked();
+    let modes = || {
+        f.store
+            .load_readonly()
+            .state
+            .connections
+            .into_iter()
+            .filter(|c| c.mcp_allowed)
+            .map(|c| (c.id, c.mcp_policy))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        modes(),
+        [
+            ("a".into(), Some(McpPolicy::Open)),
+            ("c".into(), Some(McpPolicy::Open))
+        ]
+    );
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("connection-mcp-ftp").is_none());
+        assert!(window.try_find("connection-mcp-a").is_some());
+        window.click("connection-open-a", cx);
+        window.click("connections-batch-mcp", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..3 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    let (title, _) = cx.pending_prompt().expect("missing standard confirmation");
+    assert!(title.contains(policy_label(McpPolicy::Standard)));
+    cx.simulate_prompt_answer(tr("保存"));
+    cx.run_until_parked();
+    assert_eq!(
+        modes(),
+        [
+            ("a".into(), Some(McpPolicy::Standard)),
+            ("c".into(), Some(McpPolicy::Open))
+        ]
+    );
+    // A mixed selection must support revoking all its grants at once.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("connection-select-c", cx);
+        window.click("connections-batch-mcp", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.press("up", cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(modes().is_empty());
+    assert!(
+        f.store
+            .load_readonly()
+            .state
+            .connections
+            .iter()
+            .all(|conn| conn.mcp_policy.is_none())
+    );
+}
+
+#[gpui_kit::test]
+fn mcp_all_switch_preserves_manual_modes_and_blocks_stale_choices(cx: &mut TestAppContext) {
+    let (f, cx) = Fixture::setup(cx);
+    f.store
+        .apply_connection_change(&ConnectionChange::McpPolicy(
+            vec!["a".into()],
+            McpPolicy::Strict,
+        ))
+        .unwrap();
+    cx.update(|window, cx| {
+        f.app.update(cx, |app, cx| {
+            app.refresh_list(cx);
+            app.run_batch(
+                vec!["b".into()],
+                BatchAction::Mcp(McpAccess::Mode(McpPolicy::Standard)),
+                window,
+                cx,
+            );
+        });
+    });
+    assert!(cx.has_pending_prompt());
+    cx.update(|window, cx| {
+        f.app
+            .update(cx, |app, cx| app.set_mcp_allow_all_ssh(true, window, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer(tr("保存"));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("connection-mcp-a").is_some());
+        assert!(window.try_find("connection-mcp-b").is_some());
+        f.app.update(cx, |app, cx| {
+            app.run_batch(
+                vec!["a".into()],
+                BatchAction::Mcp(McpAccess::Deny),
+                window,
+                cx,
+            );
+            app.run_batch(
+                vec!["b".into()],
+                BatchAction::Mcp(McpAccess::Inherit),
+                window,
+                cx,
+            );
+            app.set_mcp_allow_all_ssh(false, window, cx);
+        });
+    });
+    assert!(!cx.has_pending_prompt());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("connection-mcp-a").is_some());
+        assert!(window.try_find("connection-mcp-b").is_none());
+    });
+    let connections = f.store.load_readonly().state.connections;
+    assert_eq!(
+        connections
+            .iter()
+            .map(|c| c.mcp_allowed)
+            .collect::<Vec<_>>(),
+        [true, false, false, false]
+    );
+    assert_eq!(connections[0].mcp_policy, Some(McpPolicy::Strict));
+}
+
+#[gpui_kit::test]
+fn group_context_menu_goes_from_shared_forward_to_rename(cx: &mut TestAppContext) {
+    let (f, cx) = Fixture::setup(cx);
+    cx.simulate_resize(size(px(860.), px(520.)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.right_click("connection-group-menu-Prod", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        // New connection, shared forward, rename group.
+        for _ in 0..3 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    cx.update(|_, cx| {
+        assert!(f.app.read(cx).connection_ui.group_editor.is_some());
+    });
 }

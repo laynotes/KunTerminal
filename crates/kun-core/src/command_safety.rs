@@ -51,10 +51,9 @@ pub fn sensitive_command(text: &str) -> bool {
         })
 }
 
-/// MCP can request an existing, named action by ID only. Keep the command
-/// readable in the local confirmation prompt, without dynamic expansion,
-/// substitutions, compound commands, interactive steps or obvious credentials.
-/// This filter supplements the user's review, it cannot infer a script's effects.
+/// Saved actions require a name, a single bounded command line, and no
+/// interactive or password steps. The broker applies the desktop preset to
+/// the saved command text and to one-off commands using the same rules.
 pub fn mcp_command_eligible(command: &CustomCommand) -> bool {
     let title = if command.title.trim().is_empty() {
         &command.name
@@ -62,56 +61,24 @@ pub fn mcp_command_eligible(command: &CustomCommand) -> bool {
         &command.title
     };
     let line = &command.command;
-    if command.id.trim().is_empty()
-        || !command.steps.is_empty()
-        || title.trim().is_empty()
-        || title.len() > 256
-        || title.chars().any(char::is_control)
-        || sensitive_command(title)
-        || line.is_empty()
-        || line.len() > 512
-        || !line
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b" /_-.+@".contains(&b))
-        || sensitive_command(line)
-    {
-        return false;
-    }
-    let mut words = line.split_ascii_whitespace();
-    let Some(program) = words.next().and_then(|s| s.rsplit('/').next()) else {
-        return false;
-    };
-    !program.is_empty()
-        && !matches!(
-            program,
-            "sh" | "bash"
-                | "zsh"
-                | "fish"
-                | "dash"
-                | "ksh"
-                | "eval"
-                | "exec"
-                | "su"
-                | "sudo"
-                | "doas"
-                | "ssh"
-                | "sshpass"
-                | "login"
-                | "read"
-                | "env"
-                | "printenv"
-                | "export"
-                | "history"
-                | "mysql"
-                | "psql"
-                | "redis-cli"
-        )
-        && !words.any(|arg| {
-            matches!(
-                arg,
-                "-i" | "-it" | "-ti" | "--interactive" | "--user" | "-u" | "-p" | "login"
-            )
+    let clean = |text: &str| {
+        !text.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                )
         })
+    };
+    !command.id.trim().is_empty()
+        && command.steps.is_empty()
+        && !title.trim().is_empty()
+        && title.len() <= 256
+        && clean(title)
+        && !line.trim().is_empty()
+        && line.len() <= 4096
+        && clean(line)
 }
 
 #[cfg(test)]
@@ -120,7 +87,7 @@ mod tests {
     use kun_proto::CommandStep;
 
     #[test]
-    fn mcp_actions_require_a_fixed_named_command_without_credentials() {
+    fn mcp_actions_require_a_named_single_command_and_allow_shell_syntax() {
         let mut cmd = CustomCommand {
             id: "action".into(),
             title: "重启网关".into(),
@@ -132,26 +99,27 @@ mod tests {
         assert!(!mcp_command_eligible(&cmd));
         cmd.steps.clear();
         for line in [
-            "",
-            "   ",
-            "pwd\necho bad",
+            "uptime",
             "cmd && whoami",
             "get $USER",
-            "cat .env",
+            "cat /etc/os-release | grep -E '^(NAME|VERSION)='",
             "docker exec -it server bash",
-            "su - admin",
             "sudo -S cmd",
             "echo --password test",
-            "bash -c test",
-            "curl -u user",
             "deploy --token value",
-            "cat id_rsa",
+            &format!("echo {}", "界".repeat(1000)),
         ] {
+            cmd.command = line.into();
+            assert!(mcp_command_eligible(&cmd), "{line}");
+        }
+        for line in ["", "  ", "pwd\necho bad", "pwd\u{202e}"] {
             cmd.command = line.into();
             assert!(!mcp_command_eligible(&cmd), "{line}");
         }
         cmd.command = "uptime".into();
         cmd.title = "API_KEY".into();
+        assert!(mcp_command_eligible(&cmd));
+        cmd.title = "bad\u{7f}title".into();
         assert!(!mcp_command_eligible(&cmd));
     }
 }

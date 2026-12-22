@@ -5,19 +5,66 @@ pub(crate) use button::Button;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{Checkbox, CheckboxState};
 use gpui_kit::component::button::{Button as NativeButton, ButtonVariants};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable};
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, AvailableSpace, BoxShadow, Div, ElementId, FontWeight,
-    Hsla, Pixels, SharedString, Styled, div, hsla, prelude::*, px, size,
+    Animation, AnimationExt, AnyElement, App, AvailableSpace, BoxShadow, Div, ElementId,
+    FontWeight, Hsla, Pixels, SharedString, Styled, div, hsla, prelude::*, px, size,
 };
 
 use crate::brand::Brand;
-use crate::theme::KunTheme;
+use crate::theme::{KunTheme, ThemeMode};
+
+pub(crate) fn styled_checkbox(
+    id: impl Into<ElementId>,
+    state: CheckboxState,
+    disabled: bool,
+    theme: &KunTheme,
+) -> Checkbox {
+    let checked = state != CheckboxState::Unchecked;
+    Checkbox::new(id)
+        .state(state)
+        .disabled(disabled)
+        .flex()
+        .items_center()
+        .rounded(px(2.0))
+        .child(
+            div()
+                .size(px(13.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(2.0))
+                .border_1()
+                .border_color(if checked { theme.primary } else { theme.muted })
+                .bg(if checked {
+                    theme.primary
+                } else if theme.mode == ThemeMode::Dark {
+                    theme.surface_strong
+                } else {
+                    theme.surface
+                })
+                .opacity(if disabled { 0.6 } else { 1.0 })
+                .when(checked, |el| {
+                    el.child(
+                        Icon::new(if state == CheckboxState::Indeterminate {
+                            IconName::Minus
+                        } else {
+                            IconName::Check
+                        })
+                        .size(px(11.0))
+                        .text_color(theme.text_inverse),
+                    )
+                }),
+        )
+}
 
 /// Marks resources that can be requested by an external client.
-pub(crate) fn mcp_badge(theme: &KunTheme) -> Div {
+pub(crate) fn mcp_badge(theme: &KunTheme, policy: Option<kun_proto::McpPolicy>) -> Div {
+    let open = policy == Some(kun_proto::McpPolicy::Open);
     div()
         .flex_shrink_0()
         .px(px(5.0))
@@ -25,9 +72,20 @@ pub(crate) fn mcp_badge(theme: &KunTheme) -> Div {
         .rounded(px(4.0))
         .text_size(px(10.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.accent_text())
-        .bg(theme.primary_soft)
-        .child("MCP")
+        .text_color(if open {
+            theme.warning_text()
+        } else {
+            theme.accent_text()
+        })
+        .bg(if open {
+            theme.warning_soft
+        } else {
+            theme.primary_soft
+        })
+        .child(match policy {
+            Some(mode) => format!("MCP {}", crate::app::mcp::policy_label(mode)),
+            None => "MCP".to_owned(),
+        })
 }
 
 /// An icon a control can paint: either a bundled Lucide icon or a brand mark.
@@ -102,12 +160,13 @@ pub(crate) fn enter_dialog(element: impl IntoElement + Styled + 'static, cx: &Ap
     }
     let duration = cx.theme().motion_tokens().duration_normal;
     element
-        .with_animation("dialog-enter", enter_animation(duration, cx), |el, delta| {
-            let strength = (delta * delta * delta).clamp(0.0, 1.0);
-            let ink = hsla(0.0, 0.0, 0.0, 0.14 * strength);
-            el.top(px(8.0 * (1.0 - delta)))
-                .opacity(delta)
-                .shadow(vec![
+        .with_animation(
+            "dialog-enter",
+            enter_animation(duration, cx),
+            |el, delta| {
+                let strength = (delta * delta * delta).clamp(0.0, 1.0);
+                let ink = hsla(0.0, 0.0, 0.0, 0.14 * strength);
+                el.top(px(8.0 * (1.0 - delta))).opacity(delta).shadow(vec![
                     BoxShadow::new(px(0.0), px(10.0), ink)
                         .blur_radius(px(7.5))
                         .spread_radius(px(-3.0)),
@@ -115,7 +174,8 @@ pub(crate) fn enter_dialog(element: impl IntoElement + Styled + 'static, cx: &Ap
                         .blur_radius(px(3.0))
                         .spread_radius(px(-4.0)),
                 ])
-        })
+            },
+        )
         .into_any_element()
 }
 
@@ -278,10 +338,7 @@ pub(crate) fn icon_button(
     .ghost()
 }
 
-pub(crate) fn micro_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-) -> Button {
+pub(crate) fn micro_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(
         NativeButton::new(id)
             .xsmall()
@@ -381,11 +438,7 @@ pub(crate) fn icon_tile(theme: &KunTheme, icon: impl Into<UiIcon>) -> Div {
 }
 
 /// A flexible icon-only button used by composite toolbars and popovers.
-pub(crate) fn brand_icon(
-    brand: Brand,
-    size: Pixels,
-    theme: &KunTheme,
-) -> Icon {
+pub(crate) fn brand_icon(brand: Brand, size: Pixels, theme: &KunTheme) -> Icon {
     let icon = UiIcon::Brand(brand).into_icon().size(size);
     match brand.tint() {
         Some(_) => icon,
