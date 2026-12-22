@@ -33,7 +33,7 @@ const EXTRA: [Field; 6] = [
     Field::Recent,
     Field::Status,
 ];
-const SELECTION: f32 = 24.;
+const SELECTION: f32 = 28.;
 const PADDING: f32 = 20.;
 const GRIP: f32 = 10.;
 
@@ -44,9 +44,10 @@ fn selection_checkbox(
     theme: &KunTheme,
 ) -> Checkbox {
     styled_checkbox(id, state, disabled, theme)
-        .size(px(SELECTION))
+        .w(px(SELECTION))
+        .h(px(24.))
         .flex_shrink_0()
-        .justify_center()
+        .justify_start()
         .when(!disabled, |el| el.cursor_pointer())
 }
 
@@ -245,8 +246,8 @@ impl Columns {
             Field::Port => Some(SortKey::Number(port(conn))),
             Field::Auth => Some(SortKey::Text(auth(conn).to_owned())),
             Field::Status => Some(SortKey::Number(i32::from(connected_ids.contains(&conn.id)))),
-            Field::Recent => match conn.last_connected.trim() {
-                "" | "-" => None,
+            Field::Recent => match marks::recent_sort_key(&conn.last_connected) {
+                "" => None,
                 value => Some(SortKey::Text(value.to_owned())),
             },
             Field::Jump => {
@@ -398,7 +399,7 @@ impl Columns {
                     Setting::Compact,
                 ))
                 .item(option(
-                    text("手动排序", "Manual order"),
+                    text("默认排序", "Default order"),
                     settings.is_manual(),
                     Setting::Manual,
                 ))
@@ -433,7 +434,7 @@ impl Columns {
         let label = field.label();
         let tip = match direction {
             Some(desc) if desc != field.descending_first() => {
-                text("恢复手动排序", "Restore manual order")
+                text("恢复默认排序", "Restore default order")
             }
             Some(false) => text("降序排列", "Sort descending"),
             Some(true) => text("升序排列", "Sort ascending"),

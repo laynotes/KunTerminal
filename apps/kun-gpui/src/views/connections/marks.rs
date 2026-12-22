@@ -1,7 +1,8 @@
-//! The connection list and terminal picker share the same ordering and markings.
+//! Shared connection markings and priority ordering across views and pickers.
 use super::*;
 use gpui_kit::base::TestSupportExt;
 use kun_proto::ConnectionMarks;
+use std::cmp::Reverse;
 
 fn text(zh: &'static str, en: &'static str) -> &'static str {
     if crate::i18n::english() { en } else { zh }
@@ -110,12 +111,32 @@ impl ConnectionEditor {
     }
 }
 
-pub(crate) fn ordered(connections: &[Connection]) -> impl Iterator<Item = &Connection> {
-    // Keep the saved order within each section, including after unpinning.
-    connections
-        .iter()
-        .filter(|conn| conn.marks.pinned)
-        .chain(connections.iter().filter(|conn| !conn.marks.pinned))
+pub(crate) fn recent_sort_key(last_connected: &str) -> &str {
+    match last_connected.trim() {
+        "-" | "—" => "",
+        stamp => stamp,
+    }
+}
+
+/// Shared priority ordering for server lists and pickers:
+/// pinned -> favorite -> most recently connected -> saved order.
+pub(crate) fn ordered(connections: &[Connection]) -> Vec<&Connection> {
+    let mut indexed: Vec<(usize, &Connection)> = connections.iter().enumerate().collect();
+    indexed.sort_by(|(idx_a, a), (idx_b, b)| {
+        (
+            !a.marks.pinned,
+            !a.marks.favorite,
+            Reverse(recent_sort_key(&a.last_connected)),
+            idx_a,
+        )
+            .cmp(&(
+                !b.marks.pinned,
+                !b.marks.favorite,
+                Reverse(recent_sort_key(&b.last_connected)),
+                idx_b,
+            ))
+    });
+    indexed.into_iter().map(|(_, conn)| conn).collect()
 }
 
 pub(crate) fn production_label() -> &'static str {
@@ -173,22 +194,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pinned_profiles_keep_relative_order_without_reordering_the_store() {
-        let mut rows: Vec<_> = ["alpha", "beta", "gamma", "delta"]
-            .into_iter()
-            .map(|id| Connection {
-                id: id.into(),
-                ..Default::default()
-            })
-            .collect();
-        rows[1].marks.pinned = true;
-        rows[2].marks.favorite = true;
-        rows[3].marks.pinned = true;
-        let ids = |rows: &[Connection]| ordered(rows).map(|c| c.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&rows), ["beta", "delta", "alpha", "gamma"]);
-        rows[1].marks.pinned = false;
-        rows[3].marks.pinned = false;
-        assert_eq!(ids(&rows), ["alpha", "beta", "gamma", "delta"]);
-        assert!(rows[2].marks.favorite);
+    fn ordered_sorts_by_pinned_favorite_recent_then_saved_order_without_mutating_store() {
+        let make = |id: &str, pinned: bool, favorite: bool, last_connected: &str| Connection {
+            id: id.into(),
+            marks: ConnectionMarks {
+                pinned,
+                favorite,
+                production: false,
+            },
+            last_connected: last_connected.into(),
+            ..Default::default()
+        };
+        let mut rows = vec![
+            make("empty-first", false, false, ""),
+            make("dash", false, false, "-"),
+            make("em-dash", false, false, "—"),
+            make("normal-old", false, false, "2026-12-20 09:00"),
+            make("normal-new", false, false, "2026-12-22 10:30"),
+            make("fav-empty", false, true, ""),
+            make("fav-old", false, true, "2026-12-19 08:00"),
+            make("fav-new", false, true, "2026-12-22 11:00"),
+            make("pinned-only", true, false, "-"),
+            make("pinned-fav", true, true, "2026-12-18 07:00"),
+        ];
+        let ids = |rows: &[Connection]| {
+            ordered(rows)
+                .into_iter()
+                .map(|c| c.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&rows),
+            [
+                "pinned-fav",
+                "pinned-only",
+                "fav-new",
+                "fav-old",
+                "fav-empty",
+                "normal-new",
+                "normal-old",
+                "empty-first",
+                "dash",
+                "em-dash",
+            ]
+        );
+        rows[8].marks.pinned = false;
+        rows[9].marks.pinned = false;
+        rows[5].marks.favorite = false;
+        rows[6].marks.favorite = false;
+        rows[7].marks.favorite = false;
+        rows[9].marks.favorite = false;
+        assert_eq!(
+            ids(&rows),
+            [
+                "fav-new",
+                "normal-new",
+                "normal-old",
+                "fav-old",
+                "pinned-fav",
+                "empty-first",
+                "dash",
+                "em-dash",
+                "fav-empty",
+                "pinned-only",
+            ]
+        );
+        assert_eq!(rows[0].id, "empty-first");
     }
 }

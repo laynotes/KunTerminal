@@ -1,3 +1,4 @@
+mod about_modal;
 mod actions;
 pub(crate) mod ai_settings;
 pub(crate) mod connections;
@@ -166,6 +167,10 @@ pub struct KunTerminalApp {
     /// Focus target on the app root so menu actions always have a dispatch path,
     /// even on pages that do not focus an input of their own.
     root_focus: FocusHandle,
+    about_modal_open: bool,
+    about_focus: FocusHandle,
+    about_return_focus: Option<FocusHandle>,
+    font_hud: Option<crate::feedback::Timed<String>>,
     /// Update notification manually opened from Help / About without leaving
     /// the current page.
     update_popup_open: bool,
@@ -427,6 +432,10 @@ impl KunTerminalApp {
             menu_bar,
             menu_state: None,
             root_focus,
+            about_modal_open: false,
+            about_focus: cx.focus_handle(),
+            about_return_focus: None,
+            font_hud: None,
             update_popup_open: false,
             update_popup_dismissed: None,
         };
@@ -439,19 +448,65 @@ impl KunTerminalApp {
         matches!(self.current_tab, MainTab::Terminal | MainTab::Ide)
     }
 
+    pub(super) fn show_font_hud(&mut self, message: String, cx: &mut Context<Self>) {
+        self.font_hud = Some(crate::feedback::Timed::with_duration(
+            message,
+            Duration::from_millis(1400),
+            cx,
+            |app| app.font_hud = None,
+        ));
+        cx.notify();
+    }
+
+    fn render_font_hud(&self, theme: &KunTheme) -> Option<AnyElement> {
+        use gpui_kit::base::TestSupportExt;
+        let hud = self.font_hud.as_ref()?;
+        Some(
+            div()
+                .id("font-size-hud")
+                .test_support()
+                .absolute()
+                .top(px(12.0))
+                .right(px(16.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.line)
+                .shadow_md()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .text_xs()
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .child(
+                    Icon::new(IconName::ALargeSmall)
+                        .size(px(13.0))
+                        .text_color(theme.accent_text()),
+                )
+                .child(hud.to_string())
+                .into_any_element(),
+        )
+    }
+
     fn menu_state(&self, cx: &App) -> actions::MenuState {
         let ws = self.terminal_workspace.read(cx);
         let terminal_page = self.current_tab == MainTab::Terminal;
         actions::MenuState {
             terminal_page,
             has_terminal_tab: ws.tab_count() > 0,
-            can_reopen_tab: ws.can_reopen_closed_tab(),
+            last_closed_tab: ws.last_closed_tab_title(),
             terminal_font: self.terminal_font_visible(),
+            font_size: ws.font_size().round() as i32,
             drawer: if terminal_page {
                 ws.active_drawer()
             } else {
                 None
             },
+            quick_open_blocked: !self.quick_open.visible() && self.quick_open_blocked(cx),
+            provider_editor_open: self.ai_settings.provider_editor_open(),
         }
     }
 
@@ -465,10 +520,10 @@ impl KunTerminalApp {
 
     fn install_menus(&mut self, force: bool, cx: &mut Context<Self>) {
         let state = self.menu_state(cx);
-        if !force && self.menu_state == Some(state) {
+        if !force && self.menu_state.as_ref() == Some(&state) {
             return;
         }
-        self.menu_state = Some(state);
+        self.menu_state = Some(state.clone());
         let specs = actions::install_menus(cx, state);
         if let Some(bar) = &self.menu_bar {
             bar.update(cx, |bar, cx| bar.set_menus(specs, cx));
@@ -1349,7 +1404,7 @@ impl Render for KunTerminalApp {
 
         let menu_state = self.menu_state(cx);
         let terminal_ready = menu_state.terminal_page && menu_state.has_terminal_tab;
-        let can_reopen = menu_state.terminal_page && menu_state.can_reopen_tab;
+        let can_reopen = menu_state.terminal_page && menu_state.last_closed_tab.is_some();
         let root = div()
             .relative()
             .size_full()
@@ -1359,10 +1414,27 @@ impl Render for KunTerminalApp {
             .text_color(theme.text)
             .overflow_hidden()
             .track_focus(&self.root_focus)
-            .when(!self.ai_settings.provider_editor_open(), |el| {
-                el.on_action(cx.listener(Self::on_new_local_tab))
+            .on_action(cx.listener(Self::on_quit_request))
+            .on_action(cx.listener(Self::on_new_window))
+            .on_action(cx.listener(Self::on_check_updates))
+            .when(cfg!(target_os = "macos"), |el| {
+                el.on_action(cx.listener(Self::on_minimize_window))
+                    .on_action(cx.listener(Self::on_zoom_window))
+                    .on_action(cx.listener(Self::on_toggle_fullscreen))
             })
-            .on_action(cx.listener(Self::on_quick_open))
+            .when(!menu_state.provider_editor_open, |el| {
+                el.on_action(cx.listener(Self::on_new_local_tab))
+                    .on_action(cx.listener(Self::on_open_settings))
+                    .on_action(cx.listener(Self::on_open_diagnostics))
+                    .on_action(cx.listener(Self::on_open_about))
+                    .on_action(cx.listener(Self::on_toggle_forwards))
+                    .on_action(cx.listener(Self::on_toggle_history))
+                    .on_action(cx.listener(Self::on_toggle_commands))
+                    .on_action(cx.listener(Self::on_toggle_ai))
+            })
+            .when(!menu_state.quick_open_blocked, |el| {
+                el.on_action(cx.listener(Self::on_quick_open))
+            })
             // Native macOS menus validate items through action availability,
             // so listeners for disabled commands must not be registered.
             .when(terminal_ready, |el| {
@@ -1375,22 +1447,18 @@ impl Render for KunTerminalApp {
             .when(can_reopen, |el| {
                 el.on_action(cx.listener(Self::on_reopen_closed_tab))
             })
-            .when(menu_state.terminal_page, |el| {
-                el.on_action(cx.listener(Self::on_toggle_forwards))
-                    .on_action(cx.listener(Self::on_toggle_history))
-                    .on_action(cx.listener(Self::on_toggle_commands))
-                    .on_action(cx.listener(Self::on_toggle_ai))
-            })
-            .when(menu_state.terminal_font, |el| {
-                el.on_action(cx.listener(Self::on_increase_font_size))
-                    .on_action(cx.listener(Self::on_decrease_font_size))
-                    .on_action(cx.listener(Self::on_reset_font_size))
-            })
-            .on_action(cx.listener(Self::on_check_updates))
-            .when(!self.ai_settings.provider_editor_open(), |el| {
-                el.on_action(cx.listener(Self::on_open_diagnostics))
-                    .on_action(cx.listener(Self::on_open_about))
-            });
+            .when(
+                menu_state.terminal_font && menu_state.font_size < actions::MAX_FONT_SIZE,
+                |el| el.on_action(cx.listener(Self::on_increase_font_size)),
+            )
+            .when(
+                menu_state.terminal_font && menu_state.font_size > actions::MIN_FONT_SIZE,
+                |el| el.on_action(cx.listener(Self::on_decrease_font_size)),
+            )
+            .when(
+                menu_state.terminal_font && menu_state.font_size != actions::DEFAULT_FONT_SIZE,
+                |el| el.on_action(cx.listener(Self::on_reset_font_size)),
+            );
         root.children(self.render_titlebar(window, &theme))
             .child(
                 div()
@@ -1410,10 +1478,12 @@ impl Render for KunTerminalApp {
                             .overflow_hidden()
                             .child(
                                 div()
+                                    .relative()
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_hidden()
-                                    .child(main_content),
+                                    .child(main_content)
+                                    .children(self.render_font_hud(&theme)),
                             )
                             .when(show_console, |el| {
                                 el.child(self.render_console_footer(&theme, window, cx))
@@ -1447,6 +1517,7 @@ impl Render for KunTerminalApp {
                     .children(render_shortcut_editor(&self.sftp, &theme, cx))
             })
             .children(self.render_provider_dialog(&theme, window, cx))
+            .children(self.render_about_modal(&theme, window, cx))
             .children(self.render_quick_open(&theme, window, cx))
             .children(updates::render_popup(self, &theme, window, cx))
     }

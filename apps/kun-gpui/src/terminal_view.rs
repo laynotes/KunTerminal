@@ -1404,6 +1404,16 @@ impl Render for TerminalView {
                 }
             }))
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(
+                cx.listener(|view, _: &gpui_kit::component::input::Copy, _, cx| {
+                    view.copy_selection(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|view, _: &gpui_kit::component::input::Paste, _, cx| {
+                    view.paste_clipboard(cx);
+                }),
+            )
             // Include the padding around the grid. The search overlay and
             // scrollbar handle their own mouse events.
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))

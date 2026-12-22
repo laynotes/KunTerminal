@@ -625,6 +625,7 @@ fn file_table<P: Clone + PartialEq + 'static>(
             move |menu, _, _| {
                 menu.item(menu_item(
                     tr("新建目录"),
+                    IconName::FolderPlus,
                     SftpAction::FileOperation(FileOperation::Create(new_parent.clone())),
                     can_manage,
                     &app,
@@ -632,6 +633,7 @@ fn file_table<P: Clone + PartialEq + 'static>(
                 .when_some(terminal.clone(), |menu, action| {
                     menu.item(menu_item(
                         tr("在终端打开当前目录"),
+                        IconName::SquareTerminal,
                         action,
                         can_manage,
                         &app,
@@ -640,12 +642,14 @@ fn file_table<P: Clone + PartialEq + 'static>(
                 .separator()
                 .item(menu_item(
                     crate::i18n::tr("刷新列表"),
+                    IconName::RefreshCw,
                     SftpAction::Refresh(side),
                     can_browse,
                     &app,
                 ))
                 .item(menu_item(
                     crate::i18n::tr("编辑路径"),
+                    IconName::Pencil,
                     SftpAction::EditAddress(side),
                     can_browse,
                     &app,
@@ -868,6 +872,7 @@ fn file_row<P>(
                     |menu| {
                         menu.item(menu_item(
                             crate::i18n::tr("打开目录"),
+                            IconName::FolderOpen,
                             open.clone(),
                             can_open,
                             &app,
@@ -875,16 +880,23 @@ fn file_row<P>(
                     },
                 )
                 .when_some(terminal.clone(), |menu, action| {
-                    menu.item(menu_item(tr("在终端打开此目录"), action, can_open, &app))
+                    menu.item(menu_item(
+                        tr("在终端打开此目录"),
+                        IconName::SquareTerminal,
+                        action,
+                        can_open,
+                        &app,
+                    ))
                 })
                 .when(is_transferable, |menu| {
-                    let title = if side == Side::Left {
-                        crate::i18n::tr("传到右侧")
+                    let (title, icon) = if side == Side::Left {
+                        (crate::i18n::tr("传到右侧"), IconName::ArrowRight)
                     } else {
-                        crate::i18n::tr("传到左侧")
+                        (crate::i18n::tr("传到左侧"), IconName::ArrowLeft)
                     };
                     menu.item(menu_item(
                         &format!("{title} ({})", transfer_files.len()),
+                        icon,
                         SftpAction::TransferFiles(side.other(), transfer_files.clone()),
                         can_transfer,
                         &app,
@@ -892,18 +904,24 @@ fn file_row<P>(
                 })
                 .item(menu_item(
                     crate::i18n::tr("重命名"),
+                    IconName::Pencil,
                     SftpAction::FileOperation(FileOperation::Rename(file.clone())),
                     can_browse,
                     &app,
                 ))
-                .item(menu_item(
-                    &delete,
-                    SftpAction::FileOperation(FileOperation::Delete(transfer_files.clone())),
-                    can_browse,
-                    &app,
-                ))
+                .item(
+                    menu_item(
+                        &delete,
+                        IconName::Trash,
+                        SftpAction::FileOperation(FileOperation::Delete(transfer_files.clone())),
+                        can_browse,
+                        &app,
+                    )
+                    .danger(),
+                )
                 .item(menu_item(
                     crate::i18n::tr("刷新列表"),
+                    IconName::RefreshCw,
                     SftpAction::Refresh(side),
                     can_browse,
                     &app,
@@ -1259,12 +1277,14 @@ fn button(
 
 fn menu_item(
     title: &str,
+    icon: IconName,
     action: SftpAction,
     enabled: bool,
     app: &WeakEntity<KunTerminalApp>,
 ) -> PopupMenuItem {
     let app = app.clone();
     PopupMenuItem::new(title.to_owned())
+        .icon(Icon::new(icon))
         .disabled(!enabled)
         .on_click(move |_, window, cx| dispatch(&app, action.clone(), window, cx))
 }

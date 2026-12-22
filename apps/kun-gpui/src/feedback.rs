@@ -17,7 +17,16 @@ impl<T> Timed<T> {
         cx: &mut Context<V>,
         dismiss: impl FnOnce(&mut V) + 'static,
     ) -> Self {
-        let timer = cx.background_executor().timer(FEEDBACK_DURATION);
+        Self::with_duration(value, FEEDBACK_DURATION, cx, dismiss)
+    }
+
+    pub(crate) fn with_duration<V: 'static>(
+        value: T,
+        duration: Duration,
+        cx: &mut Context<V>,
+        dismiss: impl FnOnce(&mut V) + 'static,
+    ) -> Self {
+        let timer = cx.background_executor().timer(duration);
         let timeout = cx.spawn(async move |this, cx| {
             timer.await;
             let _ = this.update(cx, |view, cx| {

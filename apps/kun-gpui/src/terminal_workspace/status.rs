@@ -288,12 +288,19 @@ impl StatusBar {
                         } else {
                             option.label.clone()
                         };
-                        menu =
-                            menu.item(PopupMenuItem::new(title).on_click(move |_, window, cx| {
-                                let _ = ws.update(cx, |ws, cx| {
-                                    ws.switch_user(&origin, &option, window, cx)
-                                });
-                            }));
+                        menu = menu.item(
+                            PopupMenuItem::new(title)
+                                .icon(Icon::new(if bound == Some(option.id.as_str()) {
+                                    IconName::UserCheck
+                                } else {
+                                    IconName::User
+                                }))
+                                .on_click(move |_, window, cx| {
+                                    let _ = ws.update(cx, |ws, cx| {
+                                        ws.switch_user(&origin, &option, window, cx)
+                                    });
+                                }),
+                        );
                     }
                     menu = menu.separator();
                 }

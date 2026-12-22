@@ -30,6 +30,48 @@ pub(crate) fn save(
     cx.refresh_windows();
 }
 
+pub(super) fn submenu(
+    menu: gpui_kit::component::menu::PopupMenu,
+    key: String,
+    disabled: bool,
+    window: &mut Window,
+    cx: &mut Context<gpui_kit::component::menu::PopupMenu>,
+) -> gpui_kit::component::menu::PopupMenu {
+    let current = current(&key, cx);
+    let label = if crate::i18n::english() {
+        "Group color"
+    } else {
+        "分组颜色"
+    };
+    menu.submenu_with_icon(
+        Some(Icon::new(IconName::Palette)),
+        label,
+        window,
+        cx,
+        move |sub, _, _| {
+            TabColor::COLORS.into_iter().fold(
+                sub.check_side(gpui_kit::component::Side::Right),
+                |sub, color| {
+                    let color_key = key.clone();
+                    let icon = match color.color() {
+                        Some(c) => Icon::new(IconName::Circle).text_color(c),
+                        None => Icon::new(IconName::CircleDashed),
+                    };
+                    sub.item(
+                        PopupMenuItem::new(color.label())
+                            .icon(icon)
+                            .checked(current == color)
+                            .disabled(disabled)
+                            .on_click(move |_, window, cx| {
+                                save(None, &color_key, Some(color), window, cx);
+                            }),
+                    )
+                },
+            )
+        },
+    )
+}
+
 pub(super) fn palette(
     current: TabColor,
     theme: &KunTheme,

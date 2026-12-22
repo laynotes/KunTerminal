@@ -389,6 +389,23 @@ pub(crate) struct TransferJob {
 }
 
 impl TransferJob {
+    #[cfg(test)]
+    pub(super) fn dummy(name: &str) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            file: TransferFile {
+                source: TransferSource::new(Side::Left, BrowsePath::Local(PathBuf::from("/tmp/a"))),
+                name: name.to_owned(),
+                kind: EntryKind::File,
+                bytes: Some(12),
+            },
+            target: TransferSource::new(Side::Right, BrowsePath::Local(PathBuf::from("/tmp/b"))),
+            source_remote: None,
+            target_remote: None,
+            options: TransferOptions::default(),
+        }
+    }
+
     pub(crate) fn failure_message(&self, reason: &str) -> crate::i18n::Message {
         crate::i18n::Message::TransferFailed(self.file.name.clone(), reason.to_owned())
     }

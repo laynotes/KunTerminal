@@ -20,6 +20,8 @@ gpui_kit::actions!(
     [
         NewLocalTab,
         QuickOpen,
+        NewWindow,
+        OpenSettings,
         CloseTabOrPane,
         ReopenClosedTab,
         SplitHorizontal,
@@ -33,11 +35,18 @@ gpui_kit::actions!(
         IncreaseFontSize,
         DecreaseFontSize,
         ResetFontSize,
+        MinimizeWindow,
+        ZoomWindow,
+        ToggleFullScreen,
         CheckUpdates,
         OpenDiagnostics,
         OpenAbout,
     ]
 );
+
+pub(crate) const MIN_FONT_SIZE: i32 = 10;
+pub(crate) const MAX_FONT_SIZE: i32 = 32;
+pub(crate) const DEFAULT_FONT_SIZE: i32 = 14;
 
 const TERMINAL_CONTEXT: &str = "TerminalView";
 
@@ -45,15 +54,23 @@ const TERMINAL_CONTEXT: &str = "TerminalView";
 mod keys {
     pub const NEW_TAB: &str = "cmd-t";
     pub const QUICK_OPEN: &str = "cmd-p";
+    pub const NEW_WINDOW: &str = "cmd-n";
+    pub const OPEN_SETTINGS: &str = "cmd-,";
     pub const CLOSE_TAB: &str = "cmd-w";
     pub const REOPEN_TAB: &str = "cmd-shift-t";
     pub const SPLIT_HORIZONTAL: &str = "cmd-d";
     pub const SPLIT_VERTICAL: &str = "cmd-shift-d";
     pub const FIND: &str = "cmd-f";
     pub const CLEAR: &str = "cmd-k";
+    pub const TOGGLE_FORWARDS: &str = "cmd-alt-1";
+    pub const TOGGLE_HISTORY: &str = "cmd-alt-2";
+    pub const TOGGLE_COMMANDS: &str = "cmd-alt-3";
+    pub const TOGGLE_AI: &str = "cmd-alt-4";
     pub const FONT_INCREASE: &str = "cmd-=";
     pub const FONT_DECREASE: &str = "cmd--";
     pub const FONT_RESET: &str = "cmd-0";
+    pub const MINIMIZE: &str = "cmd-m";
+    pub const FULLSCREEN: &str = "ctrl-cmd-f";
     pub const QUIT: &str = "cmd-q";
 }
 
@@ -61,12 +78,18 @@ mod keys {
 mod keys {
     pub const NEW_TAB: &str = "ctrl-t";
     pub const QUICK_OPEN: &str = "ctrl-p";
+    pub const NEW_WINDOW: &str = "ctrl-shift-n";
+    pub const OPEN_SETTINGS: &str = "ctrl-,";
     pub const CLOSE_TAB: &str = "ctrl-w";
     pub const REOPEN_TAB: &str = "ctrl-shift-t";
     pub const SPLIT_HORIZONTAL: &str = "ctrl-shift-d";
     pub const SPLIT_VERTICAL: &str = "ctrl-shift-e";
     pub const FIND: &str = "ctrl-f";
     pub const CLEAR: &str = "ctrl-shift-k";
+    pub const TOGGLE_FORWARDS: &str = "ctrl-alt-1";
+    pub const TOGGLE_HISTORY: &str = "ctrl-alt-2";
+    pub const TOGGLE_COMMANDS: &str = "ctrl-alt-3";
+    pub const TOGGLE_AI: &str = "ctrl-alt-4";
     pub const FONT_INCREASE: &str = "ctrl-=";
     pub const FONT_DECREASE: &str = "ctrl--";
     pub const FONT_RESET: &str = "ctrl-0";
@@ -147,6 +170,24 @@ pub(crate) const SHORTCUTS: &[ShortcutDef] = &[
         command: MenuCommand::QuickOpen,
     },
     ShortcutDef {
+        id: "newWindow",
+        group: ShortcutGroup::Session,
+        zh: "新建窗口",
+        en: "New Window",
+        default_chord: keys::NEW_WINDOW,
+        context: None,
+        command: MenuCommand::NewWindow,
+    },
+    ShortcutDef {
+        id: "openSettings",
+        group: ShortcutGroup::Session,
+        zh: "设置…",
+        en: "Settings…",
+        default_chord: keys::OPEN_SETTINGS,
+        context: None,
+        command: MenuCommand::OpenSettings,
+    },
+    ShortcutDef {
         id: "closeTabOrPane",
         group: ShortcutGroup::Session,
         zh: "关闭标签或窗格",
@@ -208,6 +249,42 @@ pub(crate) const SHORTCUTS: &[ShortcutDef] = &[
         default_chord: keys::CLEAR,
         context: Some(TERMINAL_CONTEXT),
         command: MenuCommand::ClearTerminal,
+    },
+    ShortcutDef {
+        id: "toggleForwards",
+        group: ShortcutGroup::View,
+        zh: "端口转发",
+        en: "Port Forwarding",
+        default_chord: keys::TOGGLE_FORWARDS,
+        context: None,
+        command: MenuCommand::ToggleForwards,
+    },
+    ShortcutDef {
+        id: "toggleHistory",
+        group: ShortcutGroup::View,
+        zh: "命令历史",
+        en: "Command History",
+        default_chord: keys::TOGGLE_HISTORY,
+        context: None,
+        command: MenuCommand::ToggleHistory,
+    },
+    ShortcutDef {
+        id: "toggleCommands",
+        group: ShortcutGroup::View,
+        zh: "快捷命令",
+        en: "Quick Commands",
+        default_chord: keys::TOGGLE_COMMANDS,
+        context: None,
+        command: MenuCommand::ToggleCommands,
+    },
+    ShortcutDef {
+        id: "toggleAi",
+        group: ShortcutGroup::View,
+        zh: "AI 助手",
+        en: "AI Copilot",
+        default_chord: keys::TOGGLE_AI,
+        context: None,
+        command: MenuCommand::ToggleAi,
     },
     ShortcutDef {
         id: "increaseFontSize",
@@ -388,6 +465,11 @@ pub(crate) fn bind_keys(cx: &mut App, overrides: &BTreeMap<String, String>) {
         }
         applied.insert(def.id.to_owned(), chord);
     }
+    #[cfg(target_os = "macos")]
+    {
+        bindings.push(KeyBinding::new(keys::MINIMIZE, MinimizeWindow, None));
+        bindings.push(KeyBinding::new(keys::FULLSCREEN, ToggleFullScreen, None));
+    }
     cx.bind_keys(bindings);
     cx.set_global(AppliedShortcuts(applied));
 }
@@ -440,13 +522,16 @@ pub(crate) fn apply_shortcut_overrides(cx: &mut App, overrides: &BTreeMap<String
 
 /// Which parts of the app are currently visible, so menu commands that only
 /// apply to some pages can be disabled there, the way native macOS menus do.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MenuState {
     pub(crate) terminal_page: bool,
     pub(crate) has_terminal_tab: bool,
-    pub(crate) can_reopen_tab: bool,
+    pub(crate) last_closed_tab: Option<String>,
     pub(crate) terminal_font: bool,
+    pub(crate) font_size: i32,
     pub(crate) drawer: Option<Drawer>,
+    pub(crate) quick_open_blocked: bool,
+    pub(crate) provider_editor_open: bool,
 }
 
 fn t(zh: &'static str, en: &'static str) -> &'static str {
@@ -459,6 +544,8 @@ fn t(zh: &'static str, en: &'static str) -> &'static str {
 pub(crate) enum MenuCommand {
     NewLocalTab,
     QuickOpen,
+    NewWindow,
+    OpenSettings,
     CloseTabOrPane,
     ReopenClosedTab,
     SplitHorizontal,
@@ -472,6 +559,9 @@ pub(crate) enum MenuCommand {
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
+    MinimizeWindow,
+    ZoomWindow,
+    ToggleFullScreen,
     CheckUpdates,
     OpenDiagnostics,
     OpenAbout,
@@ -483,6 +573,8 @@ impl MenuCommand {
         match self {
             Self::NewLocalTab => Box::new(NewLocalTab),
             Self::QuickOpen => Box::new(QuickOpen),
+            Self::NewWindow => Box::new(NewWindow),
+            Self::OpenSettings => Box::new(OpenSettings),
             Self::CloseTabOrPane => Box::new(CloseTabOrPane),
             Self::ReopenClosedTab => Box::new(ReopenClosedTab),
             Self::SplitHorizontal => Box::new(SplitHorizontal),
@@ -496,6 +588,9 @@ impl MenuCommand {
             Self::IncreaseFontSize => Box::new(IncreaseFontSize),
             Self::DecreaseFontSize => Box::new(DecreaseFontSize),
             Self::ResetFontSize => Box::new(ResetFontSize),
+            Self::MinimizeWindow => Box::new(MinimizeWindow),
+            Self::ZoomWindow => Box::new(ZoomWindow),
+            Self::ToggleFullScreen => Box::new(ToggleFullScreen),
             Self::CheckUpdates => Box::new(CheckUpdates),
             Self::OpenDiagnostics => Box::new(OpenDiagnostics),
             Self::OpenAbout => Box::new(OpenAbout),
@@ -507,6 +602,8 @@ impl MenuCommand {
         let item = match self {
             Self::NewLocalTab => MenuItem::action(label, NewLocalTab),
             Self::QuickOpen => MenuItem::action(label, QuickOpen),
+            Self::NewWindow => MenuItem::action(label, NewWindow),
+            Self::OpenSettings => MenuItem::action(label, OpenSettings),
             Self::CloseTabOrPane => MenuItem::action(label, CloseTabOrPane),
             Self::ReopenClosedTab => MenuItem::action(label, ReopenClosedTab),
             Self::SplitHorizontal => MenuItem::action(label, SplitHorizontal),
@@ -520,6 +617,9 @@ impl MenuCommand {
             Self::IncreaseFontSize => MenuItem::action(label, IncreaseFontSize),
             Self::DecreaseFontSize => MenuItem::action(label, DecreaseFontSize),
             Self::ResetFontSize => MenuItem::action(label, ResetFontSize),
+            Self::MinimizeWindow => MenuItem::action(label, MinimizeWindow),
+            Self::ZoomWindow => MenuItem::action(label, ZoomWindow),
+            Self::ToggleFullScreen => MenuItem::action(label, ToggleFullScreen),
             Self::CheckUpdates => MenuItem::action(label, CheckUpdates),
             Self::OpenDiagnostics => MenuItem::action(label, OpenDiagnostics),
             Self::OpenAbout => MenuItem::action(label, OpenAbout),
@@ -529,8 +629,35 @@ impl MenuCommand {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OsEditAction {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+#[cfg(target_os = "macos")]
+impl OsEditAction {
+    fn native_item(self, label: SharedString) -> MenuItem {
+        use gpui_kit::OsAction;
+        use gpui_kit::component::input;
+        match self {
+            Self::Undo => MenuItem::os_action(label, input::Undo, OsAction::Undo),
+            Self::Redo => MenuItem::os_action(label, input::Redo, OsAction::Redo),
+            Self::Cut => MenuItem::os_action(label, input::Cut, OsAction::Cut),
+            Self::Copy => MenuItem::os_action(label, input::Copy, OsAction::Copy),
+            Self::Paste => MenuItem::os_action(label, input::Paste, OsAction::Paste),
+            Self::SelectAll => MenuItem::os_action(label, input::SelectAll, OsAction::SelectAll),
+        }
+    }
+}
+
 /// One entry of a title-bar menu.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum MenuEntry {
     Separator,
     Action {
@@ -539,15 +666,33 @@ pub(crate) enum MenuEntry {
         disabled: bool,
         checked: bool,
     },
+    #[cfg(target_os = "macos")]
+    OsAction {
+        label: SharedString,
+        action: OsEditAction,
+    },
+    #[cfg(target_os = "macos")]
+    OsSubmenu {
+        label: SharedString,
+        menu_type: gpui_kit::SystemMenuType,
+    },
 }
 
 impl MenuEntry {
-    fn action(label: &'static str, command: MenuCommand) -> Self {
+    fn action(label: impl Into<SharedString>, command: MenuCommand) -> Self {
         Self::Action {
             label: label.into(),
             command,
             disabled: false,
             checked: false,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn os_action(label: &'static str, action: OsEditAction) -> Self {
+        Self::OsAction {
+            label: label.into(),
+            action,
         }
     }
 
@@ -568,7 +713,7 @@ impl MenuEntry {
 
 /// A title-bar menu shared by the native menu (macOS) and the in-window menu
 /// bar (Windows/Linux).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct MenuSpec {
     pub(crate) name: SharedString,
     pub(crate) entries: Vec<MenuEntry>,
@@ -596,6 +741,12 @@ impl MenuSpec {
                 disabled,
                 checked,
             } => command.native_item(label.clone(), *disabled, *checked),
+            #[cfg(target_os = "macos")]
+            MenuEntry::OsAction { label, action } => action.native_item(label.clone()),
+            #[cfg(target_os = "macos")]
+            MenuEntry::OsSubmenu { label, menu_type } => {
+                MenuItem::os_submenu(label.clone(), *menu_type)
+            }
         }))
     }
 
@@ -605,20 +756,33 @@ impl MenuSpec {
             items: self
                 .entries
                 .iter()
-                .map(|entry| match entry {
-                    MenuEntry::Separator => OwnedMenuItem::Separator,
+                .filter_map(|entry| match entry {
+                    MenuEntry::Separator => Some(OwnedMenuItem::Separator),
                     MenuEntry::Action {
                         label,
                         command,
                         disabled,
                         checked,
-                    } => OwnedMenuItem::Action {
+                    } => Some(OwnedMenuItem::Action {
                         name: label.to_string(),
                         action: command.boxed(),
                         os_action: None,
                         checked: *checked,
                         disabled: *disabled,
-                    },
+                    }),
+                    #[cfg(target_os = "macos")]
+                    MenuEntry::OsAction { label, action } => {
+                        match action.native_item(label.clone()).owned() {
+                            item => Some(item),
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    MenuEntry::OsSubmenu { label, menu_type } => {
+                        Some(OwnedMenuItem::SystemMenu(gpui_kit::OwnedOsMenu {
+                            name: label.clone(),
+                            menu_type: *menu_type,
+                        }))
+                    }
                 })
                 .collect(),
             disabled: false,
@@ -630,27 +794,57 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
     let terminal_ready = state.terminal_page && state.has_terminal_tab;
     let terminal_page = state.terminal_page;
     let drawer_open = |drawer: Drawer| state.drawer == Some(drawer);
+    let modal_blocked = state.provider_editor_open;
+    let reopen_label = match state.last_closed_tab.as_deref() {
+        Some(title) if terminal_page => {
+            if crate::i18n::english() {
+                format!("Reopen “{title}”")
+            } else {
+                format!("重新打开「{title}」")
+            }
+        }
+        _ => t("重新打开关闭的标签", "Reopen Closed Tab").to_owned(),
+    };
 
-    // Every platform shares the same five top-level menus: Session / Terminal
-    // / View / Help / About. macOS renders them in the system-native menu bar,
-    // Windows and Linux render them inside the in-window title bar.
-    let first_entries = vec![
+    #[cfg_attr(target_os = "macos", allow(unused_mut))]
+    let mut session_entries = vec![
         MenuEntry::action(
             t("新建本地终端标签", "New Local Terminal Tab"),
             MenuCommand::NewLocalTab,
-        ),
-        MenuEntry::action(t("快速连接…", "Quick Connect…"), MenuCommand::QuickOpen),
+        )
+        .disabled(modal_blocked),
+        MenuEntry::action(t("快速连接…", "Quick Connect…"), MenuCommand::QuickOpen)
+            .disabled(state.quick_open_blocked),
+        MenuEntry::action(t("新建窗口", "New Window"), MenuCommand::NewWindow),
         MenuEntry::Separator,
         MenuEntry::action(
             t("关闭标签或窗格", "Close Tab or Pane"),
             MenuCommand::CloseTabOrPane,
         )
         .disabled(!terminal_ready),
+        MenuEntry::action(reopen_label, MenuCommand::ReopenClosedTab)
+            .disabled(!terminal_page || state.last_closed_tab.is_none()),
+    ];
+
+    let terminal_entries = [
         MenuEntry::action(
-            t("重新打开关闭的标签", "Reopen Closed Tab"),
-            MenuCommand::ReopenClosedTab,
+            t("左右分屏", "Split Left/Right"),
+            MenuCommand::SplitHorizontal,
         )
-        .disabled(!terminal_page || !state.can_reopen_tab),
+        .disabled(!terminal_ready),
+        MenuEntry::action(t("上下分屏", "Split Up/Down"), MenuCommand::SplitVertical)
+            .disabled(!terminal_ready),
+        MenuEntry::Separator,
+        MenuEntry::action(
+            t("终端搜索", "Find in Terminal"),
+            MenuCommand::FindInTerminal,
+        )
+        .disabled(!terminal_ready),
+        MenuEntry::action(
+            t("清空终端缓冲区", "Clear Terminal Buffer"),
+            MenuCommand::ClearTerminal,
+        )
+        .disabled(!terminal_ready),
     ];
 
     let view_entries = vec![
@@ -658,74 +852,117 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
             t("端口转发", "Port Forwarding"),
             MenuCommand::ToggleForwards,
         )
-        .disabled(!terminal_page)
+        .disabled(modal_blocked)
         .checked(drawer_open(Drawer::Forwards)),
         MenuEntry::action(t("命令历史", "Command History"), MenuCommand::ToggleHistory)
-            .disabled(!terminal_page)
+            .disabled(modal_blocked)
             .checked(drawer_open(Drawer::History)),
         MenuEntry::action(t("快捷命令", "Quick Commands"), MenuCommand::ToggleCommands)
-            .disabled(!terminal_page)
+            .disabled(modal_blocked)
             .checked(drawer_open(Drawer::Commands)),
         MenuEntry::action(t("AI 助手", "AI Copilot"), MenuCommand::ToggleAi)
-            .disabled(!terminal_page)
+            .disabled(modal_blocked)
             .checked(drawer_open(Drawer::Ai)),
         MenuEntry::Separator,
         MenuEntry::action(
             t("放大字号", "Increase Font Size"),
             MenuCommand::IncreaseFontSize,
         )
-        .disabled(!state.terminal_font),
+        .disabled(!state.terminal_font || state.font_size >= MAX_FONT_SIZE),
         MenuEntry::action(
             t("缩小字号", "Decrease Font Size"),
             MenuCommand::DecreaseFontSize,
         )
-        .disabled(!state.terminal_font),
-        MenuEntry::action(t("重置字号", "Reset Font Size"), MenuCommand::ResetFontSize)
-            .disabled(!state.terminal_font),
+        .disabled(!state.terminal_font || state.font_size <= MIN_FONT_SIZE),
+        MenuEntry::action(
+            t("重置字号（14 px）", "Reset Font Size (14 px)"),
+            MenuCommand::ResetFontSize,
+        )
+        .disabled(!state.terminal_font || state.font_size == DEFAULT_FONT_SIZE),
     ];
 
-    let help_menu = MenuSpec::new(t("帮助", "Help")).entries([
-        MenuEntry::action(
-            t("检查更新", "Check for Updates"),
-            MenuCommand::CheckUpdates,
-        ),
-        MenuEntry::action(t("诊断中心", "Diagnostics"), MenuCommand::OpenDiagnostics),
-    ]);
-    let about_menu = MenuSpec::new(t("关于", "About")).entries([
-        MenuEntry::action(
-            t("关于 KunTerminal", "About KunTerminal"),
-            MenuCommand::OpenAbout,
-        ),
-        MenuEntry::Separator,
-        MenuEntry::action(t("退出 KunTerminal", "Quit KunTerminal"), MenuCommand::Quit),
-    ]);
+    #[cfg(target_os = "macos")]
+    {
+        vec![
+            MenuSpec::new("KunTerminal").entries([
+                MenuEntry::action(
+                    t("关于 KunTerminal", "About KunTerminal"),
+                    MenuCommand::OpenAbout,
+                )
+                .disabled(modal_blocked),
+                MenuEntry::action(
+                    t("检查更新…", "Check for Updates…"),
+                    MenuCommand::CheckUpdates,
+                ),
+                MenuEntry::Separator,
+                MenuEntry::action(t("设置…", "Settings…"), MenuCommand::OpenSettings)
+                    .disabled(modal_blocked),
+                MenuEntry::Separator,
+                MenuEntry::OsSubmenu {
+                    label: t("服务", "Services").into(),
+                    menu_type: gpui_kit::SystemMenuType::Services,
+                },
+                MenuEntry::Separator,
+                MenuEntry::action(t("退出 KunTerminal", "Quit KunTerminal"), MenuCommand::Quit),
+            ]),
+            MenuSpec::new(t("会话", "Session")).entries(session_entries),
+            MenuSpec::new(t("编辑", "Edit")).entries([
+                MenuEntry::os_action(t("撤销", "Undo"), OsEditAction::Undo),
+                MenuEntry::os_action(t("重做", "Redo"), OsEditAction::Redo),
+                MenuEntry::Separator,
+                MenuEntry::os_action(t("剪切", "Cut"), OsEditAction::Cut),
+                MenuEntry::os_action(t("复制", "Copy"), OsEditAction::Copy),
+                MenuEntry::os_action(t("粘贴", "Paste"), OsEditAction::Paste),
+                MenuEntry::os_action(t("全选", "Select All"), OsEditAction::SelectAll),
+            ]),
+            MenuSpec::new(t("终端", "Terminal")).entries(terminal_entries),
+            MenuSpec::new(t("视图", "View")).entries(view_entries),
+            MenuSpec::new(t("窗口", "Window")).entries([
+                MenuEntry::action(t("最小化", "Minimize"), MenuCommand::MinimizeWindow),
+                MenuEntry::action(t("缩放", "Zoom"), MenuCommand::ZoomWindow),
+                MenuEntry::Separator,
+                MenuEntry::action(
+                    t("切换全屏", "Toggle Full Screen"),
+                    MenuCommand::ToggleFullScreen,
+                ),
+            ]),
+            MenuSpec::new(t("帮助", "Help")).entries([MenuEntry::action(
+                t("诊断中心", "Diagnostics"),
+                MenuCommand::OpenDiagnostics,
+            )
+            .disabled(modal_blocked)]),
+        ]
+    }
 
-    vec![
-        MenuSpec::new(t("会话", "Session")).entries(first_entries),
-        MenuSpec::new(t("终端", "Terminal")).entries([
-            MenuEntry::action(
-                t("左右分屏", "Split Left/Right"),
-                MenuCommand::SplitHorizontal,
-            )
-            .disabled(!terminal_ready),
-            MenuEntry::action(t("上下分屏", "Split Up/Down"), MenuCommand::SplitVertical)
-                .disabled(!terminal_ready),
+    #[cfg(not(target_os = "macos"))]
+    {
+        session_entries.extend([
             MenuEntry::Separator,
-            MenuEntry::action(
-                t("终端搜索", "Find in Terminal"),
-                MenuCommand::FindInTerminal,
-            )
-            .disabled(!terminal_ready),
-            MenuEntry::action(
-                t("清空终端缓冲区", "Clear Terminal Buffer"),
-                MenuCommand::ClearTerminal,
-            )
-            .disabled(!terminal_ready),
-        ]),
-        MenuSpec::new(t("视图", "View")).entries(view_entries),
-        help_menu,
-        about_menu,
-    ]
+            MenuEntry::action(t("设置…", "Settings…"), MenuCommand::OpenSettings)
+                .disabled(modal_blocked),
+            MenuEntry::Separator,
+            MenuEntry::action(t("退出 KunTerminal", "Quit KunTerminal"), MenuCommand::Quit),
+        ]);
+        vec![
+            MenuSpec::new(t("会话", "Session")).entries(session_entries),
+            MenuSpec::new(t("终端", "Terminal")).entries(terminal_entries),
+            MenuSpec::new(t("视图", "View")).entries(view_entries),
+            MenuSpec::new(t("帮助", "Help")).entries([
+                MenuEntry::action(t("诊断中心", "Diagnostics"), MenuCommand::OpenDiagnostics)
+                    .disabled(modal_blocked),
+                MenuEntry::action(
+                    t("检查更新…", "Check for Updates…"),
+                    MenuCommand::CheckUpdates,
+                ),
+                MenuEntry::Separator,
+                MenuEntry::action(
+                    t("关于 KunTerminal", "About KunTerminal"),
+                    MenuCommand::OpenAbout,
+                )
+                .disabled(modal_blocked),
+            ]),
+        ]
+    }
 }
 
 /// Applies the menus for `state` to the native menu and the global menu state,
@@ -747,6 +984,7 @@ impl KunTerminalApp {
         window: &mut Window,
         cx: &mut gpui_kit::Context<Self>,
     ) {
+        self.close_about_modal(window, cx);
         self.switch_tab(MainTab::Terminal, window, cx);
         self.terminal_workspace
             .update(cx, |ws, cx| ws.open_new_local_tab(window, cx));
@@ -759,6 +997,129 @@ impl KunTerminalApp {
         cx: &mut gpui_kit::Context<Self>,
     ) {
         self.toggle_quick_open(window, cx);
+    }
+
+    pub(super) fn on_new_window(
+        &mut self,
+        _: &NewWindow,
+        _window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        cx.defer(|cx| crate::open_terminal_window(None, cx));
+    }
+
+    pub(super) fn on_open_settings(
+        &mut self,
+        _: &OpenSettings,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.close_about_modal(window, cx);
+        if self.quick_open.visible() {
+            self.dismiss_quick_open(window, cx);
+        }
+        self.switch_tab(MainTab::Settings, window, cx);
+    }
+
+    pub(super) fn on_quit_request(
+        &mut self,
+        _: &crate::Quit,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let remote_sessions: Vec<_> = self
+            .backend
+            .list_sessions()
+            .into_iter()
+            .filter(|s| !s.connection_id.is_empty() && !s.protocol.eq_ignore_ascii_case("local"))
+            .collect();
+        let prod_count = remote_sessions
+            .iter()
+            .filter(|s| {
+                self.config_info
+                    .state
+                    .connections
+                    .iter()
+                    .any(|c| c.id == s.connection_id && c.marks.production)
+            })
+            .count();
+        let transfer_count = self.sftp.transfers.len() + self.sftp.queued.len();
+        if remote_sessions.is_empty() && transfer_count == 0 {
+            cx.quit();
+            return;
+        }
+        let mut details = Vec::new();
+        if !remote_sessions.is_empty() {
+            if crate::i18n::english() {
+                if prod_count > 0 {
+                    details.push(format!(
+                        "{} active SSH session(s) ({prod_count} marked production)",
+                        remote_sessions.len()
+                    ));
+                } else {
+                    details.push(format!("{} active SSH session(s)", remote_sessions.len()));
+                }
+            } else if prod_count > 0 {
+                details.push(format!(
+                    "{} 个活跃 SSH 会话（含 {prod_count} 个生产环境）",
+                    remote_sessions.len()
+                ));
+            } else {
+                details.push(format!("{} 个活跃 SSH 会话", remote_sessions.len()));
+            }
+        }
+        if transfer_count > 0 {
+            if crate::i18n::english() {
+                details.push(format!("{transfer_count} active/queued file transfer(s)"));
+            } else {
+                details.push(format!("{transfer_count} 个进行中或排队的文件传输"));
+            }
+        }
+        let message = if crate::i18n::english() {
+            format!("Exiting now will interrupt: {}.", details.join(", "))
+        } else {
+            format!("当前有{}，退出后将会中断。", details.join("、"))
+        };
+        let answer = window.prompt(
+            gpui_kit::PromptLevel::Warning,
+            t("确认退出 KunTerminal？", "Quit KunTerminal?"),
+            Some(&message),
+            &[t("取消", "Cancel"), t("退出", "Quit")],
+            cx,
+        );
+        cx.spawn_in(window, async move |_, cx| {
+            if answer.await.ok() == Some(1) {
+                let _ = cx.update(|_, cx| cx.quit());
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn on_minimize_window(
+        &mut self,
+        _: &MinimizeWindow,
+        window: &mut Window,
+        _cx: &mut gpui_kit::Context<Self>,
+    ) {
+        window.minimize_window();
+    }
+
+    pub(super) fn on_zoom_window(
+        &mut self,
+        _: &ZoomWindow,
+        window: &mut Window,
+        _cx: &mut gpui_kit::Context<Self>,
+    ) {
+        window.zoom_window();
+    }
+
+    pub(super) fn on_toggle_fullscreen(
+        &mut self,
+        _: &ToggleFullScreen,
+        window: &mut Window,
+        _cx: &mut gpui_kit::Context<Self>,
+    ) {
+        window.toggle_fullscreen();
     }
 
     pub(super) fn on_close_tab_or_pane(
@@ -832,14 +1193,14 @@ impl KunTerminalApp {
     pub(super) fn on_clear_terminal(
         &mut self,
         _: &ClearTerminal,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut gpui_kit::Context<Self>,
     ) {
         if self.current_tab != MainTab::Terminal {
             return;
         }
         self.terminal_workspace
-            .update(cx, |ws, cx| ws.clear_focused_terminal(cx));
+            .update(cx, |ws, cx| ws.clear_focused_terminal(window, cx));
     }
 
     fn toggle_panel_drawer(
@@ -848,11 +1209,15 @@ impl KunTerminalApp {
         window: &mut Window,
         cx: &mut gpui_kit::Context<Self>,
     ) {
+        self.close_about_modal(window, cx);
         if self.current_tab != MainTab::Terminal {
-            return;
+            self.switch_tab(MainTab::Terminal, window, cx);
+            self.terminal_workspace
+                .update(cx, |ws, cx| ws.open_drawer(drawer, window, cx));
+        } else {
+            self.terminal_workspace
+                .update(cx, |ws, cx| ws.toggle_drawer(drawer, window, cx));
         }
-        self.terminal_workspace
-            .update(cx, |ws, cx| ws.toggle_drawer(drawer, window, cx));
     }
 
     pub(super) fn on_toggle_forwards(
@@ -900,8 +1265,21 @@ impl KunTerminalApp {
         if !self.terminal_font_visible() {
             return;
         }
-        let size = self.terminal_workspace.read(cx).font_size();
-        self.set_terminal_font_size(size + 1.0, cx);
+        let next = (self.terminal_workspace.read(cx).font_size().round() as i32 + 1)
+            .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        self.set_terminal_font_size(next as f32, cx);
+        let msg = if next >= MAX_FONT_SIZE {
+            if crate::i18n::english() {
+                format!("Font size {next} px (max)")
+            } else {
+                format!("字号 {next} px（最大）")
+            }
+        } else if crate::i18n::english() {
+            format!("Font size {next} px")
+        } else {
+            format!("字号 {next} px")
+        };
+        self.show_font_hud(msg, cx);
     }
 
     pub(super) fn on_decrease_font_size(
@@ -913,8 +1291,21 @@ impl KunTerminalApp {
         if !self.terminal_font_visible() {
             return;
         }
-        let size = self.terminal_workspace.read(cx).font_size();
-        self.set_terminal_font_size(size - 1.0, cx);
+        let next = (self.terminal_workspace.read(cx).font_size().round() as i32 - 1)
+            .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        self.set_terminal_font_size(next as f32, cx);
+        let msg = if next <= MIN_FONT_SIZE {
+            if crate::i18n::english() {
+                format!("Font size {next} px (min)")
+            } else {
+                format!("字号 {next} px（最小）")
+            }
+        } else if crate::i18n::english() {
+            format!("Font size {next} px")
+        } else {
+            format!("字号 {next} px")
+        };
+        self.show_font_hud(msg, cx);
     }
 
     pub(super) fn on_reset_font_size(
@@ -926,7 +1317,11 @@ impl KunTerminalApp {
         if !self.terminal_font_visible() {
             return;
         }
-        self.set_terminal_font_size(14.0, cx);
+        self.set_terminal_font_size(DEFAULT_FONT_SIZE as f32, cx);
+        self.show_font_hud(
+            t("已重置为默认字号 14 px", "Reset to default font size 14 px").to_owned(),
+            cx,
+        );
     }
 
     pub(super) fn on_check_updates(
@@ -944,6 +1339,7 @@ impl KunTerminalApp {
         window: &mut Window,
         cx: &mut gpui_kit::Context<Self>,
     ) {
+        self.close_about_modal(window, cx);
         self.settings_tab = SettingsTab::Diagnostics;
         self.switch_tab(MainTab::Settings, window, cx);
     }
@@ -954,8 +1350,7 @@ impl KunTerminalApp {
         window: &mut Window,
         cx: &mut gpui_kit::Context<Self>,
     ) {
-        self.settings_tab = SettingsTab::About;
-        self.switch_tab(MainTab::Settings, window, cx);
+        self.open_about_modal(window, cx);
     }
 }
 
@@ -1006,17 +1401,29 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             let menus = GlobalState::global(cx).app_menus();
-            assert_eq!(menus[1].name, t("终端", "Terminal"));
-            assert_eq!(menus[2].name, t("视图", "View"));
-            assert_eq!(menus[3].name, t("帮助", "Help"));
             let counts: Vec<usize> = menus.iter().map(|menu| menu.items.len()).collect();
-            // Every platform shares Session / Terminal / View / Help / About.
-            assert_eq!(menus.len(), 5);
-            assert_eq!(menus[0].name, t("会话", "Session"));
-            assert_eq!(menus[4].name, t("关于", "About"));
-            assert_eq!(counts, vec![5, 5, 8, 2, 3]);
+            #[cfg(target_os = "macos")]
+            {
+                assert_eq!(menus.len(), 7);
+                assert_eq!(menus[0].name, "KunTerminal");
+                assert_eq!(menus[1].name, t("会话", "Session"));
+                assert_eq!(menus[2].name, t("编辑", "Edit"));
+                assert_eq!(menus[3].name, t("终端", "Terminal"));
+                assert_eq!(menus[4].name, t("视图", "View"));
+                assert_eq!(menus[5].name, t("窗口", "Window"));
+                assert_eq!(menus[6].name, t("帮助", "Help"));
+                assert_eq!(counts, vec![8, 6, 7, 5, 8, 4, 1]);
+            }
             #[cfg(not(target_os = "macos"))]
-            assert!(!window.find_all("title-bar").is_empty());
+            {
+                assert_eq!(menus.len(), 4);
+                assert_eq!(menus[0].name, t("会话", "Session"));
+                assert_eq!(menus[1].name, t("终端", "Terminal"));
+                assert_eq!(menus[2].name, t("视图", "View"));
+                assert_eq!(menus[3].name, t("帮助", "Help"));
+                assert_eq!(counts, vec![10, 5, 8, 4]);
+                assert!(!window.find_all("title-bar").is_empty());
+            }
         });
 
         cx.update(|window, cx| {
@@ -1038,19 +1445,26 @@ mod tests {
             );
         });
 
-        // Shortcut and menu action share the same action handler.
+        // Shortcut and menu action share the same action handler and show HUD.
         cx.update(|window, cx| {
+            assert!(!window.is_action_available(&ResetFontSize, cx));
             let before = app.read(cx).terminal_workspace.read(cx).font_size();
             window.press(keys::FONT_INCREASE, cx);
+            window.render_frame(cx);
             assert_eq!(
                 app.read(cx).terminal_workspace.read(cx).font_size(),
                 before + 1.0
             );
+            assert!(window.try_find("font-size-hud").is_some());
+            assert!(window.is_action_available(&ResetFontSize, cx));
             window.dispatch_action(Box::new(ResetFontSize), cx);
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
             assert_eq!(app.read(cx).terminal_workspace.read(cx).font_size(), 14.0);
+            assert!(window.try_find("font-size-hud").is_some());
+            assert!(!window.is_action_available(&ResetFontSize, cx));
         });
 
         cx.update(|window, cx| {
@@ -1079,14 +1493,31 @@ mod tests {
         }
     }
 
-    /// Action rows in the last top-level menu (About): About and Quit.
-    fn tail_action_indices() -> &'static [usize] {
-        &[0, 2]
+    fn item_name(menu: &gpui_kit::OwnedMenu, index: usize) -> &str {
+        match &menu.items[index] {
+            gpui_kit::OwnedMenuItem::Action { name, .. } => name.as_str(),
+            _ => panic!("item {index} of {} is not an action", menu.name),
+        }
     }
 
-    /// Index of the last top-level menu (About).
-    fn tail_menu_index() -> usize {
-        4
+    fn session_menu_index() -> usize {
+        if cfg!(target_os = "macos") { 1 } else { 0 }
+    }
+
+    fn terminal_menu_index() -> usize {
+        if cfg!(target_os = "macos") { 3 } else { 1 }
+    }
+
+    fn view_menu_index() -> usize {
+        if cfg!(target_os = "macos") { 4 } else { 2 }
+    }
+
+    fn quit_menu_pos() -> (usize, usize) {
+        if cfg!(target_os = "macos") {
+            (0, 7)
+        } else {
+            (0, 9)
+        }
     }
 
     #[gpui_kit::test]
@@ -1123,46 +1554,49 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
 
-        // Terminal page with one open tab: terminal commands, drawers and font
-        // commands are enabled; reopening is disabled until a tab was closed.
+        let session_ix = session_menu_index();
+        let term_ix = terminal_menu_index();
+        let view_ix = view_menu_index();
+        let (quit_menu, quit_item) = quit_menu_pos();
+
+        // Terminal page with one open tab at default 14px font size.
         cx.update(|window, cx| {
             assert!(window.is_action_available(&NewLocalTab, cx));
             assert!(window.is_action_available(&SplitHorizontal, cx));
             assert!(window.is_action_available(&ToggleAi, cx));
             assert!(window.is_action_available(&IncreaseFontSize, cx));
+            assert!(!window.is_action_available(&ResetFontSize, cx));
             let menus = GlobalState::global(cx).app_menus();
-            assert_eq!(menus.len(), 5);
             for (menu, item) in [
-                (1, 0),
-                (1, 1),
-                (1, 3),
-                (1, 4),
-                (0, 3),
-                (2, 0),
-                (2, 1),
-                (2, 2),
-                (2, 3),
-                (2, 5),
-                (2, 6),
-                (2, 7),
+                (session_ix, 0),
+                (session_ix, 1),
+                (session_ix, 2),
+                (session_ix, 4),
+                (term_ix, 0),
+                (term_ix, 1),
+                (term_ix, 3),
+                (term_ix, 4),
+                (view_ix, 0),
+                (view_ix, 1),
+                (view_ix, 2),
+                (view_ix, 3),
+                (view_ix, 5),
+                (view_ix, 6),
             ] {
                 assert!(
                     !item_flags(&menus[menu], item).0,
                     "menu {menu} item {item} should be enabled on the terminal page"
                 );
             }
-            assert!(item_flags(&menus[0], 4).0, "reopen needs a closed tab");
-            for item in [0, 1] {
-                assert!(!item_flags(&menus[0], item).0);
-            }
-            assert!(!item_flags(&menus[4], 2).0, "About keeps Quit");
-            for item in tail_action_indices() {
-                assert!(!item_flags(&menus[tail_menu_index()], *item).0);
-            }
             assert!(
-                !item_flags(&menus[tail_menu_index()], 0).0,
-                "the About menu entry stays enabled"
+                item_flags(&menus[session_ix], 5).0,
+                "reopen needs a closed tab"
             );
+            assert!(
+                item_flags(&menus[view_ix], 7).0,
+                "reset font size disabled at default 14px"
+            );
+            assert!(!item_flags(&menus[quit_menu], quit_item).0, "Quit enabled");
         });
 
         cx.update(|window, cx| {
@@ -1173,48 +1607,81 @@ mod tests {
         cx.update(|window, cx| window.render_frame(cx));
 
         cx.update(|window, cx| {
-            // Native macOS menus use action availability for enabled state.
+            // Terminal-only commands and font commands are disabled on SFTP,
+            // while drawer commands stay enabled to jump straight to Terminal.
             assert!(window.is_action_available(&NewLocalTab, cx));
             assert!(!window.is_action_available(&SplitHorizontal, cx));
             assert!(!window.is_action_available(&CloseTabOrPane, cx));
-            assert!(!window.is_action_available(&ToggleAi, cx));
+            assert!(window.is_action_available(&ToggleAi, cx));
             assert!(!window.is_action_available(&IncreaseFontSize, cx));
             let menus = GlobalState::global(cx).app_menus();
-            // Terminal-only commands, terminal drawers and font commands are
-            // disabled on the SFTP page.
             for item in [0, 1, 3, 4] {
                 assert!(
-                    item_flags(&menus[1], item).0,
+                    item_flags(&menus[term_ix], item).0,
                     "terminal menu item {item} should be disabled on SFTP"
                 );
             }
-            for item in [0, 1, 2, 3, 5, 6, 7] {
+            for item in [0, 1, 2, 3] {
                 assert!(
-                    item_flags(&menus[2], item).0,
-                    "view menu item {item} should be disabled on SFTP"
+                    !item_flags(&menus[view_ix], item).0,
+                    "drawer menu item {item} stays enabled on SFTP"
                 );
             }
-            assert!(item_flags(&menus[0], 3).0, "close tab is terminal-only");
-            assert!(item_flags(&menus[0], 4).0, "reopen is terminal-only");
-            for item in [0, 1] {
+            for item in [5, 6, 7] {
                 assert!(
-                    !item_flags(&menus[0], item).0,
-                    "session menu item {item} should stay enabled"
+                    item_flags(&menus[view_ix], item).0,
+                    "font menu item {item} should be disabled on SFTP"
                 );
             }
-            assert!(!item_flags(&menus[4], 2).0, "Quit stays enabled in About");
-            for item in tail_action_indices() {
-                assert!(!item_flags(&menus[tail_menu_index()], *item).0);
-            }
+            assert!(
+                item_flags(&menus[session_ix], 4).0,
+                "close tab is terminal-only"
+            );
+            assert!(
+                item_flags(&menus[session_ix], 5).0,
+                "reopen is terminal-only"
+            );
             // A disabled terminal command does not navigate away from SFTP.
             window.dispatch_action(Box::new(SplitHorizontal), cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
             assert_eq!(app.read(cx).current_tab, MainTab::Sftp);
-            // An enabled menu command still runs on a page without its own
-            // focused input (the regression behind unclickable menu items).
+            // OpenAbout shows a centered modal without leaving SFTP, and blocks QuickOpen.
             window.dispatch_action(Box::new(OpenAbout), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).current_tab, MainTab::Sftp);
+            assert!(app.read(cx).about_modal_open);
+            assert!(window.try_find("about-modal-card").is_some());
+            assert!(!window.is_action_available(&QuickOpen, cx));
+            let menus = GlobalState::global(cx).app_menus();
+            assert!(
+                item_flags(&menus[session_ix], 1).0,
+                "QuickOpen disabled while About modal is open"
+            );
+            window.click("about-modal-copy", cx);
+            let copied = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default();
+            assert!(copied.contains("KunTerminal v"));
+            window.press("escape", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!app.read(cx).about_modal_open);
+            assert!(window.is_action_available(&QuickOpen, cx));
+            // Full info & licenses button navigates to Settings -> About.
+            window.dispatch_action(Box::new(OpenAbout), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("about-modal-full-settings", cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -1223,30 +1690,52 @@ mod tests {
             assert_eq!(state.current_tab, MainTab::Settings);
             assert_eq!(state.settings_tab, SettingsTab::About);
             let menus = GlobalState::global(cx).app_menus();
-            assert!(item_flags(&menus[1], 0).0, "split disabled on settings");
-            assert!(item_flags(&menus[2], 5).0, "font size disabled on settings");
-            assert!(item_flags(&menus[0], 3).0, "close tab disabled on settings");
-        });
-
-        // Back on the terminal page: drawers are enabled and show their open state.
-        cx.update(|window, cx| {
-            app.update(cx, |app, cx| app.switch_tab(MainTab::Terminal, window, cx));
-            window.render_frame(cx);
+            assert!(
+                item_flags(&menus[term_ix], 0).0,
+                "split disabled on settings"
+            );
+            assert!(
+                item_flags(&menus[view_ix], 5).0,
+                "font size disabled on settings"
+            );
+            assert!(
+                item_flags(&menus[session_ix], 4).0,
+                "close tab disabled on settings"
+            );
+            // Cross-page drawer action jumps to Terminal and opens the drawer.
+            window.dispatch_action(Box::new(ToggleAi), cx);
         });
         cx.run_until_parked();
-        cx.update(|window, cx| window.dispatch_action(Box::new(ToggleAi), cx));
-        cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
+            assert_eq!(app.read(cx).current_tab, MainTab::Terminal);
+            assert_eq!(
+                app.read(cx).terminal_workspace.read(cx).active_drawer(),
+                Some(Drawer::Ai)
+            );
             let menus = GlobalState::global(cx).app_menus();
-            assert_eq!(item_flags(&menus[2], 3), (false, true));
-            assert_eq!(item_flags(&menus[2], 0), (false, false));
+            assert_eq!(item_flags(&menus[view_ix], 3), (false, true));
+            assert_eq!(item_flags(&menus[view_ix], 0), (false, false));
             window.dispatch_action(Box::new(ToggleAi), cx);
         });
         cx.run_until_parked();
 
-        // Closing the last tab disables tab-specific commands and enables reopen.
+        // Pinning the single-pane tab makes CloseTabOrPane unpin it first.
         cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.terminal_workspace
+                    .update(cx, |ws, cx| ws.toggle_active_tab_pin(window, cx));
+            });
+            window.render_frame(cx);
+            window.dispatch_action(Box::new(CloseTabOrPane), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                app.read(cx).terminal_workspace.read(cx).tab_count(),
+                1,
+                "first CloseTabOrPane unpins a pinned tab instead of closing it"
+            );
             window.render_frame(cx);
             window.dispatch_action(Box::new(CloseTabOrPane), cx);
         });
@@ -1255,14 +1744,74 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(app.read(cx).terminal_workspace.read(cx).tab_count(), 0);
             let menus = GlobalState::global(cx).app_menus();
-            assert!(item_flags(&menus[0], 3).0, "close needs an open tab");
-            assert!(!item_flags(&menus[0], 4).0, "reopen after closing a tab");
+            assert!(
+                item_flags(&menus[session_ix], 4).0,
+                "close needs an open tab"
+            );
+            assert!(
+                !item_flags(&menus[session_ix], 5).0,
+                "reopen after closing a tab"
+            );
+            assert!(
+                item_name(&menus[session_ix], 5).contains("Dev"),
+                "reopen label names the closed tab: {}",
+                item_name(&menus[session_ix], 5)
+            );
             for item in [0, 1, 3, 4] {
-                assert!(item_flags(&menus[1], item).0, "terminal item {item}");
+                assert!(item_flags(&menus[term_ix], item).0, "terminal item {item}");
             }
-            assert!(!item_flags(&menus[2], 0).0, "drawers stay on terminal page");
-            assert!(!item_flags(&menus[2], 5).0, "font stays on terminal page");
+            assert!(!item_flags(&menus[view_ix], 0).0, "drawers stay enabled");
+            assert!(
+                !item_flags(&menus[view_ix], 5).0,
+                "font stays on terminal page"
+            );
         });
+
+        // OpenSettings jumps straight to Settings.
+        cx.update(|window, cx| {
+            window.dispatch_action(Box::new(OpenSettings), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(app.read(cx).current_tab, MainTab::Settings);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn quit_prompts_when_transfers_are_queued(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        cx.update(|cx| {
+            cx.set_global(DesktopRuntime::with_config(store));
+            cx.set_global(AiProviders::default());
+            gpui_kit::init(cx);
+        });
+        let mut holder = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut app = KunTerminalApp::new(None, None, window, cx);
+                // A detached tab prevents startup from launching a real PTY during this test.
+                app.terminal_workspace.update(cx, |ws, cx| {
+                    ws.open_batch_ssh(&Connection::default(), None, window, cx);
+                });
+                app.sftp
+                    .queued
+                    .push_back(crate::app::sftp::TransferJob::dummy("a"));
+                app
+            });
+            cx.set_reduce_motion(true);
+            holder = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.dispatch_action(Box::new(crate::Quit), cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(t("取消", "Cancel"));
+        cx.run_until_parked();
+        assert!(holder.is_some());
     }
 
     #[gpui_kit::test]
@@ -1367,8 +1916,7 @@ mod tests {
             );
         });
 
-        // On a page where terminal commands do not apply, the disabled row
-        // cannot be clicked and leaves the menu open.
+        // On SFTP, disabled font rows cannot be clicked and leave the menu open.
         cx.update(|window, cx| {
             app.update(cx, |app, cx| app.switch_tab(MainTab::Sftp, window, cx));
             window.render_frame(cx);
@@ -1380,17 +1928,12 @@ mod tests {
         cx.update(|window, cx| window.render_frame(cx));
         cx.update(|window, cx| {
             assert!(!window.find_all("popup-menu").is_empty(), "View menu opens");
-            window.within("popup-menu").click(0usize, cx);
+            window.within("popup-menu").click(5usize, cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(app.read(cx).current_tab, MainTab::Sftp);
-            assert_eq!(
-                app.read(cx).terminal_workspace.read(cx).active_drawer(),
-                Some(Drawer::Ai),
-                "a disabled command does not toggle the drawer"
-            );
             assert!(
                 !window.find_all("popup-menu").is_empty(),
                 "a disabled row does not close the menu"
@@ -1408,19 +1951,18 @@ mod tests {
             );
         });
 
-        // An always-enabled About command still works from a page with no
-        // focused input of its own.
-        cx.update(|window, cx| window.click(("app-menu", 4usize), cx));
+        // About in the Help menu opens the centered modal without leaving SFTP.
+        cx.update(|window, cx| window.click(("app-menu", 3usize), cx));
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
         cx.update(|window, cx| {
-            window.within("popup-menu").click(0usize, cx);
+            window.within("popup-menu").click(3usize, cx);
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
             let app = app.read(cx);
-            assert_eq!(app.current_tab, MainTab::Settings);
-            assert_eq!(app.settings_tab, SettingsTab::About);
+            assert_eq!(app.current_tab, MainTab::Sftp);
+            assert!(app.about_modal_open);
         });
     }
 }

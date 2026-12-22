@@ -7,6 +7,7 @@ use gpui_kit::{
     Anchor, AnyElement, Bounds, Context, ElementId, Entity, Focusable, FontWeight, SharedString,
     WeakEntity, Window, div, point, prelude::*, px, size,
 };
+use kun_proto::Connection;
 
 use crate::app::connections::is_ftp;
 use crate::app::{KunTerminalApp, SIDEBAR_WIDTH};
@@ -23,6 +24,13 @@ const MONO_FONT: &str = if cfg!(target_os = "macos") {
 } else {
     "DejaVu Sans Mono"
 };
+
+pub(super) fn ordered_profiles(profiles: &[Connection]) -> Vec<&Connection> {
+    marks::ordered(profiles)
+        .into_iter()
+        .filter(|conn| !is_ftp(conn))
+        .collect()
+}
 
 pub(super) struct TerminalPicker {
     app: WeakEntity<KunTerminalApp>,
@@ -68,12 +76,12 @@ impl TerminalPicker {
         let app = self.app.clone();
         let theme = theme.clone();
         let trigger_theme = theme.clone();
-        let line = theme.line;
 
-        // Anchor to the measured button, not its padded toolbar cell. Only
-        // clamp to the workspace edges when the menu cannot fit to its left.
+        // Anchor to the measured button, not its padded toolbar cell. Align with
+        // the button's left edge when it trails a short tab strip, and clamp into
+        // the workspace boundary when the button is pinned near the right edge.
         let picker = Popover::new("terminal-picker")
-            .anchor(Anchor::TopRight)
+            .anchor(Anchor::TopLeft)
             .boundary(Bounds::new(
                 point(left, px(0.0)),
                 size(available, viewport.height),
@@ -106,13 +114,13 @@ impl TerminalPicker {
                 let choices = app
                     .read_with(cx, |app, cx| {
                         let (profiles, connected, connecting) = app.terminal_picker_profiles(cx);
-                        marks::ordered(profiles)
+                        ordered_profiles(profiles)
+                            .into_iter()
                             .filter(|conn| {
-                                !is_ftp(conn)
-                                    && (query.is_empty()
-                                        || [&conn.name, &conn.host, &conn.username, &conn.group]
-                                            .into_iter()
-                                            .any(|field| field.to_lowercase().contains(&query)))
+                                query.is_empty()
+                                    || [&conn.name, &conn.host, &conn.username, &conn.group]
+                                        .into_iter()
+                                        .any(|field| field.to_lowercase().contains(&query))
                             })
                             .map(|conn| {
                                 let port = if (1..=65535).contains(&conn.port) {
@@ -298,13 +306,11 @@ impl TerminalPicker {
                 )
             });
         div()
-            .h(px(36.0))
+            .h_full()
             .px(px(4.0))
             .flex_shrink_0()
             .flex()
             .items_center()
-            .border_r_1()
-            .border_color(line)
             .child(picker)
     }
 }

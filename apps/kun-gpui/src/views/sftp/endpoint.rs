@@ -32,6 +32,7 @@ pub(super) fn picker(
     cx: &Context<KunTerminalApp>,
 ) -> AnyElement {
     let endpoints: Vec<_> = marks::ordered(profiles)
+        .into_iter()
         .map(|profile| {
             let title = endpoint_name(profile).to_owned();
             let subtitle = endpoint_address(&profile.username, &profile.host, profile.port);

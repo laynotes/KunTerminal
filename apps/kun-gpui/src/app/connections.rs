@@ -701,10 +701,8 @@ impl KunTerminalApp {
     }
 
     pub(crate) fn saved_ssh_connections(&self) -> Vec<Connection> {
-        self.config_info
-            .state
-            .connections
-            .iter()
+        crate::views::connections::marks::ordered(&self.config_info.state.connections)
+            .into_iter()
             .filter(|conn| !conn.id.is_empty() && !is_ftp(conn))
             .cloned()
             .collect()

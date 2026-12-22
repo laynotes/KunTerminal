@@ -865,12 +865,7 @@ fn agent_label((id, name): (&'static str, &'static str)) -> &'static str {
 }
 
 fn menu_option(label: &str, selected: bool) -> PopupMenuItem {
-    let item = PopupMenuItem::new(label.to_owned());
-    if selected {
-        item.icon(Icon::new(IconName::Check))
-    } else {
-        item
-    }
+    PopupMenuItem::new(label.to_owned()).checked(selected)
 }
 
 fn playbook_name(id: &str) -> &'static str {

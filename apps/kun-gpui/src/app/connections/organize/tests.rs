@@ -160,8 +160,11 @@ fn connection_checkboxes_select_only_visible_profiles(cx: &mut TestAppContext) {
         assert!(f.app.read(cx).saved_connection("c").unwrap().marks.favorite);
         assert!(!f.app.read(cx).saved_connection("a").unwrap().marks.favorite);
 
+        window.render_frame(cx);
         window.click("connection-select-a", cx);
         window.click_with_modifiers("connection-select-c", Modifiers::shift(), cx);
+        assert_eq!(f.app.read(cx).connection_ui.selected.len(), 2);
+        window.click_with_modifiers("connection-select-b", Modifiers::shift(), cx);
         assert_eq!(f.app.read(cx).connection_ui.selected.len(), 3);
         window.click(ALL, cx);
         window.render_frame(cx);

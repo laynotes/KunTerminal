@@ -21,6 +21,7 @@ use crate::app::ide::{IdeAction, IdeDocument, IdePrompt, IdePromptKind, IdeState
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
 use crate::theme::KunTheme;
+use crate::views::connections::marks;
 
 use super::controls::{
     Button, action_button, compact_button, enter_backdrop, enter_feedback, enter_popover,
@@ -237,8 +238,8 @@ fn explorer(
         .as_ref()
         .map(|profile| profile.name.clone())
         .unwrap_or_else(|| tr("选择服务器连接…").into());
-    let profile_list: Vec<_> = profiles
-        .iter()
+    let profile_list: Vec<_> = marks::ordered(profiles)
+        .into_iter()
         .filter(|profile| !is_ftp(profile))
         .map(|profile| {
             (
@@ -1066,15 +1067,18 @@ fn render_folder(
                                         )),
                                         &menu_app,
                                     ))
-                                    .item(menu_item(
-                                        tr("删除…"),
-                                        IconName::Trash,
-                                        IdeAction::Prompt(IdePromptKind::Delete(
-                                            path.clone(),
-                                            title.clone(),
-                                        )),
-                                        &menu_app,
-                                    ))
+                                    .item(
+                                        menu_item(
+                                            tr("删除…"),
+                                            IconName::Trash,
+                                            IdeAction::Prompt(IdePromptKind::Delete(
+                                                path.clone(),
+                                                title.clone(),
+                                            )),
+                                            &menu_app,
+                                        )
+                                        .danger(),
+                                    )
                                 }
                             }),
                     )

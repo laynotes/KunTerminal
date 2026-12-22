@@ -26,37 +26,85 @@ fn table_sort_uses_numeric_addresses_real_ports_stable_ties_and_pinned_sections(
         sample("pinned", "192.0.2.240", 22, ""),
     ];
     rows[3].marks.pinned = true;
-    let sorted = |cols: &Columns| {
-        let mut result = marks::ordered(&rows).collect::<Vec<_>>();
-        cols.sort(&mut result, &["alpha".into()], &rows, &Default::default());
-        result
-            .into_iter()
-            .map(|c| c.id.as_str())
-            .collect::<Vec<_>>()
+    let sorted = |cols: &Columns, rows: &[Connection]| {
+        let mut result = marks::ordered(rows);
+        cols.sort(&mut result, &["alpha".into()], rows, &Default::default());
+        result.into_iter().map(|c| c.id.clone()).collect::<Vec<_>>()
     };
     let mut cols = Columns::default();
-    let manual = sorted(&cols);
-    assert_eq!(manual, ["pinned", "charlie", "bravo", "alpha"]);
+    let default_order = sorted(&cols, &rows);
+    assert_eq!(default_order, ["pinned", "alpha", "bravo", "charlie"]);
     cols.cycle(Field::Name);
-    assert_eq!(sorted(&cols), ["pinned", "alpha", "bravo", "charlie"]);
+    assert_eq!(
+        sorted(&cols, &rows),
+        ["pinned", "alpha", "bravo", "charlie"]
+    );
     cols.cycle(Field::Host);
-    assert_eq!(sorted(&cols), ["pinned", "bravo", "alpha", "charlie"]);
+    assert_eq!(
+        sorted(&cols, &rows),
+        ["pinned", "bravo", "alpha", "charlie"]
+    );
     cols.cycle(Field::Host);
-    assert_eq!(sorted(&cols), ["pinned", "charlie", "alpha", "bravo"]);
+    assert_eq!(
+        sorted(&cols, &rows),
+        ["pinned", "charlie", "alpha", "bravo"]
+    );
     cols.cycle(Field::Host);
     assert!(cols.is_manual());
-    assert_eq!(sorted(&cols), manual);
+    assert_eq!(sorted(&cols, &rows), default_order);
     cols.cycle(Field::Port);
-    assert_eq!(sorted(&cols), ["pinned", "bravo", "alpha", "charlie"]);
+    assert_eq!(
+        sorted(&cols, &rows),
+        ["pinned", "alpha", "bravo", "charlie"]
+    );
     cols.cycle(Field::Status);
-    assert_eq!(sorted(&cols), ["pinned", "alpha", "charlie", "bravo"]);
+    assert_eq!(
+        sorted(&cols, &rows),
+        ["pinned", "alpha", "bravo", "charlie"]
+    );
     cols.cycle(Field::Recent);
-    assert_eq!(sorted(&cols), ["pinned", "alpha", "bravo", "charlie"]);
+    assert_eq!(
+        sorted(&cols, &rows),
+        ["pinned", "alpha", "bravo", "charlie"]
+    );
     cols.cycle(Field::Recent);
-    assert_eq!(sorted(&cols), ["pinned", "bravo", "alpha", "charlie"]);
+    assert_eq!(
+        sorted(&cols, &rows),
+        ["pinned", "bravo", "alpha", "charlie"]
+    );
     cols.toggle(Field::Recent);
     assert!(cols.is_manual());
-    assert_eq!(sorted(&cols), manual);
+    assert_eq!(sorted(&cols, &rows), default_order);
+
+    let mut fav_rows = rows.to_vec();
+    let mut favorite = sample("favorite-old", "192.0.2.50", 22, "2024-01-01 00:00");
+    favorite.marks.favorite = true;
+    fav_rows.push(favorite);
+    fav_rows.push(sample("em-dash", "192.0.2.60", 22, "—"));
+    assert_eq!(
+        sorted(&Columns::default(), &fav_rows),
+        [
+            "pinned",
+            "favorite-old",
+            "alpha",
+            "bravo",
+            "charlie",
+            "em-dash"
+        ]
+    );
+    let mut recent_cols = Columns::default();
+    recent_cols.cycle(Field::Recent);
+    assert_eq!(
+        sorted(&recent_cols, &fav_rows),
+        [
+            "pinned",
+            "alpha",
+            "bravo",
+            "favorite-old",
+            "charlie",
+            "em-dash"
+        ]
+    );
 }
 
 #[test]

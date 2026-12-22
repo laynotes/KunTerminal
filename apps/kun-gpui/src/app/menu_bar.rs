@@ -220,6 +220,8 @@ impl AppMenuBar {
                             .disabled(disabled),
                         );
                     }
+                    #[cfg(target_os = "macos")]
+                    MenuEntry::OsAction { .. } | MenuEntry::OsSubmenu { .. } => {}
                 }
             }
             menu

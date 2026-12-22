@@ -88,6 +88,15 @@ impl TerminalWorkspace {
         self.set_drawer(next, window, cx);
     }
 
+    pub(crate) fn open_drawer(
+        &mut self,
+        target: Drawer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_drawer(Some(target), window, cx);
+    }
+
     pub(crate) fn active_drawer(&self) -> Option<Drawer> {
         self.drawer
     }

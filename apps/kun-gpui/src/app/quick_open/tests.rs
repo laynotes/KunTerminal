@@ -40,6 +40,60 @@ fn enter_modifiers_map_to_single_actions() {
     assert_eq!(action(Modifiers::alt()), None);
 }
 
+#[test]
+fn palette_orders_all_by_pinned_favorite_recent_and_recent_scope_by_time() {
+    let make = |id: &str, pinned: bool, favorite: bool, last_connected: &str| {
+        Server::new(&Connection {
+            id: id.into(),
+            name: id.into(),
+            host: format!("{id}.invalid"),
+            marks: ConnectionMarks {
+                pinned,
+                favorite,
+                production: false,
+            },
+            last_connected: last_connected.into(),
+            ..Default::default()
+        })
+    };
+    let rows: Rc<[Server]> = Rc::from(vec![
+        make("normal-never", false, false, "—"),
+        make("normal-new", false, false, "2026-12-22 14:00"),
+        make("fav-old", false, true, "2026-12-10 08:00"),
+        make("fav-new", false, true, "2026-12-20 09:00"),
+        make("pinned-dash", true, false, "-"),
+    ]);
+    let mut palette = Palette {
+        rows: rows.clone(),
+        matches: Rc::default(),
+        scope: Scope::All,
+        selected: 0,
+        scroll: UniformListScrollHandle::new(),
+        previous: None,
+    };
+    let ids = |palette: &Palette| {
+        palette
+            .matches
+            .iter()
+            .map(|&i| palette.rows[i].id.clone())
+            .collect::<Vec<_>>()
+    };
+    palette.filter("");
+    assert_eq!(
+        ids(&palette),
+        vec![
+            "pinned-dash",
+            "fav-new",
+            "fav-old",
+            "normal-new",
+            "normal-never"
+        ]
+    );
+    palette.scope = Scope::Recent;
+    palette.filter("");
+    assert_eq!(ids(&palette), vec!["normal-new", "fav-new", "fav-old"]);
+}
+
 #[gpui_kit::test]
 fn quick_open_filters_scrolls_restores_focus_and_reuses_sessions(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

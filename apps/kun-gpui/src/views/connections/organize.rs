@@ -203,7 +203,8 @@ impl Selection {
         let login = self.clone();
         let retry = self.clone();
         menu.separator()
-            .submenu(
+            .submenu_with_icon(
+                Some(Icon::new(IconName::CornerDownRight)),
                 t("设置跳板机", "Set jump host"),
                 window,
                 cx,
@@ -232,7 +233,8 @@ impl Selection {
                     sub
                 },
             )
-            .submenu(
+            .submenu_with_icon(
+                Some(Icon::new(IconName::Terminal)),
                 t("登录后自动运行", "Run on login"),
                 window,
                 cx,
@@ -268,7 +270,8 @@ impl Selection {
                     sub
                 },
             )
-            .submenu(
+            .submenu_with_icon(
+                Some(Icon::new(IconName::RefreshCw)),
                 t("自动重连", "Auto reconnect"),
                 window,
                 cx,
@@ -476,6 +479,7 @@ pub(super) fn context_menu(
             menu = menu.item(
                 selection
                     .batch(t("批量连接", "Connect all"), BatchAction::Connect)
+                    .icon(Icon::new(IconName::Play))
                     .disabled(busy),
             );
         }
@@ -523,7 +527,7 @@ pub(super) fn context_menu(
     if connected {
         menu = menu.item(item(
             tr("断开"),
-            IconName::X,
+            IconName::Power,
             ConnectionAction::Disconnect(id.clone()),
         ));
     }
@@ -546,7 +550,7 @@ pub(super) fn context_menu(
     }
     menu.item(item(
         tr("复制连接配置"),
-        IconName::Copy,
+        IconName::CopyPlus,
         ConnectionAction::Duplicate(id.clone()),
     ))
     .separator()
@@ -555,9 +559,12 @@ pub(super) fn context_menu(
         IconName::Pencil,
         ConnectionAction::Edit(id.clone()),
     ))
-    .item(item(
-        tr("删除连接"),
-        IconName::Trash,
-        ConnectionAction::Delete(id),
-    ))
+    .item(
+        item(
+            tr("删除连接"),
+            IconName::Trash,
+            ConnectionAction::Delete(id),
+        )
+        .danger(),
+    )
 }

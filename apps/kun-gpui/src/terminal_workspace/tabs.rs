@@ -62,6 +62,24 @@ impl TabTools {
     pub(super) fn can_reopen(&self) -> bool {
         !self.closed.is_empty()
     }
+
+    pub(super) fn last_closed_title(&self) -> Option<String> {
+        let tab = self.closed.last()?;
+        let raw = if !tab.options.alias.trim().is_empty() {
+            tab.options.alias.trim()
+        } else if !tab.title.trim().is_empty() {
+            tab.title.trim()
+        } else {
+            tr("本地终端")
+        };
+        let mut chars = raw.chars();
+        let prefix: String = chars.by_ref().take(24).collect();
+        if chars.next().is_some() {
+            Some(format!("{prefix}…"))
+        } else {
+            Some(prefix)
+        }
+    }
 }
 
 impl TabColor {
@@ -344,10 +362,11 @@ impl TerminalWorkspace {
         let tab = &this.tabs[index];
         let colors = tab.options.color;
         let pinned = tab.options.pinned;
-        let item = |label: &'static str, action, enabled: bool| {
+        let item = |label: &'static str, icon: IconName, action, enabled: bool| {
             let id = id.to_owned();
             let ws = ws.clone();
             PopupMenuItem::new(label)
+                .icon(Icon::new(icon))
                 .disabled(!enabled)
                 .on_click(move |_, window, cx| {
                     let _ = ws.update(cx, |this, cx| {
@@ -370,103 +389,132 @@ impl TerminalWorkspace {
         let close_all = can_close(&this.tabs);
         menu.max_h((window.viewport_size().height - px(24.)).max(px(120.)))
             .scrollable(true)
-            .item(item(tr("复制终端标签"), TabAction::Duplicate, true))
-            .item(item(tr("在新窗口打开"), TabAction::NewWindow, true))
+            .item(item(
+                tr("复制终端标签"),
+                IconName::CopyPlus,
+                TabAction::Duplicate,
+                true,
+            ))
+            .item(item(
+                tr("在新窗口打开"),
+                IconName::ExternalLink,
+                TabAction::NewWindow,
+                true,
+            ))
             .when_some(files, |menu, (cwd, integrate)| {
                 menu.separator()
                     .item(item(
                         tr("打开服务器文件（SFTP）"),
+                        IconName::FolderOpen,
                         TabAction::OpenSftp,
                         true,
                     ))
                     .item(if cwd {
                         item(
                             tr("在 SFTP 中打开当前目录"),
+                            IconName::FolderOpenDot,
                             TabAction::OpenSftpDirectory,
                             true,
                         )
                     } else {
                         item(
                             tr("启用 Bash / Zsh 目录联动…"),
+                            IconName::FolderSync,
                             TabAction::EnableDirectory,
                             integrate,
                         )
                     })
                     .when(reconnect, |m| {
-                        m.item(
-                            item(t("重新连接", "Reconnect"), TabAction::Reconnect, true)
-                                .icon(Icon::new(IconName::RotateCw)),
-                        )
+                        m.item(item(
+                            t("重新连接", "Reconnect"),
+                            IconName::RotateCw,
+                            TabAction::Reconnect,
+                            true,
+                        ))
                     })
             })
             .separator()
-            .item(
-                item(t("重命名标签", "Rename tab"), TabAction::Rename, true)
-                    .icon(Icon::new(IconName::Pencil)),
-            )
-            .item(
-                item(
-                    if pinned {
-                        t("取消固定", "Unpin tab")
-                    } else {
-                        t("固定标签", "Pin tab")
-                    },
-                    TabAction::TogglePin,
-                    true,
-                )
-                .icon(Icon::new(if pinned {
+            .item(item(
+                t("重命名标签", "Rename tab"),
+                IconName::Pencil,
+                TabAction::Rename,
+                true,
+            ))
+            .item(item(
+                if pinned {
+                    t("取消固定", "Unpin tab")
+                } else {
+                    t("固定标签", "Pin tab")
+                },
+                if pinned {
                     IconName::PinOff
                 } else {
                     IconName::Pin
-                })),
-            )
+                },
+                TabAction::TogglePin,
+                true,
+            ))
             .submenu_with_icon(
                 Some(Icon::new(IconName::Palette)),
                 t("标签颜色", "Tab color"),
                 window,
                 cx,
                 move |menu, _, _| {
-                    TabColor::COLORS.into_iter().fold(menu, |menu, color| {
-                        let id = color_target.clone();
-                        let app = color_ws.clone();
-                        menu.item(
-                            PopupMenuItem::new(color.label())
-                                .checked(colors == color)
-                                .when_some(color.color(), |item, c| {
-                                    item.icon(Icon::new(IconName::Circle).text_color(c))
-                                })
-                                .on_click(move |_, window, cx| {
-                                    let _ = app.update(cx, |this, cx| {
-                                        this.handle_tab_action(
-                                            &id,
-                                            TabAction::SetColor(color),
-                                            window,
-                                            cx,
-                                        )
-                                    });
-                                }),
-                        )
-                    })
+                    TabColor::COLORS.into_iter().fold(
+                        menu.check_side(gpui_kit::component::Side::Right),
+                        |menu, color| {
+                            let id = color_target.clone();
+                            let app = color_ws.clone();
+                            let icon = match color.color() {
+                                Some(c) => Icon::new(IconName::Circle).text_color(c),
+                                None => Icon::new(IconName::CircleDashed),
+                            };
+                            menu.item(
+                                PopupMenuItem::new(color.label())
+                                    .icon(icon)
+                                    .checked(colors == color)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = app.update(cx, |this, cx| {
+                                            this.handle_tab_action(
+                                                &id,
+                                                TabAction::SetColor(color),
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                    }),
+                            )
+                        },
+                    )
                 },
             )
             .separator()
-            .item(
-                item(
-                    t("重新打开刚关闭的标签", "Reopen closed tab"),
-                    TabAction::Reopen,
-                    can_reopen,
-                )
-                .icon(Icon::new(IconName::Undo2)),
-            )
-            .item(item(tr("关闭标签"), TabAction::Close, true))
-            .item(item(tr("关闭左侧标签"), TabAction::CloseLeft, close_left))
-            .item(item(tr("关闭右侧标签"), TabAction::CloseRight, close_right))
+            .item(item(
+                t("重新打开刚关闭的标签", "Reopen closed tab"),
+                IconName::Undo2,
+                TabAction::Reopen,
+                can_reopen,
+            ))
+            .item(item(tr("关闭标签"), IconName::X, TabAction::Close, true))
+            .item(item(
+                tr("关闭左侧标签"),
+                IconName::PanelLeftClose,
+                TabAction::CloseLeft,
+                close_left,
+            ))
+            .item(item(
+                tr("关闭右侧标签"),
+                IconName::PanelRightClose,
+                TabAction::CloseRight,
+                close_right,
+            ))
             .item(item(
                 if has_pinned {
                     t("关闭所有未固定标签", "Close all unpinned tabs")
                 } else {
                     tr("关闭所有标签")
                 },
+                IconName::CircleX,
                 TabAction::CloseAll,
                 close_all,
             ))

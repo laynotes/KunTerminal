@@ -624,6 +624,7 @@ pub(crate) fn visible_connections<'a>(
     query: &str,
 ) -> Vec<&'a Connection> {
     let mut filtered: Vec<_> = marks::ordered(connections)
+        .into_iter()
         .filter(|conn| {
             let matches_filter = match &state.filter {
                 ConnectionFilter::All => true,
@@ -1169,53 +1170,6 @@ fn sidebar_nav_item(
         )
 }
 
-fn group_menu_item(
-    id: impl Into<gpui_kit::ElementId>,
-    icon: IconName,
-    label: &'static str,
-    danger: bool,
-    disabled: bool,
-    theme: &KunTheme,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let text_color = if danger {
-        theme.error_text()
-    } else {
-        theme.text
-    };
-    let icon_color = if danger {
-        theme.error_text()
-    } else {
-        theme.secondary_text()
-    };
-    let hover_bg = if danger {
-        theme.danger_soft
-    } else {
-        theme.surface_hover
-    };
-    div()
-        .id(id)
-        .h(px(26.0))
-        .px(px(8.0))
-        .rounded(px(5.0))
-        .flex()
-        .items_center()
-        .gap(px(7.0))
-        .text_size(px(12.0))
-        .line_height(px(16.0))
-        .text_color(text_color)
-        .when(disabled, |el| el.opacity(0.45))
-        .when(!disabled, |el| {
-            el.cursor_pointer().hover(move |s| s.bg(hover_bg))
-        })
-        .child(
-            Icon::new(icon)
-                .size(px(13.0))
-                .flex_shrink_0()
-                .text_color(icon_color),
-        )
-        .child(div().flex_1().min_w_0().truncate().child(label))
-}
-
 fn render_group_sidebar_item(
     index: usize,
     item: GroupSidebarItem,
@@ -1359,8 +1313,6 @@ fn render_group_sidebar_item(
     let more_menu = is_named.then(|| {
         let trigger_key = item.key.clone();
         let menu_key = item.key.clone();
-        let trigger_theme = theme.clone();
-        let menu_theme = theme.clone();
         let menu_app = app_weak.clone();
 
         div()
@@ -1369,150 +1321,78 @@ fn render_group_sidebar_item(
             .right(px(5.0))
             .occlude()
             .child(
-                Popover::new(SharedString::from(format!(
-                    "connection-group-menu-popover-{}",
-                    item.key
-                )))
-                .anchor(Anchor::TopRight)
-                .offset(px(4.0))
-                .trigger_with(move |open, _, _| {
-                    small_icon_button(
-                        SharedString::from(format!("connection-group-menu-{trigger_key}")),
-                        IconName::Ellipsis,
-                        tr("分组操作"),
-                    )
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .disabled(busy)
-                    .text_color(if selected || open {
-                        trigger_theme.accent_text()
-                    } else {
-                        trigger_theme.secondary_text()
-                    })
-                    .tint(
-                        if selected {
-                            trigger_theme.surface
-                        } else {
-                            trigger_theme.surface_hover
-                        },
-                        if selected {
-                            trigger_theme.accent_text()
-                        } else {
-                            trigger_theme.text
-                        },
-                    )
-                    .selected(open)
-                    .when(open, |btn| {
-                        btn.bg(if selected {
-                            trigger_theme.surface
-                        } else {
-                            trigger_theme.surface_hover
-                        })
-                        .text_color(if selected {
-                            trigger_theme.accent_text()
-                        } else {
-                            trigger_theme.text
-                        })
-                    })
-                    .when(!selected && !open, |btn| {
-                        btn.opacity(0.5)
-                            .group_hover("connection-group-row", |el| el.opacity(1.0))
-                            .focus_visible(|el| el.opacity(1.0))
-                    })
-                    .into_any_element()
+                small_icon_button(
+                    SharedString::from(format!("connection-group-menu-{trigger_key}")),
+                    IconName::Ellipsis,
+                    tr("分组操作"),
+                )
+                .w(px(22.0))
+                .h(px(22.0))
+                .disabled(busy)
+                .text_color(if selected {
+                    theme.accent_text()
+                } else {
+                    theme.secondary_text()
                 })
-                .content(move |_, _, cx| {
-                    let popover = cx.weak_entity();
-                    let pop_edit = popover.clone();
-                    let pop_del = popover.clone();
-                    let color_key = menu_key.clone();
-                    let colors = group_color::palette(
-                        group_color::current(&menu_key, cx),
-                        &menu_theme,
-                        move |color, window, cx| {
-                            let _ = popover.update(cx, |pop, cx| pop.dismiss(window, cx));
-                            group_color::save(None, &color_key, Some(color), window, cx);
-                        },
-                    );
-                    let app_edit = menu_app.clone();
-                    let app_del = menu_app.clone();
-                    let rename_key = menu_key.clone();
-                    let delete_key = menu_key.clone();
-
-                    let menu_card = div()
-                        .id(SharedString::from(format!(
-                            "connection-group-menu-card-{menu_key}"
-                        )))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .w(px(184.0))
-                        .p(px(4.0))
-                        .rounded(px(8.0))
-                        .bg(menu_theme.surface)
-                        .border_1()
-                        .border_color(menu_theme.line)
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(div().p(px(6.)).child(colors))
-                        .child(div().h(px(1.)).bg(menu_theme.line_soft))
-                        .child(
-                            group_menu_item(
-                                SharedString::from(format!(
-                                    "connection-group-menu-edit-{menu_key}"
-                                )),
-                                IconName::Pencil,
-                                tr("编辑"),
-                                false,
-                                busy,
-                                &menu_theme,
+                .tint(
+                    if selected {
+                        theme.surface
+                    } else {
+                        theme.surface_hover
+                    },
+                    if selected {
+                        theme.accent_text()
+                    } else {
+                        theme.text
+                    },
+                )
+                .when(!selected, |btn| {
+                    btn.opacity(0.5)
+                        .group_hover("connection-group-row", |el| el.opacity(1.0))
+                        .focus_visible(|el| el.opacity(1.0))
+                })
+                .dropdown_menu_with_anchor(
+                    Anchor::TopRight,
+                    move |menu, window, cx| {
+                        let app_edit = menu_app.clone();
+                        let app_del = menu_app.clone();
+                        let rename_key = menu_key.clone();
+                        let delete_key = menu_key.clone();
+                        group_color::submenu(menu, menu_key.clone(), busy, window, cx)
+                            .separator()
+                            .item(
+                                PopupMenuItem::new(tr("编辑"))
+                                    .icon(Icon::new(IconName::Pencil))
+                                    .disabled(busy)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = app_edit.update(cx, |app, cx| {
+                                            app.handle_connection_action(
+                                                ConnectionAction::OpenRenameGroup(
+                                                    rename_key.clone(),
+                                                ),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
                             )
-                            .when(!busy, |el| {
-                                el.on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    let _ = pop_edit.update(cx, |pop, cx| pop.dismiss(window, cx));
-                                    let _ = app_edit.update(cx, |app, cx| {
-                                        app.handle_connection_action(
-                                            ConnectionAction::OpenRenameGroup(rename_key.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                })
-                            }),
-                        )
-                        .child(
-                            group_menu_item(
-                                SharedString::from(format!(
-                                    "connection-group-menu-delete-{menu_key}"
-                                )),
-                                IconName::Trash,
-                                tr("删除"),
-                                true,
-                                busy,
-                                &menu_theme,
+                            .item(
+                                PopupMenuItem::new(tr("删除"))
+                                    .icon(Icon::new(IconName::Trash))
+                                    .danger()
+                                    .disabled(busy)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = app_del.update(cx, |app, cx| {
+                                            app.handle_connection_action(
+                                                ConnectionAction::DeleteGroup(delete_key.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
                             )
-                            .when(!busy, |el| {
-                                el.on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    let _ = pop_del.update(cx, |pop, cx| pop.dismiss(window, cx));
-                                    let _ = app_del.update(cx, |app, cx| {
-                                        app.handle_connection_action(
-                                            ConnectionAction::DeleteGroup(delete_key.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                })
-                            }),
-                        );
-
-                    enter_floating_popover(
-                        menu_card,
-                        SharedString::from(format!("connection-group-menu-enter-{menu_key}")),
-                        cx,
-                    )
-                }),
+                    },
+                ),
             )
     });
 
@@ -1535,7 +1415,7 @@ fn render_group_sidebar_item(
         })
         .child(body)
         .children(more_menu)
-        .context_menu(move |menu, _, _| {
+        .context_menu(move |menu, window, cx| {
             let app_new = ctx_app.clone();
             let app_pf = ctx_app.clone();
             let key_new = ctx_key.clone();
@@ -1574,25 +1454,26 @@ fn render_group_sidebar_item(
                 let app_del = ctx_app.clone();
                 let key_rename = ctx_key.clone();
                 let key_del = ctx_key.clone();
-                menu = menu
+                menu = menu.separator().item(
+                    PopupMenuItem::new(tr("编辑"))
+                        .icon(Icon::new(IconName::Pencil))
+                        .disabled(busy)
+                        .on_click(move |_, window, cx| {
+                            let _ = app_rename.update(cx, |app, cx| {
+                                app.handle_connection_action(
+                                    ConnectionAction::OpenRenameGroup(key_rename.clone()),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                );
+                menu = group_color::submenu(menu, ctx_key.clone(), busy, window, cx)
                     .separator()
-                    .item(
-                        PopupMenuItem::new(tr("编辑"))
-                            .icon(Icon::new(IconName::Pencil))
-                            .disabled(busy)
-                            .on_click(move |_, window, cx| {
-                                let _ = app_rename.update(cx, |app, cx| {
-                                    app.handle_connection_action(
-                                        ConnectionAction::OpenRenameGroup(key_rename.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }),
-                    )
                     .item(
                         PopupMenuItem::new(tr("删除"))
                             .icon(Icon::new(IconName::Trash))
+                            .danger()
                             .disabled(busy)
                             .on_click(move |_, window, cx| {
                                 let _ = app_del.update(cx, |app, cx| {
@@ -1718,8 +1599,8 @@ fn render_group_jump_host_picker(
         })
         .content(move |_, _, cx| {
             let popover = cx.weak_entity();
-            let ssh_candidates: Vec<&Connection> = all_conns
-                .iter()
+            let ssh_candidates: Vec<&Connection> = marks::ordered(&all_conns)
+                .into_iter()
                 .filter(|c| !c.id.is_empty() && is_ssh_capable(c))
                 .collect();
 
@@ -3224,8 +3105,8 @@ fn editor_fields(
                 .content(move |_, _, cx| {
                     let popover = cx.weak_entity();
                     let self_id = draft_for_pop.id.trim().to_owned();
-                    let candidates: Vec<&Connection> = all_conns
-                        .iter()
+                    let candidates: Vec<&Connection> = marks::ordered(&all_conns)
+                        .into_iter()
                         .filter(|c| !c.id.is_empty() && is_ssh_capable(c) && c.id != self_id)
                         .collect();
                     let mut rows = div()

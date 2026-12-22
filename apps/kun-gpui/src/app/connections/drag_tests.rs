@@ -256,8 +256,21 @@ fn group_colors_are_local_preferences_and_follow_group_edits(cx: &mut TestAppCon
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.click("connection-group-menu-Prod", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
         window.render_frame(cx);
-        window.click(("group-color", 2usize), cx);
+        // Group color submenu -> Teal (index 2).
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
         assert_eq!(stored().group_color("Prod"), TabColor::Teal);
         assert!(
             !list.store.load_readonly().state.connections[0]
@@ -296,10 +309,40 @@ fn group_colors_are_local_preferences_and_follow_group_edits(cx: &mut TestAppCon
         let runtime = stored();
         assert_eq!(runtime.group_color("Prod"), TabColor::Default);
         assert_eq!(runtime.group_color("Renamed"), TabColor::Teal);
+        window.render_frame(cx);
         window.click("connection-group-menu-Renamed", cx);
-        window.click(("group-color", 0usize), cx);
-        assert_eq!(stored().group_color("Renamed"), TabColor::Default);
     });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        // Group color submenu -> Default (index 0).
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert_eq!(stored().group_color("Renamed"), TabColor::Default);
+        window.render_frame(cx);
+        window.right_click("connection-group-menu-Renamed", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        // New connection, shared forward, edit, group color -> Blue (index 1).
+        for _ in 0..4 {
+            window.press("down", cx);
+        }
+        window.render_frame(cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(stored().group_color("Renamed"), TabColor::Blue);
 }
 
 #[gpui_kit::test]

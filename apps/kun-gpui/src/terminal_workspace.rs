@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use async_channel::Receiver;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
@@ -288,8 +289,15 @@ impl TerminalWorkspace {
         self.tabs.len()
     }
 
-    pub(crate) fn can_reopen_closed_tab(&self) -> bool {
-        self.tab_tools.can_reopen()
+    pub(crate) fn last_closed_tab_title(&self) -> Option<String> {
+        self.tab_tools.last_closed_title()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn toggle_active_tab_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_tab_id.clone() {
+            self.handle_tab_action(&id, TabAction::TogglePin, window, cx);
+        }
     }
 
     pub fn set_theme_skin(&mut self, skin: ThemeSkin, cx: &mut Context<Self>) {
@@ -334,6 +342,8 @@ impl TerminalWorkspace {
         if pane_ids.len() > 1 {
             let target = tab.focused_pane_id.clone();
             self.close_pane(&target, window, cx);
+        } else if tab.options.pinned {
+            self.handle_tab_action(&active_id, TabAction::TogglePin, window, cx);
         } else {
             self.close_tab(&active_id, window, cx);
         }
@@ -349,10 +359,11 @@ impl TerminalWorkspace {
         }
     }
 
-    pub(crate) fn clear_focused_terminal(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_focused_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.focused_pane_entity() {
             pane.update(cx, |view, cx| view.clear_buffer(cx));
         }
+        self.focus_active_terminal(window, cx);
     }
 
     pub fn open_new_local_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1184,18 +1195,31 @@ impl TerminalWorkspace {
             .flex_shrink_0()
             .child(
                 div()
-                    .id("terminal-tabs")
+                    .id("terminal-tab-strip")
+                    .test_support()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .flex()
-                    .items_stretch()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.tab_scroll)
-                    .scrollbar_width(px(0.0))
-                    .children(self.tabs.iter().map(|tab| self.render_tab(tab, theme, cx))),
+                    .items_center()
+                    .border_r_1()
+                    .border_color(theme.line)
+                    .child(
+                        div()
+                            .id("terminal-tabs")
+                            .test_support()
+                            .flex_initial()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .items_stretch()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.tab_scroll)
+                            .scrollbar_width(px(0.0))
+                            .children(self.tabs.iter().map(|tab| self.render_tab(tab, theme, cx))),
+                    )
+                    .child(self.picker.render(theme, window, cx)),
             )
-            .child(self.picker.render(theme, window, cx))
             .when(!self.tabs.is_empty() || self.tab_tools.can_reopen(), |el| {
                 el.child(self.tab_list(theme, cx))
             })

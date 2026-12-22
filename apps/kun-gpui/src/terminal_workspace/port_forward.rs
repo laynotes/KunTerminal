@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
@@ -29,6 +30,7 @@ use super::{KunTheme, PanelScroll, TerminalWorkspace};
 use crate::i18n::{Message, english, tr};
 use crate::persistence::DesktopRuntime;
 use crate::terminal_view::{DetectedPortEvent, TerminalSessionStatus};
+use crate::views::connections::marks;
 use crate::views::controls::{
     action_button, compact_button, enter_backdrop, enter_dialog, enter_feedback,
     enter_floating_popover, enter_floating_popover_above, enter_panel, error_notification,
@@ -283,7 +285,7 @@ fn build_connection_picker_items(
     query: &str,
 ) -> Vec<ConnectionPickerItem> {
     let needle = query.trim().to_lowercase();
-    let mut indexed: Vec<(usize, ConnectionPickerItem)> = connections
+    let mut indexed: Vec<(usize, bool, bool, String, ConnectionPickerItem)> = connections
         .iter()
         .enumerate()
         .filter_map(|(idx, conn)| {
@@ -307,6 +309,9 @@ fn build_connection_picker_items(
             let (rule_count, running_count) = rule_counts.get(&conn.id).copied().unwrap_or((0, 0));
             Some((
                 idx,
+                conn.marks.pinned,
+                conn.marks.favorite,
+                marks::recent_sort_key(&conn.last_connected).to_owned(),
                 ConnectionPickerItem {
                     id: conn.id.clone(),
                     name,
@@ -320,15 +325,29 @@ fn build_connection_picker_items(
         })
         .collect();
 
-    indexed.sort_by_key(|(idx, item)| {
-        (
-            !item.is_active_pane,
-            !item.is_live,
-            item.rule_count == 0,
-            *idx,
-        )
-    });
-    indexed.into_iter().map(|(_, item)| item).collect()
+    indexed.sort_by(
+        |(idx_a, pin_a, fav_a, rec_a, item_a), (idx_b, pin_b, fav_b, rec_b, item_b)| {
+            (
+                !item_a.is_active_pane,
+                !item_a.is_live,
+                item_a.rule_count == 0,
+                !*pin_a,
+                !*fav_a,
+                Reverse(rec_a.as_str()),
+                idx_a,
+            )
+                .cmp(&(
+                    !item_b.is_active_pane,
+                    !item_b.is_live,
+                    item_b.rule_count == 0,
+                    !*pin_b,
+                    !*fav_b,
+                    Reverse(rec_b.as_str()),
+                    idx_b,
+                ))
+        },
+    );
+    indexed.into_iter().map(|(_, _, _, _, item)| item).collect()
 }
 
 impl TerminalWorkspace {
@@ -5590,6 +5609,39 @@ mod tests {
         assert!(items[1].is_live);
         assert_eq!(items[2].name, "fe80::1");
         assert_eq!(items[2].address, "deploy@[fe80::1]:22");
+    }
+
+    #[test]
+    fn connection_picker_tie_breaks_within_tier_by_pinned_favorite_then_recent() {
+        let with_meta = |id: &str, pinned: bool, favorite: bool, last_connected: &str| {
+            let mut conn = ssh_conn(id, id, "10.0.0.1", 22, "Prod");
+            conn.marks.pinned = pinned;
+            conn.marks.favorite = favorite;
+            conn.last_connected = last_connected.into();
+            conn
+        };
+        let connections = vec![
+            with_meta("never-a", false, false, "—"),
+            with_meta("normal-recent", false, false, "2026-12-22 15:00"),
+            with_meta("fav-old", false, true, "2026-12-10 09:00"),
+            with_meta("fav-new", false, true, "2026-12-20 12:00"),
+            with_meta("pinned-none", true, false, "-"),
+            with_meta("never-b", false, false, ""),
+        ];
+        let items =
+            build_connection_picker_items(&connections, None, &HashSet::new(), &HashMap::new(), "");
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "pinned-none",
+                "fav-new",
+                "fav-old",
+                "normal-recent",
+                "never-a",
+                "never-b"
+            ]
+        );
     }
 
     #[test]

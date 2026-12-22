@@ -119,10 +119,7 @@ impl Server {
             endpoint,
             group: profile.group.clone(),
             marks: profile.marks,
-            recent: match profile.last_connected.trim() {
-                "-" | "—" => String::new(),
-                stamp => stamp.to_owned(),
-            },
+            recent: marks::recent_sort_key(&profile.last_connected).to_owned(),
             fields,
         }
     }
@@ -185,17 +182,33 @@ impl Palette {
                 {
                     return None;
                 }
-                Some((
-                    row.score(&query)?,
-                    self.scope != Scope::Recent && !row.marks.pinned,
-                    Reverse(&row.recent),
-                    !row.marks.favorite,
-                    index,
-                ))
+                let score = row.score(&query)?;
+                let key = if self.scope == Scope::Recent {
+                    (
+                        score,
+                        false,
+                        false,
+                        Reverse(row.recent.as_str()),
+                        !row.marks.pinned,
+                        !row.marks.favorite,
+                        index,
+                    )
+                } else {
+                    (
+                        score,
+                        !row.marks.pinned,
+                        !row.marks.favorite,
+                        Reverse(row.recent.as_str()),
+                        false,
+                        false,
+                        index,
+                    )
+                };
+                Some((key, index))
             })
             .collect();
         ranked.sort_unstable();
-        self.matches = ranked.into_iter().map(|row| row.4).collect();
+        self.matches = ranked.into_iter().map(|(_, index)| index).collect();
         self.selected = 0;
         self.scroll = UniformListScrollHandle::new();
     }
@@ -310,8 +323,9 @@ impl QuickOpen {
 }
 
 impl KunTerminalApp {
-    fn quick_open_blocked(&self, cx: &App) -> bool {
-        self.ai_settings.provider_editor_open()
+    pub(super) fn quick_open_blocked(&self, cx: &App) -> bool {
+        self.about_modal_open
+            || self.ai_settings.provider_editor_open()
             || self.connection_ui.confirmation.is_some()
             || self.connection_ui.editor.is_some()
             || self.connection_ui.group_editor.is_some()
@@ -369,7 +383,7 @@ impl KunTerminalApp {
         cx.notify();
     }
 
-    fn dismiss_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_quick_open(window, cx);
         self.present_ssh_confirmation(window, cx);
     }

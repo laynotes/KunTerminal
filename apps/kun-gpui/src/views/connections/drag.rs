@@ -39,6 +39,8 @@ struct Rows {
     ids: Vec<String>,
     group: Option<String>,
     pinned: Option<bool>,
+    favorite_section: Option<bool>,
+    recent_section: Option<String>,
     favorite: bool,
 }
 
@@ -46,19 +48,40 @@ impl Rows {
     fn from(rows: &[&Connection]) -> Self {
         let group = rows.first().map(|row| group_name(row));
         let pinned = rows.first().map(|row| row.marks.pinned);
+        let favorite_section = rows.first().map(|row| row.marks.favorite);
+        let recent_section = rows
+            .first()
+            .map(|row| marks::recent_sort_key(&row.last_connected));
         Self {
             ids: rows.iter().map(|row| row.id.clone()).collect(),
             group: group
                 .filter(|&g| rows.iter().all(|row| group_name(row) == g))
                 .map(str::to_owned),
             pinned: pinned.filter(|&p| rows.iter().all(|row| row.marks.pinned == p)),
+            favorite_section: favorite_section
+                .filter(|&f| rows.iter().all(|row| row.marks.favorite == f)),
+            recent_section: recent_section
+                .filter(|&r| {
+                    rows.iter()
+                        .all(|row| marks::recent_sort_key(&row.last_connected) == r)
+                })
+                .map(str::to_owned),
             favorite: rows.iter().all(|row| row.marks.favorite),
         }
     }
 
-    fn reorders_at(&self, id: &str, group: &str, pinned: bool) -> bool {
+    fn reorders_at(
+        &self,
+        id: &str,
+        group: &str,
+        pinned: bool,
+        favorite: bool,
+        recent: &str,
+    ) -> bool {
         self.group.as_deref() == Some(group)
             && self.pinned == Some(pinned)
+            && self.favorite_section == Some(favorite)
+            && self.recent_section.as_deref() == Some(recent)
             && !self.ids.iter().any(|row| row == id)
     }
 
@@ -298,6 +321,8 @@ impl Sources {
         let id = conn.id.clone();
         let group = group_name(conn).to_owned();
         let pinned = conn.marks.pinned;
+        let favorite = conn.marks.favorite;
+        let recent = marks::recent_sort_key(&conn.last_connected).to_owned();
         let target = id.clone();
         let outline = theme.primary;
         let scroll = self.handles.rows.clone();
@@ -306,7 +331,7 @@ impl Sources {
             let Some(Item::Connections(rows)) = Payload::from_window(value, owner) else {
                 return false;
             };
-            rows.reorders_at(&target, &group, pinned)
+            rows.reorders_at(&target, &group, pinned, favorite, &recent)
         })
         .drag_over::<Payload>(move |style, _, window, _| {
             let style = style.border_0().border_color(outline);
