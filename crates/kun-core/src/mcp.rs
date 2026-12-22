@@ -14,7 +14,7 @@ pub use ipc::{Service, serve_stdio};
 
 use crate::ssh::mcp::{self as ssh, Operation};
 use crate::ssh::{AuthenticatedSsh, disconnect_jump_refs};
-use crate::{ConfigStore, is_ssh_capable, mcp_command_eligible, resolve_jump_chain};
+use crate::{ConfigStore, McpCommandKind, is_ssh_capable, mcp_command_kind, resolve_jump_chain};
 use kun_proto::{Connection, CustomCommand, LegacyConfigState, McpPolicy, Settings};
 use russh::Disconnect;
 use serde::{Deserialize, Serialize};
@@ -48,12 +48,18 @@ pub(crate) enum Call {
     RunAction {
         server_id: String,
         action_id: String,
+        #[serde(default)]
+        terminal_id: Option<String>,
+        #[serde(default)]
+        switch_action_id: Option<String>,
     },
     ExecCommand {
         server_id: String,
         command: String,
         return_output: bool,
         session_id: Option<String>,
+        #[serde(default)]
+        switch_action_id: Option<String>,
     },
     UploadFile {
         server_id: String,
@@ -90,6 +96,8 @@ pub(crate) enum Call {
     },
     OpenTerminal {
         server_id: String,
+        #[serde(default)]
+        switch_action_id: Option<String>,
     },
     SendTerminalInput {
         terminal_id: String,
@@ -140,11 +148,14 @@ pub enum Event {
 pub enum ApprovalKind {
     Action {
         command: String,
+        switch_user: Option<(String, String)>,
+        in_terminal: bool,
     },
     Exec {
         command: String,
         return_output: bool,
         sensitive: bool,
+        switch_user: Option<(String, String)>,
     },
     Upload {
         local_path: String,
@@ -170,9 +181,15 @@ pub enum ApprovalKind {
         unit: String,
         lines: u16,
     },
-    TerminalOpen,
+    TerminalOpen {
+        switch_user: Option<(String, String)>,
+    },
     TerminalInput {
         input: String,
+    },
+    SwitchUser {
+        action_name: String,
+        target_user: String,
     },
 }
 
@@ -220,6 +237,7 @@ struct Grant {
     target: Connection,
     hops: Vec<Connection>,
     action: Option<CustomCommand>,
+    switch_action: Option<CustomCommand>,
     policy: McpPolicy,
 }
 
@@ -285,8 +303,26 @@ pub fn effective_policy(c: &Connection, settings: &Settings) -> McpPolicy {
     }
 }
 
-fn action_allowed(c: &CustomCommand) -> bool {
-    c.mcp_allowed && mcp_command_eligible(c)
+fn action_allowed(c: &CustomCommand, settings: &Settings) -> bool {
+    (settings.mcp_allow_all_commands || c.mcp_allowed) && mcp_command_kind(c).is_some()
+}
+
+fn action_display_title<'a>(action: &'a CustomCommand) -> &'a str {
+    if action.title.trim().is_empty() {
+        &action.name
+    } else {
+        &action.title
+    }
+}
+
+pub(crate) fn switch_summary(
+    action: &CustomCommand,
+    profiles: &[Connection],
+) -> Option<(String, String)> {
+    let target = crate::switch_user::su_target(action)?;
+    let title = action_display_title(action);
+    let safe_name = label(title, profiles, None, "Switch user").to_owned();
+    Some((safe_name, target.to_owned()))
 }
 
 // A shared server may use its own address as its alias. Keep filtering login
@@ -367,37 +403,72 @@ impl Broker {
         // Actions are global. Sanitize their names against all profiles once,
         // so a different server cannot expose a name masked on the first one.
         let mut actions = vec![];
+        let mut allowed_switches = std::collections::HashSet::new();
         let mut action_size = 0;
-        for action in state.commands.commands.iter().filter(|a| action_allowed(a)) {
-            let title = if action.title.trim().is_empty() {
-                &action.name
-            } else {
-                &action.title
+        for action in state
+            .commands
+            .commands
+            .iter()
+            .filter(|a| action_allowed(a, &state.settings))
+        {
+            let Some(kind) = mcp_command_kind(action) else {
+                continue;
             };
-            let name = if title.trim() == action.command.trim() {
-                "Action"
-            } else {
-                label(title, profiles, None, "Action")
+            let title = action_display_title(action);
+            let item = match kind {
+                McpCommandKind::Command => {
+                    let name = if title.trim() == action.command.trim() {
+                        "Action"
+                    } else {
+                        label(title, profiles, None, "Action")
+                    };
+                    json!({
+                        "id": self.id("action", &action.id),
+                        "name": name,
+                        "kind": "command",
+                    })
+                }
+                McpCommandKind::SwitchUser { target } => {
+                    allowed_switches.insert(action.id.as_str());
+                    let name = label(title, profiles, None, "Switch user");
+                    json!({
+                        "id": self.id("action", &action.id),
+                        "name": name,
+                        "kind": "switch_user",
+                        "targetUser": target,
+                    })
+                }
             };
-            action_size += name.len() + 64;
+            action_size += item.to_string().len() + 16;
             if action_size > ipc::MAX_RESPONSE {
                 return Err("TOO_MANY_RESULTS");
             }
-            actions.push(json!({"id":self.id("action", &action.id), "name": name}));
+            actions.push(item);
         }
         let mut servers = vec![];
         let mut size = 0;
         for target in targets {
             let (host, port, ip) = address(target).ok_or("NOT_AVAILABLE")?;
             let name = label(&target.name, profiles, Some(target.host.trim()), &host);
-            size += action_size + name.len() + host.len() + 160;
+            let mut server = json!({
+                "id": self.id("server", &target.id),
+                "name": name,
+                "host": host,
+                "ip": ip,
+                "port": port,
+                "actions": actions,
+            });
+            if !target.login_command_id.is_empty()
+                && allowed_switches.contains(target.login_command_id.as_str())
+            {
+                server["defaultSwitchActionId"] =
+                    json!(self.id("action", &target.login_command_id));
+            }
+            size += server.to_string().len() + 16;
             if size > ipc::MAX_RESPONSE {
                 return Err("TOO_MANY_RESULTS");
             }
-            servers.push(
-                json!({"id": self.id("server", &target.id), "name": name, "host": host,
-                    "ip":ip, "port":port, "actions": actions}),
-            );
+            servers.push(server);
         }
         Ok(json!({"servers":servers}))
     }
@@ -418,23 +489,54 @@ impl Broker {
             | Call::ListFiles { server_id, .. }
             | Call::DownloadFile { server_id, .. }
             | Call::OpenSession { server_id }
-            | Call::OpenTerminal { server_id } => server_id,
+            | Call::OpenTerminal { server_id, .. } => server_id,
         };
-        let action_id = match call {
-            Call::RunAction { action_id, .. } => Some(action_id.as_str()),
-            _ => None,
+        let (action_id, switch_action_id) = match call {
+            Call::RunAction {
+                action_id,
+                switch_action_id,
+                ..
+            } => (Some(action_id.as_str()), switch_action_id.as_deref()),
+            Call::ExecCommand {
+                switch_action_id, ..
+            }
+            | Call::OpenTerminal {
+                switch_action_id, ..
+            } => (None, switch_action_id.as_deref()),
+            _ => (None, None),
         };
-        Self::resolve_grant(
+        let grant = Self::resolve_grant(
             state,
             |c| self.id("server", &c.id) == *server_id,
             action_id.map(|id| move |cmd: &CustomCommand| self.id("action", &cmd.id) == id),
-        )
+            switch_action_id.map(|id| move |cmd: &CustomCommand| self.id("action", &cmd.id) == id),
+        )?;
+        if let Call::RunAction {
+            terminal_id,
+            switch_action_id,
+            ..
+        } = call
+        {
+            let is_switch = grant
+                .action
+                .as_ref()
+                .is_some_and(|cmd| crate::switch_user::su_target(cmd).is_some());
+            if is_switch {
+                if terminal_id.is_none() || switch_action_id.is_some() {
+                    return Err("INVALID_ARGUMENTS");
+                }
+            } else if terminal_id.is_some() && switch_action_id.is_some() {
+                return Err("INVALID_ARGUMENTS");
+            }
+        }
+        Ok(grant)
     }
 
     fn resolve_grant(
         state: &LegacyConfigState,
         target_matches: impl Fn(&Connection) -> bool,
         action_matches: Option<impl Fn(&CustomCommand) -> bool>,
+        switch_matches: Option<impl Fn(&CustomCommand) -> bool>,
     ) -> Result<Grant, &'static str> {
         let mut matches = state.connections.iter().filter(|c| target_matches(c));
         let target = matches
@@ -448,7 +550,22 @@ impl Broker {
             let mut matches = state.commands.commands.iter().filter(|a| action_matches(a));
             let command = matches
                 .next()
-                .filter(|c| action_allowed(c))
+                .filter(|c| action_allowed(c, &state.settings))
+                .ok_or("NOT_AVAILABLE")?;
+            if matches.next().is_some() {
+                return Err("NOT_AVAILABLE");
+            }
+            Some(command.clone())
+        } else {
+            None
+        };
+        let switch_action = if let Some(switch_matches) = switch_matches {
+            let mut matches = state.commands.commands.iter().filter(|a| switch_matches(a));
+            let command = matches
+                .next()
+                .filter(|c| {
+                    action_allowed(c, &state.settings) && crate::switch_user::su_target(c).is_some()
+                })
                 .ok_or("NOT_AVAILABLE")?;
             if matches.next().is_some() {
                 return Err("NOT_AVAILABLE");
@@ -474,6 +591,7 @@ impl Broker {
             target: identity(target.clone()),
             hops: hops.into_iter().map(identity).collect(),
             action,
+            switch_action,
         })
     }
 
@@ -486,6 +604,10 @@ impl Broker {
             |c| c.id == grant.target.id,
             grant
                 .action
+                .as_ref()
+                .map(|action| move |cmd: &CustomCommand| cmd.id == action.id),
+            grant
+                .switch_action
                 .as_ref()
                 .map(|action| move |cmd: &CustomCommand| cmd.id == action.id),
         )?;
@@ -564,8 +686,27 @@ impl Broker {
             )
             .to_owned(),
         );
+        let switch_info = grant
+            .switch_action
+            .as_ref()
+            .and_then(|cmd| switch_summary(cmd, &state.connections));
+        let action_switch_info = grant
+            .action
+            .as_ref()
+            .and_then(|cmd| switch_summary(cmd, &state.connections));
         *detail = call.summary(&grant);
         drop(state);
+
+        if let Call::RunAction {
+            server_id,
+            terminal_id: Some(terminal_id),
+            ..
+        } = call
+        {
+            return self
+                .run_action_in_terminal(terminal_id, server_id, grant, action_switch_info)
+                .await;
+        }
 
         // Resolve a reused session before prompting, so stale IDs fail fast.
         let shared = if let Call::ExecCommand {
@@ -579,7 +720,7 @@ impl Broker {
             None
         };
 
-        let (approval, check_request) = call.prepare(&grant)?;
+        let (approval, check_request) = call.prepare(&grant, switch_info, action_switch_info)?;
         if matches!(call, Call::OpenTerminal { .. }) && self.live.at_capacity() {
             return Err("SESSION_LIMIT");
         }
@@ -601,6 +742,22 @@ impl Broker {
         let known_hosts = self.config.config_dir().join("known_hosts");
         let authorized =
             || shared.as_ref().is_none_or(|s| s.active()) && self.recheck(&grant).is_ok();
+        let decrypt_switch = |cmd: &CustomCommand| -> Result<(String, String), &'static str> {
+            let target = crate::switch_user::su_target(cmd)
+                .ok_or("INVALID_ARGUMENTS")?
+                .to_owned();
+            let resolved = self
+                .config
+                .decrypt_command_secrets(cmd)
+                .map_err(|_| "SWITCH_USER_FAILED")?;
+            let password = resolved
+                .steps
+                .iter()
+                .find(|step| step.secret)
+                .map(|step| step.send.clone())
+                .ok_or("SWITCH_USER_FAILED")?;
+            Ok((target, password))
+        };
         match call {
             Call::UploadFile {
                 local_path,
@@ -692,7 +849,16 @@ impl Broker {
                     Err("ACTION_RESULT_UNKNOWN")
                 };
             }
-            Call::OpenSession { server_id } | Call::OpenTerminal { server_id } => {
+            Call::OpenSession { server_id } | Call::OpenTerminal { server_id, .. } => {
+                let switch_user = if matches!(call, Call::OpenTerminal { .. }) {
+                    grant
+                        .switch_action
+                        .as_ref()
+                        .map(decrypt_switch)
+                        .transpose()?
+                } else {
+                    None
+                };
                 return self
                     .open_live(
                         server_id,
@@ -700,6 +866,7 @@ impl Broker {
                         grant,
                         route,
                         matches!(call, Call::OpenTerminal { .. }),
+                        switch_user,
                     )
                     .await;
             }
@@ -707,36 +874,76 @@ impl Broker {
         }
 
         let mut preview = ssh::Preview::default();
-        let operation = match call {
-            Call::CheckServer { .. } => Operation::Check {
-                request: check_request.as_ref().expect("check request"),
-            },
-            Call::RunAction { .. } => Operation::Action {
-                command: grant
-                    .action
-                    .as_ref()
-                    .ok_or("NOT_AVAILABLE")?
-                    .command
-                    .clone(),
-            },
-            Call::ExecCommand {
-                command,
-                return_output,
-                ..
-            } => Operation::Exec {
-                command: command.clone(),
-                preview: return_output.then_some(&mut preview),
-            },
-            _ => unreachable!(),
+        let mut result = if let Some(switch_cmd) = grant.switch_action.as_ref() {
+            let (switch_target, password) = decrypt_switch(switch_cmd)?;
+            let (command, capture) = match call {
+                Call::RunAction { .. } => (
+                    grant
+                        .action
+                        .as_ref()
+                        .ok_or("NOT_AVAILABLE")?
+                        .command
+                        .clone(),
+                    None,
+                ),
+                Call::ExecCommand {
+                    command,
+                    return_output,
+                    ..
+                } => (command.clone(), return_output.then_some(&mut preview)),
+                _ => return Err("INVALID_ARGUMENTS"),
+            };
+            let mut out = ssh::execute_switched(
+                route,
+                &known_hosts,
+                &switch_target,
+                &password,
+                &command,
+                capture,
+                authorized,
+                shared.as_ref().map(|s| s.ssh.as_ref()),
+            )
+            .await?;
+            if matches!(call, Call::RunAction { .. }) {
+                out = json!({
+                    "exitCode": out["exitCode"],
+                    "success": out["success"],
+                    "switchedUser": switch_target,
+                });
+            }
+            out
+        } else {
+            let operation = match call {
+                Call::CheckServer { .. } => Operation::Check {
+                    request: check_request.as_ref().expect("check request"),
+                },
+                Call::RunAction { .. } => Operation::Action {
+                    command: grant
+                        .action
+                        .as_ref()
+                        .ok_or("NOT_AVAILABLE")?
+                        .command
+                        .clone(),
+                },
+                Call::ExecCommand {
+                    command,
+                    return_output,
+                    ..
+                } => Operation::Exec {
+                    command: command.clone(),
+                    preview: return_output.then_some(&mut preview),
+                },
+                _ => unreachable!(),
+            };
+            ssh::execute(
+                route,
+                &known_hosts,
+                operation,
+                authorized,
+                shared.as_ref().map(|s| s.ssh.as_ref()),
+            )
+            .await?
         };
-        let mut result = ssh::execute(
-            route,
-            &known_hosts,
-            operation,
-            authorized,
-            shared.as_ref().map(|s| s.ssh.as_ref()),
-        )
-        .await?;
         if !authorized() {
             return Err(if matches!(call, Call::CheckServer { .. }) {
                 "NOT_AVAILABLE"

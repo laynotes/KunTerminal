@@ -52,10 +52,18 @@ pub(crate) fn policy_hint(policy: McpPolicy) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum McpSettingsTab {
+    #[default]
+    Config,
+    Activity,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pub enabled: bool,
     pub allow_all_ssh: bool,
+    pub allow_all_commands: bool,
     pub policy: McpPolicy,
     access_revision: u64,
     pub clients: usize,
@@ -71,6 +79,7 @@ impl State {
     fn sync_settings(&self, settings: &mut Settings) {
         settings.mcp_enabled = self.enabled;
         settings.mcp_allow_all_ssh = self.allow_all_ssh;
+        settings.mcp_allow_all_commands = self.allow_all_commands;
         settings.mcp_policy = self.policy;
     }
 }
@@ -79,6 +88,7 @@ pub(super) fn register_window(settings: &mut Settings, cx: &mut Context<KunTermi
     if !cx.has_global::<State>() {
         cx.set_global(State {
             allow_all_ssh: settings.mcp_allow_all_ssh,
+            allow_all_commands: settings.mcp_allow_all_commands,
             policy: settings.mcp_policy,
             ..Default::default()
         });
@@ -91,6 +101,7 @@ pub(super) fn register_window(settings: &mut Settings, cx: &mut Context<KunTermi
         let state = cx.global::<State>();
         let settings = &mut app.config_info.state.settings;
         let access_changed = settings.mcp_allow_all_ssh != state.allow_all_ssh
+            || settings.mcp_allow_all_commands != state.allow_all_commands
             || settings.mcp_policy != state.policy;
         state.sync_settings(settings);
         if access_changed
@@ -187,15 +198,37 @@ impl Review {
         let run = t("仅执行一次", "Run once");
         let mut file_content = None;
         let (title, warning, allow) = match kind {
-            ApprovalKind::Action { command } => {
+            ApprovalKind::Action {
+                command,
+                switch_user,
+                in_terminal,
+            } => {
                 fields.push((t("快捷命令", "Quick command"), preview(command, false)));
-                (
-                    t("MCP 请求执行快捷命令", "MCP quick command request").to_owned(),
+                if let Some((action_name, target)) = switch_user {
+                    fields.push((
+                        t("切换目标用户", "Switch to user"),
+                        format!("{} ({target})", preview(action_name, false)),
+                    ));
+                }
+                let msg = if *in_terminal {
+                    t(
+                        "请核对目标和命令。它将在已打开的交互式终端中执行，过滤后的输出会返回给客户端。",
+                        "Check the target and command. It will run in the open interactive terminal and filtered output will be returned to the client.",
+                    )
+                } else if switch_user.is_some() {
+                    t(
+                        "请核对服务器、目标用户和命令。桌面端通过 SSH 无回显输入密码，以目标用户身份运行命令。客户端仅收到执行状态。",
+                        "Check the server, target user and command. KunTerminal enters the password over SSH with echo disabled and runs the command as the target user. The client receives only the exit status.",
+                    )
+                } else {
                     t(
                         "请核对目标和命令。客户端只会收到执行状态。",
                         "Check the target and command. Only the execution status will be returned.",
                     )
-                    .to_owned(),
+                };
+                (
+                    t("MCP 请求执行快捷命令", "MCP quick command request").to_owned(),
+                    msg.to_owned(),
                     run,
                 )
             }
@@ -203,21 +236,42 @@ impl Review {
                 command,
                 return_output,
                 sensitive,
+                switch_user,
             } => {
                 fields.push((t("临时命令", "One-off command"), preview(command, false)));
-                let mut warning = if *return_output {
+                if let Some((action_name, target)) = switch_user {
+                    fields.push((
+                        t("切换目标用户", "Switch to user"),
+                        format!("{} ({target})", preview(action_name, false)),
+                    ));
+                }
+                let account = if switch_user.is_some() {
                     t(
-                        "请核对完整命令。它会以当前 SSH 账号运行，可能修改服务器或向外发送数据。执行结果和合并输出（最多 16 KiB）会一并返回给客户端。",
-                        "Check the full command. It runs as the SSH user and may modify or send data externally. Its exit status and combined output (up to 16 KiB) are returned together to the client.",
+                        "命令将以目标用户身份运行。桌面端通过 SSH 无回显输入密码，密码不会发送给客户端。",
+                        "The command runs as the target user. KunTerminal enters the password over SSH with echo disabled and does not share it with the client.",
                     )
-                    .to_owned()
                 } else {
                     t(
-                        "请核对完整命令。它会以当前 SSH 账号运行，可能修改服务器或向外发送数据。本次仅返回执行状态。",
-                        "Check the full command. It runs as the SSH user and may modify or send data externally. Only its execution status will be returned.",
+                        "命令将以当前 SSH 账号运行。",
+                        "The command runs as the SSH user.",
                     )
-                    .to_owned()
                 };
+                let risk = t(
+                    "请核对完整命令。它可能修改服务器或向外发送数据。",
+                    "Check the full command. It may modify the server or send data externally.",
+                );
+                let output = if *return_output {
+                    t(
+                        "客户端将收到执行状态和合并输出（最多 16 KiB）。",
+                        "The client receives the exit status and combined output (up to 16 KiB).",
+                    )
+                } else {
+                    t(
+                        "客户端仅收到执行状态。",
+                        "The client receives only the exit status.",
+                    )
+                };
+                let mut warning = format!("{account} {risk} {output}");
                 if *sensitive {
                     warning.push(' ');
                     warning.push_str(t(
@@ -264,12 +318,15 @@ impl Review {
                     allow,
                 )
             }
-            ApprovalKind::ReadFile { remote_path, max_bytes } => {
+            ApprovalKind::ReadFile {
+                remote_path,
+                max_bytes,
+            } => {
+                fields.push((t("远端文件", "Remote file"), preview(remote_path, false)));
                 fields.push((
-                    t("远端文件", "Remote file"),
-                    preview(remote_path, false),
+                    t("读取上限（字节）", "Read limit (bytes)"),
+                    max_bytes.to_string(),
                 ));
-                fields.push((t("读取上限（字节）", "Read limit (bytes)"), max_bytes.to_string()));
                 (
                     t("MCP 请求读取远端文件", "MCP file read request").to_owned(),
                     t(
@@ -290,16 +347,25 @@ impl Review {
                     t("远端目标文件", "Remote destination file"),
                     preview(remote_path, false),
                 ));
-                fields.push((t("写入大小（字节）", "Write size (bytes)"), bytes.to_string()));
+                fields.push((
+                    t("写入大小（字节）", "Write size (bytes)"),
+                    bytes.to_string(),
+                ));
                 file_content = Some(preview(content, true));
                 let (warning, allow) = if *overwrite {
                     (
-                        t("允许覆盖。若远端文件已存在，写入将替换其全部内容。", "Overwrite enabled. This will replace the entire contents of an existing remote file."),
+                        t(
+                            "允许覆盖。若远端文件已存在，写入将替换其全部内容。",
+                            "Overwrite enabled. This will replace the entire contents of an existing remote file.",
+                        ),
                         t("写入并允许覆盖", "Write and allow overwrite"),
                     )
                 } else {
                     (
-                        t("仅新建文件。若远端文件已存在，将停止写入。", "Create a new file only. Writing stops if the remote file already exists."),
+                        t(
+                            "仅新建文件。若远端文件已存在，将停止写入。",
+                            "Create a new file only. Writing stops if the remote file already exists.",
+                        ),
                         t("仅新建文件", "Create file only"),
                     )
                 };
@@ -314,10 +380,7 @@ impl Review {
                 local_path,
                 overwrite,
             } => {
-                fields.push((
-                    t("远端文件", "Remote file"),
-                    preview(remote_path, false),
-                ));
+                fields.push((t("远端文件", "Remote file"), preview(remote_path, false)));
                 fields.push((
                     t("本机保存位置", "Local save path"),
                     preview(local_path, false),
@@ -358,15 +421,47 @@ impl Review {
                     t("仅读取一次", "Read once"),
                 )
             }
-            ApprovalKind::TerminalOpen => (
-                t("MCP 请求打开交互式终端", "MCP terminal request").to_owned(),
-                t(
-                    "将在此服务器上打开一个交互式 shell。之后的每次输入都需要单独确认，输出经过滤后返回。",
-                    "An interactive shell will be opened on this server. Every input afterwards requires its own confirmation, and output is filtered before being returned.",
+            ApprovalKind::TerminalOpen { switch_user } => {
+                let warning = if let Some((action_name, target)) = switch_user {
+                    fields.push((
+                        t("切换目标用户", "Switch to user"),
+                        format!("{} ({target})", preview(action_name, false)),
+                    ));
+                    t(
+                        "将在此服务器上打开交互式 shell 并切换到目标用户。桌面端通过 SSH 无回显输入密码，客户端只收到过滤后的输出。",
+                        "An interactive shell will open on this server and switch to the target user. KunTerminal enters the password over SSH with echo disabled. The client receives filtered output.",
+                    )
+                } else {
+                    t(
+                        "将在此服务器上打开一个交互式 shell。之后的每次输入都需要单独确认，输出经过滤后返回。",
+                        "An interactive shell will be opened on this server. Every input afterwards requires its own confirmation, and output is filtered before being returned.",
+                    )
+                };
+                (
+                    t("MCP 请求打开交互式终端", "MCP terminal request").to_owned(),
+                    warning.to_owned(),
+                    t("打开终端", "Open terminal"),
                 )
-                .to_owned(),
-                t("打开终端", "Open terminal"),
-            ),
+            }
+            ApprovalKind::SwitchUser {
+                action_name,
+                target_user,
+            } => {
+                fields.push((
+                    t("切换用户命令", "Switch-user command"),
+                    preview(action_name, false),
+                ));
+                fields.push((t("目标用户", "Target user"), preview(target_user, false)));
+                (
+                    t("MCP 请求切换终端用户", "MCP switch-user request").to_owned(),
+                    t(
+                        "将在已打开的交互式终端中切换到目标用户。桌面端通过 SSH 无回显输入密码，密码不会发送给客户端。",
+                        "KunTerminal will switch to the target user in the open terminal and enter the password over SSH with echo disabled. It does not share the password with the client.",
+                    )
+                    .to_owned(),
+                    t("切换用户", "Switch user"),
+                )
+            }
             ApprovalKind::TerminalInput { input } => {
                 fields.push((t("终端输入", "Terminal input"), preview(input, true)));
                 (
@@ -627,7 +722,13 @@ impl KunTerminalApp {
             return;
         }
         if policy != McpPolicy::Open {
-            self.save_mcp_access(policy, state.allow_all_ssh, window, cx);
+            self.save_mcp_access(
+                policy,
+                state.allow_all_ssh,
+                state.allow_all_commands,
+                window,
+                cx,
+            );
             return;
         }
 
@@ -649,7 +750,13 @@ impl KunTerminalApp {
                     // A policy or scope change in a second window invalidates
                     // this decision. Never restore a stale selection.
                     if state.access_revision == revision {
-                        app.save_mcp_access(policy, state.allow_all_ssh, window, cx);
+                        app.save_mcp_access(
+                            policy,
+                            state.allow_all_ssh,
+                            state.allow_all_commands,
+                            window,
+                            cx,
+                        );
                     }
                 });
             }
@@ -665,26 +772,83 @@ impl KunTerminalApp {
     ) {
         let state = cx.global::<State>();
         if state.allow_all_ssh != allow {
-            self.save_mcp_access(state.policy, allow, window, cx);
+            self.save_mcp_access(state.policy, allow, state.allow_all_commands, window, cx);
         }
+    }
+
+    pub(crate) fn set_mcp_allow_all_commands(
+        &mut self,
+        allow: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = cx.global::<State>();
+        if state.allow_all_commands == allow {
+            return;
+        }
+        if !allow {
+            self.save_mcp_access(state.policy, state.allow_all_ssh, false, window, cx);
+            return;
+        }
+        let revision = state.access_revision;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            t(
+                "全部允许快捷命令（含切换用户）？",
+                "Allow all quick commands (including switch-user)?",
+            ),
+            Some(t(
+                "所有已保存的普通单行快捷命令和标准「切换用户」命令都将对 MCP 客户端可用。桌面端通过 SSH 无回显输入切换用户密码，不会发送给客户端。在设为「放开」的服务器上，客户端可自动提权并执行命令。",
+                "All eligible plain single-line commands and standard switch-user commands will be exposed to MCP clients. KunTerminal enters passwords over SSH with echo disabled and does not share them with clients. On connections set to Open, clients can elevate and execute commands automatically.",
+            )),
+            &[t("取消", "Cancel"), t("全部允许", "Allow all")],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() == Some(1) {
+                let _ = this.update_in(cx, |app, window, cx| {
+                    let state = cx.global::<State>();
+                    if state.access_revision == revision {
+                        app.save_mcp_access(state.policy, state.allow_all_ssh, true, window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn clear_mcp_recent(&mut self, cx: &mut Context<Self>) {
+        cx.global_mut::<State>().recent.clear();
+        cx.notify();
     }
 
     fn save_mcp_access(
         &mut self,
         policy: McpPolicy,
         allow_all: bool,
+        allow_all_commands: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let current = cx.global::<State>();
         let mut settings = self.config_info.state.settings.clone();
-        let field = if policy != cx.global::<State>().policy {
+        let mut fields = Vec::new();
+        if policy != current.policy {
             settings.mcp_policy = policy;
-            "mcpPolicy"
-        } else {
+            fields.push("mcpPolicy");
+        }
+        if allow_all != current.allow_all_ssh {
             settings.mcp_allow_all_ssh = allow_all;
-            "mcpAllowAllSsh"
-        };
-        if !self.save_preferences(settings, &[field], cx) {
+            fields.push("mcpAllowAllSsh");
+        }
+        if allow_all_commands != current.allow_all_commands {
+            settings.mcp_allow_all_commands = allow_all_commands;
+            fields.push("mcpAllowAllCommands");
+        }
+        if fields.is_empty() {
+            return;
+        }
+        if !self.save_preferences(settings, &fields, cx) {
             window.push_notification(
                 error_notification(
                     t(
@@ -701,6 +865,7 @@ impl KunTerminalApp {
         let state = cx.global_mut::<State>();
         state.policy = saved.mcp_policy;
         state.allow_all_ssh = saved.mcp_allow_all_ssh;
+        state.allow_all_commands = saved.mcp_allow_all_commands;
         state.access_revision += 1;
         if let Some(service) = &state.service {
             service.refresh_access();
@@ -748,17 +913,48 @@ mod tests {
         let command = "uptime";
         let quick = review(ApprovalKind::Action {
             command: command.into(),
+            switch_user: None,
+            in_terminal: false,
         });
         assert_eq!(quick.fields[2].1, command);
         assert!(quick.title.contains(t("生产环境", "Production")));
+        let quick_sw = review(ApprovalKind::Action {
+            command: command.into(),
+            switch_user: Some(("Switch deploy".into(), "deploy".into())),
+            in_terminal: false,
+        });
+        assert_eq!(quick_sw.fields[3].1, "Switch deploy (deploy)");
         let exec = |return_output, sensitive| {
             review(ApprovalKind::Exec {
                 command: command.into(),
                 return_output,
                 sensitive,
+                switch_user: None,
             })
         };
         let prompt = exec(true, false);
+        assert!(
+            prompt
+                .warning
+                .contains(t("当前 SSH 账号", "as the SSH user"))
+        );
+        let switched = review(ApprovalKind::Exec {
+            command: command.into(),
+            return_output: true,
+            sensitive: false,
+            switch_user: Some(("Switch deploy".into(), "deploy".into())),
+        });
+        assert_eq!(switched.fields[3].1, "Switch deploy (deploy)");
+        assert!(
+            switched
+                .warning
+                .contains(t("目标用户", "as the target user"))
+        );
+        assert!(
+            !switched
+                .warning
+                .contains(t("当前 SSH 账号", "as the SSH user"))
+        );
         assert_ne!(prompt.warning, exec(false, false).warning);
         assert_ne!(prompt.warning, exec(true, true).warning);
         assert_eq!(prompt.allow, t("仅执行一次", "Run once"));
@@ -809,8 +1005,14 @@ mod tests {
         });
         assert_eq!(journal.fields[2].1, "nginx");
         assert_eq!(journal.fields[3].1, "20");
-        let terminal = review(ApprovalKind::TerminalOpen);
+        let terminal = review(ApprovalKind::TerminalOpen { switch_user: None });
         assert_eq!(terminal.allow, t("打开终端", "Open terminal"));
+        let switch = review(ApprovalKind::SwitchUser {
+            action_name: "Switch deploy".into(),
+            target_user: "deploy".into(),
+        });
+        assert_eq!(switch.allow, t("切换用户", "Switch user"));
+        assert_eq!(switch.fields[3].1, "deploy");
         let input = review(ApprovalKind::TerminalInput {
             input: "ls\n".into(),
         });
@@ -867,6 +1069,7 @@ mod tests {
                     command: "x".repeat(2048),
                     return_output: true,
                     sensitive: false,
+                    switch_user: None,
                 };
                 Review::new("demo", "ops@example.invalid:22", false, &kind).open(window, cx)
             });

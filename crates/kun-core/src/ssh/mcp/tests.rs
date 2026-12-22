@@ -618,7 +618,7 @@ async fn desktop_ipc_lists_checks_and_confirms_only_saved_actions() {
         list,
         json!({"servers":[{
             "id": server_id, "name": "Gateway", "host":"127.0.0.1","ip":"127.0.0.1","port":profile.port,
-            "actions": [{"id":action_id, "name":"Restart gateway"}]
+            "actions": [{"id":action_id, "name":"Restart gateway", "kind":"command"}]
         }]})
     );
     assert!(matches!(event().await, Event::Record(r) if r.tool == "list_servers"));
@@ -647,11 +647,13 @@ async fn desktop_ipc_lists_checks_and_confirms_only_saved_actions() {
         let pending = call(Call::RunAction {
             server_id: server_id.into(),
             action_id: action_id.into(),
+            terminal_id: None,
+            switch_action_id: None,
         });
         let Event::Confirm(approval) = event().await else {
             panic!("missing approval")
         };
-        assert!(matches!(&approval.kind, ApprovalKind::Action{command} if command == COMMAND));
+        assert!(matches!(&approval.kind, ApprovalKind::Action{command, ..} if command == COMMAND));
         assert_eq!(approval.server, "Gateway");
         assert_eq!(approval.endpoint, endpoint);
         assert!(approval.pending());
@@ -763,12 +765,13 @@ async fn strict_exec_uses_one_approval_including_filtered_output() {
             command: "uptime".into(),
             return_output: want_output,
             session_id: None,
+            switch_action_id: None,
         });
         let Event::Confirm(review) = event().await else {
             panic!("expected command")
         };
         assert!(
-            matches!(&review.kind, ApprovalKind::Exec{command,return_output,sensitive} if command=="uptime" && *return_output==want_output && !*sensitive)
+            matches!(&review.kind, ApprovalKind::Exec{command,return_output,sensitive, ..} if command=="uptime" && *return_output==want_output && !*sensitive)
         );
         review.respond(stage != "deny");
         let result = task.await.unwrap();
@@ -854,6 +857,7 @@ async fn sessions_reuse_one_connection_until_closed_or_revoked() {
         command: "uptime".into(),
         return_output: false,
         session_id: Some(session.clone()),
+        switch_action_id: None,
     });
     let approval = next_confirm(&events).await;
     assert!(matches!(approval.kind, ApprovalKind::Exec { .. }));
@@ -875,6 +879,7 @@ async fn sessions_reuse_one_connection_until_closed_or_revoked() {
             command: "uptime".into(),
             return_output: true,
             session_id: Some("missing".into()),
+            switch_action_id: None,
         })
         .await
         .unwrap(),
@@ -890,6 +895,7 @@ async fn sessions_reuse_one_connection_until_closed_or_revoked() {
             command: "uptime".into(),
             return_output: true,
             session_id: Some(session.clone()),
+            switch_action_id: None,
         })
         .await
         .unwrap(),
@@ -933,9 +939,12 @@ async fn terminal_inputs_require_confirmation_after_an_approved_open() {
     let id = list["servers"][0]["id"].as_str().unwrap().to_owned();
     let _ = events.recv().await;
 
-    let pending = call(Call::OpenTerminal { server_id: id });
+    let pending = call(Call::OpenTerminal {
+        server_id: id,
+        switch_action_id: None,
+    });
     let approval = next_confirm(&events).await;
-    assert!(matches!(approval.kind, ApprovalKind::TerminalOpen));
+    assert!(matches!(approval.kind, ApprovalKind::TerminalOpen { .. }));
     approval.respond(true);
     let opened = pending.await.unwrap().unwrap();
     let terminal = opened["terminalId"].as_str().unwrap().to_owned();

@@ -11,9 +11,12 @@ pub mod secrets;
 pub mod session;
 pub mod sftp;
 pub mod ssh;
+pub mod switch_user;
 pub mod update;
 
-pub use command_safety::{mcp_command_eligible, sensitive_command};
+pub use command_safety::{
+    McpCommandKind, mcp_command_eligible, mcp_command_kind, sensitive_command,
+};
 pub use config::{ConfigLoadResult, ConfigStore, ConnectionChange, GroupMutationResult};
 pub use jump::{
     BastionDependents, JumpChainError, JumpConnectStage, ResolvedJumpChain, bastion_dependents,

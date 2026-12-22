@@ -22,6 +22,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 struct Terminal {
     route: SavedSshRoute,
     channel: ssh::TerminalChannel,
+    extra_secrets: Vec<String>,
 }
 
 pub(super) struct Connection {
@@ -99,7 +100,10 @@ impl Registry {
         if handle.server_id != server_id {
             return Err("NOT_AVAILABLE");
         }
-        if handle.grant != *grant {
+        if handle.grant.target != grant.target
+            || handle.grant.hops != grant.hops
+            || handle.grant.policy != grant.policy
+        {
             self.close(id, false)?;
             return Err("AUTHORIZATION_CHANGED");
         }
@@ -157,6 +161,7 @@ impl Broker {
         grant: Grant,
         route: SavedSshRoute,
         terminal: bool,
+        switch_user: Option<(String, String)>,
     ) -> Result<Value> {
         // Reserve before dialing so parallel opens cannot overrun the limit.
         let slot = self
@@ -171,11 +176,30 @@ impl Broker {
                 .await
                 .map_err(|_| "TIMEOUT")??,
         );
+        let mut current_user = None;
         let channel = if terminal {
             match tokio::time::timeout(Duration::from_secs(30), ssh::TerminalChannel::open(&ssh))
                 .await
             {
-                Ok(Ok(channel)) => Some(AsyncMutex::new(Terminal { route, channel })),
+                Ok(Ok(mut channel)) => {
+                    let mut extra_secrets = Vec::new();
+                    if let Some((target, password)) = switch_user {
+                        let authorized = || self.recheck(&grant).is_ok();
+                        if let Err(code) = channel.switch_user(&target, &password, authorized).await
+                        {
+                            channel.close().await;
+                            disconnect_ssh(ssh, "terminal switch user failed");
+                            return Err(code);
+                        }
+                        extra_secrets.push(password);
+                        current_user = Some(target);
+                    }
+                    Some(AsyncMutex::new(Terminal {
+                        route,
+                        channel,
+                        extra_secrets,
+                    }))
+                }
                 Ok(Err(code)) => {
                     disconnect_ssh(ssh, "terminal setup failed");
                     return Err(code);
@@ -211,10 +235,113 @@ impl Broker {
             },
         );
         Ok(if terminal {
-            json!({"success":true,"terminalId":id})
+            let mut value = json!({"success":true,"terminalId":id});
+            if let Some(user) = current_user {
+                value["currentUser"] = json!(user);
+            }
+            value
         } else {
             json!({"success":true,"sessionId":id})
         })
+    }
+
+    pub(super) async fn run_action_in_terminal(
+        &self,
+        terminal_id: &str,
+        server_id: &str,
+        grant: Grant,
+        switch_info: Option<(String, String)>,
+    ) -> Result<Value> {
+        let handle = self.live.acquire(terminal_id, true)?;
+        if handle.server_id != server_id {
+            return Err("NOT_AVAILABLE");
+        }
+        if handle.grant.target != grant.target
+            || handle.grant.hops != grant.hops
+            || handle.grant.policy != grant.policy
+        {
+            self.live.close(terminal_id, true)?;
+            return Err("AUTHORIZATION_CHANGED");
+        }
+        let authorized = || handle.active() && self.recheck(&grant).is_ok();
+        if !authorized() {
+            self.live.close(terminal_id, true)?;
+            return Err("NOT_AVAILABLE");
+        }
+        let action = grant.action.as_ref().ok_or("NOT_AVAILABLE")?;
+        let approval = if let Some((action_name, target_user)) = switch_info {
+            ApprovalKind::SwitchUser {
+                action_name,
+                target_user,
+            }
+        } else {
+            ApprovalKind::Action {
+                command: action.command.clone(),
+                switch_user: None,
+                in_terminal: true,
+            }
+        };
+        self.approve(&grant, approval).await?;
+        let mut guard = handle
+            .terminal
+            .as_ref()
+            .ok_or("TERMINAL_NOT_FOUND")?
+            .lock()
+            .await;
+        if !authorized() {
+            return Err("AUTHORIZATION_CHANGED");
+        }
+        if let Some(target) = crate::switch_user::su_target(action) {
+            let target = target.to_owned();
+            let resolved = self
+                .config
+                .decrypt_command_secrets(action)
+                .map_err(|_| "SWITCH_USER_FAILED")?;
+            let password = resolved
+                .steps
+                .iter()
+                .find(|step| step.secret)
+                .map(|step| step.send.clone())
+                .ok_or("SWITCH_USER_FAILED")?;
+            if let Err(code) = guard
+                .channel
+                .switch_user(&target, &password, authorized)
+                .await
+            {
+                if !handle.active() || code == "TERMINAL_CLOSED" {
+                    self.live.close(terminal_id, true)?;
+                }
+                return Err(code);
+            }
+            if !guard.extra_secrets.contains(&password) {
+                guard.extra_secrets.push(password);
+            }
+            return Ok(json!({"success":true,"switchedUser":target}));
+        }
+        let line = format!("{}\n", action.command);
+        tokio::time::timeout(Duration::from_secs(10), guard.channel.send(&line))
+            .await
+            .map_err(|_| "ACTION_RESULT_UNKNOWN")??;
+        let (bytes, closed) = guard
+            .channel
+            .collect(
+                Duration::from_millis(1500),
+                Duration::from_millis(300),
+                16 * 1024,
+            )
+            .await;
+        let secrets: Vec<&str> = guard.extra_secrets.iter().map(String::as_str).collect();
+        let preview = ssh::Preview::from_bytes_with_secrets(&bytes, &guard.route, &secrets);
+        if !authorized() {
+            self.live.close(terminal_id, true)?;
+            return Err("ACTION_RESULT_UNKNOWN");
+        }
+        if closed {
+            self.live.close(terminal_id, true)?;
+        }
+        Ok(
+            json!({"success":true,"output":preview.text,"truncated":preview.truncated,"closed":closed}),
+        )
     }
 
     pub(super) async fn terminal_call(
@@ -270,7 +397,8 @@ impl Broker {
             idle
         };
         let (bytes, closed) = guard.channel.collect(wait, idle, 16 * 1024).await;
-        let preview = ssh::Preview::from_bytes(&bytes, &guard.route);
+        let secrets: Vec<&str> = guard.extra_secrets.iter().map(String::as_str).collect();
+        let preview = ssh::Preview::from_bytes_with_secrets(&bytes, &guard.route, &secrets);
         if !authorized() {
             self.live.close(terminal_id, true)?;
             return Err(if input.is_some() {

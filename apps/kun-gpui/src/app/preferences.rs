@@ -48,6 +48,7 @@ impl From<&Settings> for ConnectionPreferences {
 pub(crate) struct PreferenceInputs {
     pub diagnostics: super::diagnostics::Center,
     pub shortcuts: super::shortcuts::ShortcutsUi,
+    pub mcp_tab: super::mcp::McpSettingsTab,
     pub keepalive: Entity<InputState>,
     pub attempts: Entity<InputState>,
     pub initial_delay: Entity<InputState>,
@@ -194,6 +195,7 @@ impl PreferenceInputs {
         Self {
             diagnostics: Default::default(),
             shortcuts: super::shortcuts::ShortcutsUi::new(cx),
+            mcp_tab: Default::default(),
             keepalive,
             attempts,
             initial_delay,
@@ -221,6 +223,17 @@ impl KunTerminalApp {
         let mut settings = self.config_info.state.settings.clone();
         settings.ssh_reconnect.enabled = enabled;
         self.save_preferences(settings, &["sshReconnect"], cx);
+    }
+
+    pub(crate) fn set_mcp_settings_tab(
+        &mut self,
+        tab: super::mcp::McpSettingsTab,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preferences.mcp_tab != tab {
+            self.preferences.mcp_tab = tab;
+            cx.notify();
+        }
     }
 
     pub(crate) fn show_font_license(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
@@ -590,11 +603,45 @@ mod tests {
             assert!(endpoint.exists());
             assert!(!dir.path().join("run/core.json").exists());
             window.render_frame(cx);
+            window.click("mcp-allow-all-commands", cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(crate::app::mcp::t("全部允许", "Allow all"));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(store.load_readonly().state.settings.mcp_allow_all_commands);
+            assert!(cx.global::<State>().allow_all_commands);
+            cx.global_mut::<State>().recent.push_front((
+                "12:00:00".into(),
+                kun_core::mcp::Record {
+                    tool: "list_servers",
+                    server: Some("prod".into()),
+                    status: "OK",
+                    duration_ms: 12,
+                    detail: None,
+                },
+            ));
+            window.render_frame(cx);
+            window.click("mcp-tab-activity", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app.read(cx).preferences.mcp_tab,
+                crate::app::mcp::McpSettingsTab::Activity
+            );
+            window.click("mcp-clear-activity", cx);
+            window.render_frame(cx);
+            assert!(cx.global::<State>().recent.is_empty());
+            window.click("mcp-tab-config", cx);
+            window.render_frame(cx);
+            window.click("mcp-allow-all-commands", cx);
+            window.render_frame(cx);
             window.click("mcp-enabled", cx);
         });
         cx.run_until_parked();
         assert!(!endpoint.exists());
         assert!(!store.load_readonly().state.settings.mcp_enabled);
+        assert!(!store.load_readonly().state.settings.mcp_allow_all_commands);
     }
 
     #[gpui_kit::test]

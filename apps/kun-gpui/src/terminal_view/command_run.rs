@@ -28,13 +28,7 @@ const TIMED_OUT: &str = "等待提示超时，快捷命令已停止";
 const UNEXPECTED: &str = "未收到预期提示，快捷命令已停止";
 const MAX_WAIT_LEN: usize = 512;
 
-fn is_password_prompt(line: &str) -> bool {
-    let Some(label) = line.trim().strip_suffix([':', '：']) else {
-        return false;
-    };
-    let label = label.trim_end();
-    label.eq_ignore_ascii_case("password") || matches!(label, "密码" | "口令")
-}
+use kun_core::switch_user::is_password_prompt;
 
 fn shell_prompt(line: &str) -> bool {
     line.trim_end().ends_with(['$', '#', '%', '>', '❯', '➜'])

@@ -21,13 +21,30 @@ impl Call {
                 .or_else(|| service.as_deref().map(summarize))
                 .or_else(|| (!services.is_empty()).then(|| summarize(&services.join(", ")))),
             Call::RunAction { .. } => grant.action.as_ref().map(|a| {
-                summarize(if a.title.trim().is_empty() {
+                let title = if a.title.trim().is_empty() {
                     &a.name
                 } else {
                     &a.title
-                })
+                };
+                if let Some(switch_cmd) = grant.switch_action.as_ref()
+                    && let Some(target) = crate::switch_user::su_target(switch_cmd)
+                {
+                    summarize(&format!("{title} (→ {target})"))
+                } else if let Some(target) = crate::switch_user::su_target(a) {
+                    summarize(&format!("{title} (→ {target})"))
+                } else {
+                    summarize(title)
+                }
             }),
-            Call::ExecCommand { command, .. } => Some(summarize(command)),
+            Call::ExecCommand { command, .. } => {
+                if let Some(switch_cmd) = grant.switch_action.as_ref()
+                    && let Some(target) = crate::switch_user::su_target(switch_cmd)
+                {
+                    Some(summarize(&format!("{command} (→ {target})")))
+                } else {
+                    Some(summarize(command))
+                }
+            }
             Call::UploadFile {
                 local_path,
                 remote_path,
@@ -42,7 +59,12 @@ impl Call {
                 local_path,
                 ..
             } => Some(summarize(&format!("{remote_path} → {local_path}"))),
-            Call::OpenSession { .. } | Call::OpenTerminal { .. } => None,
+            Call::OpenSession { .. } => None,
+            Call::OpenTerminal { .. } => grant
+                .switch_action
+                .as_ref()
+                .and_then(|cmd| crate::switch_user::su_target(cmd))
+                .map(|target| summarize(&format!("→ {target}"))),
             _ => None,
         }
     }
@@ -52,6 +74,8 @@ impl Call {
     pub(super) fn prepare(
         &self,
         grant: &Grant,
+        switch_user: Option<(String, String)>,
+        action_switch: Option<(String, String)>,
     ) -> Result<(Option<ApprovalKind>, Option<CheckRequest>), &'static str> {
         // Validate again in the desktop, even if a client skipped the stdio adapter.
         let mut check = None;
@@ -116,14 +140,25 @@ impl Call {
                     None
                 }
             }
-            Call::RunAction { .. } => Some(ApprovalKind::Action {
-                command: grant
-                    .action
-                    .as_ref()
-                    .ok_or("NOT_AVAILABLE")?
-                    .command
-                    .clone(),
-            }),
+            Call::RunAction { terminal_id, .. } => {
+                if let Some((action_name, target_user)) = action_switch {
+                    Some(ApprovalKind::SwitchUser {
+                        action_name,
+                        target_user,
+                    })
+                } else {
+                    Some(ApprovalKind::Action {
+                        command: grant
+                            .action
+                            .as_ref()
+                            .ok_or("NOT_AVAILABLE")?
+                            .command
+                            .clone(),
+                        switch_user,
+                        in_terminal: terminal_id.is_some(),
+                    })
+                }
+            }
             Call::ExecCommand {
                 command,
                 return_output,
@@ -136,6 +171,7 @@ impl Call {
                     command: command.clone(),
                     return_output: *return_output,
                     sensitive: crate::sensitive_command(command),
+                    switch_user,
                 })
             }
             Call::UploadFile {
@@ -204,7 +240,7 @@ impl Call {
                 })
             }
             Call::OpenSession { .. } => None,
-            Call::OpenTerminal { .. } => Some(ApprovalKind::TerminalOpen),
+            Call::OpenTerminal { .. } => Some(ApprovalKind::TerminalOpen { switch_user }),
             _ => return Err("INVALID_ARGUMENTS"),
         };
         Ok((approval, check))

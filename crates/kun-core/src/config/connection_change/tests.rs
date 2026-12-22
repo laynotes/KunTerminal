@@ -549,6 +549,42 @@ fn mcp_commands_require_review_after_editing() {
 }
 
 #[test]
+fn mcp_switch_user_grants_require_unchanged_saved_steps_and_password() {
+    let (_dir, store) = fixture(json!({}));
+    let command: kun_proto::CustomCommand = serde_json::from_value(json!({
+        "id":"switch","title":"Switch user","mcpAllowed":true,
+        "steps":[
+            {"id":"root","send":"su - root"},
+            {"id":"password","waitFor":"Password:","secret":true,"send":"initial"},
+            {"id":"target","waitFor":"#","send":"su - deploy"}
+        ]
+    }))
+    .unwrap();
+    let saved = store
+        .update_commands(|state| state.commands.push(command))
+        .unwrap();
+    assert!(!saved.commands[0].mcp_allowed);
+    let edit = |change: fn(&mut kun_proto::CustomCommand)| {
+        let updated = store
+            .update_commands(|state| change(&mut state.commands[0]))
+            .unwrap();
+        assert!(updated.commands[0].steps[1].send.is_empty());
+        updated.commands[0].mcp_allowed
+    };
+    let grant = || edit(|cmd| cmd.mcp_allowed = true);
+    assert!(grant());
+    assert!(edit(|_| {}));
+    assert!(!edit(|cmd| cmd.steps[2].send = "su - ops".into()));
+    assert!(grant());
+    assert!(!edit(|cmd| cmd.steps[1].wait_for = "密码：".into()));
+    assert!(grant());
+    assert!(!edit(|cmd| cmd.steps[1].send = "replacement".into()));
+    assert!(grant());
+    assert!(!edit(|cmd| cmd.steps[0].send = "sudo -i".into()));
+    assert!(!grant());
+}
+
+#[test]
 fn mcp_rechecks_inherited_and_transitive_jump_routes_after_edits() {
     let (_dir, store) = fixture(json!({
         "connections":[

@@ -12,7 +12,8 @@ KunTerminal gives local AI clients 15 [MCP tools](https://modelcontextprotocol.i
 2. In **Settings → MCP server**, turn on **Allow local AI clients** and choose **Copy JSON** or **Copy for Codex**. Access is off by default. Changes take effect immediately.
 3. Merge the copied `kunterminal` entry into your client’s `mcpServers` object. For [Codex](https://developers.openai.com/codex/mcp/), update the `[mcp_servers.kunterminal]` section in `config.toml` instead. Restart the client and check the connection count on the same settings page.
 4. Choose a connection scope and approval policy as described below. Changes take effect across windows and persist after restart.
-5. For `run_action`, save a **Plain** command in **Commands** and choose **More → Allow MCP requests**. This enables the command on **every shared server**. Choose **Revoke MCP access** in the same menu to remove it. One-off commands and uploads do not require a saved quick command.
+5. For `run_action` and user switching, either turn on **Allow all quick commands (including switch-user)** under **Settings → MCP server → Access control**, or choose **More → Allow MCP requests** on individual plain or standard switch-user commands in **Commands**. KunTerminal enters the password over SSH with echo disabled and does not share it with MCP clients.
+6. Use the **Activity** tab to review and clear the last 50 calls since launch.
 
 ### Connection scope
 
@@ -35,13 +36,13 @@ Choose **Settings → MCP server → Access control → Default policy**. Existi
 | Read a remote file or service journal | Ask | Automatic | Automatic |
 | Write, upload, or download with `overwrite: false` | Ask | Automatic | Automatic |
 | Write, upload, or download with `overwrite: true` | Ask | Ask | Automatic |
-| Run a recognized read-only command, saved or one-off | Ask | Automatic | Automatic |
+| Run a recognized read-only command as the SSH user outside an interactive terminal | Ask | Automatic | Automatic |
 | Run any other eligible command | Ask | Ask | Automatic |
-| Open an interactive terminal or send input | Ask | Ask | Automatic |
+| Open an interactive terminal, send input, switch users or run a command as a switched user | Ask | Ask | Automatic |
 
-Standard checks the full command and arguments. For example, `uptime` and `df -h /` run automatically. Unknown commands, unrecognized options, shell expansion, pipes, redirection, and chaining require confirmation. A request with `overwrite: true` asks for approval in Standard even if the destination does not yet exist.
+Standard checks the full command and arguments. For example, `uptime` and `df -h /` run automatically as the SSH user outside an interactive terminal. Unknown commands, unrecognized options, shell expansion, pipes, redirection, and chaining require confirmation. A request with `overwrite: true` asks for approval in Standard even if the destination does not yet exist.
 
-Selecting **Open** displays a warning. Choose **Enable open mode** once to allow automatic execution, including shell commands, transfers, and file replacement. All clients with access to the endpoint can act with the shared SSH account’s permissions. Combining a global default of Open with **Allow all SSH connections** extends this to future saved servers. Only use this combination with trusted clients and low-privilege accounts.
+Selecting **Open** displays a warning. Choose **Enable open mode** once to allow automatic execution, including shell commands, transfers, and file replacement. All clients with access to the endpoint can run commands as the shared SSH account or as the target user of an authorized switch-user action. Combining a global default of Open with **Allow all SSH connections** extends this to future saved servers. Only use this combination with trusted clients and low-privilege accounts.
 
 All presets retain shared-server and quick-command checks, SSH host fingerprint verification, file path restrictions, size limits, and timeouts. The AI client can still ask for its own approvals. When a connection’s effective policy changes, reopen its reusable sessions and terminals before sending more commands.
 
@@ -79,10 +80,10 @@ Ask the client to “Check disk usage and Nginx status on the staging gateway.�
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `list_servers` | `{}` | Each entry in `servers` contains `id`, `name`, `host`, `ip`, `port`, and `actions`. Each action has an `id` and a `name`. |
+| `list_servers` | `{}` | Each entry in `servers` contains `id`, `name`, `host`, `ip`, `port`, `actions` and optional `defaultSwitchActionId`. Each action includes `id`, `name`, `kind` (`command` or `switch_user`) and optional `targetUser`. |
 | `check_server` | `serverId`, optional `service`, `services`, `mounts`, `topProcesses`, `journal` | CPU usage, memory, root and extra mount usage, load averages, optional service states, top processes by CPU, and redacted journal lines. |
-| `run_action` | `serverId`, `actionId` | Runs an enabled quick command and returns `exitCode` and `success` only. |
-| `exec_command` | `serverId`, `command`, optional `returnOutput`, `sessionId` | Runs a one-off command and returns `exitCode`, `success`, `outputStatus`, and optional filtered output (up to 16 KiB). |
+| `run_action` | `serverId`, `actionId`, optional `terminalId` or `switchActionId` | Regular commands return `exitCode` and `success` by default. Use either `switchActionId` to run as the target user or `terminalId` to run in an existing terminal. A `switch_user` action requires `terminalId`. |
+| `exec_command` | `serverId`, `command`, optional `returnOutput`, `sessionId`, `switchActionId` | Runs a one-off command (optionally as the user selected by `switchActionId`) and returns `exitCode`, `success`, `outputStatus`, and optional filtered output (up to 16 KiB). |
 | `upload_file` | `serverId`, `localPath`, `remotePath`, optional `overwrite` | Uploads one local file via SFTP and returns `success` and the number of `bytes` transferred. |
 | `read_file` | `serverId`, `remotePath`, optional `maxBytes` | Reads one remote UTF-8 text file (16 KiB default, 64 KiB maximum). Rejects symlinks, directories, binary data, and secret paths. |
 | `write_file` | `serverId`, `remotePath`, `content`, optional `overwrite` | Creates or replaces one remote text file (up to 64 KiB). New files use mode 0600; replacement needs atomic rename support. |
@@ -90,7 +91,7 @@ Ask the client to “Check disk usage and Nginx status on the staging gateway.�
 | `download_file` | `serverId`, `remotePath`, `localPath`, optional `overwrite` | Downloads one regular file (up to 64 MiB) to the computer running KunTerminal. |
 | `open_session` | `serverId` | Opens a reusable SSH session and returns a `sessionId`. It expires after 15 minutes idle, on close, or when access is revoked. |
 | `close_session` | `sessionId` | Closes a session. Returns `closed: false` for unknown or already closed IDs. |
-| `open_terminal` | `serverId` | Opens an interactive PTY shell and returns a `terminalId`. |
+| `open_terminal` | `serverId`, optional `switchActionId` | Opens an interactive PTY shell (optionally switching users on the server) and returns a `terminalId` plus optional `currentUser`. |
 | `send_terminal_input` | `terminalId`, `input` | Sends text verbatim without adding a newline and returns redacted output collected for up to 1.5 seconds. |
 | `read_terminal_output` | `terminalId` | Reads buffered terminal output without confirmation, capped at 16 KiB. |
 | `close_terminal` | `terminalId` | Closes the terminal. Returns `closed`. |
@@ -142,7 +143,7 @@ Strict and Standard ask before `open_terminal` and each `send_terminal_input` ca
 The server also advertises `resources` and `prompts`:
 
 - `resources/list` exposes `kunterminal://servers` (the same sanitized JSON as `list_servers`) and `kunterminal://commands` (allowed quick commands). `resources/read` returns these read-only snapshots without connecting or prompting; errors use code `-32002` when the service is disabled or unavailable.
-- `prompts/list` exposes one prompt per allowed quick command, with the action ID as `name` and a required `serverId` argument. `prompts/get` returns one message telling the client to call `run_action`. Retrieving the prompt does not execute the command. The approval policy applies when the client calls the tool.
+- `prompts/list` exposes one prompt per allowed quick command, with the action ID as `name` and a required `serverId` argument. `prompts/get` returns a message suggesting `run_action` for regular commands or `open_terminal` with `switchActionId` for switch-user actions. Retrieving the prompt does not execute the command. The approval policy applies when the client calls the tool.
 
 ### Run a saved quick command
 
@@ -150,7 +151,7 @@ The server also advertises `resources` and `prompts`:
 { "serverId": "<server-id>", "actionId": "<action-id>" }
 ```
 
-The client selects an action by ID. A named, single-line command of up to 4096 UTF-8 bytes is eligible; control characters are rejected. Shell syntax such as pipes, variables, and chaining is allowed. Strict and Standard display the full command for review when it uses this syntax. Interactive and password steps are unsupported. Changing the name or command text requires fresh authorization. Use `uptime` on a test server to verify the selected policy.
+The client selects an action by ID. Regular commands must have a name and fit on one line of up to 4096 UTF-8 bytes without control characters. Shell syntax such as pipes, variables, and chaining is allowed. Strict and Standard display the full command for review when it uses this syntax. The standard switch-user template is the only supported multi-step action. The server needs Bash and a version of `su` that supports `--session-command`. Changing the name, command text, steps or password revokes individual authorization. Use `uptime` on a test server to verify the selected policy.
 
 ### Request a one-off command
 
@@ -189,7 +190,7 @@ All statuses mean the command ran. Never retry solely because output is missing.
 - Turning off the MCP server or quitting KunTerminal stops access. If the app keeps running in the background after you close its windows, checks remain available. Operations that require confirmation cannot run without a window. Automatic operations remain available.
 - The client launches the app in [MCP stdio](https://modelcontextprotocol.io/specification/latest/basic/transports/stdio) bridge mode. Persistent background sessions are optional. The desktop app uses a separate loopback TCP port and random token recorded in `run/mcp.json` under the configuration directory. The interface cannot control existing terminals or accept host fingerprints.
 - Local processes under your OS account that can read this endpoint file share the same permissions. Enable access only for trusted clients. Limit any separate file, shell, and desktop permissions. Clients may send server details, file paths, commands, and tool results to cloud models.
-- KunTerminal rechecks authorization after approval, before execution, during file transfers, around session reuse and terminal input, and before returning results. Commands use independent non-interactive SSH channels and skip configured login commands, terminal aliases, user switching, and automatic port forwarding. Interactive terminals use separate channels and follow the selected policy.
+- KunTerminal rechecks authorization after approval, before execution, during file transfers, around session reuse and terminal input, and before returning results. By default, commands use independent non-interactive SSH channels and skip configured login commands, terminal aliases, user switching and automatic port forwarding. Commands with `switchActionId` or `terminalId` use a terminal and follow the selected approval policy.
 - The MCP settings page keeps the time, tool, target display name, status, duration, and a short summary (quick command name, command text, service name, or file paths) for the last 50 calls in memory. Output text is not stored. This history clears when the app exits.
 
 ## Troubleshooting

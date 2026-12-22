@@ -52,7 +52,7 @@ async fn presence_is_authenticated_and_the_endpoint_is_replaced_on_restart() {
     assert_eq!(
         result,
         json!({"servers":[{"id":id,"name":"cluster","host":"private.invalid","ip":null,"port":22,"actions":[
-            {"id": item["actions"][0]["id"], "name":"Release"}
+            {"id": item["actions"][0]["id"], "name":"Release", "kind":"command"}
         ]}]})
     );
     assert!(!result.to_string().contains("internal-id"));
@@ -101,6 +101,8 @@ async fn cancellation_invalidates_pending_approval_and_never_replays_it() {
             .as_str()
             .unwrap()
             .into(),
+        terminal_id: None,
+        switch_action_id: None,
     };
     let request_stop = stop.clone();
     let config = store.clone();
@@ -217,6 +219,7 @@ fn broker_rejects_invalid_operations_before_approval_or_ssh() {
             command: line.into(),
             return_output: true,
             session_id: None,
+            switch_action_id: None,
         };
         assert_eq!(send(call), Err("INVALID_COMMAND".into()));
     }
@@ -234,13 +237,61 @@ fn broker_rejects_invalid_operations_before_approval_or_ssh() {
             server_id: "unshared".into(),
             command: "uptime".into(),
             return_output: false,
-            session_id: None
+            session_id: None,
+            switch_action_id: None,
         }),
         Err("NOT_AVAILABLE".into())
     );
     while let Ok(event) = events.try_recv() {
         assert!(matches!(event, Event::Record(_)));
     }
+}
+
+#[test]
+fn allow_all_commands_exposes_plain_and_switch_user_actions_without_secrets() {
+    let (_dir, store) = sample();
+    let mut saved = store.ssh_snapshot().unwrap();
+    saved.settings.mcp_allow_all_commands = true;
+    saved.commands.commands[0].mcp_allowed = false;
+    saved.commands.commands.push(kun_proto::CustomCommand {
+        id: "su-deploy".into(),
+        title: "Switch deploy".into(),
+        steps: vec![
+            kun_proto::CommandStep {
+                id: "s1".into(),
+                send: "su - root".into(),
+                ..Default::default()
+            },
+            kun_proto::CommandStep {
+                id: "s2".into(),
+                wait_for: "Password:".into(),
+                send: "enc:v1:super-secret-value".into(),
+                secret: true,
+            },
+            kun_proto::CommandStep {
+                id: "s3".into(),
+                wait_for: "#".into(),
+                send: "su - deploy".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+    saved.connections[0].login_command_id = "su-deploy".into();
+    fs::write(store.path(), serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (_service, _events) = Service::start(store.clone()).unwrap();
+    let result = request(&store, Call::ListServers, &AtomicBool::new(false)).unwrap();
+    let server = &result["servers"][0];
+    let actions = server["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 3);
+    assert_eq!(actions[0]["kind"], "command");
+    assert_eq!(actions[1]["kind"], "command");
+    assert_eq!(actions[2]["kind"], "switch_user");
+    assert_eq!(actions[2]["targetUser"], "deploy");
+    assert_eq!(server["defaultSwitchActionId"], actions[2]["id"]);
+    assert!(!result.to_string().contains("super-secret-value"));
+    assert!(!result.to_string().contains("enc:v1:"));
+    assert!(!result.to_string().contains("su - root"));
 }
 
 #[test]

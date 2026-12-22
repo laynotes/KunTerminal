@@ -13,8 +13,19 @@ impl ApprovalKind {
                 Self::WriteFile { overwrite, .. }
                 | Self::Upload { overwrite, .. }
                 | Self::Download { overwrite, .. } => *overwrite,
-                Self::Action { command } | Self::Exec { command, .. } => !routine_command(command),
-                Self::TerminalOpen | Self::TerminalInput { .. } => true,
+                Self::Action {
+                    command,
+                    switch_user,
+                    in_terminal,
+                } => *in_terminal || switch_user.is_some() || !routine_command(command),
+                Self::Exec {
+                    command,
+                    switch_user,
+                    ..
+                } => switch_user.is_some() || !routine_command(command),
+                Self::TerminalOpen { .. }
+                | Self::TerminalInput { .. }
+                | Self::SwitchUser { .. } => true,
             },
         }
     }
@@ -182,6 +193,33 @@ mod tests {
             verify(
                 ApprovalKind::Action {
                     command: command.into(),
+                    switch_user: None,
+                    in_terminal: false,
+                },
+                manual,
+            );
+            verify(
+                ApprovalKind::Action {
+                    command: command.into(),
+                    switch_user: Some(("Switch deploy".into(), "deploy".into())),
+                    in_terminal: false,
+                },
+                true,
+            );
+            verify(
+                ApprovalKind::Action {
+                    command: command.into(),
+                    switch_user: None,
+                    in_terminal: true,
+                },
+                true,
+            );
+            verify(
+                ApprovalKind::Exec {
+                    command: command.into(),
+                    return_output: true,
+                    sensitive: false,
+                    switch_user: None,
                 },
                 manual,
             );
@@ -190,8 +228,9 @@ mod tests {
                     command: command.into(),
                     return_output: true,
                     sensitive: false,
+                    switch_user: Some(("Switch deploy".into(), "deploy".into())),
                 },
-                manual,
+                true,
             );
         }
         for overwrite in [false, true] {
@@ -235,7 +274,20 @@ mod tests {
             },
             false,
         );
-        verify(ApprovalKind::TerminalOpen, true);
+        verify(ApprovalKind::TerminalOpen { switch_user: None }, true);
+        verify(
+            ApprovalKind::TerminalOpen {
+                switch_user: Some(("Switch deploy".into(), "deploy".into())),
+            },
+            true,
+        );
+        verify(
+            ApprovalKind::SwitchUser {
+                action_name: "Switch deploy".into(),
+                target_user: "deploy".into(),
+            },
+            true,
+        );
         verify(
             ApprovalKind::TerminalInput {
                 input: "pwd".into(),
@@ -281,8 +333,13 @@ mod tests {
         }))
         .unwrap();
         let grant = |id: &str| {
-            Broker::resolve_grant(&state, |c| c.id == id, None::<fn(&CustomCommand) -> bool>)
-                .unwrap()
+            Broker::resolve_grant(
+                &state,
+                |c| c.id == id,
+                None::<fn(&CustomCommand) -> bool>,
+                None::<fn(&CustomCommand) -> bool>,
+            )
+            .unwrap()
         };
         let one = grant("one");
         let two = grant("two");

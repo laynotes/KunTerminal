@@ -372,6 +372,9 @@ pub struct Settings {
     /// A live overlay, independent of saved per-connection grants.
     #[serde(default)]
     pub mcp_allow_all_ssh: bool,
+    /// A live overlay allowing all eligible quick commands (including standard switch-user).
+    #[serde(default)]
+    pub mcp_allow_all_commands: bool,
     #[serde(default)]
     pub mcp_policy: McpPolicy,
     /// Shortcut overrides keyed by shortcut id, e.g. `{"findInTerminal": "ctrl-alt-f"}`.
@@ -399,6 +402,7 @@ impl Default for Settings {
             background_session_service: false,
             mcp_enabled: false,
             mcp_allow_all_ssh: false,
+            mcp_allow_all_commands: false,
             mcp_policy: McpPolicy::default(),
             keybindings: BTreeMap::new(),
             ai: AIProviderSettings::default(),

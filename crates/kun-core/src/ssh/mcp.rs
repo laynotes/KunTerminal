@@ -22,6 +22,14 @@ pub(crate) struct Preview {
 
 impl Preview {
     pub(crate) fn from_bytes(data: &[u8], route: &SavedSshRoute) -> Self {
+        Self::from_bytes_with_secrets(data, route, &[])
+    }
+
+    pub(crate) fn from_bytes_with_secrets(
+        data: &[u8],
+        route: &SavedSshRoute,
+        extra_secrets: &[&str],
+    ) -> Self {
         const LIMIT: usize = 16 * 1024;
         let Ok(text) = std::str::from_utf8(data) else {
             return Self::default();
@@ -36,12 +44,14 @@ impl Preview {
             .iter()
             .chain([&route.target])
             .flat_map(|c| [&c.password, &c.passphrase, &c.private_key_path])
+            .map(String::as_str)
+            .chain(extra_secrets.iter().copied())
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>();
         let mut safe = String::new();
         for line in text.lines() {
             if crate::sensitive_command(line)
-                || credentials.iter().any(|s| line.contains(s.as_str()))
+                || credentials.iter().any(|s| line.contains(s))
                 || line
                     .chars()
                     .any(|c| c != '\t' && crate::mcp::unsafe_char(c))
@@ -623,6 +633,93 @@ impl TerminalChannel {
             .map_err(|_| "SSH_FAILED")
     }
 
+    pub(crate) async fn switch_user(
+        &mut self,
+        target: &str,
+        password: &str,
+        authorized: impl Fn() -> bool,
+    ) -> Result<(), &'static str> {
+        if self.closed {
+            return Err("TERMINAL_CLOSED");
+        }
+        if !crate::switch_user::valid_su_user(target) {
+            return Err("INVALID_ARGUMENTS");
+        }
+        // Let any initial login banner settle before sending the handshake script.
+        let _ = self
+            .collect(
+                Duration::from_millis(300),
+                Duration::from_millis(120),
+                MAX_OUTPUT,
+            )
+            .await;
+        self.buffer.clear();
+        if self.closed {
+            return Err("TERMINAL_CLOSED");
+        }
+        if !authorized() {
+            return Err("NOT_AVAILABLE");
+        }
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let line = format!(
+            "{}\n",
+            crate::switch_user::su_interactive_script(target, &nonce, "")
+        );
+        self.send(&line).await?;
+        let mut observer = crate::switch_user::SuSwitchObserver::new(target, &nonce);
+        let mut parser = vte::Parser::new();
+        let mut sent_password = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if !authorized() {
+                return Err("AUTHORIZATION_CHANGED");
+            }
+            let msg = timeout_at(deadline, self.channel.wait())
+                .await
+                .map_err(|_| "TIMEOUT")?;
+            let bytes = match msg {
+                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    data
+                }
+                Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => {
+                    self.closed = true;
+                    return Err("SWITCH_USER_FAILED");
+                }
+                Some(_) => continue,
+            };
+            match observer.observe(&mut parser, &bytes) {
+                crate::switch_user::SwitchSignal::Waiting => {}
+                crate::switch_user::SwitchSignal::Ready => {
+                    if sent_password {
+                        return Err("SWITCH_USER_FAILED");
+                    }
+                    if !authorized() {
+                        return Err("AUTHORIZATION_CHANGED");
+                    }
+                    sent_password = true;
+                    self.send(&format!("{password}\n")).await?;
+                }
+                crate::switch_user::SwitchSignal::Verified => {
+                    let _ = self
+                        .collect(
+                            Duration::from_millis(150),
+                            Duration::from_millis(80),
+                            MAX_OUTPUT,
+                        )
+                        .await;
+                    self.buffer.clear();
+                    return Ok(());
+                }
+                crate::switch_user::SwitchSignal::Failed(err) => return Err(err.code()),
+            }
+        }
+    }
+
+    pub(crate) async fn close(&mut self) {
+        self.closed = true;
+        let _ = timeout(Duration::from_millis(300), self.channel.close()).await;
+    }
+
     /// Drain buffered and newly arrived output. Waits up to `wait` for the
     /// first byte and stops after `idle` quiet time once output starts.
     pub(crate) async fn collect(
@@ -686,6 +783,139 @@ fn append_capped(out: &mut Vec<u8>, buffer: &mut VecDeque<u8>, data: &[u8], limi
     while buffer.len() > MAX_OUTPUT {
         buffer.pop_back();
     }
+}
+
+pub(crate) async fn execute_switched(
+    route: SavedSshRoute,
+    known_hosts: &Path,
+    target: &str,
+    password: &str,
+    command: &str,
+    preview: Option<&mut Preview>,
+    authorized: impl Fn() -> bool,
+    shared: Option<&AuthenticatedSsh>,
+) -> Response {
+    if !crate::switch_user::valid_su_user(target) {
+        return Err("INVALID_ARGUMENTS");
+    }
+    let mut live_route = None;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let ssh = match shared {
+        Some(ssh) => ssh,
+        None => {
+            let connected = timeout_at(deadline, connect(&route, known_hosts))
+                .await
+                .map_err(|_| "TIMEOUT")??;
+            live_route = Some(connected);
+            live_route.as_ref().expect("route present")
+        }
+    };
+    let mut channel = TerminalChannel::open(ssh).await?;
+    let result = async {
+        let _ = channel
+            .collect(
+                Duration::from_millis(300),
+                Duration::from_millis(120),
+                MAX_OUTPUT,
+            )
+            .await;
+        channel.buffer.clear();
+        if channel.closed {
+            return Err("TERMINAL_CLOSED");
+        }
+        if !authorized() {
+            return Err("NOT_AVAILABLE");
+        }
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let line = format!(
+            "{}\n",
+            crate::switch_user::su_exec_script(target, &nonce, command)
+        );
+        let mut observer = crate::switch_user::SuExecObserver::new(&nonce, MAX_OUTPUT);
+        let mut sent_password = false;
+        channel.send(&line).await?;
+        let auth_deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            // Root skips the password prompt. Once the command starts, use
+            // the execution deadline even when no password was needed.
+            let dispatched = sent_password || observer.is_running();
+            if !authorized() {
+                return Err(if dispatched {
+                    UNKNOWN
+                } else {
+                    "AUTHORIZATION_CHANGED"
+                });
+            }
+            let step_deadline = if dispatched {
+                deadline
+            } else {
+                deadline.min(auth_deadline)
+            };
+            let msg = timeout_at(step_deadline, channel.channel.wait())
+                .await
+                .map_err(|_| if dispatched { UNKNOWN } else { "TIMEOUT" })?;
+            let bytes = match msg {
+                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    data
+                }
+                Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => {
+                    channel.closed = true;
+                    return Err(if dispatched {
+                        UNKNOWN
+                    } else {
+                        "SWITCH_USER_FAILED"
+                    });
+                }
+                Some(_) => continue,
+            };
+            match observer.feed(&bytes) {
+                crate::switch_user::ExecSignal::Waiting => {}
+                crate::switch_user::ExecSignal::Ready => {
+                    if sent_password {
+                        return Err("SWITCH_USER_FAILED");
+                    }
+                    if !authorized() {
+                        return Err("AUTHORIZATION_CHANGED");
+                    }
+                    sent_password = true;
+                    channel.send(&format!("{password}\n")).await?;
+                }
+                crate::switch_user::ExecSignal::Finished(exit) => {
+                    if observer.overflowed() {
+                        return Err(UNKNOWN);
+                    }
+                    let raw = observer.take_output();
+                    if let Some(slot) = preview {
+                        *slot = Preview::from_bytes_with_secrets(&raw, &route, &[password]);
+                    }
+                    return Ok(json!({
+                        "exitCode": exit,
+                        "success": exit == 0,
+                        "switchedUser": target,
+                    }));
+                }
+                crate::switch_user::ExecSignal::Failed(err) => {
+                    return Err(err.code());
+                }
+            }
+            if observer.overflowed() {
+                return Err(UNKNOWN);
+            }
+        }
+    }
+    .await;
+    channel.close().await;
+    if let Some(ssh) = live_route {
+        let _ = timeout(Duration::from_millis(400), async {
+            let _ = ssh
+                .handle
+                .disconnect(Disconnect::ByApplication, "done", "en")
+                .await;
+            disconnect_jump_handles(ssh.jump_handles).await;
+        })
+        .await;
+    }
+    result
 }
 
 #[cfg(test)]

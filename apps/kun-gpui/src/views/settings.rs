@@ -289,7 +289,9 @@ pub fn render_settings_view(
                                 SettingsTab::Diagnostics => {
                                     preferences.diagnostics.render(theme, app, window)
                                 }
-                                SettingsTab::Mcp => mcp::render(theme, app, cx),
+                                SettingsTab::Mcp => {
+                                    mcp::render(theme, preferences.mcp_tab, app, cx)
+                                }
                                 SettingsTab::About => div()
                                     .flex()
                                     .flex_col()

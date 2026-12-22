@@ -415,24 +415,32 @@ impl ConfigStore {
             .map(Some)
     }
 
-    fn resolve_command(
+    pub(crate) fn decrypt_command_secrets(
         &self,
-        raw: &Map<String, Value>,
-        id: &str,
+        command: &CustomCommand,
     ) -> Result<CustomCommand, CoreError> {
-        let mut command = parse_commands(raw)?
-            .commands
-            .into_iter()
-            .find(|command| !id.trim().is_empty() && command.id == id)
-            .ok_or_else(|| CoreError::Validation("找不到指定的快捷命令".into()))?;
-        for step in command.steps.iter_mut().filter(|step| step.secret) {
+        let mut resolved = command.clone();
+        for step in resolved.steps.iter_mut().filter(|step| step.secret) {
             if !step.send.starts_with(ENCRYPTED_SECRET_PREFIX) {
                 return Err(CoreError::Validation("请重新设置快捷命令密码".into()));
             }
             step.send = decrypt_secret(self.config_dir(), &step.send)
                 .map_err(|_| CoreError::Internal("解密快捷命令密码失败".into()))?;
         }
-        Ok(command)
+        Ok(resolved)
+    }
+
+    fn resolve_command(
+        &self,
+        raw: &Map<String, Value>,
+        id: &str,
+    ) -> Result<CustomCommand, CoreError> {
+        let command = parse_commands(raw)?
+            .commands
+            .into_iter()
+            .find(|command| !id.trim().is_empty() && command.id == id)
+            .ok_or_else(|| CoreError::Validation("找不到指定的快捷命令".into()))?;
+        self.decrypt_command_secrets(&command)
     }
 
     pub fn update_commands(
@@ -450,23 +458,13 @@ impl ConfigStore {
         }
         commands.validate_aliases().map_err(CoreError::Validation)?;
         for command in &mut commands.commands {
-            // Action consent is tied to the exact saved name and body. It may
-            // only be granted to an existing command, never a new copy.
-            if command.mcp_allowed {
-                command.mcp_allowed = crate::mcp_command_eligible(command)
-                    && stored.commands.iter().any(|old| {
-                        old.id == command.id
-                            && old.command == command.command
-                            && old.title == command.title
-                            && old.name == command.name
-                            && old.steps.is_empty()
-                    });
-            }
-            if command.steps.is_empty() {
+            if command.steps.is_empty() && !command.mcp_allowed {
                 continue;
             }
-            command.command.clear();
             let prior = stored.commands.iter().find(|old| old.id == command.id);
+            if !command.steps.is_empty() {
+                command.command.clear();
+            }
             let mut ids = HashSet::new();
             for step in &mut command.steps {
                 if command.id.trim().is_empty()
@@ -491,6 +489,17 @@ impl ConfigStore {
                     encrypt_plaintext(self.config_dir(), &step.send)
                         .map_err(|_| CoreError::Internal("加密快捷命令密码失败".into()))?
                 };
+            }
+            // Compare after restoring masked steps. Unchanged passwords reuse
+            // their saved ciphertext, while a replacement requires new consent.
+            if command.mcp_allowed {
+                command.mcp_allowed = crate::mcp_command_eligible(command)
+                    && prior.is_some_and(|old| {
+                        old.command == command.command
+                            && old.title == command.title
+                            && old.name == command.name
+                            && old.steps == command.steps
+                    });
             }
         }
         let remaining: HashSet<_> = commands.commands.iter().map(|c| c.id.as_str()).collect();

@@ -34,34 +34,51 @@ impl TerminalWorkspace {
             self.set_mcp_command_access(&command, false, window, cx);
             return;
         }
-        if !kun_core::mcp_command_eligible(&command) {
+        let Some(kind) = kun_core::mcp_command_kind(&command) else {
             let message = if english() {
-                "Use a named, single-line command without interactive prompts or control characters. Shell syntax is supported."
+                "Use a named single-line command or the standard switch-user template. Custom multi-step prompts and control characters are not supported."
             } else {
-                "请选择有名称的单行命令，不支持交互式步骤和控制字符。可使用管道等 Shell 语法。"
+                "请选择有名称的单行命令或标准「切换用户」命令，不支持其他自定义交互步骤和控制字符。"
             };
             window.push_notification(warning_notification(message, cx), cx);
             return;
-        }
-        let (title, note, action) = if english() {
-            (
-                "Allow MCP clients to request this command on any shared server?",
-                "Clients can see its name. Check for sensitive information. Depending on your MCP policy, this command can run without further approval.",
-                "Allow",
-            )
-        } else {
-            (
-                "允许 MCP 客户端在所有已授权服务器上申请执行此命令？",
-                "客户端可看到命令名称。请确认不含敏感信息。根据当前 MCP 限制程度，命令可能无需再次确认即可执行。",
-                "允许",
-            )
+        };
+        let (title, note, action, body_line) = match kind {
+            kun_core::McpCommandKind::Command => (
+                if english() {
+                    "Allow MCP clients to request this command on any shared server?"
+                } else {
+                    "允许 MCP 客户端在所有已授权服务器上申请执行此命令？"
+                },
+                if english() {
+                    "Clients can see its name. Check for sensitive information. Depending on your MCP policy, this command can run without further approval."
+                } else {
+                    "客户端可看到命令名称。请确认不含敏感信息。根据当前 MCP 限制程度，命令可能无需再次确认即可执行。"
+                },
+                if english() { "Allow" } else { "允许" },
+                command.command.clone(),
+            ),
+            kun_core::McpCommandKind::SwitchUser { target } => (
+                if english() {
+                    "Allow MCP clients to use this switch-user command on shared servers?"
+                } else {
+                    "允许 MCP 客户端在已授权服务器上调用此切换用户命令？"
+                },
+                if english() {
+                    "KunTerminal enters the password over SSH with echo disabled and does not share it with clients. On connections set to Open, clients can elevate automatically."
+                } else {
+                    "桌面端通过 SSH 无回显输入密码，不会发送给客户端。在设为「放开」的服务器上，客户端可自动提权执行。"
+                },
+                if english() { "Allow" } else { "允许" },
+                format!("su - root → su - {target}"),
+            ),
         };
         let name = if command.title.is_empty() {
             &command.name
         } else {
             &command.title
         };
-        let details = format!("{name}\n{}\n\n{note}", command.command);
+        let details = format!("{name}\n{body_line}\n\n{note}");
         let answer = window.prompt(
             PromptLevel::Warning,
             title,

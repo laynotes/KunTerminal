@@ -51,16 +51,21 @@ pub fn sensitive_command(text: &str) -> bool {
         })
 }
 
-/// Saved actions require a name, a single bounded command line, and no
-/// interactive or password steps. The broker applies the desktop preset to
-/// the saved command text and to one-off commands using the same rules.
-pub fn mcp_command_eligible(command: &CustomCommand) -> bool {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpCommandKind {
+    Command,
+    SwitchUser { target: String },
+}
+
+/// Saved actions require a name and either a single bounded command line or
+/// the standard 3-step switch-user template. Arbitrary multi-step sequences
+/// remain excluded.
+pub fn mcp_command_kind(command: &CustomCommand) -> Option<McpCommandKind> {
     let title = if command.title.trim().is_empty() {
         &command.name
     } else {
         &command.title
     };
-    let line = &command.command;
     let clean = |text: &str| {
         !text.chars().any(|c| {
             c.is_control()
@@ -71,14 +76,23 @@ pub fn mcp_command_eligible(command: &CustomCommand) -> bool {
                 )
         })
     };
-    !command.id.trim().is_empty()
-        && command.steps.is_empty()
-        && !title.trim().is_empty()
-        && title.len() <= 256
-        && clean(title)
-        && !line.trim().is_empty()
-        && line.len() <= 4096
-        && clean(line)
+    if command.id.trim().is_empty() || title.trim().is_empty() || title.len() > 256 || !clean(title)
+    {
+        return None;
+    }
+    if command.steps.is_empty() {
+        let line = &command.command;
+        (!line.trim().is_empty() && line.len() <= 4096 && clean(line))
+            .then_some(McpCommandKind::Command)
+    } else {
+        crate::switch_user::su_target(command).map(|target| McpCommandKind::SwitchUser {
+            target: target.to_owned(),
+        })
+    }
+}
+
+pub fn mcp_command_eligible(command: &CustomCommand) -> bool {
+    mcp_command_kind(command).is_some()
 }
 
 #[cfg(test)]
@@ -96,6 +110,31 @@ mod tests {
         };
         assert!(mcp_command_eligible(&cmd));
         cmd.steps.push(CommandStep::default());
+        assert!(!mcp_command_eligible(&cmd));
+        cmd.steps = vec![
+            CommandStep {
+                send: "su - root".into(),
+                ..Default::default()
+            },
+            CommandStep {
+                wait_for: "Password:".into(),
+                secret: true,
+                ..Default::default()
+            },
+            CommandStep {
+                wait_for: "#".into(),
+                send: "su - deploy".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            mcp_command_kind(&cmd),
+            Some(McpCommandKind::SwitchUser {
+                target: "deploy".into()
+            })
+        );
+        assert!(mcp_command_eligible(&cmd));
+        cmd.steps[0].send = "sudo -i".into();
         assert!(!mcp_command_eligible(&cmd));
         cmd.steps.clear();
         for line in [

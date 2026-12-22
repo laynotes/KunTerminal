@@ -209,6 +209,7 @@ struct CommandItem {
     builtin: bool,
     interactive: bool,
     mcp_allowed: bool,
+    mcp_eligible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,6 +238,7 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
             builtin: true,
             interactive: false,
             mcp_allowed: false,
+            mcp_eligible: false,
         })
         .collect();
     let mut groups = vec![CommandGroupView {
@@ -307,6 +309,7 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
             builtin: false,
             interactive: !command.steps.is_empty(),
             mcp_allowed: command.mcp_allowed,
+            mcp_eligible: kun_core::mcp_command_eligible(command),
         });
     }
     for group in &mut groups {
@@ -1646,6 +1649,11 @@ impl TerminalWorkspace {
         let item_title = item.title.clone();
         let builtin = item.builtin;
         let mcp_allowed = item.mcp_allowed;
+        let mcp_eligible = item.mcp_eligible;
+        let mcp_global = cx
+            .try_global::<crate::app::mcp::State>()
+            .is_some_and(|s| s.allow_all_commands);
+        let mcp_effective = mcp_eligible && (mcp_allowed || mcp_global);
         let confirming_delete = !builtin
             && matches!(
                 &self.command_panel.pending_delete,
@@ -1687,16 +1695,22 @@ impl TerminalWorkspace {
                             }),
                     )
                 });
-                let menu = menu.when(!builtin && !interactive, |menu| {
+                let menu = menu.when(!builtin && mcp_eligible, |menu| {
                     let owner = workspace.clone();
                     let command_id = id.clone();
-                    menu.item(PopupMenuItem::new(mcp::access_label(mcp_allowed)).on_click(
-                        move |_, window, cx| {
-                            let _ = owner.update(cx, |ws, cx| {
-                                ws.toggle_mcp_command(&command_id, !mcp_allowed, window, cx)
-                            });
-                        },
-                    ))
+                    menu.item(
+                        PopupMenuItem::new(mcp::access_label(mcp_allowed))
+                            .icon(Icon::new(if mcp_allowed {
+                                IconName::Unlink
+                            } else {
+                                IconName::Link
+                            }))
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |ws, cx| {
+                                    ws.toggle_mcp_command(&command_id, !mcp_allowed, window, cx)
+                                });
+                            }),
+                    )
                 });
                 menu.item(
                     PopupMenuItem::new(if builtin {
@@ -1709,6 +1723,7 @@ impl TerminalWorkspace {
                     } else {
                         IconName::Trash
                     }))
+                    .when(!builtin, |item| item.danger())
                     .on_click(move |_, _, cx| {
                         let _ = app.update(cx, |workspace, cx| {
                             let id = id.clone();
@@ -1802,7 +1817,7 @@ impl TerminalWorkspace {
                             .when(!session_active, |el| el.text_color(theme.secondary_text()))
                             .child(item.title),
                     )
-                    .when(mcp_allowed, |el| {
+                    .when(mcp_effective, |el| {
                         el.child(crate::views::controls::mcp_badge(theme, None))
                     }),
             )

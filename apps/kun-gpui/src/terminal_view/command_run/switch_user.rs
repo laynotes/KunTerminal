@@ -1,43 +1,10 @@
 //! The su template uses a single server-side control flow. The password
 //! receiver signals readiness with a fresh OSC, never a translated prompt.
-use kun_proto::CustomCommand;
 use uuid::Uuid;
 use vte::Perform;
 
 use super::super::internal_script;
-use super::is_password_prompt;
-
-// This name is the only user-controlled word in two nested shell commands.
-// Keep it to one literal account name, never an option, expansion or script.
-pub(crate) fn valid_su_user(user: &str) -> bool {
-    matches!(
-        user.as_bytes().first(),
-        Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
-    ) && user.len() <= 128
-        && user
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
-}
-
-/// Recognize the existing template even in the redacted editor. The first
-/// version accepted "出现#" literally. Do not reinterpret custom sequences.
-pub(crate) fn su_target(command: &CustomCommand) -> Option<&str> {
-    let [start, password, target] = command.steps.as_slice() else {
-        return None;
-    };
-    if start.secret
-        || !password.secret
-        || target.secret
-        || !start.wait_for.trim().is_empty()
-        || start.send.trim() != "su - root"
-        || !is_password_prompt(&password.wait_for)
-        || !matches!(target.wait_for.trim(), "#" | "出现#" | "出现 #")
-    {
-        return None;
-    }
-    let user = target.send.trim().strip_prefix("su - ")?;
-    valid_su_user(user).then_some(user)
-}
+pub(crate) use kun_core::switch_user::{su_target, valid_su_user};
 
 pub(super) const UNSUPPORTED: &str = "切换用户需要 Linux、Bash 和 su，未发送密码";
 pub(super) const TIMEOUT: &str = "切换用户超时，未发送密码";
@@ -75,10 +42,6 @@ pub(super) struct Handshake {
     pub(super) pending_echo: Vec<u8>,
 }
 
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
-
 impl Handshake {
     pub(super) fn new(user: &str) -> (String, Self) {
         debug_assert!(valid_su_user(user));
@@ -104,49 +67,7 @@ impl Handshake {
         } else {
             String::new()
         };
-        // Run id in the target account's own login shell. --session-command
-        // retains the controlling tty when switching to a non-root user.
-        // Verify the requested name before allowing an interactive shell.
-        // Aliases don't survive exec. Start Bash/Zsh as login shells so the
-        // interactive session reads the same profiles as a manual su - user.
-        let verify = format!(
-            concat!(
-                r#"k="\033]777;KunSu;{0}"; u=$(/usr/bin/id -un) || exit 1; "#,
-                r#"[ "$u" = {1} ] || {{ printf "$k;I\007"; exit 1; }}; "#,
-                r#"[ -t 0 ] && [ -x "$SHELL" ] || exit 1; "#,
-                r#"case "$PWD" in *[[:cntrl:]]*|*%*) ;; *) printf "\033]7;file://localhost%s\007" "$PWD";; esac; "#,
-                r#"printf "$k;V;%s\007" "$u"; {2}"#,
-                r#"case "$SHELL" in */bash|*/zsh) exec "$SHELL" -il;; *) exec "$SHELL" -i;; esac"#,
-            ),
-            nonce, user, filter,
-        );
-        let enter = format!(
-            r#"printf "\033]777;KunSu;{nonce};A\007"; exec /bin/su -l --session-command {} {user} </dev/tty"#,
-            quote(&verify)
-        );
-        // Use positional parameters for the non-secret script. The password
-        // only goes to an isolated no-echo reader and a builtin pipe writer;
-        // exec drops it before the interactive session starts.
-        let bootstrap = format!(
-            concat!(
-                r#"set +ax; unset p; PATH=/usr/bin:/bin; k="\033]777;KunSu;{0}"; "#,
-                r#"[[ -t 0 && -x /bin/su && -x /usr/bin/id ]] || {{ printf "$k;N\007"; exit 1; }}; "#,
-                r#"[[ $(LC_ALL=C /bin/su --help </dev/null 2>&1) == *--session-command* ]] || {{ printf "$k;U\007"; exit 1; }}; "#,
-                r#"/usr/bin/id -u {1} >/dev/null 2>&1 || {{ printf "$k;M\007"; exit 1; }}; "#,
-                r#"if (( EUID == 0 )); then exec /bin/bash -pc "$1"; fi; "#,
-                r#"t=$(stty -g) && trap "stty $t" EXIT && stty -echo || {{ printf "$k;N\007"; exit 1; }}; "#,
-                r#"printf "$k;R\007" && IFS= read -r p && stty "$t" && trap - EXIT && "#,
-                r#"exec /bin/su -l -c "$1" root < <(builtin printf "%s\n" "$p")"#,
-            ),
-            nonce, user,
-        );
-        // Keep the original exit status without changing the user's own
-        // positional arguments when reporting a failed login or shell exit.
-        let line = format!(
-            r#" /bin/bash -pc {} kun {} ; (set -- "$?"; printf '\033]777;KunSu;{nonce};X\007'; exit "$1")"#,
-            quote(&bootstrap),
-            quote(&enter)
-        );
+        let line = kun_core::switch_user::su_interactive_script(user, nonce, &filter);
         if tagged {
             internal_script::tagged(&line, nonce)
         } else {
