@@ -1,21 +1,24 @@
-### Local MCP server and access control
+### Menus and shortcuts
 
-- **Connect local AI clients to saved SSH profiles over MCP.** Turn on **Allow local AI clients** under **Settings → MCP server** (off by default) and copy the JSON or Codex TOML snippet (`--mcp-stdio`). SSH passwords, private keys and jump host details stay out of client settings.
-- Includes **15 MCP tools** (plus read-only `resources` and `prompts`): server listing and extended Linux health checks (CPU, memory, mount points, top processes, systemd units and redacted journal logs), enabled quick commands (`run_action`), one-off commands (`exec_command`), SFTP file read/write/list/upload/download, reusable SSH sessions and interactive PTY terminals.
-- Configure sharing scope and approval policies per connection or globally. Select profiles in **Connections** (or right-click) to choose **Strict**, **Standard** (default), **Open**, **Use default** or **Deny**, and manage the global default, bulk grants and **Allow all SSH connections** under **Access control**.
+- Open **Port Forwarding, Command History, Quick Commands or AI Copilot** directly from Connections, SFTP or Settings. Use the View menu or press `⌘⌥1` through `⌘⌥4` on macOS or `Ctrl+Alt+1` through `Ctrl+Alt+4` on Windows and Linux.
+- macOS adds Edit and Window menus and groups About, Check for Updates and Settings under KunTerminal. On Windows and Linux, open Settings from Session and check for updates from Help.
+- Open a new window with `⌘N` on macOS or `Ctrl+Shift+N` on Windows and Linux. Use `⌘,` or `Ctrl+,` to open Settings.
+- The About dialog lets you copy version information or check for updates without leaving your page. When you adjust the terminal font size, the new size appears briefly in the upper right.
 
-### Connections table refinements
+### Connections and terminal tabs
 
-- Added a dedicated resizable **Tags** column right after **Name / Host** (toggleable in Table settings) to group **PROD**, **MCP**, group and bastion badges together, keeping aliases and hostnames cleanly left-aligned.
-- Removed per-row favorite and pin buttons (still available in the batch toolbar and context menu), replaced Connect/Disconnect text buttons with Play/Power icon buttons, centered the **Actions** header and tightened default column widths to avoid unnecessary horizontal scrolling.
-- Select-all and batch actions now apply only to currently filtered and searched rows.
+- Connections and the terminal, SFTP, IDE and jump host pickers now prioritize pinned profiles, then favorites, then recent connections. Ties keep their saved order. Drag tied profiles within a group to reorder them.
+- Set group colors from the ellipsis or the context menu. The new tab button follows the last tab and stays on the right when tabs overflow.
+- On a pinned tab with a single pane, **Close Tab or Pane** unpins the tab on the first press. The Session menu shows the name of the tab you can reopen.
+- Choosing Quit from the menu asks for confirmation if SSH sessions are active or the current window has running or queued SFTP transfers. The prompt shows how many sessions are marked as production.
 
-### Alias sync and command history
+### MCP user switching and activity
 
-- Enabled command aliases now sync automatically after switching users (`su`, `sudo -i`, etc.) with compacted switch-user output echoes.
-- Internal shell setup and alias sync scripts are excluded from shared command history.
+- MCP clients can use an authorized switch-user action when opening a terminal, running a quick or one-off command, or switching users in an existing MCP terminal. KunTerminal enters the password over SSH with echo disabled. The client does not need the password.
+- Authorize individual single-line commands and standard switch-user actions, or enable **Allow all quick commands (including switch-user)** under Settings → MCP server → Access control. This option is off by default and applies to all shared servers. Strict and Standard ask for confirmation before switching users. Open proceeds automatically.
+- The new Activity tab lets you review and clear the last 50 calls since launch. The log excludes command output.
 
 ### Before upgrading
 
-- Restarting ends existing terminal sessions and port forwards. Save your files and finish transfers first. For manual upgrades, quit the previous app completely before launching the new version so the background service updates too.
-- If you use local MCP clients, make sure they point to the updated executable and restart their MCP server to refresh the tool list.
+- Restarting ends terminal sessions and port forwards. Save files and finish transfers first. For manual upgrades, quit the previous version completely before starting the new one.
+- If you use a local MCP client, check that it points to the updated executable and restart its MCP server to load the new parameters.
