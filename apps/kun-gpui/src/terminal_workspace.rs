@@ -1627,7 +1627,7 @@ mod tab_tests {
     fn production_warning_follows_profile_changes_in_an_open_split_tab(
         cx: &mut gpui_kit::TestAppContext,
     ) {
-        use crate::app::{ai_settings::AiProviders, connections::ConnectionAction};
+        use crate::app::{ai_settings::AiProviders, connections::BatchAction};
         use crate::persistence::DesktopRuntime;
         use gpui_kit::{base::Root, test::TestWindowExt};
 
@@ -1696,12 +1696,12 @@ mod tab_tests {
         for enabled in [true, false] {
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
-                    let action = ConnectionAction::SetMark(
-                        "server".into(),
-                        marks::Mark::Production,
-                        enabled,
+                    app.run_batch(
+                        vec!["server".into()],
+                        BatchAction::Mark(marks::Mark::Production, enabled),
+                        window,
+                        cx,
                     );
-                    app.handle_connection_action(action, window, cx);
                 });
             });
             cx.update(|window, cx| {

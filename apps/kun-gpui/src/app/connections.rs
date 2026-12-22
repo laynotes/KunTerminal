@@ -76,7 +76,6 @@ pub(crate) enum ConnectionFilter {
 #[derive(Clone)]
 pub(crate) enum ConnectionAction {
     Filter(ConnectionFilter),
-    SetMark(String, Mark, bool),
     SetDraftMark(Mark, bool),
     OpenLocal,
     New,
@@ -313,20 +312,6 @@ impl KunTerminalApp {
                 self.connection_ui.filter = filter;
                 if !self.connection_ui.search.read(cx).is_composing() {
                     window.focus(&self.connection_ui.table_focus, cx);
-                }
-            }
-            ConnectionAction::SetMark(id, mark, enabled) => {
-                match self
-                    .config_store
-                    .update_connection_marks(&id, |marks| mark.set(marks, enabled))
-                {
-                    Ok(marks) => cx.set_global(MarksChanged { id, marks }),
-                    Err(err) => self.report_connection_result(
-                        false,
-                        Message::Failure("保存失败。", err.to_string()),
-                        false,
-                        cx,
-                    ),
                 }
             }
             ConnectionAction::SetDraftMark(mark, enabled) => {
@@ -2053,8 +2038,9 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(window.find_all("prod-row-beta").len(), 1);
             app.update(cx, |app, cx| {
-                app.handle_connection_action(
-                    ConnectionAction::SetMark("beta".into(), Mark::Production, false),
+                app.run_batch(
+                    vec!["beta".into()],
+                    BatchAction::Mark(Mark::Production, false),
                     window,
                     cx,
                 );
