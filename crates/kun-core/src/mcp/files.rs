@@ -512,6 +512,9 @@ fn upload_limit() -> u64 {
 }
 
 #[cfg(test)]
+pub(crate) use tests::rollback_fixture;
+
+#[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};
     use std::sync::{Arc, Mutex};
@@ -850,6 +853,15 @@ mod tests {
             keepalive: 0,
             port_forwards: vec![],
         }
+    }
+
+    pub(crate) async fn rollback_fixture(known: &Path, original: &str) -> SavedSshRoute {
+        let (port, _) = serve(known, |store| {
+            store.dirs.insert("/srv".into());
+            store.files.insert("/srv/app.conf".into(), original.as_bytes().to_vec());
+            store.files.insert("/srv/app.conf.bak".into(), b"earlier backup".to_vec());
+        }).await;
+        route(port)
     }
 
     async fn serve(known: &Path, seed: impl FnOnce(&mut Store)) -> (u16, Disk) {

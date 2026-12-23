@@ -17,13 +17,6 @@ use crate::theme::KunTheme;
 use crate::views::controls::{icon_tile, micro_button, small_icon_button};
 
 impl Turn {
-    fn step_progress(&self) -> String {
-        match self.investigation.max_steps {
-            Some(limit) => format!("{}/{limit}", self.react_steps),
-            None => format!("{}/∞", self.react_steps),
-        }
-    }
-
     fn continue_label(&self) -> String {
         if self.investigation.max_steps.is_none() {
             return tr("继续排查").to_owned();
@@ -461,6 +454,9 @@ impl AiPanel {
             col = col.child(self.render_process_group(turn_idx, turn, theme, cx));
         }
 
+        col = col.children(self.render_workflow(turn_idx, turn, theme, cx));
+        col = col.children(self.render_rollbacks(turn, theme, cx));
+
         // 4. Contextual waiting indicator
         if turn.status == TurnStatus::Thinking && turn.streaming_text.is_empty() {
             col = col.child(waiting::indicator_with_label(
@@ -560,7 +556,7 @@ impl AiPanel {
                     .child(
                         micro_button(
                             SharedString::from(format!("ai-retry-{turn_idx}")),
-                            tr("重试本轮"),
+                            if turn.retry_answer_only() {tr("重试回答")} else {tr("重试本轮")},
                         )
                         .on_click(cx.listener(move |ws, _, window, cx| {
                             ws.retry_turn(turn_id, window, cx);
@@ -804,15 +800,13 @@ impl AiPanel {
             .iter()
             .find(|s| matches!(s, TurnStep::Tool(r) if r.state == ToolRunState::Running))
         {
-            format!("{} {} · {}", tr("排查中"), turn.step_progress(), run.title)
+            format!("{} · {}", tr("排查中"), run.title)
         } else if turn.status == TurnStatus::Cancelled {
             format!("{} · {}", tr("排查过程"), tr("已中止"))
         } else if tool_count == 0 {
             tr("思考过程").to_owned()
-        } else if crate::i18n::english() {
-            format!("Inspection · {} steps", turn.step_progress())
         } else {
-            format!("排查过程 · {} 步", turn.step_progress())
+            tr("排查过程").to_owned()
         };
 
         div()
@@ -863,7 +857,8 @@ impl AiPanel {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
                             .truncate()
-                            .child(header_title),
+                            .id(("ai-proc-title",turn_idx)).aria_label(header_title.clone())
+                            .child(header_title).test_support(),
                     )
                     .when(failed_count > 0, |el| {
                         el.child(
@@ -1070,7 +1065,8 @@ impl AiPanel {
                         )
                     }),
             )
-            .when(run.expanded, |el| {
+            .children(super::activity::view::run_detail(run,theme,turn_idx))
+            .when(run.expanded && run.state != ToolRunState::Running, |el| {
                 el.child(
                     div()
                         .ml(px(18.0))
@@ -1239,22 +1235,22 @@ mod tests {
             turn.investigation.continuation_steps = steps;
             turn.status = TurnStatus::Paused;
             turn.pause_reason = Some(super::super::model::PauseReason::Repetition);
-            assert_eq!(turn.step_progress(), "2/37");
+            assert_eq!(turn.investigation.max_steps, Some(37));
             assert!(turn.continue_label().contains(&format!("+{steps}")));
             assert!(turn.resume().is_some());
-            assert_eq!(turn.step_progress(), format!("2/{}", 2 + steps));
+            assert_eq!(turn.investigation.max_steps, Some(2 + steps));
         }
         turn.investigation.max_steps = None;
         turn.status = TurnStatus::Paused;
         turn.pause_reason = Some(super::super::model::PauseReason::Failures(2));
         assert!(!turn.continue_label().contains('+'));
         assert!(turn.resume().is_some());
-        assert_eq!(turn.step_progress(), "2/∞");
         assert_eq!(turn.investigation.max_steps, None);
     }
 
     fn successful_check() -> TurnStep {
         TurnStep::Tool(ToolRun {
+            info: Default::default(),
             native_call: None,
             id: Uuid::new_v4(),
             tool_name: "check_server".into(),

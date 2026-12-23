@@ -16,6 +16,9 @@ use super::model::{ActiveExecution, PendingToolAction, TurnPolicy};
 use super::{AiPanel, PanelEvent, ai_error};
 use crate::i18n::tr;
 
+mod rollback;
+pub(super) use rollback::{Rollback, RollbackJob};
+
 pub(super) enum WritePreview {
     NotRequested,
     Loading,

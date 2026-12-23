@@ -28,23 +28,28 @@ impl AiPanel {
         let pending_id = pending.id;
         let is_write = matches!(pending.call, AiToolCall::WriteFile { .. });
         let request_preview = is_write && pending.preview.can_request();
+        let elevated = if matches!(pending.call, AiToolCall::ExecCommand { .. }) {
+            pending.selected_switch_id.is_some()
+        } else {
+            pending.elevated
+        };
         let header_bg = if pending.risky || pending.production {
             theme.danger_soft
-        } else if pending.elevated {
+        } else if elevated {
             theme.warning_soft
         } else {
             theme.primary_soft
         };
         let header_fg = if pending.risky || pending.production {
             theme.error_text()
-        } else if pending.elevated {
+        } else if elevated {
             theme.warning_text()
         } else {
             theme.accent_text()
         };
         let title = if is_write {
             tr("请求写入配置（Diff 确认）")
-        } else if pending.elevated {
+        } else if elevated {
             tr("请求自主提权执行")
         } else if pending.risky {
             tr("高风险命令确认")
@@ -53,44 +58,18 @@ impl AiPanel {
         };
 
         let mut body = div().flex().flex_col().gap(px(7.0)).p(px(9.0));
+        if let Some(identity) = self.pending_identity(turn_id, cx) {
+            body = body.child(div().text_size(px(10.5)).text_color(theme.secondary_text()).child(format!("{} · {}",pending.host_name,identity)));
+        }
         if !pending.call.reason().is_empty() {
             body = body.child(
                 div()
                     .text_xs()
                     .text_color(theme.secondary_text())
-                    .child(pending.call.reason().to_owned()),
+                    .child(kun_core::ai::redact(pending.call.reason())),
             );
         }
 
-        if pending.call.is_file_tool() {
-            let user = pending
-                .call
-                .switch_action_id()
-                .and_then(|id| {
-                    pending
-                        .available_switches
-                        .iter()
-                        .find(|action| action.id == id)
-                })
-                .map_or_else(
-                    || tr("登录账号").to_owned(),
-                    |action| action.strategy_display.clone(),
-                );
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .text_xs()
-                    .text_color(header_fg)
-                    .child(Icon::new(IconName::User).size(px(12.)).flex_shrink_0())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .child(format!("{} · {}", pending.host_name, user)),
-                    ),
-            );
-        }
         if matches!(pending.call, AiToolCall::ExecCommand { .. })
             && !pending.available_switches.is_empty()
         {
@@ -288,7 +267,7 @@ impl AiPanel {
                         ws.reject_pending_tool(pending_id, window, cx)
                     })),
             );
-        if pending.can_session_allow_ro_priv {
+        if elevated && pending.can_session_allow_ro_priv {
             actions = actions.child(
                 compact_button("ai-tool-allow-session", tr("本轮允许只读提权")).on_click(
                     cx.listener(move |ws, _, window, cx| {
@@ -357,7 +336,7 @@ impl AiPanel {
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(header_fg)
                                 .child(
-                                    Icon::new(if pending.elevated {
+                                    Icon::new(if elevated {
                                         IconName::KeyRound
                                     } else {
                                         IconName::ShieldAlert

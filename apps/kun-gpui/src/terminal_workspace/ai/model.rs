@@ -51,6 +51,7 @@ pub(super) enum ToolRunState {
 
 #[derive(Clone, Debug)]
 pub(super) struct ToolRun {
+    pub info: super::activity::RunInfo,
     pub id: Uuid,
     pub native_call: Option<kun_core::ai::NativeCall>,
     pub tool_name: String,
@@ -287,6 +288,7 @@ pub(super) struct PendingToolAction {
 pub(super) struct Turn {
     pub id: Uuid,
     pub user_prompt: String,
+    pub workflow: super::activity::Workflow,
     pub sent_at: String,
     pub attached_snippet: Option<String>,
     pub attached_images: Vec<String>,
@@ -301,6 +303,7 @@ pub(super) struct Turn {
     pub knowledge_refs: Vec<KnowledgeRef>,
     pub refs_expanded: bool,
     pub steps: Vec<TurnStep>,
+    pub rollbacks: Vec<super::file_tools::Rollback>,
     pub process_expanded: bool,
     pub channel: AiExecutionChannel,
     pub streaming_text: String,
@@ -329,6 +332,7 @@ impl Turn {
         Self {
             id: Uuid::new_v4(),
             user_prompt: prompt,
+            workflow: Default::default(),
             sent_at: jiff::ZonedDateTime::now().strftime("%H:%M").to_string(),
             attached_snippet,
             attached_images,
@@ -343,6 +347,7 @@ impl Turn {
             knowledge_refs: Vec::new(),
             refs_expanded: false,
             steps: Vec::new(),
+            rollbacks: Vec::new(),
             process_expanded: true,
             channel,
             streaming_text: String::new(),
@@ -381,8 +386,8 @@ impl Turn {
     }
 
     pub(super) fn retry_answer_only(&self) -> bool {
-        self.status == TurnStatus::Failed
-            && (self.tool_count() > 0 || self.inline_plan.as_ref().is_some_and(|p| p.ai_summarized))
+        // Regenerating an answer must not replay any previously attempted operation.
+        self.tool_count() > 0 || self.inline_plan.as_ref().is_some_and(|p| p.ai_summarized)
     }
 
     pub(super) fn begin_answer_retry(&mut self) -> Option<String> {
@@ -391,6 +396,7 @@ impl Turn {
         }
         self.error = None;
         self.streaming_text.clear();
+        self.final_answer = None;
         self.status = TurnStatus::Summarizing;
         // PTY plan step outputs live in the plan rather than TurnStep::Tool.
         Some(match &self.inline_plan {
@@ -481,7 +487,6 @@ pub(super) struct SavedScopeState {
     pub outbox: super::queue::Outbox,
     pub pending_action: Option<PendingToolAction>,
     pub pending_turn_id: Option<Uuid>,
-    pub session_allow_ro_priv: Option<String>,
     pub ide_attachment: Option<super::ide::FileContext>,
     pub draft: String,
     pub skill: Option<String>,
@@ -529,6 +534,7 @@ pub(super) struct ActiveExecution {
     pub terminal: Option<TerminalTarget>,
     pub file_target: Option<super::ide::FileTarget>,
     pub pty_running: bool,
+    pub read_grant: Option<String>,
     pub advance_queue: bool,
 }
 
@@ -559,6 +565,7 @@ impl ActiveExecution {
             terminal,
             file_target: None,
             pty_running: false,
+            read_grant: None,
             advance_queue: false,
         }
     }
@@ -873,6 +880,7 @@ mod tests {
             text: "Running structured check first.".into(),
         });
         turn.steps.push(TurnStep::Tool(ToolRun {
+            info: Default::default(),
             native_call: None,
             id: Uuid::new_v4(),
             tool_name: "check_server".into(),
@@ -912,6 +920,7 @@ mod tests {
                 text: "排查".repeat(400),
             });
             turn.steps.push(TurnStep::Tool(ToolRun {
+                info: Default::default(),
                 native_call: None,
                 id: Uuid::new_v4(),
                 tool_name: "read_file".into(),
@@ -965,6 +974,7 @@ mod tests {
             AiExecutionChannel::BackgroundSsh,
         );
         turn.steps.push(TurnStep::Tool(ToolRun {
+            info: Default::default(),
             native_call: None,
             id: Uuid::new_v4(),
             tool_name: "exec_command".into(),

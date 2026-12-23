@@ -131,19 +131,27 @@ impl ConfigStore {
         if raw
             .get("connections")
             .and_then(Value::as_array)
-            .is_some_and(|rows| rows.iter().any(|row| row["mcpAllowed"] == true))
+            .is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["mcpAllowed"] == true || row.get("aiToolPolicy").is_some())
+            })
         {
             let old = self.ssh_snapshot()?;
             let updated = parse_raw_connections(raw)?;
             let groups = read_group_jump_hosts(raw);
             let rows = raw_connections(raw)?;
-            for (i, profile) in updated.iter().enumerate().filter(|(_, c)| c.mcp_allowed) {
+            for (profile, row) in updated.iter().zip(rows) {
+                if !profile.mcp_allowed && row.get("aiToolPolicy").is_none() {
+                    continue;
+                }
                 let unchanged = old
                     .connections
                     .iter()
                     .find(|c| c.id == profile.id)
                     .is_some_and(|prior| {
-                        if !prior.mcp_allowed || !same_login(prior, profile) {
+                        if (profile.mcp_allowed && !prior.mcp_allowed)
+                            || !same_login(prior, profile)
+                        {
                             return false;
                         }
                         let before =
@@ -153,8 +161,12 @@ impl ConfigStore {
                             && a.hops.iter().zip(&b.hops).all(|(a, b)| same_login(a, b)))
                     });
                 if !unchanged {
-                    patch_mcp(rows[i].as_object_mut().ok_or_else(stale)?, false, None);
-                    revoked.insert(profile.id.clone());
+                    let fields = row.as_object_mut().ok_or_else(stale)?;
+                    fields.remove("aiToolPolicy");
+                    if profile.mcp_allowed {
+                        patch_mcp(fields, false, None);
+                        revoked.insert(profile.id.clone());
+                    }
                 }
             }
         }

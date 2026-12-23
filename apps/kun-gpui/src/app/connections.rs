@@ -876,6 +876,29 @@ impl KunTerminalApp {
         });
     }
 
+    pub(crate) fn switch_pane_from_picker(
+        &mut self,
+        pane_id: &str,
+        connection_id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.current_tab = MainTab::Terminal;
+        let connection = match connection_id {
+            Some(id) => {
+                let Some(conn) = self.saved_ssh_connection(id) else {
+                    return;
+                };
+                let jump_notice = self.resolved_jump_connecting_notice(&conn);
+                Some((conn, jump_notice))
+            }
+            None => None,
+        };
+        self.terminal_workspace.update(cx, |ws, cx| {
+            ws.switch_pane_connection(pane_id, connection, window, cx);
+        });
+    }
+
     fn connect_in_new_tab(
         &mut self,
         conn: Connection,

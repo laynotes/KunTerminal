@@ -1,4 +1,5 @@
 //! Unified Turn-based DevOps AI Copilot panel.
+mod activity;
 mod approval;
 mod code;
 mod composer;
@@ -11,6 +12,7 @@ mod ide;
 mod model;
 mod model_picker;
 mod plan_card;
+mod policy;
 mod queue;
 mod route;
 mod timeline;
@@ -54,13 +56,13 @@ struct Copilot {
     input: Entity<TextareaState>,
     scroll: PanelScroll,
     model_picker: model_picker::ModelPicker,
+    policy_memory: policy::PolicyMemory,
     pub(super) policy_mode: AiPolicyMode,
     pub(super) channel: AiExecutionChannel,
     pub(super) allow_privilege_escalation: bool,
     pub(super) production_guard: bool,
     pub(super) include_terminal: bool,
     pub(super) include_memory: bool,
-    session_allow_ro_priv: Option<String>,
     ide_attachment: Option<ide::FileContext>,
     skill: Option<String>,
     attached_snippet: Option<String>,
@@ -72,6 +74,7 @@ struct Copilot {
     image_jobs: HashMap<Uuid, (String, usize)>,
     turns: Vec<Turn>,
     outbox: queue::Outbox,
+    rollback_job: Option<file_tools::RollbackJob>,
     pending_action: Option<PendingToolAction>,
     pending_turn_id: Option<Uuid>,
     // One active turn per host or local pane. A pending approval on a hidden
@@ -109,7 +112,8 @@ impl Copilot {
     }
 
     pub(super) fn is_active_turn_running(&self) -> bool {
-        self.executions.contains_key(&self.active_scope)
+        self.rollback_job.as_ref().is_some_and(|job| job.scope == self.active_scope)
+            || self.executions.contains_key(&self.active_scope)
             || self
                 .turns
                 .iter()
@@ -123,13 +127,15 @@ impl Copilot {
     }
 
     pub(super) fn busy(&self) -> bool {
-        !self.executions.is_empty()
+        self.rollback_job.is_some()
+            || !self.executions.is_empty()
             || self.is_active_turn_running()
             || self.has_pending_plan()
             || self.pending_action.is_some()
     }
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<AiPanel>) -> Self {
+        policy::observe_changes(cx);
         cx.observe_global_in::<crate::i18n::Language>(window, |workspace, window, cx| {
             workspace.refresh_ai_placeholder(window, cx);
             cx.notify();
@@ -161,18 +167,18 @@ impl Copilot {
             },
         )
         .detach();
+        let defaults = kun_core::config::AiToolPolicy::default();
         Self {
             input,
             scroll: PanelScroll::default(),
             model_picker: model_picker::ModelPicker::new(workspace, window, cx),
-            // MCP grants only apply to external clients.
-            policy_mode: AiPolicyMode::Standard,
-            channel: AiExecutionChannel::BackgroundSsh,
-            allow_privilege_escalation: true,
-            production_guard: true,
+            policy_memory: policy::PolicyMemory::default(),
+            policy_mode: defaults.mode,
+            channel: defaults.channel,
+            allow_privilege_escalation: defaults.allow_privilege,
+            production_guard: defaults.guard_production,
             include_terminal: true,
             include_memory: true,
-            session_allow_ro_priv: None,
             ide_attachment: None,
             skill: None,
             attached_snippet: None,
@@ -184,6 +190,7 @@ impl Copilot {
             image_jobs: HashMap::new(),
             turns: Vec::new(),
             outbox: Default::default(),
+            rollback_job: None,
             pending_action: None,
             pending_turn_id: None,
             executions: HashMap::new(),
@@ -279,7 +286,6 @@ impl AiPanel {
         self.copilot.reset_images();
         self.copilot.pending_action = None;
         self.copilot.pending_turn_id = None;
-        self.copilot.session_allow_ro_priv = None;
         self.copilot.ide_attachment = None;
         self.copilot.sub_drawer = None;
         self.copilot.autocomplete = None;
@@ -301,7 +307,6 @@ impl AiPanel {
         };
         self.abort_active_turn(cx);
         self.archive_active_chat();
-        self.copilot.session_allow_ro_priv = None;
         self.copilot.reset_images();
         // A restored queue only runs after an explicit resume.
         self.copilot.outbox = found.outbox;

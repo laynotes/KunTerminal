@@ -1,0 +1,203 @@
+use super::super::{
+    AiHost,
+    model::{ActiveExecution, ToolRun, Turn},
+};
+use super::*;
+use crate::{app::ai_settings::AiProviders, theme::KunTheme};
+use gpui_kit::{AppContext, TestAppContext, WeakEntity, base::Root, test::TestWindowExt};
+use kun_core::ai::{SwitchActionInfo, ToolRequest};
+
+fn fixture(panel: &mut AiPanel, cx: &mut Context<AiPanel>) -> Uuid {
+    let mut turn = Turn::new_user_turn(
+        "Inspect".into(),
+        None,
+        vec![],
+        None,
+        None,
+        vec![],
+        AiExecutionChannel::BackgroundSsh,
+    );
+    turn.react_steps = 2;
+    turn.investigation.max_steps = Some(20);
+    turn.workflow.planned = vec![
+        "Verify".into(),
+        "Read logs".into(),
+        "Check status".into(),
+        "Review".into(),
+    ];
+    turn.workflow.login = "login".into();
+    turn.status = TurnStatus::RunningTool;
+    let id = turn.id;
+    let mut execution = ActiveExecution::new(
+        (&panel.copilot).into(),
+        id,
+        Some("fixture".into()),
+        "example".into(),
+        false,
+        vec![SwitchActionInfo {
+            id: "ops".into(),
+            name: "change".into(),
+            target_user: "ops".into(),
+            strategy_display: "su - root → su - ops".into(),
+            is_default: false,
+        }],
+        None,
+    );
+    execution.policy.mode = AiPolicyMode::Strict;
+    let call = AiToolCall::ExecCommand {
+        command: "pwd".into(),
+        switch_action_id: Some("ops".into()),
+        reason: "Observe".into(),
+    };
+    execution.tool_queue.push_back(ToolRequest {
+        call: call.clone(),
+        native: None,
+        remaining_steps: vec![],
+    });
+    panel
+        .copilot
+        .executions
+        .insert(panel.copilot.active_scope.clone(), execution);
+    panel.copilot.turns.push(turn);
+    let scope = panel.copilot.active_scope.clone();
+    let mut info = panel.describe_run(&scope, id, &call, true, cx);
+    assert!(info.caption().contains("login"));
+    assert!(info.caption().contains("su - root → su - ops"));
+    info.live = "download 52%".into();
+    panel.copilot.turns[0].steps.push(TurnStep::Tool(ToolRun {
+        id: Uuid::new_v4(),
+        native_call: None,
+        info,
+        tool_name: "exec_command".into(),
+        title: "Inspect".into(),
+        command_or_target: "pwd".into(),
+        switched_user: None,
+        state: ToolRunState::Running,
+        started_at: None,
+        exit_code: None,
+        duration_ms: None,
+        output: String::new(),
+        backup_path: None,
+        expanded: false,
+        compacted: false,
+    }));
+    id
+}
+
+#[gpui_kit::test]
+fn progress_has_no_budget_and_pauses_before_the_next_approval(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        gpui_kit::init(app);
+        app.set_global(AiProviders::default());
+        app.set_reduce_motion(true);
+    });
+    let mut holder = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let panel = cx.new(|cx| {
+            let mut panel = AiPanel::new(WeakEntity::new_invalid(), window, cx);
+            panel.mount(
+                AiHost::ide(None, None, cx),
+                334.,
+                &KunTheme::light(),
+                false,
+                window,
+                cx,
+            );
+            fixture(&mut panel, cx);
+            panel
+        });
+        holder = Some(panel.clone());
+        Root::new(panel, window, cx)
+    });
+    let panel = holder.unwrap();
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        window.render_frame(app);
+        let title = window.find(("ai-proc-title", 0usize));
+        let text = title.label().unwrap();
+        assert!(text.contains("Inspect") && !text.contains("2/20"), "{text}");
+        assert!(window.find(("ai-workflow", 0usize)).visible());
+        assert!(window.find(("ai-task-expand", 0usize)).visible());
+        let live = window.find(("ai-live", 0usize)).label().unwrap().to_owned();
+        assert!(live.contains("52%"), "{live}");
+        window.click(("ai-pause-after", 0usize), app);
+        panel.update(app, |panel, cx| {
+            let scope = panel.copilot.active_scope.clone();
+            let turn = &mut panel.copilot.turns[0];
+            assert!(turn.workflow.pause_requested);
+            let id = turn.id;
+            let TurnStep::Tool(run) = &mut turn.steps[0] else {
+                panic!()
+            };
+            run.state = ToolRunState::Succeeded;
+            panel.run_next_queued_tool(scope.clone(), id, window, cx);
+            assert_eq!(
+                panel
+                    .copilot
+                    .execution(&scope, id)
+                    .unwrap()
+                    .tool_queue
+                    .len(),
+                1
+            );
+            assert!(panel.copilot.pending_action.is_none());
+            assert_eq!(panel.copilot.turns[0].workflow.hold, Some(Hold::Paused));
+        });
+        window.render_frame(app);
+        assert!(window.find(("ai-task-skip", 0usize)).visible());
+        window.click(("ai-task-resume", 0usize), app);
+        let state = &panel.read(app).copilot;
+        assert!(state.pending_action.is_some());
+        assert!(
+            !state
+                .pending_action
+                .as_ref()
+                .unwrap()
+                .can_session_allow_ro_priv
+        );
+        assert_eq!(state.turns[0].status, TurnStatus::WaitingApproval);
+        assert_eq!(state.turns[0].tool_count(), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn failed_prerequisites_clear_the_batch_and_drop_temporary_grants(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        gpui_kit::init(app);
+        app.set_global(AiProviders::default());
+    });
+    cx.add_empty_window().update(|window, app| {
+        let panel = app.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+        panel.update(app, |panel, cx| {
+            let id = fixture(panel, cx);
+            let scope = panel.copilot.active_scope.clone();
+            let exec = panel.copilot.execution_mut(&scope, id).unwrap();
+            exec.read_grant = Some("ops".into());
+            exec.advance_queue = true;
+            panel.stop_dependent_steps(&scope, id, Some(Hold::Unknown));
+            assert!(panel.pause_at_boundary(&scope, id, cx));
+            let exec = panel.copilot.execution(&scope, id).unwrap();
+            assert!(exec.tool_queue.is_empty() && !exec.advance_queue && exec.read_grant.is_none());
+            assert_eq!(panel.copilot.turns[0].status, TurnStatus::Paused);
+            assert!(panel.copilot.turns[0].workflow.planned.is_empty());
+            assert!(panel.abort_active_turn(cx));
+            assert!(panel.copilot.turns[0].retry_answer_only());
+        });
+    });
+}
+
+#[test]
+fn distinguish_read_failures_from_failed_and_unconfirmed_mutations() {
+    let mut info = RunInfo::default();
+    assert_eq!(info.failed("error", false), Some(Hold::Failed));
+    assert_eq!(
+        info.failed("ACTION_RESULT_UNKNOWN", true),
+        Some(Hold::Unknown)
+    );
+    info.read_only = true;
+    assert_eq!(info.failed("Permission denied", false), None);
+    assert_eq!(
+        info.hint,
+        Some("请核对执行用户、文件权限和已保存的切换动作。")
+    );
+}

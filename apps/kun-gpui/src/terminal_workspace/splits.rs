@@ -21,7 +21,6 @@ use crate::i18n::tr;
 use crate::persistence::TabOptions;
 use crate::terminal_view::{TerminalSessionStatus, terminal_title};
 use crate::theme::{KunTheme, hsla_from_terminal_rgb};
-use crate::views::connections::marks;
 use crate::views::controls::{small_icon_button, warning_notification};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -466,6 +465,123 @@ impl TerminalWorkspace {
         }
     }
 
+    pub(super) fn focus_pane_selection_only(&mut self, pane_id: &str, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.layout.pane_ids().iter().any(|id| id == pane_id))
+        else {
+            return;
+        };
+        if tab.focused_pane_id != pane_id {
+            tab.focused_pane_id = pane_id.to_owned();
+        }
+        if self.has_active_ssh_pane(cx) {
+            self.port_forwards.clear_selected_connection();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn switch_pane_connection(
+        &mut self,
+        pane_id: &str,
+        connection: Option<(Connection, Option<String>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(tab_idx) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.layout.pane_ids().iter().any(|id| id == pane_id))
+        else {
+            return false;
+        };
+        let (old_conn_id, old_status, old_title) = self
+            .panes
+            .get(pane_id)
+            .map(|pane| {
+                let view = pane.read(cx);
+                (
+                    view.connection_id.clone(),
+                    view.status,
+                    view.title.to_string(),
+                )
+            })
+            .unwrap_or((None, TerminalSessionStatus::Closed, String::new()));
+        let target_conn_id = connection.as_ref().map(|(conn, _)| conn.id.as_str());
+        if old_conn_id.as_deref() == target_conn_id {
+            if old_status != TerminalSessionStatus::Closed {
+                self.tabs[tab_idx].focused_pane_id = pane_id.to_owned();
+                self.focus_active_terminal(window, cx);
+                cx.notify();
+                return false;
+            }
+            if target_conn_id.is_some() {
+                self.reconnect_pane(pane_id, window, cx);
+                return true;
+            }
+        }
+        let was_first = self.tabs[tab_idx]
+            .layout
+            .pane_ids()
+            .first()
+            .map(String::as_str)
+            == Some(pane_id);
+        let is_ssh = connection.is_some();
+        let (new_pane_id, entity) = match connection {
+            Some((conn, jump_notice)) => self.spawn_connecting_ssh(conn, jump_notice, cx),
+            None => self.spawn_local_pane(cx),
+        };
+        let (new_session_id, new_conn_id, new_title, focus) = {
+            let pane = entity.read(cx);
+            (
+                pane.session_id.clone(),
+                pane.connection_id.clone(),
+                pane.title.to_string(),
+                pane.focus_handle.clone(),
+            )
+        };
+        let new_node = pane_layout(
+            &new_pane_id,
+            &new_session_id,
+            new_conn_id.as_deref(),
+            &new_title,
+        );
+        let Some(slot) = self.tabs[tab_idx].layout.pane_mut(pane_id) else {
+            if !new_session_id.is_empty() {
+                let _ = self.backend.close_session(&new_session_id);
+            }
+            return false;
+        };
+        *slot = new_node;
+        let tab_id = self.tabs[tab_idx].id.clone();
+        self.tabs[tab_idx].focused_pane_id = new_pane_id.clone();
+        if was_first || self.tabs[tab_idx].title == old_title {
+            self.tabs[tab_idx].title = new_title;
+        }
+        if self.zoomed_panes.get(&tab_id).map(String::as_str) == Some(pane_id) {
+            self.zoomed_panes.insert(tab_id, new_pane_id.clone());
+        }
+        self.remove_pane(pane_id, cx);
+        self.register_pane(new_pane_id, entity, window, cx);
+        self.split_drop_target = None;
+        if self.has_active_ssh_pane(cx) {
+            self.port_forwards.clear_selected_connection();
+        }
+        window.focus(&focus, cx);
+        self.emit_log(
+            "info",
+            if is_ssh {
+                "已切换窗格服务器"
+            } else {
+                "已切换为本地终端"
+            },
+            cx,
+        );
+        cx.notify();
+        true
+    }
+
     pub(crate) fn reconnect_pane(
         &mut self,
         pane_id: &str,
@@ -654,6 +770,7 @@ impl TerminalWorkspace {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_layout_node(
         &self,
         node: &LayoutNode,
@@ -663,6 +780,7 @@ impl TerminalWorkspace {
         tab_pane_ids: &[String],
         title_map: &HashMap<String, String>,
         theme: &KunTheme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
@@ -691,12 +809,13 @@ impl TerminalWorkspace {
                     .unwrap_or_else(|| tr("终端").into());
                 let subtitle =
                     self.pane_subtitle(id, &pane_title, tab_pane_ids, title_map, cx);
-                let (indicator, is_closed_ssh) = {
+                let (indicator, is_closed, is_closed_ssh) = {
                     let view = pane_entity.read(cx);
+                    let closed = view.status == TerminalSessionStatus::Closed;
                     (
                         TabIndicator::for_pane(view),
-                        view.status == TerminalSessionStatus::Closed
-                            && view.connection_id.is_some(),
+                        closed,
+                        closed && view.connection_id.is_some(),
                     )
                 };
                 let owner = cx.weak_entity().entity_id();
@@ -855,49 +974,30 @@ impl TerminalWorkspace {
                                             }),
                                     )
                                 })
-                                .when(indicator != TabIndicator::Idle, |el| {
-                                    el.child(indicator.render(theme))
-                                })
-                                .when(production, |el| {
-                                    el.child(marks::production_badge(
-                                        format!("prod-pane-{id}"),
-                                        theme,
-                                    ))
-                                })
                                 .child(
                                     div()
-                                        .flex_1()
+                                        .id(SharedString::from(format!(
+                                            "pane-switcher-wrap-{id}"
+                                        )))
                                         .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_xs()
-                                                .font_weight(if is_focused {
-                                                    FontWeight::SEMIBOLD
-                                                } else {
-                                                    FontWeight::NORMAL
-                                                })
-                                                .text_color(if is_focused {
-                                                    theme.accent_text()
-                                                } else {
-                                                    theme.secondary_text()
-                                                })
-                                                .child(pane_title),
-                                        )
-                                        .when_some(subtitle, |el, sub| {
-                                            el.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_xs()
-                                                    .text_color(theme.secondary_text())
-                                                    .child(format!("· {sub}")),
-                                            )
-                                        }),
+                                        .max_w_full()
+                                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                                        .on_click(|_, _, cx| cx.stop_propagation())
+                                        .child(self.picker.render_pane_switcher(
+                                            id,
+                                            pane_title,
+                                            subtitle,
+                                            connection_id.as_deref(),
+                                            is_focused,
+                                            is_closed,
+                                            production,
+                                            indicator,
+                                            theme,
+                                            window,
+                                            cx,
+                                        )),
                                 )
+                                .child(div().flex_1().min_w(px(8.0)).h_full())
                                 .when(zoomed, |el| {
                                     el.child(
                                         div()
@@ -1081,6 +1181,7 @@ impl TerminalWorkspace {
                     tab_pane_ids,
                     title_map,
                     theme,
+                    window,
                     cx,
                 );
                 let second_el = self.render_layout_node(
@@ -1091,6 +1192,7 @@ impl TerminalWorkspace {
                     tab_pane_ids,
                     title_map,
                     theme,
+                    window,
                     cx,
                 );
 
@@ -1201,6 +1303,7 @@ impl TerminalWorkspace {
                         tab_pane_ids,
                         title_map,
                         theme,
+                        window,
                         cx,
                     )
                 } else {
@@ -1545,6 +1648,137 @@ mod tests {
             assert!(!state.tabs[2].options.pinned);
             assert_eq!(state.tabs[2].layout.pane_ids(), vec!["extra"]);
             assert!(!state.tabs[3].options.pinned);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn pane_title_switcher_replaces_connection_in_place_keeping_split_layout(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = kun_core::ConfigStore::at(dir.path().join("config.json"));
+        for (id, name, host) in [
+            ("alpha", "Alpha Server", "alpha.invalid"),
+            ("beta", "Beta Server", "beta.invalid"),
+            ("gamma", "Gamma Server", "gamma.invalid"),
+        ] {
+            store
+                .save_connection(Connection {
+                    id: id.into(),
+                    name: name.into(),
+                    username: "ops".into(),
+                    host: host.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        cx.update(|cx| {
+            cx.set_global(DesktopRuntime::with_config(store));
+            cx.set_global(AiProviders::default());
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let mut owner = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = KunTerminalApp::new(None, None, window, cx);
+                app.open_terminal_from_picker(Some("alpha"), window, cx);
+                app.split_terminal_from_picker(
+                    Some("beta"),
+                    SplitDirection::Horizontal,
+                    window,
+                    cx,
+                );
+                app
+            });
+            owner = Some(app.clone());
+            Root::new(app, window, cx)
+        });
+        let app = owner.unwrap();
+        cx.simulate_resize(size(px(1200.), px(800.)));
+        cx.run_until_parked();
+
+        let (alpha_id, beta_id) = cx.update(|_, cx| {
+            let ws_entity = app.read(cx).terminal_workspace_entity();
+            let ws = ws_entity.read(cx);
+            assert_eq!(ws.tabs.len(), 1);
+            let ids = ws.tabs[0].layout.pane_ids();
+            assert_eq!(ids.len(), 2);
+            let alpha_id = ids
+                .iter()
+                .find(|id| ws.panes[*id].read(cx).connection_id.as_deref() == Some("alpha"))
+                .unwrap()
+                .clone();
+            let beta_id = ids
+                .iter()
+                .find(|id| ws.panes[*id].read(cx).connection_id.as_deref() == Some("beta"))
+                .unwrap()
+                .clone();
+            (alpha_id, beta_id)
+        });
+
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(SharedString::from(format!("pane-switcher-btn-{beta_id}")), cx);
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("pane-switcher-panel").is_some());
+            window.click("pane-switcher-profile-gamma", cx);
+        });
+        cx.run_until_parked();
+
+        let gamma_id = cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("pane-switcher-panel").is_none());
+            let ws_entity = app.read(cx).terminal_workspace_entity();
+            let ws = ws_entity.read(cx);
+            assert_eq!(ws.tabs.len(), 1);
+            let ids = ws.tabs[0].layout.pane_ids();
+            assert_eq!(ids.len(), 2);
+            assert!(ids.contains(&alpha_id));
+            assert!(!ids.contains(&beta_id));
+            let gamma_id = ids.iter().find(|id| **id != alpha_id).unwrap().clone();
+            assert_eq!(
+                ws.panes[&gamma_id].read(cx).connection_id.as_deref(),
+                Some("gamma")
+            );
+            assert_eq!(ws.tabs[0].focused_pane_id, gamma_id);
+            gamma_id
+        });
+
+        // This test covers pane replacement and focus, not local PTY I/O.
+        // Keep the newly mounted pane on its detached transport. A real PTY
+        // reader can otherwise wake GPUI's test scheduler from another thread.
+        let _detached = cx.update(|_, cx| {
+            cx.observe_new::<TerminalView>(|view, _, _| {
+                // The deferred first-layout callback spawns a session only
+                // for a pane that is still connecting.
+                view.status = TerminalSessionStatus::Active;
+            })
+        });
+        cx.update(|window, cx| {
+            window.click(SharedString::from(format!("pane-switcher-btn-{gamma_id}")), cx);
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("pane-switcher-panel").is_some());
+            window.click("pane-switcher-local", cx);
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let ws_entity = app.read(cx).terminal_workspace_entity();
+            let ws = ws_entity.read(cx);
+            assert_eq!(ws.tabs.len(), 1);
+            let ids = ws.tabs[0].layout.pane_ids();
+            assert_eq!(ids.len(), 2);
+            assert!(ids.contains(&alpha_id));
+            assert!(!ids.contains(&gamma_id));
+            let new_local_id = ids.iter().find(|id| **id != alpha_id).unwrap();
+            assert!(ws.panes[new_local_id].read(cx).connection_id.is_none());
+            assert!(ws.panes[new_local_id].read(cx).session_id.is_empty());
+            assert_eq!(ws.tabs[0].focused_pane_id, *new_local_id);
         });
     }
 }

@@ -255,7 +255,6 @@ impl AiPanel {
             turn.id = Uuid::new_v4();
         }
         self.copilot.turns = branch;
-        self.copilot.session_allow_ro_priv = None;
         self.copilot.sub_drawer = None;
         self.copilot.auto_follow_bottom = true;
         self.copilot.scroll.handle.scroll_to_bottom();

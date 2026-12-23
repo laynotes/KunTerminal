@@ -184,7 +184,7 @@ impl AiPanel {
             return;
         };
         let output = match result {
-            Ok(capture) => format!("Exit {}\n{}", capture.exit_code, redact(&capture.output)),
+            Ok(capture) => format!("Exit {}\n{}", capture.exit_code, kun_core::ai::AiCommandProgress::sanitize_terminal(&capture.output)),
             Err(err) => redact(&err),
         };
         let cmd = plan.steps[index].proposal.command.clone();

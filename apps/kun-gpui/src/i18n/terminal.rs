@@ -408,6 +408,10 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "拖动调整比例，双击均分" => "Drag to resize, double-click to equalize",
         "已将标签并入分屏" => "Merged tab into split",
         "已将窗格拆分为独立标签" => "Moved pane to new tab",
+        "切换此窗格服务器" => "Switch pane server",
+        "重连" => "Reconnect",
+        "已切换窗格服务器" => "Switched pane server",
+        "已切换为本地终端" => "Switched pane to local terminal",
         _ => return None,
     })
 }

@@ -1,0 +1,152 @@
+use super::super::{AiHost, model::TurnPolicy};
+use super::*;
+use crate::app::ai_settings::AiProviders;
+use crate::terminal_view::TerminalView;
+use crate::terminal_workspace::DetachedTerminal;
+use crate::theme::ThemeSkin;
+use gpui_kit::{AppContext, TestAppContext, WeakEntity, base::Root, test::TestWindowExt};
+use kun_core::ai::{AiExecutionChannel, AiPolicyMode};
+use kun_proto::Connection;
+use std::{fs, sync::Arc};
+
+fn setup(cx: &mut TestAppContext) -> (tempfile::TempDir, ConfigStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.json"));
+    fs::write(store.path(),r#"{"settings":{"mcpPolicy":"open"},"connections":[{"id":"A","host":"a.test"},{"id":"B","host":"b.test"}]}"#).unwrap();
+    cx.update(|app| {
+        app.set_global(DesktopRuntime::with_config(store.clone()));
+        app.set_global(AiProviders::default());
+        gpui_kit::init(app);
+        app.set_reduce_motion(true);
+    });
+    (dir, store)
+}
+
+fn remote(id: &str, cx: &App) -> AiHost {
+    AiHost::ide(
+        Some(&Connection {
+            id: id.to_owned(),
+            host: format!("{}.test", id.to_ascii_lowercase()),
+            ..Default::default()
+        }),
+        None,
+        cx,
+    )
+}
+
+#[gpui_kit::test]
+fn saved_connections_restore_across_panels_and_local_scopes_stay_ephemeral(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, store) = setup(cx);
+    cx.add_empty_window().update(|window, app| {
+        let panel = app.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+        let local = app.new(|cx| {
+            TerminalView::new(
+                "session-A".into(),
+                "tab-A".into(),
+                "A",
+                Some("A".into()),
+                Arc::new(DetachedTerminal),
+                ThemeSkin::Paper,
+                14.,
+                cx,
+            )
+        });
+        panel.update(app, |panel, cx| {
+            panel.bind_host(AiHost::terminal(Some(&local), cx), window, cx);
+            assert_eq!(panel.copilot.policy_mode, AiPolicyMode::Standard);
+            let snapshot = TurnPolicy::from(&panel.copilot);
+            panel.edit_policy(
+                "conn:A",
+                |p| {
+                    p.mode = AiPolicyMode::Strict;
+                    p.channel = AiExecutionChannel::ForegroundPty;
+                    p.allow_privilege = false;
+                    p.guard_production = false;
+                },
+                cx,
+            );
+            assert_eq!(snapshot.mode, AiPolicyMode::Standard);
+            panel.bind_host(remote("B", cx), window, cx);
+            panel.edit_policy("conn:A", |p| p.mode = AiPolicyMode::Open, cx);
+            assert_eq!(panel.copilot.policy_mode, AiPolicyMode::Standard);
+            assert!(panel.copilot.production_guard && panel.copilot.allow_privilege_escalation);
+            assert_eq!(panel.copilot.channel, AiExecutionChannel::BackgroundSsh);
+            let saved = fs::read(store.path()).unwrap();
+            panel.bind_host(AiHost::terminal(None, cx), window, cx);
+            panel.edit_policy("global", |p| p.mode = AiPolicyMode::ReadOnly, cx);
+            panel.bind_host(AiHost::ide(None, None, cx), window, cx);
+            assert_eq!(panel.copilot.policy_mode, AiPolicyMode::Standard);
+            panel.bind_host(AiHost::terminal(None, cx), window, cx);
+            assert_eq!(panel.copilot.policy_mode, AiPolicyMode::ReadOnly);
+            assert_eq!(saved, fs::read(store.path()).unwrap());
+        });
+        let second = app.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+        second.update(app, |panel, cx| {
+            panel.bind_host(AiHost::terminal(None, cx), window, cx);
+            assert_eq!(panel.copilot.policy_mode, AiPolicyMode::Standard);
+            panel.bind_host(remote("A", cx), window, cx);
+            assert_eq!(panel.copilot.policy_mode, AiPolicyMode::Strict);
+            assert_eq!(panel.copilot.channel, AiExecutionChannel::ForegroundPty);
+            assert!(!panel.copilot.production_guard && !panel.copilot.allow_privilege_escalation);
+            panel.reset_policy("conn:A", cx);
+            assert_eq!(
+                store.load_ai_tool_policy("A").unwrap().unwrap().settings,
+                AiToolPolicy::default()
+            );
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn permission_popup_saves_to_this_host_and_updates_other_windows(cx: &mut TestAppContext) {
+    let (_dir, store) = setup(cx);
+    let mut views = Vec::new();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        for _ in 0..2 {
+            let panel = cx.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+            panel.update(cx, |p, cx| p.bind_host(remote("A", cx), window, cx));
+            views.push(panel);
+        }
+        Root::new(views[0].clone(), window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        window.render_frame(app);
+        window.click("ai-shield", app);
+        window.render_frame(app);
+        assert!(window.find("ai-policy-reset").visible());
+        window.click("ai-mode-Strict", app);
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        assert_eq!(
+            store
+                .load_ai_tool_policy("A")
+                .unwrap()
+                .unwrap()
+                .settings
+                .mode,
+            AiPolicyMode::Strict
+        );
+        assert_eq!(views[1].read(app).copilot.policy_mode, AiPolicyMode::Strict);
+        window.render_frame(app);
+        if window.find_all("ai-policy-reset").is_empty() {
+            window.click("ai-shield", app);
+            window.render_frame(app);
+        }
+        window.click("ai-policy-reset", app);
+    });
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        assert_eq!(
+            views[1].read(app).copilot.policy_mode,
+            AiPolicyMode::Standard
+        );
+        assert_eq!(
+            store.load_ai_tool_policy("A").unwrap().unwrap().settings,
+            AiToolPolicy::default()
+        );
+    });
+}

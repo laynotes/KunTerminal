@@ -12,7 +12,7 @@ use kun_core::ai::{
     AiExecutionChannel, AiFilePreview, AiPolicyMode, AiToolCall, AiToolResult, Attachment,
     BUILTIN_SKILLS, ChatRequest, Reply, StreamEvent, SwitchActionInfo, ToolApprovalDecision,
     available_switch_actions, evaluate_tool_policy, match_knowledge_docs_relevant, redact,
-    start_chat_stream, start_execute_tool,
+    start_chat_stream, start_execute_tool_with_progress,
 };
 use kun_core::config::AiCollection;
 use serde_json::json;
@@ -234,6 +234,7 @@ impl AiPanel {
             .find(|t| t.id == turn_id)
             .map(|turn| {
                 turn.steps.clear();
+                turn.workflow = Default::default();
                 turn.streaming_text.clear();
                 turn.final_answer = None;
                 turn.memory_proposal = None;
@@ -383,6 +384,10 @@ impl AiPanel {
         if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
             // Snapshot on a new request or retry. A continuation keeps its
             // original host's settings and the increment granted by resume().
+            if connection_id.is_none() {
+                turn.channel = AiExecutionChannel::ForegroundPty;
+            }
+            turn.workflow.login = conn_info.map(|c| c.username.clone()).unwrap_or_default();
             if allow_tools && turn.react_steps == 0 {
                 turn.investigation = config.state.settings.ai_investigation;
             }
@@ -474,7 +479,7 @@ impl AiPanel {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn dispatch_turn_llm(
+    pub(super) fn dispatch_turn_llm(
         &mut self,
         scope: String,
         turn_id: Uuid,
@@ -516,6 +521,7 @@ impl AiPanel {
             instructions.push_str(
                 "You assist with authorized troubleshooting. KunTerminal owns execution on the current target. Use only the supplied tools to request actions. Prefer read-only inspection. Give a concise reason in the user's language. Never request passwords. Never assume approval, denial or completion without an observed result. Avoid repeating completed operations. ",
             );
+            instructions.push_str(" For multi-step work, supply remaining_steps on the last tool request with short task titles in the user's language for work still planned AFTER this batch. Revise as needed. Never include shell commands, file contents or secrets there. A plan is informational only. Only report completion supported by actual tool observations. ");
             if !background {
                 instructions.push_str("Only request commands for the current terminal. No background file access or saved privilege switches are available. ");
             }
@@ -783,6 +789,10 @@ impl AiPanel {
                 turn.process_expanded = false;
                 turn.status = TurnStatus::Completed;
             } else if has_tools {
+                turn.workflow.planned = tool_calls
+                    .last()
+                    .map(|r| r.remaining_steps.clone())
+                    .unwrap_or_default();
                 if !text.trim().is_empty() {
                     turn.steps.push(TurnStep::Thought {
                         text: text.trim().to_owned(),
@@ -887,13 +897,16 @@ impl AiPanel {
         false
     }
 
-    fn run_next_queued_tool(
+    pub(super) fn run_next_queued_tool(
         &mut self,
         scope: String,
         turn_id: Uuid,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pause_at_boundary(&scope, turn_id, cx) {
+            return;
+        }
         loop {
             let Some(exec) = self.copilot.execution_mut(&scope, turn_id) else {
                 return;
@@ -958,7 +971,7 @@ impl AiPanel {
         self.dispatch_turn_llm(
             scope,
             turn_id,
-            "Use the latest observations to answer the original request. Only call another tool to resolve a new question, otherwise summarize the findings.".to_owned(),
+            "Use the latest observations to answer the original request. If a read failed, remaining calls in that batch did not run. Verify the path or service with a bounded read-only check. For permission errors request only an available saved identity via the desktop. Never assume failure means a change was not applied. Do not repeat an operation or work around denial. Otherwise summarize the findings.".to_owned(),
             Vec::new(),
             None,
             terminal_ctx,
@@ -1013,14 +1026,10 @@ impl AiPanel {
             cx.notify();
             return;
         }
-        let grant = if self.is_scope_visible(&scope) {
-            self.copilot.session_allow_ro_priv.as_deref()
-        } else {
-            self.copilot
-                .saved_scopes
-                .get(&scope)
-                .and_then(|s| s.session_allow_ro_priv.as_deref())
-        };
+        let grant = self
+            .copilot
+            .execution(&scope, turn_id)
+            .and_then(|e| e.read_grant.as_deref());
         let session_allow = !(production && policy.guard_production)
             && grant.is_some()
             && grant == call.switch_action_id();
@@ -1039,6 +1048,7 @@ impl AiPanel {
                     connection_id,
                     host_name,
                     None,
+                    false,
                     false,
                     window,
                     cx,
@@ -1080,7 +1090,9 @@ impl AiPanel {
                     risky,
                     elevated,
                     production,
-                    can_session_allow_ro_priv: can_session_allow_ro_priv && !production,
+                    can_session_allow_ro_priv: can_session_allow_ro_priv
+                        && !production
+                        && policy.mode == AiPolicyMode::Standard,
                     connection_id,
                     host_name,
                 };
@@ -1154,6 +1166,7 @@ impl AiPanel {
             pending.connection_id,
             pending.host_name,
             pending.preview.approved(),
+            true,
             allow_ro_priv_session && pending.can_session_allow_ro_priv,
             window,
             cx,
@@ -1187,6 +1200,7 @@ impl AiPanel {
             turn.steps.push(TurnStep::Tool(ToolRun {
                 id: Uuid::new_v4(),
                 native_call,
+                info: Default::default(),
                 tool_name: pending.call.name().to_owned(),
                 title: format!("{}（{}）", pending.call.display_title(), tr("已拒绝")),
                 command_or_target: redact(&pending.call.summary()),
@@ -1201,6 +1215,7 @@ impl AiPanel {
                 compacted: false,
             }));
         }
+        self.stop_dependent_steps(&scope, turn_id, Some(super::activity::Hold::Denied));
         self.run_next_queued_tool(scope, turn_id, window, cx);
     }
 
@@ -1213,6 +1228,7 @@ impl AiPanel {
         connection_id: Option<String>,
         host_name: String,
         preview: Option<AiFilePreview>,
+        approved: bool,
         grant_read_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1235,10 +1251,14 @@ impl AiPanel {
         };
         let use_background =
             turn.channel == AiExecutionChannel::BackgroundSsh && connection_id.is_some();
-        if grant_read_only && call.is_read_only() && access.is_ok() && self.is_scope_visible(&scope)
+        if let Some(exec) = self.copilot.execution_mut(&scope, turn_id)
+            && grant_read_only
+            && call.is_read_only()
+            && access.is_ok()
         {
-            self.copilot.session_allow_ro_priv = call.switch_action_id().map(str::to_owned);
+            exec.read_grant = call.switch_action_id().map(str::to_owned);
         }
+        let info = self.describe_run(&scope, turn_id, &call, approved, cx);
         let trace_id = Uuid::new_v4();
         let native_call = self
             .copilot
@@ -1256,6 +1276,7 @@ impl AiPanel {
             turn.steps.push(TurnStep::Tool(ToolRun {
                 id: trace_id,
                 native_call,
+                info,
                 tool_name: call.name().to_owned(),
                 title,
                 command_or_target: command_or_target.clone(),
@@ -1280,12 +1301,20 @@ impl AiPanel {
         self.follow_if_near_bottom(&scope);
         cx.notify();
 
+        let live = kun_core::ai::AiCommandProgress::default();
+        self.watch_tool_output(scope.clone(), turn_id, trace_id, live.clone(), cx);
         if let Err(error) = access {
             self.complete_agent_tool(&scope, turn_id, trace_id, host_name, Err(error), window, cx);
         } else if use_background {
             let conn_id = connection_id.unwrap();
             let written = write_notification(&conn_id, &call);
-            match start_execute_tool(conn_id, call, cancel_flag.clone(), preview) {
+            match start_execute_tool_with_progress(
+                conn_id,
+                call,
+                cancel_flag.clone(),
+                preview,
+                Some(live),
+            ) {
                 Ok(job) => {
                     // During file publication the worker must finish checking the
                     // rename result so a successful write still reaches the editor.
@@ -1317,6 +1346,9 @@ impl AiPanel {
                                         if ws.copilot.execution(&scope, turn_id).is_none_or(
                                             |exec| exec.active_trace_id != Some(trace_id),
                                         ) {
+                                            ws.acknowledge_late_write(
+                                                &scope, turn_id, trace_id, result, cx,
+                                            );
                                             Self::record_tool_audit(
                                                 &host_name,
                                                 &command_or_target,
@@ -1385,9 +1417,12 @@ impl AiPanel {
                                 tool: "exec_command".into(),
                                 success: cap.exit_code == 0,
                                 exit_code: Some(cap.exit_code),
-                                output: redact(&cap.output),
+                                output: kun_core::ai::AiCommandProgress::sanitize_terminal(
+                                    &cap.output,
+                                ),
                                 switched_user: None,
                                 backup_path: None,
+                                rollback: None,
                                 duration_ms: started.elapsed().as_millis() as u64,
                             }),
                             Ok(Err(err)) => Err(err),
@@ -1453,6 +1488,7 @@ impl AiPanel {
             Err(err) => !err.contains("已取消"),
         });
 
+        let mut hold = None;
         let (audit_cmd, audit_out, audit_ok, audit_priv, audit_ms) = match outcome {
             Ok(res) => {
                 let mut cmd = String::new();
@@ -1472,7 +1508,15 @@ impl AiPanel {
                     run.duration_ms = Some(res.duration_ms);
                     run.switched_user = res.switched_user.clone();
                     run.backup_path = res.backup_path.clone();
+                    if let Some(receipt) = res.rollback {
+                        turn.rollbacks
+                            .push(super::file_tools::Rollback::new(trace_id, receipt));
+                    }
                     run.output = redact(&res.output);
+                    run.info.live.clear();
+                    if !res.success {
+                        hold = run.info.failed(&run.output, false);
+                    }
                     run.expanded = !res.success;
                 }
                 (
@@ -1500,12 +1544,20 @@ impl AiPanel {
                     };
                     run.output = redact(&err);
                     run.duration_ms = Some(run.running_elapsed_ms());
+                    hold = run.info.failed(&run.output, true);
+                    if !run.info.live.is_empty() {
+                        run.output
+                            .push_str(&format!("\n{}", std::mem::take(&mut run.info.live)));
+                    }
                     run.expanded = !cancelled;
                 }
                 (cmd, redact(&err), false, None, 0)
             }
         };
 
+        if !audit_ok {
+            self.stop_dependent_steps(scope, turn_id, hold);
+        }
         Self::record_tool_audit(
             &host_name,
             &audit_cmd,
@@ -1549,6 +1601,9 @@ impl AiPanel {
     }
 
     pub(super) fn abort_active_turn(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cancel_rollback(cx) {
+            return true;
+        }
         let scope = self.copilot.active_scope.clone();
         let Some(exec) = self.copilot.executions.remove(&scope) else {
             return false;
@@ -1578,10 +1633,15 @@ impl AiPanel {
                 }
             }
             if !turn.streaming_text.trim().is_empty() {
-                turn.final_answer = Some(std::mem::take(&mut turn.streaming_text));
+                // Leave incomplete code in the read-only partial response view.
+                turn.streaming_text = redact(&turn.streaming_text);
+                turn.error = Some(tr("已由用户中止后台执行。").into());
             } else {
                 turn.streaming_text.clear();
             }
+            turn.workflow.hold = None;
+            turn.workflow.pause_requested = false;
+            turn.workflow.planned.clear();
             turn.status = TurnStatus::Cancelled;
         }
         self.copilot.pending_action = None;

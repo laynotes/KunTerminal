@@ -27,8 +27,8 @@ use crate::app::ai_settings::AiProviders;
 use crate::i18n::tr;
 use crate::theme::KunTheme;
 use crate::views::controls::{
-    Button, enter_feedback, enter_floating_popover_above, icon_button, small_icon_button,
-    toggle_button,
+    Button, enter_feedback, enter_floating_popover_above, icon_button, micro_button,
+    small_icon_button, toggle_button,
 };
 
 impl AiPanel {
@@ -433,6 +433,8 @@ impl AiPanel {
         };
         let shield_theme = theme.clone();
         let shield_ws = cx.weak_entity();
+        let policy_scope = state.active_scope.clone();
+        let scope_label = state.policy_scope_label();
         let shield_trigger = Button::new(
             NativeButton::new("ai-shield")
                 .xsmall()
@@ -466,7 +468,7 @@ impl AiPanel {
             .anchor(Anchor::BottomLeft)
             .offset(px(8.0))
             .trigger(shield_trigger)
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
                 let t = &shield_theme;
                 let modes = [
                     (AiPolicyMode::ReadOnly, tr("只读问答")),
@@ -476,7 +478,10 @@ impl AiPanel {
                 ];
                 let pop_w = px((width - 24.0).clamp(276.0, 360.0));
                 let card = div()
+                    .id("ai-policy-card")
                     .w(pop_w)
+                    .max_h((window.viewport_size().height - px(32.)).max(px(140.)))
+                    .overflow_y_scroll()
                     .p(px(12.0))
                     .rounded(px(11.0))
                     .bg(t.surface)
@@ -488,10 +493,43 @@ impl AiPanel {
                     .gap(px(9.0))
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(t.secondary_text())
-                            .child(tr("内置工具与执行通道")),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(t.text)
+                                            .child(tr("内置工具与执行通道")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(t.secondary_text())
+                                            .child(scope_label),
+                                    ),
+                            )
+                            .child(
+                                micro_button("ai-policy-reset", tr("恢复默认"))
+                                    .ghost()
+                                    .text_color(t.accent_text())
+                                    .on_click({
+                                        let ws = shield_ws.clone();
+                                        let scope = policy_scope.clone();
+                                        move |_, _, cx| {
+                                            let _ =
+                                                ws.update(cx, |v, cx| v.reset_policy(&scope, cx));
+                                        }
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -506,6 +544,7 @@ impl AiPanel {
                             .gap(px(5.0))
                             .children(modes.into_iter().map(|(mode, label)| {
                                 let ws = shield_ws.clone();
+                                let scope = policy_scope.clone();
                                 toggle_button(
                                     SharedString::from(format!("ai-mode-{mode:?}")),
                                     label,
@@ -514,8 +553,7 @@ impl AiPanel {
                                 )
                                 .on_click(move |_, _, cx| {
                                     let _ = ws.update(cx, |v, cx| {
-                                        v.copilot.policy_mode = mode;
-                                        cx.notify();
+                                        v.edit_policy(&scope, |s| s.mode = mode, cx);
                                     });
                                 })
                             })),
@@ -541,6 +579,7 @@ impl AiPanel {
                                 .into_iter()
                                 .map(|(ch, label, desc)| {
                                     let ws = shield_ws.clone();
+                                    let scope = policy_scope.clone();
                                     let sel = cur_channel == ch;
                                     div()
                                         .id(SharedString::from(format!("ai-ch-{ch:?}")))
@@ -552,8 +591,7 @@ impl AiPanel {
                                         .cursor_pointer()
                                         .on_click(move |_, _, cx| {
                                             let _ = ws.update(cx, |v, cx| {
-                                                v.copilot.channel = ch;
-                                                cx.notify();
+                                                v.edit_policy(&scope, |s| s.channel = ch, cx);
                                             });
                                         })
                                         .child(
@@ -592,11 +630,14 @@ impl AiPanel {
                                 )
                                 .on_click({
                                     let ws = shield_ws.clone();
+                                    let scope = policy_scope.clone();
                                     move |_, _, cx| {
                                         let _ = ws.update(cx, |v, cx| {
-                                            v.copilot.allow_privilege_escalation =
-                                                !v.copilot.allow_privilege_escalation;
-                                            cx.notify();
+                                            v.edit_policy(
+                                                &scope,
+                                                |s| s.allow_privilege = !cur_priv,
+                                                cx,
+                                            );
                                         });
                                     }
                                 }),
@@ -622,11 +663,14 @@ impl AiPanel {
                                 )
                                 .on_click({
                                     let ws = shield_ws.clone();
+                                    let scope = policy_scope.clone();
                                     move |_, _, cx| {
                                         let _ = ws.update(cx, |v, cx| {
-                                            v.copilot.production_guard =
-                                                !v.copilot.production_guard;
-                                            cx.notify();
+                                            v.edit_policy(
+                                                &scope,
+                                                |s| s.guard_production = !cur_prod_guard,
+                                                cx,
+                                            );
                                         });
                                     }
                                 }),

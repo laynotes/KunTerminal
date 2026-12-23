@@ -94,6 +94,11 @@ impl TerminalView {
         }
     }
 
+    pub(crate) fn live_ai_output(&self) -> Option<String> {
+        let capture = self.capture.as_ref().filter(|c| c.started)?;
+        kun_core::ai::AiCommandProgress::terminal_preview(&capture.buffer)
+    }
+
     pub(crate) fn selected_ai_snippet(&self) -> Option<String> {
         let (start, end) = self.selection?.ordered();
         let text = self

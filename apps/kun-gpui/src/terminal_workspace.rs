@@ -140,7 +140,7 @@ enum TabAction {
 // In a split tab, show one indicator. A pending or failed connection takes
 // precedence, but a closed sibling doesn't hide new output from a live pane.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum TabIndicator {
+pub(super) enum TabIndicator {
     Idle,
     Disconnected,
     Unread,
@@ -169,7 +169,7 @@ impl TabIndicator {
         format!("{label} · {}", crate::i18n::tr(state))
     }
 
-    fn render(self, theme: &KunTheme) -> AnyElement {
+    pub(super) fn render(self, theme: &KunTheme) -> AnyElement {
         if self == Self::Connecting {
             return div()
                 .size(px(12.0))
@@ -1379,6 +1379,7 @@ impl Render for TerminalWorkspace {
                         &tab_pane_ids,
                         &title_map,
                         &theme,
+                        window,
                         cx,
                     )
                 } else {
@@ -1390,6 +1391,7 @@ impl Render for TerminalWorkspace {
                         &tab_pane_ids,
                         &title_map,
                         &theme,
+                        window,
                         cx,
                     )
                 }

@@ -10,12 +10,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::{ConfigLoadResult, ConfigStore, SavedSshRoute};
-use crate::mcp::policy::routine_command;
 use crate::ssh::mcp::{self as ssh_mcp, CheckRequest, Journal, Operation, Preview};
 use crate::switch_user;
 
 mod files;
-pub use files::{AiFilePreview, start_read_file_preview, validate_ai_file_path};
+mod inspection;
+pub use files::{
+    AiFilePreview, AiFileRollback, AiRollbackPreview, start_apply_file_rollback,
+    start_file_rollback_preview, start_read_file_preview, validate_ai_file_path,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -217,7 +220,7 @@ impl AiToolCall {
     pub fn is_read_only(&self) -> bool {
         match self {
             Self::ReadFile { .. } | Self::ListFiles { .. } | Self::CheckServer { .. } => true,
-            Self::ExecCommand { command, .. } => routine_command(command),
+            Self::ExecCommand { command, .. } => inspection::is_read_only(command),
             Self::WriteFile { .. } | Self::ProposeMemory { .. } => false,
         }
     }
@@ -242,6 +245,9 @@ pub struct AiToolResult {
     pub output: String,
     pub switched_user: Option<String>,
     pub backup_path: Option<String>,
+    /// Only the desktop that observed the successful write may offer a restore.
+    #[serde(skip)]
+    pub rollback: Option<AiFileRollback>,
     pub duration_ms: u64,
 }
 
@@ -364,7 +370,10 @@ pub fn evaluate_tool_policy(
         };
     }
     let elevated = call.switch_action_id().is_some();
-    let read_only = call.is_read_only();
+    // Sensitive file sources require review just like the equivalent shell
+    // read. A per-turn grant for reading logs must not cover credentials.
+    let read_only = call.is_read_only()
+        && !matches!(call, AiToolCall::ReadFile {remote_path,..} if inspection::sensitive_source(remote_path));
     let risky = match call {
         AiToolCall::ExecCommand { command, .. } => dangerous_command(command),
         AiToolCall::WriteFile { .. } => true,
@@ -590,11 +599,17 @@ pub fn openai_tool_definitions(
             }),
         ]);
     }
-    if !allow_privilege_escalation {
-        for tool in &mut tools {
-            if let Some(fields) = tool["function"]["parameters"]["properties"].as_object_mut() {
+    for tool in &mut tools {
+        if let Some(fields) = tool["function"]["parameters"]["properties"].as_object_mut() {
+            if !allow_privilege_escalation {
                 fields.remove("switch_action_id");
             }
+            fields.insert("remaining_steps".into(), json!({
+                "type": "array",
+                "description": super::ToolRequest::PLAN_HINT,
+                "maxItems": super::ToolRequest::MAX_STEPS,
+                "items": { "type": "string", "minLength": 1, "maxLength": super::ToolRequest::MAX_TITLE_CHARS }
+            }));
         }
     }
     tools
@@ -602,6 +617,10 @@ pub fn openai_tool_definitions(
 
 pub fn parse_openai_tool_call(name: &str, raw_args: &str) -> Option<AiToolCall> {
     let args: Value = serde_json::from_str(raw_args).ok()?;
+    parse_tool_arguments(name, &args)
+}
+
+pub(super) fn parse_tool_arguments(name: &str, args: &Value) -> Option<AiToolCall> {
     let str_opt = |key: &str| {
         args.get(key)
             .and_then(Value::as_str)
@@ -758,8 +777,19 @@ pub fn start_execute_tool(
     cancel: Arc<AtomicBool>,
     preview: Option<AiFilePreview>,
 ) -> Result<tokio::task::JoinHandle<Result<AiToolResult, String>>, crate::CoreError> {
-    Ok(crate::ssh::ssh_runtime()?
-        .spawn(async move { execute_tool_background(&connection_id, call, cancel, preview).await }))
+    start_execute_tool_with_progress(connection_id, call, cancel, preview, None)
+}
+
+pub fn start_execute_tool_with_progress(
+    connection_id: String,
+    call: AiToolCall,
+    cancel: Arc<AtomicBool>,
+    preview: Option<AiFilePreview>,
+    progress: Option<super::AiCommandProgress>,
+) -> Result<tokio::task::JoinHandle<Result<AiToolResult, String>>, crate::CoreError> {
+    Ok(crate::ssh::ssh_runtime()?.spawn(async move {
+        execute_tool_background(&connection_id, call, cancel, preview, progress).await
+    }))
 }
 
 /// Probe OS, kernel, runtime, and uptime over read-only background SSH for Host Memory.
@@ -776,6 +806,7 @@ pub fn start_probe_host_profile(
                 reason: "Probe host system profile".to_owned(),
             },
             Arc::new(AtomicBool::new(false)),
+            None,
             None,
         )
         .await?;
@@ -861,6 +892,7 @@ async fn execute_tool_background(
     call: AiToolCall,
     cancel: Arc<AtomicBool>,
     preview: Option<AiFilePreview>,
+    progress: Option<super::AiCommandProgress>,
 ) -> Result<AiToolResult, String> {
     let check_cancelled = || {
         if cancel.load(Ordering::Acquire) {
@@ -880,7 +912,7 @@ async fn execute_tool_background(
                 known_hosts,
                 switch,
             } = target;
-            let mut preview = Preview::default();
+            let mut preview = Preview { progress, ..Preview::default() };
             let (out, switched_user) = if let Some((plan, password)) = switch {
                 let cancel_flag = cancel.clone();
                 let res = ssh_mcp::execute_switched(
@@ -934,6 +966,7 @@ async fn execute_tool_background(
                 output: preview.text,
                 switched_user,
                 backup_path: None,
+                rollback: None,
                 duration_ms: started.elapsed().as_millis() as u64,
             })
         }
@@ -979,6 +1012,7 @@ async fn execute_tool_background(
                 output: serde_json::to_string_pretty(&res).unwrap_or_default(),
                 switched_user: None,
                 backup_path: None,
+                rollback: None,
                 duration_ms: started.elapsed().as_millis() as u64,
             })
         }
@@ -996,6 +1030,7 @@ async fn execute_tool_background(
             output: note,
             switched_user: None,
             backup_path: None,
+            rollback: None,
             duration_ms: started.elapsed().as_millis() as u64,
         }),
     }
@@ -1192,6 +1227,32 @@ pub fn match_knowledge_docs_relevant<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planning_metadata_is_optional_for_all_tool_schemas() {
+        for tool in openai_tool_definitions(true, true) {
+            let params = &tool["function"]["parameters"];
+            let steps = &params["properties"]["remaining_steps"];
+            assert_eq!(steps["type"], "array");
+            assert_eq!(steps["maxItems"], 12);
+            assert_eq!(steps["items"]["maxLength"], 96);
+            assert!(
+                !params["required"]
+                    .as_array()
+                    .is_some_and(|names| names.iter().any(|name| name == "remaining_steps"))
+            );
+        }
+    }
+
+    #[test]
+    fn sensitive_file_does_not_inherit_a_log_read_grant() {
+        let call = AiToolCall::ReadFile {
+            remote_path: "/home/app/.pgpass".into(), switch_action_id: Some("ops".into()),
+            max_bytes: None, reason: String::new(),
+        };
+        assert!(matches!(evaluate_tool_policy(&call, AiPolicyMode::Standard,false,true),
+            ToolApprovalDecision::NeedsConfirmation {can_session_allow_ro_priv:false,..}));
+    }
 
     #[test]
     fn tool_schemas_match_the_execution_channel_and_elevation_policy() {

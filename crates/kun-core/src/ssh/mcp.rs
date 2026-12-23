@@ -16,6 +16,7 @@ use crate::session::CoreError;
 // Only tools that return text capture a bounded 16 KiB preview.
 #[derive(Default)]
 pub(crate) struct Preview {
+    pub progress: Option<crate::ai::AiCommandProgress>,
     pub text: String,
     pub truncated: bool,
 }
@@ -30,7 +31,10 @@ impl Preview {
         route: &SavedSshRoute,
         extra_secrets: &[&str],
     ) -> Self {
-        const LIMIT: usize = 16 * 1024;
+        Self::scrub(data, route, extra_secrets, 16 * 1024)
+    }
+
+    fn scrub(data: &[u8], route: &SavedSshRoute, extra_secrets: &[&str], limit: usize) -> Self {
         let Ok(text) = std::str::from_utf8(data) else {
             return Self::default();
         };
@@ -63,12 +67,12 @@ impl Preview {
             safe.push('\n');
         }
         let mut text = crate::ai::redact(safe.trim_end());
-        let truncated = text.len() > LIMIT;
+        let truncated = text.len() > limit;
         if truncated {
-            text.truncate(text.floor_char_boundary(LIMIT - 4));
+            text.truncate(text.floor_char_boundary(limit - 4));
             text.push_str("\n…");
         }
-        Self { text, truncated }
+        Self { text, truncated, progress: None }
     }
 }
 
@@ -491,6 +495,7 @@ pub(crate) async fn execute(
             action,
             check,
             preview.is_some().then_some(&mut captured),
+            preview.as_ref().and_then(|p| p.progress.as_ref()).map(|p| (p, &route)),
         )
         .await
     })
@@ -536,6 +541,7 @@ async fn receive(
     action: bool,
     check: Option<&CheckRequest>,
     mut capture: Option<&mut Vec<u8>>,
+    live: Option<(&crate::ai::AiCommandProgress, &SavedSshRoute)>,
 ) -> Response {
     let uncertain = if action { UNKNOWN } else { "CHECK_FAILED" };
     let mut accepted = false;
@@ -553,12 +559,18 @@ async fn receive(
                     stdout.extend_from_slice(&data);
                 } else if let Some(bytes) = &mut capture {
                     bytes.extend_from_slice(&data);
+                    if let Some((progress, route)) = live {
+                        progress.update(bytes, |data| Preview::scrub(data, route, &[], MAX_OUTPUT).text);
+                    }
                 }
             }
             Some(ChannelMsg::ExtendedData { data, .. }) => {
                 remaining = remaining.checked_sub(data.len()).ok_or(uncertain)?;
                 if let Some(bytes) = &mut capture {
                     bytes.extend_from_slice(&data);
+                    if let Some((progress, route)) = live {
+                        progress.update(bytes, |data| Preview::scrub(data, route, &[], MAX_OUTPUT).text);
+                    }
                 }
             }
             Some(ChannelMsg::ExitStatus { exit_status }) => {
@@ -872,7 +884,14 @@ pub(crate) async fn execute_switched(
                 Some(_) => continue,
             };
             match observer.feed(&bytes) {
-                crate::switch_user::ExecSignal::Waiting => {}
+                crate::switch_user::ExecSignal::Waiting => {
+                    if let Some(progress) = preview.as_ref().and_then(|p| p.progress.as_ref()) {
+                        progress.update(observer.running_output(), |data| {
+                            let secrets: Vec<_> = password.into_iter().collect();
+                            Preview::scrub(data, &route, &secrets, MAX_OUTPUT).text
+                        });
+                    }
+                }
                 crate::switch_user::ExecSignal::Ready => {
                     let Some(password) = password else {
                         return Err("AUTH_FAILED");

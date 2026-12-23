@@ -1,4 +1,7 @@
 mod local_cli;
+mod progress;
+pub use progress::AiCommandProgress;
+pub use tools::start_execute_tool_with_progress;
 mod response;
 pub mod tools;
 
@@ -24,6 +27,7 @@ pub use local_cli::{
     start_fast_cli_discovery,
 };
 pub use tools::{
+    AiFileRollback, AiRollbackPreview, start_apply_file_rollback, start_file_rollback_preview,
     AiExecutionChannel, AiFilePreview, AiPolicyMode, AiToolCall, AiToolResult, BUILTIN_SKILLS,
     BuiltinSkill, KnowledgeHit, SwitchActionInfo, ToolApprovalDecision, available_switch_actions,
     compute_unified_diff, dangerous_command, evaluate_tool_policy, extract_search_terms,
@@ -81,6 +85,39 @@ pub struct Message {
 pub struct ToolRequest {
     pub call: AiToolCall,
     pub native: Option<NativeCall>,
+    /// Display hints only. Never included in approvals, execution or API history.
+    pub remaining_steps: Vec<String>,
+}
+
+impl ToolRequest {
+    const MAX_STEPS: usize = 12;
+    const MAX_TITLE_CHARS: usize = 96;
+    const PLAN_HINT: &'static str = "Optional titles of tasks remaining after this call, in the user's language. Update when the plan changes. For display only, never authorization. Do not include commands, arguments or secrets.";
+
+    fn from_arguments(name: &str, args: &Value, id: Option<String>) -> Option<Self> {
+        let call = tools::parse_tool_arguments(name, args)?;
+        let native = id
+            .filter(|id| !id.is_empty() && id.len() <= 256 && !id.contains(char::is_control))
+            .map(|id| NativeCall::for_history(id, &call));
+        // Invalid metadata never changes the tool, its identity, or the approval decision.
+        let remaining_steps = args
+            .get("remaining_steps")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.chars().any(crate::mcp::unsafe_char))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(Self::MAX_STEPS)
+            .map(|s| redact(s).chars().take(Self::MAX_TITLE_CHARS).collect())
+            .collect();
+        Some(Self {
+            call,
+            native,
+            remaining_steps,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -730,8 +767,7 @@ pub fn start_provider_models(
 fn parse_cli_tool(value: &Value) -> Option<ToolRequest> {
     // Keep the same validation and backup semantics as native calls.
     let name = value.get("tool")?.as_str()?;
-    let call = tools::parse_openai_tool_call(name, &value.to_string())?;
-    Some(ToolRequest { call, native: None })
+    ToolRequest::from_arguments(name, value, None)
 }
 
 fn parse_reply(body: &str) -> Reply {

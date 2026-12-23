@@ -7,12 +7,18 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::mcp::files::{self as transport, FileChannel, FileRevision};
 
+mod rollback;
+pub use rollback::{
+    AiFileRollback, AiRollbackPreview, start_apply_file_rollback, start_file_rollback_preview,
+};
+
 #[derive(Clone, Debug)]
 pub struct AiFilePreview {
     pub diff: String,
     pub exists: bool,
     binding: [u8; 32],
     revision: Option<FileRevision>,
+    original_hash: Option<[u8; 32]>,
 }
 
 pub fn validate_ai_file_path(path: &str) -> Result<(), String> {
@@ -176,23 +182,29 @@ async fn preview(
     }
     let (revision, text) = original.unzip();
     reject_placeholders(text.as_deref().unwrap_or_default(), content)?;
-    let old = safe_text(target, text.as_deref().unwrap_or_default());
-    let new = safe_text(target, content);
-    let mut diff = compute_unified_diff(&old, &new);
-    if diff.len() > 64 * 1024 {
-        diff.truncate(diff.floor_char_boundary(64 * 1024));
-        diff.push_str("\n… (diff truncated)");
-    }
-    if old != text.as_deref().unwrap_or_default() || new != *content {
-        diff.push_str("\n… (sensitive data hidden)");
-    }
+    let diff = safe_diff(target, text.as_deref().unwrap_or_default(), content);
     check_cancelled(cancel)?;
     Ok(AiFilePreview {
         diff,
         exists: revision.is_some(),
         binding: binding(target, call),
         revision,
+        original_hash: text.as_deref().map(|t| Sha256::digest(t.as_bytes()).into()),
     })
+}
+
+fn safe_diff(target: &ToolTarget, before: &str, content: &str) -> String {
+    let old = safe_text(target, before);
+    let new = safe_text(target, content);
+    let mut diff = compute_unified_diff(&old, &new);
+    if diff.len() > 64 * 1024 {
+        diff.truncate(diff.floor_char_boundary(64 * 1024));
+        diff.push_str("\n… (diff truncated)");
+    }
+    if old != before || new != content {
+        diff.push_str("\n… (sensitive data hidden)");
+    }
+    diff
 }
 
 pub(super) async fn execute(
@@ -213,6 +225,7 @@ pub(super) async fn execute(
     let channel = open(target, cancel).await?;
     let authorized = || !cancel.load(Ordering::Acquire);
     let mut backup_path = None;
+    let mut rollback = None;
     let output = match call {
         AiToolCall::ReadFile {
             remote_path,
@@ -250,6 +263,9 @@ pub(super) async fn execute(
             let mut message = format!("已写入 {remote_path}（{} 字节）", content.len());
             if let Some(path) = &backup_path {
                 message.push_str(&format!("，原文件已备份至 {path}"));
+                if let Some(hash) = preview.and_then(|p| p.original_hash) {
+                    rollback = AiFileRollback::new(target, call, path, hash);
+                }
             }
             message
         }
@@ -262,6 +278,7 @@ pub(super) async fn execute(
         output: safe_text(target, &output),
         switched_user: target.switch.as_ref().map(|(plan, _)| plan.target.clone()),
         backup_path: backup_path.map(|path| safe_text(target, &path)),
+        rollback,
         duration_ms: 0,
     })
 }

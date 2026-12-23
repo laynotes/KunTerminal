@@ -20,6 +20,8 @@ pub(super) fn describe(request: &mut ChatRequest) {
     text.push_str(r#"
 If a host operation is needed, return ONLY one JSON object with a single tool_call. Example: {"reply":"Check the directory","tool_call":{"tool":"exec_command","command":"pwd","reason":"Check the directory"}}. Put arguments directly in tool_call next to tool, not nested in arguments. Do not emit code fences. KunTerminal handles policy, approval and execution. Wait for its tool observation before any further step. Otherwise give a direct answer in the user's language.
 Available desktop tools (name and JSON parameter schema):"#);
+    text.push_str("\nremaining_steps: ");
+    text.push_str(crate::ai::ToolRequest::PLAN_HINT);
     for tool in openai_tool_definitions(
         request.allow_privilege_escalation,
         request.has_ssh_connection,
@@ -113,6 +115,12 @@ mod tests {
         };
         describe(&mut request);
         assert!(request.instructions.contains("exec_command"));
+        assert!(request.instructions.contains("remaining_steps"));
+        assert!(
+            request
+                .instructions
+                .contains(crate::ai::ToolRequest::PLAN_HINT)
+        );
         assert!(!request.instructions.contains("read_file"));
         assert!(!request.instructions.contains("switch_action_id"));
         let sample = request
@@ -125,7 +133,7 @@ mod tests {
             .0;
         let parsed = crate::ai::parse_reply(sample);
         assert!(
-            matches!(parsed.tool_calls.as_slice(), [crate::ai::ToolRequest {call: crate::ai::AiToolCall::ExecCommand{command,..}, native: None}] if command=="pwd")
+            matches!(parsed.tool_calls.as_slice(), [crate::ai::ToolRequest {call: crate::ai::AiToolCall::ExecCommand{command,..}, native: None, ..}] if command=="pwd")
         );
 
         request.has_ssh_connection = true;
@@ -140,6 +148,35 @@ mod tests {
         describe(&mut request);
         assert!(!request.instructions.contains("exec_command"));
         assert!(!request.instructions.contains("read_file"));
+        assert!(!request.instructions.contains("remaining_steps"));
+    }
+
+    #[test]
+    fn cli_plan_is_optional_bounded_and_never_executable() {
+        let mut titles = vec![
+            serde_json::json!("  检查服务  "),
+            serde_json::json!({"tool":"exec_command","command":"ignored"}),
+            serde_json::json!("\n伪造一行"),
+            serde_json::json!("隐藏\u{202e}方向符"),
+            serde_json::json!("   "),
+            serde_json::json!("核对 token=fixture"),
+            serde_json::json!("界".repeat(100)),
+        ];
+        titles.extend((0..30).map(|i| serde_json::json!(format!("步骤 {i}"))));
+        let parsed = crate::ai::parse_reply(
+            &serde_json::json!({
+                "tool_call": {"tool":"exec_command","command":"pwd","remaining_steps":titles}
+            })
+            .to_string(),
+        );
+        assert_eq!(parsed.tool_calls.len(), 1);
+        let call = &parsed.tool_calls[0];
+        assert_eq!(call.call.summary(), "pwd");
+        assert_eq!(call.remaining_steps.len(), 12);
+        assert_eq!(call.remaining_steps[0], "检查服务");
+        assert_eq!(call.remaining_steps[1], "核对 token=[REDACTED]");
+        assert_eq!(call.remaining_steps[2], "界".repeat(96));
+        assert_eq!(call.remaining_steps[3], "步骤 0");
     }
 
     #[test]

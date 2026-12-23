@@ -212,6 +212,37 @@ async fn decode(body: String) -> Result<Reply, CoreError> {
 }
 
 #[tokio::test]
+async fn plan_titles_are_display_only_in_streamed_and_json_tool_requests() {
+    let call = json!({
+        "id":"sample",
+        "type":"function",
+        "function":{
+            "name":"list_files",
+            "arguments":json!({"path":"/tmp","remaining_steps":["核对配置","服务状态",null]}).to_string()
+        }
+    });
+    let message = json!({"tool_calls":[call]});
+    for body in [
+        json!({"choices":[{"message":message}]}).to_string(),
+        format!("{}data: [DONE]\n", delta(message)),
+    ] {
+        let reply = decode(body).await.unwrap();
+        assert_eq!(reply.tool_calls.len(), 1);
+        let request = &reply.tool_calls[0];
+        assert_eq!(request.remaining_steps, ["核对配置", "服务状态"]);
+        assert_eq!(request.call.summary(), "list_files /tmp");
+        assert!(
+            !request
+                .native
+                .as_ref()
+                .unwrap()
+                .arguments
+                .contains("remaining_steps")
+        );
+    }
+}
+
+#[tokio::test]
 async fn json_in_api_content_is_always_display_text_even_next_to_native_calls() {
     let example = json!({
         "reply":"example",

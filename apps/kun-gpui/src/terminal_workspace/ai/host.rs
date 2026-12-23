@@ -193,6 +193,8 @@ impl AiPanel {
         if self.host.scope != host.scope || self.host.current_file != host.current_file {
             self.file_dismissed = false;
         }
+        self.copilot
+            .bind_policy(&host.scope, host.connection_id.as_deref(), cx);
         self.host = host;
         let state = &mut self.copilot;
         // Drop a previously selected excerpt if the file account changed.
@@ -223,7 +225,6 @@ impl AiPanel {
                 outbox: std::mem::take(&mut state.outbox),
                 pending_action: state.pending_action.take(),
                 pending_turn_id: state.pending_turn_id.take(),
-                session_allow_ro_priv: state.session_allow_ro_priv.take(),
                 ide_attachment: state.ide_attachment.take(),
                 draft: state.input.read(cx).value().to_string(),
                 attached_snippet: state.attached_snippet.take(),
@@ -241,7 +242,6 @@ impl AiPanel {
         state.outbox = restored.outbox;
         state.pending_action = restored.pending_action;
         state.pending_turn_id = restored.pending_turn_id;
-        state.session_allow_ro_priv = restored.session_allow_ro_priv;
         state.ide_attachment = restored.ide_attachment.filter(|file| {
             self.host
                 .files

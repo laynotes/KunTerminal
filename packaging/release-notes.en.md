@@ -1,21 +1,23 @@
-### Start an investigation from terminal output
+### Terminal panes and connection sorting
 
-- Select output in Terminal or the embedded Cloud IDE terminal and click **Ask AI** to attach it to the current host’s draft. For shorter selections, press `⌘⇧L` on macOS or `Ctrl+Shift+L` on Windows or Linux. Press Enter to send. Selection still copies immediately, and right-click still pastes.
-- Copilot can check host health, analyze logs, run commands, and work with remote files. Run commands over background SSH or in the current terminal. Review tool calls, approval requests, and results in the conversation.
-- Terminal and Cloud IDE share conversations and host memory for the same SSH connection within a window. Each host keeps its own drafts, pending approvals, and running tasks.
+- Drag a terminal tab to any edge of a pane to merge it into the split, or move a pane back to its own tab without disconnecting. Use keyboard shortcuts to switch, zoom or restore panes. Double-click a divider to equalize the two sides.
+- Open a connection in a right or bottom split from the picker. Use a pane title to switch servers or open a local terminal in place. This replaces that pane’s session, so finish any running work there first. Other panes stay in place.
+- All Connections, Favorites, Connected and each group remember their own sort order. All Connections and groups put pins first, then favorites, with the most recent connections first within each tier. Connected sorts by pin and recency.
 
-### Edit files and switch accounts in Cloud IDE
+### AI chat and Cloud IDE
 
-- The file tree supports saved `sudo`, direct `su`, and two-step `su` through `root`. It prompts before discarding unsaved edits. The embedded terminal supports host aliases and can sync the file tree’s saved account and current directory on request.
-- Choose **Ask AI** in the editor to explain code, diagnose a problem, or suggest changes. By default, the editor shares only the path and file account. Excerpts you attach include line numbers and up to 8 KiB of text.
-- AI file tools use the login account or saved switch action selected at the start of the request. Temporary `sudo` credentials stay with the file tree. Writes require diff approval. Before replacing a file, the app rechecks the original and creates a full backup. Successful writes refresh files under the same account and preserve unsaved edits.
+- Copy, quote, branch or resend a question from the controls below it. Press Enter during a task to queue the next message in that conversation. Models with image support accept pasted screenshots, up to four per message and 5 MiB each.
+- Fixed arrow-key navigation in the `@` and `/` menus. Use the arrows to select, Enter to confirm and Esc to dismiss.
+- Fixed **Ask AI → Attach selection** in the editor. Click the attachment to preview up to 8 KiB of text with line numbers. Attaching a selection preserves the draft and waits for you to send it.
 
-### Investigation settings and audit history
+### Investigation progress and file recovery
 
-- Under **AI Settings → Channel & audit**, configure step limits, continuation steps, repetition detection, and the consecutive failure limit. Investigations default to 20 steps with 10 more on manual continuation. By default, Copilot pauses and summarizes before a third similar call in a row or after three consecutive failures.
-- Collapse or resize the sidebar and the app remembers your layout. Open host memory from the bookmark in the header. Audit times now use your local time zone. Hover to see the original timestamp.
+- View the execution channel, account, elevation path, approval, elapsed time and recent redacted output. The progress bar follows known tasks. The tool step limit still applies in the background.
+- Pause after a step, then resume or skip the next step. A failed change, uncertain outcome or rejected action pauses subsequent operations. Choose **Summarize only** or **Replan**. Replanning requires approval for each subsequent operation.
+- Fixed false response-size errors caused by streaming overhead. Interrupted replies retain the text already received. **Retry answer** reuses available tool results without repeating commands.
+- During the current app session, preview and confirm a restore after the built-in file tool replaces an existing file and creates a backup. KunTerminal rechecks the host, account, file and backup, then saves the current version before restoring. This option does not cover new files or changes made by shell commands.
 
-### Before upgrading
+### Review AI permissions after upgrading
 
-- **Opening a new Cloud IDE terminal runs the connection’s configured login command.** Opening the file tree alone does not trigger it. Review login commands, save files, and finish transfers before upgrading.
-- **With “Check for updates every 2 hours” off, the app still checks every 24 hours while in use.** If overdue, it checks once when reopened. Automatic downloads have a separate switch and installation still requires confirmation.
+- **Built-in AI now has its own approval policy and defaults to Standard.** Local CLIs need no MCP setup. External MCP settings stay unchanged. Check the mode, channel, elevation and production protection in the permission menu below the input. KunTerminal remembers these four settings locally for each saved SSH connection.
+- Standard mode can run recognized read-only pipelines and line-limited log queries automatically. Unknown commands, redirections and sensitive paths still require approval. Temporary permission for elevated reads applies only to the same switch action in the current turn.

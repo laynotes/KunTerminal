@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::{
     RESPONSE_LIMIT, Reply, StreamEvent, TokenUsage, ai_error, parse_token_usage,
-    provider_error_detail, redact, tools,
+    provider_error_detail, redact,
 };
 use crate::CoreError;
 
@@ -309,13 +309,10 @@ impl Accumulator {
             if !parts.args.trim_start().starts_with('{') {
                 return Err(ai_error(INCOMPLETE));
             }
-            let call = tools::parse_openai_tool_call(parts.name.trim(), parts.args.trim())
+            let args = serde_json::from_str(&parts.args).map_err(|_| ai_error(INCOMPLETE))?;
+            let request = super::ToolRequest::from_arguments(parts.name.trim(), &args, parts.id)
                 .ok_or_else(|| ai_error(INCOMPLETE))?;
-            let native = parts
-                .id
-                .filter(|id| !id.is_empty() && id.len() <= 256 && !id.contains(char::is_control))
-                .map(|id| super::NativeCall::for_history(id, &call));
-            reply.tool_calls.push(super::ToolRequest { call, native });
+            reply.tool_calls.push(request);
         }
         Ok(reply)
     }

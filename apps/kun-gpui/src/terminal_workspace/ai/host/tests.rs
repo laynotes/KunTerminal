@@ -60,7 +60,6 @@ fn terminal_and_ide_share_only_the_same_connection(cx: &mut TestAppContext) {
                 .input
                 .update(cx, |input, cx| input.set_value("draft A", window, cx));
             panel.copilot.attached_snippet = Some("output A".into());
-            panel.copilot.session_allow_ro_priv = Some("switch-a".into());
             panel.copilot.executions.insert(
                 "conn:A".into(),
                 ActiveExecution::new(
@@ -74,6 +73,11 @@ fn terminal_and_ide_share_only_the_same_connection(cx: &mut TestAppContext) {
                 ),
             );
 
+            panel
+                .copilot
+                .execution_mut("conn:A", id)
+                .unwrap()
+                .read_grant = Some("switch-a".into());
             panel.bind_host(AiHost::ide(Some(&a), None, cx), window, cx);
             assert!(panel.host.production);
             assert_eq!(panel.copilot.turns[0].id, id);
@@ -85,7 +89,7 @@ fn terminal_and_ide_share_only_the_same_connection(cx: &mut TestAppContext) {
             assert!(panel.copilot.turns.is_empty());
             assert!(panel.copilot.input.read(cx).value().is_empty());
             assert!(panel.copilot.attached_snippet.is_none());
-            assert!(panel.copilot.session_allow_ro_priv.is_none());
+            assert!(panel.copilot.execution("conn:B", id).is_none());
             assert!(!panel.abort_active_turn(cx));
             assert!(!panel.copilot.is_active_turn_running());
             assert!(panel.copilot.execution("conn:A", id).is_some());
@@ -94,7 +98,12 @@ fn terminal_and_ide_share_only_the_same_connection(cx: &mut TestAppContext) {
             assert_eq!(panel.copilot.input.read(cx).value().as_ref(), "draft A");
             assert_eq!(panel.copilot.attached_snippet.as_deref(), Some("output A"));
             assert_eq!(
-                panel.copilot.session_allow_ro_priv.as_deref(),
+                panel
+                    .copilot
+                    .execution("conn:A", id)
+                    .unwrap()
+                    .read_grant
+                    .as_deref(),
                 Some("switch-a")
             );
             assert_eq!(panel.copilot.turns[0].id, id);

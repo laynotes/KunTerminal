@@ -561,6 +561,11 @@ impl SuExecObserver {
         }
     }
 
+    /// Command data only. Never expose buffered switch prompts, markers or credentials.
+    pub(crate) fn running_output(&self) -> &[u8] {
+        if self.is_running() { &self.output } else { &[] }
+    }
+
     pub fn take_output(&mut self) -> Vec<u8> {
         let mut raw = std::mem::take(&mut self.output);
         raw.retain(|&b| b != b'\r');

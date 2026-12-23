@@ -1,7 +1,9 @@
 mod ai_investigation;
 mod ai_provider;
+mod ai_tool_policy;
 mod connection_change;
 pub use ai_provider::same_api_endpoint;
+pub use ai_tool_policy::{AiToolPolicy, HostToolPolicy};
 pub use connection_change::ConnectionChange;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
