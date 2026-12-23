@@ -295,6 +295,89 @@ fn allow_all_commands_exposes_plain_and_switch_user_actions_without_secrets() {
 }
 
 #[test]
+fn scoped_actions_are_filtered_per_server_ordered_by_precedence_and_include_shells() {
+    let (_dir, store) = sample();
+    let mut saved = store.ssh_snapshot().unwrap();
+    saved.settings.mcp_allow_all_commands = true;
+    saved.connections[0].group = "dsc".into();
+    saved.connections[1].host = "pay.example.invalid".into();
+    saved.connections[1].username = "ops".into();
+    saved.connections[1].mcp_allowed = true;
+    saved.connections[1].group = "pay".into();
+    saved.commands.commands = vec![
+        kun_proto::CustomCommand {
+            id: "c-global".into(),
+            title: "Uptime".into(),
+            command: "uptime".into(),
+            scope: kun_proto::ResourceScope::Global,
+            shells: vec!["posix".into()],
+            ..Default::default()
+        },
+        kun_proto::CustomCommand {
+            id: "c-dsc".into(),
+            title: "DSC Check".into(),
+            command: "systemctl status dsc".into(),
+            scope: kun_proto::ResourceScope::Group,
+            server_group: "dsc".into(),
+            ..Default::default()
+        },
+        kun_proto::CustomCommand {
+            id: "c-priv-0".into(),
+            title: "Node0 Private".into(),
+            command: "hostname".into(),
+            scope: kun_proto::ResourceScope::Private,
+            connection_id: saved.connections[0].id.clone(),
+            shells: vec!["posix".into()],
+            ..Default::default()
+        },
+        kun_proto::CustomCommand {
+            id: "c-pay".into(),
+            title: "Pay PS".into(),
+            command: "Get-Process".into(),
+            scope: kun_proto::ResourceScope::Group,
+            server_group: "pay".into(),
+            shells: vec!["powershell".into()],
+            ..Default::default()
+        },
+    ];
+    fs::write(store.path(), serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (_service, _events) = Service::start(store.clone()).unwrap();
+    let result = request(&store, Call::ListServers, &AtomicBool::new(false)).unwrap();
+    let servers = result["servers"].as_array().unwrap();
+    let srv0 = &servers[0];
+    let srv1 = &servers[1];
+    fn names(s: &serde_json::Value) -> Vec<&str> {
+        s["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["name"].as_str().unwrap())
+            .collect()
+    }
+    // Private > Group > Global ordering and strict per-server scope isolation.
+    assert_eq!(names(srv0), ["Node0 Private", "DSC Check", "Uptime"]);
+    assert_eq!(srv0["actions"][0]["shells"], json!(["posix"]));
+    assert!(srv0["actions"][1].get("shells").is_none());
+    assert_eq!(names(srv1), ["Pay PS", "Uptime"]);
+    assert_eq!(srv1["actions"][0]["shells"], json!(["powershell"]));
+
+    // Invoking srv0's private action on srv1 is rejected by resolve_grant.
+    let priv_id = srv0["actions"][0]["id"].as_str().unwrap().to_owned();
+    let srv1_id = srv1["id"].as_str().unwrap().to_owned();
+    let denied = request(
+        &store,
+        Call::RunAction {
+            server_id: srv1_id,
+            action_id: priv_id,
+            terminal_id: None,
+            switch_action_id: None,
+        },
+        &AtomicBool::new(false),
+    );
+    assert_eq!(denied.unwrap_err(), "NOT_AVAILABLE");
+}
+
+#[test]
 fn all_ssh_includes_new_profiles_and_restores_individual_grants_when_disabled() {
     let (_dir, store) = sample();
     let mut saved = store.ssh_snapshot().unwrap();

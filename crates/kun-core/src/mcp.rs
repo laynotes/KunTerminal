@@ -420,14 +420,15 @@ impl Broker {
                     } else {
                         label(title, profiles, None, "Action")
                     };
-                    (
-                        false,
-                        json!({
-                            "id": self.id("action", &action.id),
-                            "name": name,
-                            "kind": "command",
-                        }),
-                    )
+                    let mut entry = json!({
+                        "id": self.id("action", &action.id),
+                        "name": name,
+                        "kind": "command",
+                    });
+                    if !action.shells.is_empty() {
+                        entry["shells"] = json!(action.shells);
+                    }
+                    (false, entry)
                 }
                 McpCommandKind::SwitchUser { target } => {
                     let name = label(title, profiles, None, "Switch user");
@@ -449,7 +450,7 @@ impl Broker {
         for target in targets {
             let (host, port, ip) = address(target).ok_or("NOT_AVAILABLE")?;
             let name = label(&target.name, profiles, Some(target.host.trim()), &host);
-            let mut server_actions = vec![];
+            let mut matched: Vec<(u8, Value)> = vec![];
             let mut default_switch_allowed = false;
             for (action, is_switch, item) in &catalog {
                 if !action.matches_context(Some(&target.id), Some(&target.group)) {
@@ -458,8 +459,10 @@ impl Broker {
                 if *is_switch && action.id == target.login_command_id {
                     default_switch_allowed = true;
                 }
-                server_actions.push(item.clone());
+                matched.push((action.scope.priority(), item.clone()));
             }
+            matched.sort_by_key(|(priority, _)| *priority);
+            let server_actions: Vec<Value> = matched.into_iter().map(|(_, item)| item).collect();
             let mut server = json!({
                 "id": self.id("server", &target.id),
                 "name": name,
