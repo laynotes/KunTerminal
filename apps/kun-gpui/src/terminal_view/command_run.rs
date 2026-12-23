@@ -7,7 +7,7 @@ pub(super) use switch_echo::compact_replay;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use switch_user::{Handshake, Signal};
-pub(crate) use switch_user::{su_target, valid_su_user};
+pub(crate) use switch_user::{SwitchPlan, resolve_switch, su_target, switch_password, valid_su_user};
 
 use gpui_kit::{AnyElement, Context, Task, div, prelude::*, px};
 use kun_proto::{CommandStep, CustomCommand};
@@ -221,9 +221,48 @@ impl CommandRun {
     }
 
     fn new(command: CustomCommand, login: bool) -> Result<Self, &'static str> {
-        let plain = command.steps.is_empty();
+        let plain = command.steps.is_empty() && command.switch_user.is_none();
         let mut switch = None;
-        let remaining: VecDeque<_> = if plain {
+        let remaining: VecDeque<_> = if let Some(plan) = resolve_switch(&command) {
+            if command.switch_user.is_some() {
+                let password =
+                    switch_password(&command).map_err(|_| "请重新设置快捷命令密码")?;
+                if password
+                    .as_deref()
+                    .is_some_and(|pw| pw.chars().any(char::is_control))
+                {
+                    return Err("步骤请使用单行文本，等待文本不能超过 512 字节。");
+                }
+                let (send, handshake) = Handshake::new(plan, password.is_some());
+                switch = Some(handshake);
+                let mut steps = VecDeque::new();
+                steps.push_back(CommandStep {
+                    send,
+                    ..Default::default()
+                });
+                if let Some(password) = password {
+                    steps.push_back(CommandStep {
+                        wait_for: "Password:".into(),
+                        send: password,
+                        secret: true,
+                        ..Default::default()
+                    });
+                }
+                steps
+            } else {
+                for (index, step) in command.steps.iter().enumerate() {
+                    validate_step(step, index, false)?;
+                }
+                let (send, handshake) = Handshake::new(plan, true);
+                switch = Some(handshake);
+                let mut steps = command.steps;
+                // The server executes any second hop only if authentication
+                // succeeds. There is no third client write, even on failure.
+                steps.truncate(2);
+                steps[0].send = send;
+                steps.into()
+            }
+        } else if plain {
             if !login || command.command.trim().is_empty() {
                 return Err("找不到指定的快捷命令");
             }
@@ -236,18 +275,7 @@ impl CommandRun {
             for (index, step) in command.steps.iter().enumerate() {
                 validate_step(step, index, false)?;
             }
-            if let Some(user) = su_target(&command) {
-                let (send, handshake) = Handshake::new(user);
-                switch = Some(handshake);
-                let mut steps = command.steps;
-                // The server executes the second su only if authentication
-                // succeeds. There is no third client write, even on failure.
-                steps.truncate(2);
-                steps[0].send = send;
-                steps.into()
-            } else {
-                command.steps.into()
-            }
+            command.steps.into()
         };
         Ok(Self {
             total: remaining.len(),
@@ -341,7 +369,12 @@ impl TerminalView {
             && (matches!(self.shell_os.as_str(), "windows" | "macos")
                 || (self.connection_id.is_none() && !cfg!(target_os = "linux")))
         {
-            self.show_switch_feedback(switch_user::UNSUPPORTED, switch.target.clone(), false, cx);
+            self.show_switch_feedback(
+                switch.unsupported_label(),
+                switch.target.clone(),
+                false,
+                cx,
+            );
             return;
         }
         // For a switch we can send the non-secret bootstrap as soon as SSH

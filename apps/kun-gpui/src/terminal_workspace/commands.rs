@@ -13,7 +13,10 @@ use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, Entity, FontWeight,
     KeyDownEvent, SharedString, Window, div, prelude::*, px,
 };
-use kun_proto::{CommandGroup, CommandState, CustomCommand};
+use kun_proto::{
+    ALIAS_SHELLS, CommandState, CustomCommand, ResourceScope, shell_label, shell_supported,
+};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -23,35 +26,21 @@ use super::{KunTheme, PanelScroll, TerminalWorkspace};
 use crate::feedback::{FormError, Timed};
 use crate::i18n::tr;
 use crate::persistence::DesktopRuntime;
-use crate::terminal_view::{TerminalSessionStatus, su_target};
+use crate::terminal_view::{TerminalSessionStatus, resolve_switch};
 use crate::views::controls::{
     action_button, compact_button, enter_panel, icon_button, icon_tile, micro_button,
-    notice_notification, small_icon_button,
+    notice_notification, small_icon_button, toggle_button,
 };
 
-const BUILTIN: &[(&str, &str, &str)] = &[
+type BuiltinEntry = (&'static str, &'static str, &'static str);
+
+const BUILTIN_LINUX: &[BuiltinEntry] = &[
     ("pwd", "当前目录", "pwd"),
     ("ls_home", "主目录文件", "ls -la ~"),
     ("system", "系统与内核信息", "uname -a && uptime"),
     ("disk_usage", "磁盘空间占用", "df -h"),
-    (
-        "memory",
-        "内存使用概览",
-        if cfg!(target_os = "macos") {
-            "vm_stat | head -n 12"
-        } else {
-            "free -h"
-        },
-    ),
-    (
-        "net_ports",
-        "监听端口列表",
-        if cfg!(target_os = "macos") {
-            "lsof -nP -iTCP -sTCP:LISTEN"
-        } else {
-            "ss -tlnp"
-        },
-    ),
+    ("memory", "内存使用概览", "free -h"),
+    ("net_ports", "监听端口列表", "ss -tlnp"),
     ("processes", "进程资源使用", "ps aux | head -n 11"),
     (
         "journal_tail",
@@ -70,9 +59,113 @@ const BUILTIN: &[(&str, &str, &str)] = &[
     ),
 ];
 
+const BUILTIN_MACOS: &[BuiltinEntry] = &[
+    ("pwd", "当前目录", "pwd"),
+    ("ls_home", "主目录文件", "ls -la ~"),
+    ("system", "系统与内核信息", "uname -a && uptime"),
+    ("disk_usage", "磁盘空间占用", "df -h"),
+    ("memory", "内存使用概览", "vm_stat | head -n 12"),
+    ("net_ports", "监听端口列表", "lsof -nP -iTCP -sTCP:LISTEN"),
+    ("processes", "进程资源使用", "ps aux | head -n 11"),
+    (
+        "git_status",
+        "Git 状态与近期提交",
+        "git status -sb && git log --oneline -n 5",
+    ),
+];
+
+const BUILTIN_POWERSHELL: &[BuiltinEntry] = &[
+    ("pwd", "当前目录", "Get-Location"),
+    ("ls_home", "主目录文件", "Get-ChildItem -Force ~"),
+    (
+        "system",
+        "系统与内核信息",
+        "Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, LastBootUpTime",
+    ),
+    (
+        "disk_usage",
+        "磁盘空间占用",
+        "Get-PSDrive -PSProvider FileSystem",
+    ),
+    (
+        "memory",
+        "内存使用概览",
+        "Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize, FreePhysicalMemory",
+    ),
+    (
+        "net_ports",
+        "监听端口列表",
+        "Get-NetTCPConnection -State Listen | Select-Object LocalAddress, LocalPort, OwningProcess",
+    ),
+    (
+        "processes",
+        "进程资源使用",
+        "Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name, Id, CPU",
+    ),
+    (
+        "git_status",
+        "Git 状态与近期提交",
+        "git status -sb; git log --oneline -n 5",
+    ),
+];
+
+const BUILTIN_CMD: &[BuiltinEntry] = &[
+    ("pwd", "当前目录", "cd"),
+    ("ls_home", "主目录文件", "dir /a %USERPROFILE%"),
+    (
+        "system",
+        "系统与内核信息",
+        "systeminfo | findstr /B /C:\"OS Name\" /C:\"OS Version\"",
+    ),
+    (
+        "disk_usage",
+        "磁盘空间占用",
+        "wmic logicaldisk get caption,freespace,size",
+    ),
+    (
+        "net_ports",
+        "监听端口列表",
+        "netstat -ano | findstr LISTENING",
+    ),
+    ("processes", "进程资源使用", "tasklist"),
+    (
+        "git_status",
+        "Git 状态与近期提交",
+        "git status -sb && git log --oneline -n 5",
+    ),
+];
+
+pub(super) fn builtin_commands(
+    shell_family: &str,
+    shell_os: &str,
+    is_ssh: bool,
+) -> (&'static str, &'static [BuiltinEntry]) {
+    match shell_family {
+        "powershell" => ("PowerShell", BUILTIN_POWERSHELL),
+        "cmd" => ("cmd", BUILTIN_CMD),
+        _ => {
+            let is_macos =
+                shell_os == "macos" || (!is_ssh && shell_os.is_empty() && cfg!(target_os = "macos"));
+            if is_macos {
+                ("Bash/Zsh · macOS", BUILTIN_MACOS)
+            } else {
+                ("Bash/Zsh · Linux", BUILTIN_LINUX)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct CommandContext {
+    pub(super) connection_id: Option<String>,
+    pub(super) server_name: Option<String>,
+    pub(super) server_group: Option<String>,
+    pub(super) shell_family: String,
+    pub(super) shell_os: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PendingDelete {
-    Group(String),
     Command(String),
     Alias(String),
 }
@@ -89,6 +182,7 @@ pub(super) struct CommandPanel {
     search: Entity<InputState>,
     draft: Option<Draft>,
     alias_draft: Option<aliases::AliasDraft>,
+    show_all_commands: bool,
     show_all_aliases: bool,
     tab: PanelTab,
     pending_delete: Option<PendingDelete>,
@@ -104,8 +198,7 @@ impl Draft {
     fn refresh_title_hint(&self, window: &mut Window, cx: &mut App) {
         let hint = match self.command.as_ref().map(|cmd| cmd.mode) {
             Some(CommandMode::SwitchUser) => "命令名称（留空时按目标用户命名）",
-            Some(_) => "命令名称",
-            None => "分组名称",
+            _ => "命令名称",
         };
         self.title.update(cx, |input, cx| {
             input.set_placeholder(tr(hint), window, cx);
@@ -157,7 +250,10 @@ struct CommandDraft {
     id: String,
     from_history: bool,
     description: Entity<InputState>,
-    group: Entity<InputState>,
+    scope: ResourceScope,
+    connection_id: String,
+    server_group: String,
+    shells: Vec<String>,
     mode: CommandMode,
     // Each mode keeps its own inputs. Only the selected mode is serialized.
     body: Entity<TextareaState>,
@@ -168,9 +264,26 @@ struct CommandDraft {
 
 impl CommandDraft {
     fn read(&self, title: &str, cx: &App) -> Result<CustomCommand, &'static str> {
-        let (command, steps) = match self.mode {
-            CommandMode::SwitchUser => (String::new(), self.switch.read(cx)?),
+        match self.scope {
+            ResourceScope::Private if self.connection_id.trim().is_empty() => {
+                return Err("请选择所属服务器。");
+            }
+            ResourceScope::Group if self.server_group.trim().is_empty() => {
+                return Err("请选择所属服务器分组。");
+            }
+            _ => {}
+        }
+        let (command, steps, switch_user, shells) = match self.mode {
+            CommandMode::SwitchUser => (
+                String::new(),
+                Vec::new(),
+                Some(self.switch.read(cx)?),
+                Vec::new(),
+            ),
             CommandMode::Interactive => {
+                if self.shells.is_empty() {
+                    return Err("请至少选择一种适用的 Shell");
+                }
                 let steps = self
                     .steps
                     .iter()
@@ -181,11 +294,21 @@ impl CommandDraft {
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                (String::new(), steps)
+                (String::new(), steps, None, self.ordered_shells())
             }
-            CommandMode::Plain => (self.body.read(cx).value().to_string(), Vec::new()),
+            CommandMode::Plain => {
+                if self.shells.is_empty() {
+                    return Err("请至少选择一种适用的 Shell");
+                }
+                (
+                    self.body.read(cx).value().to_string(),
+                    Vec::new(),
+                    None,
+                    self.ordered_shells(),
+                )
+            }
         };
-        if command.trim().is_empty() && steps.is_empty() {
+        if command.trim().is_empty() && steps.is_empty() && switch_user.is_none() {
             return Err("请填写名称和命令内容。");
         }
         Ok(CustomCommand {
@@ -194,9 +317,30 @@ impl CommandDraft {
             title: title.to_owned(),
             description: self.description.read(cx).value().trim().to_owned(),
             command,
+            scope: self.scope,
+            connection_id: if self.scope == ResourceScope::Private {
+                self.connection_id.trim().to_owned()
+            } else {
+                String::new()
+            },
+            server_group: if self.scope == ResourceScope::Group {
+                self.server_group.trim().to_owned()
+            } else {
+                String::new()
+            },
+            shells,
             steps,
+            switch_user,
             ..Default::default()
         })
+    }
+
+    fn ordered_shells(&self) -> Vec<String> {
+        ALIAS_SHELLS
+            .iter()
+            .filter(|shell| self.shells.iter().any(|s| s == *shell))
+            .map(|shell| (*shell).to_owned())
+            .collect()
     }
 }
 
@@ -208,21 +352,53 @@ struct CommandItem {
     description: String,
     builtin: bool,
     interactive: bool,
+    switch_user: bool,
+    shells: Vec<String>,
+    applies_here: bool,
     mcp_allowed: bool,
     mcp_eligible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum SectionKind {
+    Private(String),
+    Group(String),
+    Global,
+    Builtin,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct CommandGroupView {
     key: String,
-    custom_group_id: Option<String>,
+    kind: SectionKind,
     title: String,
     items: Vec<CommandItem>,
     total_count: usize,
 }
 
-fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupView> {
-    let builtins = BUILTIN
+fn command_applies_to_shell(command: &CustomCommand, family: &str) -> bool {
+    if family.is_empty() {
+        return true;
+    }
+    if resolve_switch(command).is_some() {
+        return family == "posix";
+    }
+    command.applies_to_shell(family)
+}
+
+fn build_command_groups(
+    state: &CommandState,
+    ctx: &CommandContext,
+    server_names: &HashMap<String, String>,
+    show_all: bool,
+    query: &str,
+) -> (Vec<CommandGroupView>, usize) {
+    let (builtin_badge, builtin_entries) = builtin_commands(
+        &ctx.shell_family,
+        &ctx.shell_os,
+        ctx.connection_id.is_some(),
+    );
+    let builtins: Vec<CommandItem> = builtin_entries
         .iter()
         .filter(|(id, _, _)| {
             !state
@@ -237,58 +413,148 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
             description: String::new(),
             builtin: true,
             interactive: false,
+            switch_user: false,
+            shells: Vec::new(),
+            applies_here: true,
             mcp_allowed: false,
             mcp_eligible: false,
         })
         .collect();
-    let mut groups = vec![CommandGroupView {
-        key: "builtin".into(),
-        custom_group_id: None,
-        title: crate::i18n::tr("内置命令").into(),
-        items: builtins,
-        total_count: 0,
-    }];
-    for group in &state.groups {
+
+    let mut groups: Vec<CommandGroupView> = Vec::new();
+    if let Some(conn_id) = ctx.connection_id.as_ref() {
+        let name = ctx
+            .server_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| server_names.get(conn_id).map(String::as_str))
+            .unwrap_or(conn_id.as_str());
         groups.push(CommandGroupView {
-            key: format!("custom-{}", group.id),
-            custom_group_id: Some(group.id.clone()),
-            title: group.name.clone(),
+            key: "scope-private".into(),
+            kind: SectionKind::Private(conn_id.clone()),
+            title: format!("{} · {name}", crate::i18n::tr("当前服务器")),
             items: Vec::new(),
             total_count: 0,
         });
     }
+    if let Some(group) = ctx.server_group.as_ref().filter(|g| !g.trim().is_empty()) {
+        groups.push(CommandGroupView {
+            key: "scope-group".into(),
+            kind: SectionKind::Group(group.clone()),
+            title: format!("{} · {group}", crate::i18n::tr("分组共享")),
+            items: Vec::new(),
+            total_count: 0,
+        });
+    }
+    groups.push(CommandGroupView {
+        key: "scope-global".into(),
+        kind: SectionKind::Global,
+        title: crate::i18n::tr("全局命令").into(),
+        items: Vec::new(),
+        total_count: 0,
+    });
+    let builtin_index = groups.len();
+    groups.push(CommandGroupView {
+        key: "builtin".into(),
+        kind: SectionKind::Builtin,
+        title: format!("{} · {builtin_badge}", crate::i18n::tr("内置命令")),
+        items: builtins,
+        total_count: 0,
+    });
+    let _ = builtin_index;
+
+    let mut hidden_count = 0usize;
     for command in state
         .commands
         .iter()
-        .filter(|cmd| !cmd.command.is_empty() || !cmd.steps.is_empty())
+        .filter(|cmd| !cmd.command.is_empty() || !cmd.steps.is_empty() || cmd.switch_user.is_some())
     {
-        let key = format!("custom-{}", command.group_id);
-        let index = if let Some(index) = groups.iter().position(|group| group.key == key) {
-            index
-        } else if let Some(index) = groups
-            .iter()
-            .position(|group| group.key == "custom-default")
-        {
-            index
-        } else {
-            groups.push(CommandGroupView {
-                key: "custom-default".into(),
-                custom_group_id: None,
-                title: crate::i18n::tr("自定义命令").into(),
-                items: Vec::new(),
-                total_count: 0,
-            });
-            groups.len() - 1
+        let matches_scope = command.matches_context(
+            ctx.connection_id.as_deref(),
+            ctx.server_group.as_deref(),
+        );
+        let matches_shell = command_applies_to_shell(command, &ctx.shell_family);
+        let applies_here = matches_scope && matches_shell;
+        if !applies_here {
+            hidden_count += 1;
+            if !show_all {
+                continue;
+            }
+        }
+        let target_index = match command.scope {
+            ResourceScope::Private => {
+                if ctx.connection_id.as_deref() == Some(command.connection_id.as_str()) {
+                    groups
+                        .iter()
+                        .position(|g| g.key == "scope-private")
+                        .unwrap_or(0)
+                } else {
+                    let key = format!("scope-other-private-{}", command.connection_id);
+                    if let Some(pos) = groups.iter().position(|g| g.key == key) {
+                        pos
+                    } else {
+                        let name = server_names
+                            .get(&command.connection_id)
+                            .map(String::as_str)
+                            .unwrap_or(command.connection_id.as_str());
+                        groups.push(CommandGroupView {
+                            key,
+                            kind: SectionKind::Private(command.connection_id.clone()),
+                            title: format!("{} · {name}", crate::i18n::tr("其他服务器")),
+                            items: Vec::new(),
+                            total_count: 0,
+                        });
+                        groups.len() - 1
+                    }
+                }
+            }
+            ResourceScope::Group => {
+                if ctx
+                    .server_group
+                    .as_deref()
+                    .is_some_and(|g| g.eq_ignore_ascii_case(command.server_group.trim()))
+                {
+                    groups
+                        .iter()
+                        .position(|g| g.key == "scope-group")
+                        .unwrap_or(0)
+                } else {
+                    let grp = command.server_group.trim().to_owned();
+                    let key = format!("scope-other-group-{}", grp.to_ascii_lowercase());
+                    if let Some(pos) = groups.iter().position(|g| g.key == key) {
+                        pos
+                    } else {
+                        groups.push(CommandGroupView {
+                            key,
+                            kind: SectionKind::Group(grp.clone()),
+                            title: format!("{} · {grp}", crate::i18n::tr("其他分组")),
+                            items: Vec::new(),
+                            total_count: 0,
+                        });
+                        groups.len() - 1
+                    }
+                }
+            }
+            ResourceScope::Global => groups
+                .iter()
+                .position(|g| g.key == "scope-global")
+                .unwrap_or(0),
         };
-        groups[index].items.push(CommandItem {
+        let switch_plan = resolve_switch(command);
+        let shells = if switch_plan.is_some() {
+            vec!["posix".to_owned()]
+        } else {
+            command.shells.clone()
+        };
+        groups[target_index].items.push(CommandItem {
             id: command.id.clone(),
             title: if command.title.is_empty() {
                 command.name.clone()
             } else {
                 command.title.clone()
             },
-            command: if let Some(target) = su_target(command) {
-                format!("su - root → su - {target}")
+            command: if let Some(plan) = &switch_plan {
+                plan.display()
             } else if command.steps.is_empty() {
                 command.command.clone()
             } else {
@@ -307,7 +573,10 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
             },
             description: command.description.clone(),
             builtin: false,
-            interactive: !command.steps.is_empty(),
+            interactive: !command.steps.is_empty() || command.switch_user.is_some(),
+            switch_user: switch_plan.is_some(),
+            shells,
+            applies_here,
             mcp_allowed: command.mcp_allowed,
             mcp_eligible: kun_core::mcp_command_eligible(command),
         });
@@ -328,20 +597,18 @@ fn build_command_groups(state: &CommandState, query: &str) -> Vec<CommandGroupVi
         groups
             .retain(|group| !group.items.is_empty() || group.title.to_lowercase().contains(query));
     }
-    groups
+    (groups, hidden_count)
 }
 
-fn remove_custom_group(state: &mut CommandState, group_id: &str) -> usize {
-    state.groups.retain(|group| group.id != group_id);
-    let before = state.commands.len();
-    state
-        .commands
-        .retain(|command| command.group_id != group_id);
-    let removed_commands = before - state.commands.len();
-    if state.collapsed_groups.open_key == format!("custom-{group_id}") {
-        state.collapsed_groups.open_key.clear();
+fn hidden_commands_hint(count: usize) -> String {
+    if crate::i18n::english() {
+        format!(
+            "{count} command{} for other scopes/shells hidden",
+            if count == 1 { "" } else { "s" }
+        )
+    } else {
+        format!("已隐藏其他范围/终端的 {count} 条命令")
     }
-    removed_commands
 }
 
 impl CommandPanel {
@@ -375,6 +642,7 @@ impl CommandPanel {
             search,
             draft: None,
             alias_draft: None,
+            show_all_commands: false,
             show_all_aliases: false,
             tab: PanelTab::Commands,
             pending_delete: None,
@@ -396,7 +664,7 @@ impl CommandPanel {
         self.draft.as_mut()?.command.as_mut()
     }
 
-    fn history_duplicate(&self, cx: &App) -> Option<&str> {
+    fn history_duplicate(&self, ctx: &CommandContext, cx: &App) -> Option<&str> {
         let draft = self.draft.as_ref()?.command.as_ref()?;
         if !draft.from_history || draft.mode != CommandMode::Plain {
             return None;
@@ -406,29 +674,135 @@ impl CommandPanel {
         if command.is_empty() {
             return None;
         }
-        if let Some(existing) =
-            self.state.commands.iter().find(|item| {
-                item.steps.is_empty() && kun_proto::command_key(&item.command) == command
-            })
-        {
+        if let Some(existing) = self.state.commands.iter().find(|item| {
+            item.steps.is_empty()
+                && item.switch_user.is_none()
+                && item.matches_context(ctx.connection_id.as_deref(), ctx.server_group.as_deref())
+                && kun_proto::command_key(&item.command) == command
+        }) {
             return Some(if existing.title.is_empty() {
                 &existing.name
             } else {
                 &existing.title
             });
         }
-        BUILTIN.iter().find_map(|(id, label, body)| {
+        let (_, builtins) = builtin_commands(
+            &ctx.shell_family,
+            &ctx.shell_os,
+            ctx.connection_id.is_some(),
+        );
+        builtins.iter().find_map(|(id, label, body)| {
             (*body == command && !self.state.hidden_builtin_commands.iter().any(|s| s == id))
                 .then(|| tr(label))
         })
     }
-
-    fn groups(&self, query: &str) -> Vec<CommandGroupView> {
-        build_command_groups(&self.state, query)
-    }
 }
 
 impl TerminalWorkspace {
+    pub(super) fn pane_scope(
+        &self,
+        view: &crate::terminal_view::TerminalView,
+        cx: &App,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let Some(conn_id) = view.connection_id.clone().filter(|id| !id.is_empty()) else {
+            return (None, None, None);
+        };
+        if let Some(runtime) = cx.try_global::<DesktopRuntime>() {
+            let state = runtime.config.load_readonly().state;
+            if let Some(conn) = state.connections.iter().find(|c| c.id == conn_id) {
+                let name = if conn.name.trim().is_empty() {
+                    conn.host.trim().to_owned()
+                } else {
+                    conn.name.trim().to_owned()
+                };
+                let group = (!conn.group.trim().is_empty()).then(|| conn.group.trim().to_owned());
+                return (
+                    Some(conn_id),
+                    (!name.is_empty()).then_some(name),
+                    group,
+                );
+            }
+        }
+        let fallback_name = self
+            .recovery
+            .session(&view.pane_id)
+            .map(|s| {
+                if s.name.trim().is_empty() {
+                    s.host.trim().to_owned()
+                } else {
+                    s.name.trim().to_owned()
+                }
+            })
+            .filter(|s| !s.is_empty());
+        (Some(conn_id), fallback_name, None)
+    }
+
+    pub(super) fn command_context(&self, cx: &App) -> CommandContext {
+        let Some(pane) = self.focused_pane_entity() else {
+            return CommandContext::default();
+        };
+        let view = pane.read(cx);
+        let (connection_id, server_name, server_group) = self.pane_scope(view, cx);
+        CommandContext {
+            connection_id,
+            server_name,
+            server_group,
+            shell_family: view.shell_family().to_owned(),
+            shell_os: view.shell_os.clone(),
+        }
+    }
+
+    pub(super) fn server_catalog(&self, cx: &App) -> (Vec<String>, Vec<(String, String)>) {
+        let Some(runtime) = cx.try_global::<DesktopRuntime>() else {
+            return (Vec::new(), Vec::new());
+        };
+        let state = runtime.config.load_readonly().state;
+        let mut groups = Vec::new();
+        for g in state
+            .connection_groups
+            .iter()
+            .map(String::as_str)
+            .chain(state.connections.iter().map(|c| c.group.as_str()))
+        {
+            let trimmed = g.trim();
+            if !trimmed.is_empty()
+                && !groups
+                    .iter()
+                    .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+            {
+                groups.push(trimmed.to_owned());
+            }
+        }
+        let servers = state
+            .connections
+            .iter()
+            .filter(|c| !c.id.trim().is_empty())
+            .map(|c| {
+                let label = if c.name.trim().is_empty() {
+                    c.host.trim().to_owned()
+                } else {
+                    c.name.trim().to_owned()
+                };
+                (c.id.clone(), label)
+            })
+            .collect();
+        (groups, servers)
+    }
+
+    fn server_name_map(&self, cx: &App) -> HashMap<String, String> {
+        let (_, servers) = self.server_catalog(cx);
+        servers.into_iter().collect()
+    }
+
+    pub(super) fn effective_aliases_for_pane(
+        &self,
+        aliases: &[kun_proto::CommandAlias],
+        view: &crate::terminal_view::TerminalView,
+        cx: &App,
+    ) -> Vec<kun_proto::CommandAlias> {
+        let (conn_id, _, group) = self.pane_scope(view, cx);
+        kun_proto::effective_aliases(aliases, conn_id.as_deref(), group.as_deref())
+    }
     fn change_commands(
         &mut self,
         edit: impl FnOnce(&mut CommandState),
@@ -515,7 +889,9 @@ impl TerminalWorkspace {
             );
             return;
         }
-        self.open_command_draft(Some(CustomCommand::default()), None, window, cx);
+        let ctx = self.command_context(cx);
+        let preset = ctx.connection_id.map(SectionKind::Private);
+        self.open_command_draft(Some(CustomCommand::default()), preset, window, cx);
         if let Some(draft) = self.command_panel.draft.as_mut()
             && let Some(command) = draft.command.as_mut()
         {
@@ -527,26 +903,84 @@ impl TerminalWorkspace {
     fn open_command_draft(
         &mut self,
         original: Option<CustomCommand>,
-        preset_group: Option<String>,
+        preset_scope: Option<SectionKind>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.command_panel.dismiss_delete();
-        let create_command = original.is_some();
-        let name = original.as_ref().map(|cmd| {
-            if cmd.title.is_empty() {
-                cmd.name.clone()
-            } else {
-                cmd.title.clone()
-            }
-        });
-        let title =
-            cx.new(|cx| InputState::new(window, cx).default_value(name.unwrap_or_default()));
+        let ctx = self.command_context(cx);
+        let cmd = original.unwrap_or_default();
+        let name = if cmd.title.is_empty() {
+            cmd.name.clone()
+        } else {
+            cmd.title.clone()
+        };
+        let title = cx.new(|cx| InputState::new(window, cx).default_value(name));
         cx.subscribe_in(
             &title,
             window,
-            move |workspace, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } if !create_command => {
+            move |_, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        let is_new = cmd.id.is_empty();
+        let (scope, connection_id, server_group) = if let Some(preset) = preset_scope {
+            match preset {
+                SectionKind::Private(cid) => (ResourceScope::Private, cid, String::new()),
+                SectionKind::Group(grp) => (ResourceScope::Group, String::new(), grp),
+                SectionKind::Global | SectionKind::Builtin => {
+                    (ResourceScope::Global, String::new(), String::new())
+                }
+            }
+        } else if !is_new || cmd.scope != ResourceScope::Global {
+            (
+                cmd.scope,
+                cmd.connection_id.clone(),
+                cmd.server_group.clone(),
+            )
+        } else {
+            (ResourceScope::Global, String::new(), String::new())
+        };
+        let shells = if !cmd.shells.is_empty() {
+            cmd.shells.clone()
+        } else if shell_supported(&ctx.shell_family) {
+            vec![ctx.shell_family.clone()]
+        } else {
+            vec!["posix".into()]
+        };
+        let is_switch = resolve_switch(&cmd).is_some();
+        let mode = if is_switch {
+            CommandMode::SwitchUser
+        } else if cmd.steps.is_empty() {
+            CommandMode::Plain
+        } else {
+            CommandMode::Interactive
+        };
+        let switch = SwitchDraft::new(is_switch.then_some(&cmd), window, cx);
+        let body = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 6)
+                .default_value(if mode == CommandMode::Plain {
+                    cmd.command
+                } else {
+                    String::new()
+                })
+        });
+        crate::i18n::placeholder(&body, "命令内容", window, cx);
+        cx.subscribe_in(
+            &body,
+            window,
+            |workspace, _, event, window, cx| match event {
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } if workspace
+                    .command_panel
+                    .history_duplicate(&workspace.command_context(cx), cx)
+                    .is_none() =>
+                {
                     workspace.save_command_draft(window, cx)
                 }
                 InputEvent::Change => cx.notify(),
@@ -554,76 +988,30 @@ impl TerminalWorkspace {
             },
         )
         .detach();
-        let command = original.map(|cmd| {
-            let group_name = preset_group.or_else(|| {
-                self.command_panel
-                    .state
-                    .groups
-                    .iter()
-                    .find(|group| group.id == cmd.group_id)
-                    .map(|group| group.name.clone())
-            });
-            let group = cx.new(|cx| {
-                InputState::new(window, cx).default_value(group_name.unwrap_or_default())
-            });
-            crate::i18n::placeholder(&group, "分组名称（可选）", window, cx);
-            let target = su_target(&cmd);
-            let mode = if target.is_some() {
-                CommandMode::SwitchUser
-            } else if cmd.steps.is_empty() {
-                CommandMode::Plain
-            } else {
-                CommandMode::Interactive
-            };
-            let switch =
-                SwitchDraft::new(target.map(|user| (user, cmd.steps.as_slice())), window, cx);
-            let body = cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .auto_grow(3, 6)
-                    .default_value(if mode == CommandMode::Plain {
-                        cmd.command
-                    } else {
-                        String::new()
-                    })
-            });
-            crate::i18n::placeholder(&body, "命令内容", window, cx);
-            cx.subscribe_in(
-                &body,
-                window,
-                |workspace, _, event, window, cx| match event {
-                    InputEvent::PressEnter {
-                        secondary: true, ..
-                    } if workspace.command_panel.history_duplicate(cx).is_none() => {
-                        workspace.save_command_draft(window, cx)
-                    }
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
-                },
-            )
-            .detach();
-            let steps = if mode == CommandMode::Interactive {
-                cmd.steps
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, step)| StepDraft::new(step, index == 0, window, cx))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let description =
-                cx.new(|cx| InputState::new(window, cx).default_value(cmd.description));
-            crate::i18n::placeholder(&description, "说明（可选）", window, cx);
-            CommandDraft {
-                id: cmd.id,
-                from_history: false,
-                description,
-                group,
-                mode,
-                body,
-                steps,
-                switch,
-                scroll: PanelScroll::default(),
-            }
+        let steps = if mode == CommandMode::Interactive {
+            cmd.steps
+                .into_iter()
+                .enumerate()
+                .map(|(index, step)| StepDraft::new(step, index == 0, window, cx))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let description = cx.new(|cx| InputState::new(window, cx).default_value(cmd.description));
+        crate::i18n::placeholder(&description, "说明（可选）", window, cx);
+        let command = Some(CommandDraft {
+            id: cmd.id,
+            from_history: false,
+            description,
+            scope,
+            connection_id,
+            server_group,
+            shells,
+            mode,
+            body,
+            steps,
+            switch,
+            scroll: PanelScroll::default(),
         });
         let draft = Draft { title, command };
         draft.refresh_title_hint(window, cx);
@@ -650,74 +1038,88 @@ impl TerminalWorkspace {
             .map(|cmd| cmd.read(&title, cx))
             .transpose()
         {
-            Ok(command) => command,
+            Ok(Some(command)) => command,
+            Ok(None) => return,
             Err(message) => {
                 self.command_panel.error = Some(FormError::Validation(message.into()));
                 cx.notify();
                 return;
             }
         };
-        let group_name = draft.command.as_ref().map_or(title, |cmd| {
-            let name = cmd.group.read(cx).value();
-            if name.trim().is_empty() {
-                tr("我的命令").to_owned()
-            } else {
-                name.trim().to_owned()
+        let ctx = self.command_context(cx);
+        let open_key = match command.scope {
+            ResourceScope::Private => {
+                if ctx.connection_id.as_deref() == Some(command.connection_id.as_str()) {
+                    "scope-private".to_owned()
+                } else {
+                    format!("scope-other-private-{}", command.connection_id)
+                }
             }
-        });
+            ResourceScope::Group => {
+                if ctx
+                    .server_group
+                    .as_deref()
+                    .is_some_and(|g| g.eq_ignore_ascii_case(command.server_group.trim()))
+                {
+                    "scope-group".to_owned()
+                } else {
+                    format!(
+                        "scope-other-group-{}",
+                        command.server_group.trim().to_ascii_lowercase()
+                    )
+                }
+            }
+            ResourceScope::Global => "scope-global".to_owned(),
+        };
+        let applies_here = command.matches_context(
+            ctx.connection_id.as_deref(),
+            ctx.server_group.as_deref(),
+        ) && command_applies_to_shell(&command, &ctx.shell_family);
         let mut saved_item = None;
         if self.change_commands(
             |state| {
-                let group_id = if let Some(group) = state
-                    .groups
-                    .iter()
-                    .find(|group| group.name.eq_ignore_ascii_case(&group_name))
+                state.collapsed_groups.open_key = open_key;
+                let mut command = command;
+                if command.id.is_empty() {
+                    command.id = Uuid::new_v4().to_string();
+                    saved_item = Some(format!("item-{}", command.id));
+                    state.commands.push(command);
+                } else if let Some(previous) =
+                    state.commands.iter_mut().find(|item| item.id == command.id)
                 {
-                    group.id.clone()
-                } else {
-                    let id = Uuid::new_v4().to_string();
-                    state.groups.push(CommandGroup {
-                        id: id.clone(),
-                        name: group_name,
-                    });
-                    id
-                };
-                state.collapsed_groups.open_key = format!("custom-{group_id}");
-                if let Some(mut command) = command {
-                    command.group_id = group_id;
-                    if command.id.is_empty() {
-                        command.id = Uuid::new_v4().to_string();
-                        saved_item = Some(format!("item-{}", command.id));
-                        state.commands.push(command);
-                    } else if let Some(previous) =
-                        state.commands.iter_mut().find(|item| item.id == command.id)
-                    {
-                        saved_item = Some(format!("item-{}", command.id));
-                        // Retain consent only for an unchanged action. ConfigStore
-                        // checks the body and name against the on-disk version.
-                        command.mcp_allowed = previous.mcp_allowed;
-                        *previous = command;
-                    }
-                } else {
-                    saved_item = Some(state.collapsed_groups.open_key.clone());
+                    saved_item = Some(format!("item-{}", command.id));
+                    // Retain consent only for an unchanged action. ConfigStore
+                    // checks the body, scope and name against the on-disk version.
+                    command.mcp_allowed = previous.mcp_allowed;
+                    *previous = command;
                 }
             },
             cx,
         ) {
             self.command_panel.draft = None;
+            if !applies_here {
+                self.command_panel.show_all_commands = true;
+            }
             if let Some(target) = saved_item {
                 if from_history && let Some(id) = target.strip_prefix("item-") {
-                    let panel = &self.command_panel;
-                    let query = panel.search.read(cx).value().trim().to_lowercase();
-                    if !query.is_empty()
-                        && !panel
-                            .groups(&query)
+                    let query = self.command_panel.search.read(cx).value().trim().to_lowercase();
+                    if !query.is_empty() {
+                        let servers = self.server_name_map(cx);
+                        let (groups, _) = build_command_groups(
+                            &self.command_panel.state,
+                            &ctx,
+                            &servers,
+                            self.command_panel.show_all_commands,
+                            &query,
+                        );
+                        if !groups
                             .iter()
                             .any(|group| group.items.iter().any(|item| item.id == id))
-                    {
-                        panel
-                            .search
-                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        {
+                            self.command_panel
+                                .search
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                        }
                     }
                 }
                 self.command_panel.scroll.request(target);
@@ -736,33 +1138,6 @@ impl TerminalWorkspace {
             self.command_panel.scroll.request("delete".into());
         }
         cx.notify();
-    }
-
-    fn delete_custom_group(
-        &mut self,
-        group_id: &str,
-        group_name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let id = group_id.to_owned();
-        if self.change_commands(
-            move |state| {
-                remove_custom_group(state, &id);
-            },
-            cx,
-        ) {
-            self.command_panel.pending_delete = None;
-            self.command_panel.draft = None;
-            window.push_notification(
-                notice_notification(
-                    crate::i18n::Message::Named("已删除分组", group_name.to_owned()).text(),
-                    cx,
-                )
-                .id::<CommandGroupView>(),
-                cx,
-            );
-        }
     }
 
     fn delete_custom_command(
@@ -811,7 +1186,15 @@ impl TerminalWorkspace {
     ) -> AnyElement {
         let panel = &self.command_panel;
         let query = panel.search.read(cx).value().trim().to_lowercase();
-        let groups = panel.groups(&query);
+        let ctx = self.command_context(cx);
+        let server_names = self.server_name_map(cx);
+        let (groups, hidden_commands) = build_command_groups(
+            &panel.state,
+            &ctx,
+            &server_names,
+            panel.show_all_commands,
+            &query,
+        );
         let total_commands: usize = groups.iter().map(|group| group.total_count).sum();
         let total_groups = groups.len();
         let (alias_total, alias_enabled) = self.alias_counts(cx);
@@ -825,25 +1208,26 @@ impl TerminalWorkspace {
                 } else {
                     "commands"
                 };
-                let grp_noun = if total_groups == 1 { "group" } else { "groups" };
+                let grp_noun = if total_groups == 1 { "section" } else { "sections" };
                 format!("{total_commands} {cmd_noun} · {total_groups} {grp_noun}")
             }
         } else if panel.tab == PanelTab::Aliases {
             format!("{alias_total} 个别名 · {alias_enabled} 个已启用")
         } else {
-            format!("{total_commands} 条命令 · {total_groups} 个分组")
+            format!("{total_commands} 条命令 · {total_groups} 个分区")
         };
         let searched = !query.is_empty();
         let workspace = cx.weak_entity();
         let has_hidden = !panel.state.hidden_builtin_commands.is_empty();
+        let show_all_commands = panel.show_all_commands;
         let add = icon_button(
             "commands-add",
             IconName::Plus,
-            crate::i18n::tr("新建快捷命令或分组"),
+            crate::i18n::tr("新建快捷命令或别名"),
         )
         .dropdown_menu(move |menu, _, _| {
             let app = workspace.clone();
-            let group_app = workspace.clone();
+            let switch_app = workspace.clone();
             let alias_app = workspace.clone();
             let restore_app = workspace.clone();
             menu.item(
@@ -861,11 +1245,11 @@ impl TerminalWorkspace {
                     }),
             )
             .item(
-                PopupMenuItem::new(crate::i18n::tr("新建分组"))
-                    .icon(Icon::new(IconName::FolderPlus))
+                PopupMenuItem::new(crate::i18n::tr("新建切换用户"))
+                    .icon(Icon::new(IconName::User))
                     .on_click(move |_, window, cx| {
-                        let _ = group_app.update(cx, |workspace, cx| {
-                            workspace.open_command_draft(None, None, window, cx)
+                        let _ = switch_app.update(cx, |workspace, cx| {
+                            workspace.new_switch_command(window, cx)
                         });
                     }),
             )
@@ -1027,6 +1411,11 @@ impl TerminalWorkspace {
                     self.render_alias_list(theme, &query, cx),
                 )
             } else {
+                let default_open_key = groups
+                    .iter()
+                    .find(|g| g.kind != SectionKind::Builtin && !g.items.is_empty())
+                    .map(|g| g.key.clone())
+                    .unwrap_or_else(|| "builtin".to_owned());
                 panel.scroll.viewport(
                     "commands-list-viewport",
                     div()
@@ -1035,6 +1424,37 @@ impl TerminalWorkspace {
                         .gap(px(6.0))
                         .px(px(12.0))
                         .pb(px(12.0))
+                        .when(hidden_commands > 0 || show_all_commands, |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        toggle_button(
+                                            "commands-show-all",
+                                            tr("显示全部"),
+                                            show_all_commands,
+                                            theme,
+                                        )
+                                        .on_click(cx.listener(|ws, _, _, cx| {
+                                            ws.command_panel.dismiss_delete();
+                                            ws.command_panel.show_all_commands =
+                                                !ws.command_panel.show_all_commands;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .when(!show_all_commands && hidden_commands > 0, |el| {
+                                        el.child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .text_color(theme.secondary_text())
+                                                .child(hidden_commands_hint(hidden_commands)),
+                                        )
+                                    }),
+                            )
+                        })
                         .when_some(panel.error.as_deref(), |el, err| {
                             el.child(
                                 panel.scroll.reveal_start(
@@ -1065,54 +1485,28 @@ impl TerminalWorkspace {
                         .children(groups.into_iter().map(|group| {
                             let open = searched
                                 || panel.state.collapsed_groups.open_key == group.key
-                                || (group.key == "builtin"
-                                    && panel.state.collapsed_groups.open_key.is_empty());
-                            let confirming_delete =
-                                group.custom_group_id.as_ref().is_some_and(|gid| {
-                                    matches!(
-                                        &panel.pending_delete,
-                                        Some(PendingDelete::Group(pending)) if pending == gid
-                                    )
-                                });
-                            let is_builtin = group.key == "builtin";
+                                || (panel.state.collapsed_groups.open_key.is_empty()
+                                    && group.key == default_open_key);
+                            let is_builtin = group.kind == SectionKind::Builtin;
                             let key = group.key.clone();
                             let count = group.items.len();
-                            let total_count = group.total_count;
-                            let custom_group_id = group.custom_group_id.clone();
-                            let group_title = group.title.clone();
-                            let group_icon = if is_builtin {
-                                IconName::Terminal
-                            } else if open {
-                                IconName::FolderOpen
-                            } else {
-                                IconName::Folder
+                            let preset = group.kind.clone();
+                            let group_icon = match &group.kind {
+                                SectionKind::Builtin => IconName::Terminal,
+                                SectionKind::Private(_) => IconName::Server,
+                                SectionKind::Global => IconName::Globe,
+                                SectionKind::Group(_) => {
+                                    if open {
+                                        IconName::FolderOpen
+                                    } else {
+                                        IconName::Folder
+                                    }
+                                }
                             };
                             let accent = if open {
                                 theme.accent_text()
                             } else {
                                 theme.secondary_text()
-                            };
-                            let confirm_text = if total_count == 0 {
-                                if crate::i18n::english() {
-                                    format!("Delete group “{}”?", group.title)
-                                } else {
-                                    format!("确定删除分组「{}」？", group.title)
-                                }
-                            } else if crate::i18n::english() {
-                                let noun = if total_count == 1 {
-                                    "command"
-                                } else {
-                                    "commands"
-                                };
-                                format!(
-                                    "Delete group “{}” and {} {noun}?",
-                                    group.title, total_count
-                                )
-                            } else {
-                                format!(
-                                    "确定删除分组「{}」及其中 {} 条命令？",
-                                    group.title, total_count
-                                )
                             };
                             div()
                                 .id(SharedString::from(format!("command-group-{}", group.key)))
@@ -1130,12 +1524,12 @@ impl TerminalWorkspace {
                                         .px(px(6.0))
                                         .rounded(px(7.0))
                                         .border_1()
-                                        .border_color(if open || confirming_delete {
+                                        .border_color(if open {
                                             theme.line_soft
                                         } else {
                                             gpui_kit::transparent_black()
                                         })
-                                        .bg(if open || confirming_delete {
+                                        .bg(if open {
                                             theme.canvas
                                         } else {
                                             gpui_kit::transparent_black()
@@ -1210,9 +1604,8 @@ impl TerminalWorkspace {
                                                     .child(group.title.clone()),
                                             ),
                                         )
-                                        .when_some(custom_group_id.clone(), |el, gid| {
-                                            let add_name = group_title.clone();
-                                            let del_gid = gid;
+                                        .when(!is_builtin, |el| {
+                                            let add_preset = preset.clone();
                                             el.child(
                                                 small_icon_button(
                                                     SharedString::from(format!(
@@ -1220,7 +1613,7 @@ impl TerminalWorkspace {
                                                         group.key
                                                     )),
                                                     IconName::Plus,
-                                                    crate::i18n::tr("在此分组新建命令"),
+                                                    crate::i18n::tr("在此范围新建命令"),
                                                 )
                                                 .opacity(0.0)
                                                 .group_hover("command-group-row", |el| {
@@ -1231,36 +1624,12 @@ impl TerminalWorkspace {
                                                     move |this, _, window, cx| {
                                                         this.open_command_draft(
                                                             Some(CustomCommand::default()),
-                                                            Some(add_name.clone()),
+                                                            Some(add_preset.clone()),
                                                             window,
                                                             cx,
                                                         );
                                                     },
                                                 )),
-                                            )
-                                            .child(
-                                                small_icon_button(
-                                                    SharedString::from(format!(
-                                                        "group-delete-{}",
-                                                        group.key
-                                                    )),
-                                                    IconName::Trash,
-                                                    crate::i18n::tr("删除分组"),
-                                                )
-                                                .tint(theme.danger_soft, theme.error_text())
-                                                .when(!confirming_delete, |btn| {
-                                                    btn.opacity(0.0)
-                                                        .group_hover("command-group-row", |el| {
-                                                            el.opacity(1.0)
-                                                        })
-                                                        .focus_visible(|el| el.opacity(1.0))
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.request_delete(
-                                                        PendingDelete::Group(del_gid.clone()),
-                                                        cx,
-                                                    );
-                                                })),
                                             )
                                         })
                                         .when(is_builtin && has_hidden, |el| {
@@ -1310,93 +1679,68 @@ impl TerminalWorkspace {
                                                 .child(count.to_string()),
                                         ),
                                 )
-                                .when(confirming_delete, |el| {
-                                    let confirm_gid = custom_group_id.clone().unwrap_or_default();
-                                    let confirm_name = group.title.clone();
-                                    el.child(div().ml(px(6.0)).child(render_delete_confirm(
-                                        &panel.scroll,
-                                        &format!("group-{}", group.key),
-                                        confirm_text,
-                                        theme,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.command_panel.dismiss_delete();
-                                            cx.notify();
-                                        }),
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.delete_custom_group(
-                                                &confirm_gid,
-                                                &confirm_name,
-                                                window,
-                                                cx,
-                                            );
-                                        }),
-                                    )))
-                                })
-                                .when(
-                                    open && count == 0 && !searched && !confirming_delete,
-                                    |el| {
-                                        let empty_name = group.title.clone();
-                                        let empty_key = group.key.clone();
-                                        el.child(
-                                            div()
-                                                .ml(px(6.0))
-                                                .px(px(10.0))
-                                                .py(px(10.0))
-                                                .rounded(px(7.0))
-                                                .border_1()
-                                                .border_color(theme.line_soft)
-                                                .bg(theme.canvas)
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(theme.secondary_text())
-                                                        .child(crate::i18n::tr("该分组暂无命令")),
-                                                )
-                                                .when(custom_group_id.is_some(), |el| {
-                                                    el.child(
-                                                        micro_button(
-                                                            SharedString::from(format!(
-                                                                "empty-add-{empty_key}"
-                                                            )),
-                                                            crate::i18n::tr("添加命令"),
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.open_command_draft(
-                                                                    Some(CustomCommand::default()),
-                                                                    Some(empty_name.clone()),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            },
+                                .when(open && count == 0 && !searched, |el| {
+                                    let empty_preset = preset.clone();
+                                    let empty_key = group.key.clone();
+                                    el.child(
+                                        div()
+                                            .ml(px(6.0))
+                                            .px(px(10.0))
+                                            .py(px(10.0))
+                                            .rounded(px(7.0))
+                                            .border_1()
+                                            .border_color(theme.line_soft)
+                                            .bg(theme.canvas)
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.secondary_text())
+                                                    .child(crate::i18n::tr("该范围暂无命令")),
+                                            )
+                                            .when(!is_builtin, |el| {
+                                                el.child(
+                                                    micro_button(
+                                                        SharedString::from(format!(
+                                                            "empty-add-{empty_key}"
                                                         )),
+                                                        crate::i18n::tr("添加命令"),
                                                     )
-                                                })
-                                                .when(is_builtin && has_hidden, |el| {
-                                                    el.child(
-                                                        micro_button(
-                                                            "empty-restore-builtins",
-                                                            crate::i18n::tr("恢复内置命令"),
-                                                        )
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.change_commands(
-                                                                |state| {
-                                                                    state
-                                                                        .hidden_builtin_commands
-                                                                        .clear()
-                                                                },
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.open_command_draft(
+                                                                Some(CustomCommand::default()),
+                                                                Some(empty_preset.clone()),
+                                                                window,
                                                                 cx,
                                                             );
-                                                        })),
+                                                        },
+                                                    )),
+                                                )
+                                            })
+                                            .when(is_builtin && has_hidden, |el| {
+                                                el.child(
+                                                    micro_button(
+                                                        "empty-restore-builtins",
+                                                        crate::i18n::tr("恢复内置命令"),
                                                     )
-                                                }),
-                                        )
-                                    },
-                                )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.change_commands(
+                                                            |state| {
+                                                                state
+                                                                    .hidden_builtin_commands
+                                                                    .clear()
+                                                            },
+                                                            cx,
+                                                        );
+                                                    })),
+                                                )
+                                            }),
+                                    )
+                                })
                                 .when(open && !group.items.is_empty(), |el| {
                                     el.child(
                                         div().pl(px(6.0)).flex().flex_col().gap(px(5.0)).children(
@@ -1404,6 +1748,7 @@ impl TerminalWorkspace {
                                                 self.render_command_item(
                                                     item,
                                                     session_active,
+                                                    show_all_commands,
                                                     theme,
                                                     cx,
                                                 )
@@ -1428,17 +1773,18 @@ impl TerminalWorkspace {
         theme: &KunTheme,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let ctx = self.command_context(cx);
+        let (server_groups, servers) = self.server_catalog(cx);
         let has_title = !draft.title(cx).is_empty();
         let has_body = draft.command.as_ref().is_none_or(|cmd| {
             cmd.mode != CommandMode::Plain || !cmd.body.read(cx).value().trim().is_empty()
         });
-        let command_form = draft.command.is_some();
         let editing = draft.command.as_ref().is_some_and(|cmd| !cmd.id.is_empty());
         let history = draft
             .command
             .as_ref()
             .is_some_and(|cmd| cmd.from_history && cmd.mode == CommandMode::Plain);
-        let duplicate = self.command_panel.history_duplicate(cx);
+        let duplicate = self.command_panel.history_duplicate(&ctx, cx);
         let save_label = if duplicate.is_some() {
             if crate::i18n::english() {
                 "Save copy"
@@ -1448,13 +1794,7 @@ impl TerminalWorkspace {
         } else {
             tr("保存")
         };
-        let groups: Vec<String> = self
-            .command_panel
-            .state
-            .groups
-            .iter()
-            .map(|group| group.name.clone())
-            .collect();
+        let workspace = cx.weak_entity();
         let form = div()
             .flex_shrink_0()
             .flex()
@@ -1471,10 +1811,8 @@ impl TerminalWorkspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if editing {
                         tr("编辑命令")
-                    } else if command_form {
-                        crate::i18n::tr("新建命令")
                     } else {
-                        crate::i18n::tr("新建分组")
+                        crate::i18n::tr("新建命令")
                     }),
             )
             .when(editing, |form| {
@@ -1497,11 +1835,7 @@ impl TerminalWorkspace {
             .child(
                 Input::new(&draft.title)
                     .small()
-                    .aria_label(if command_form {
-                        crate::i18n::tr("命令名称")
-                    } else {
-                        crate::i18n::tr("分组名称")
-                    }),
+                    .aria_label(crate::i18n::tr("命令名称")),
             )
             .children(
                 draft
@@ -1510,38 +1844,237 @@ impl TerminalWorkspace {
                     .map(|cmd| Input::new(&cmd.description).small().aria_label(tr("说明"))),
             )
             .children(draft.command.as_ref().map(|cmd| {
-                let group = cmd.group.clone();
+                let current_scope = cmd.scope;
+                let has_private = ctx.connection_id.is_some() || !servers.is_empty();
+                let has_group = ctx.server_group.is_some() || !server_groups.is_empty();
+                let default_conn_id = ctx
+                    .connection_id
+                    .clone()
+                    .or_else(|| servers.first().map(|(id, _)| id.clone()))
+                    .unwrap_or_default();
+                let default_group = ctx
+                    .server_group
+                    .clone()
+                    .or_else(|| server_groups.first().cloned())
+                    .unwrap_or_default();
+
+                let scope_btn = |scope: ResourceScope,
+                                 id: &'static str,
+                                 label: &'static str,
+                                 enabled: bool| {
+                    let conn_fallback = default_conn_id.clone();
+                    let group_fallback = default_group.clone();
+                    toggle_button(id, tr(label), current_scope == scope, theme)
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(4.0))
+                        .disabled(!enabled)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let Some(cmd) = this.command_panel.command_draft_mut() else {
+                                return;
+                            };
+                            cmd.scope = scope;
+                            match scope {
+                                ResourceScope::Private => {
+                                    if cmd.connection_id.is_empty() {
+                                        cmd.connection_id = conn_fallback.clone();
+                                    }
+                                }
+                                ResourceScope::Group => {
+                                    if cmd.server_group.is_empty() {
+                                        cmd.server_group = group_fallback.clone();
+                                    }
+                                }
+                                ResourceScope::Global => {}
+                            }
+                            this.command_panel.error = None;
+                            cx.notify();
+                        }))
+                };
+
+                let target_picker = match current_scope {
+                    ResourceScope::Private => {
+                        let label = servers
+                            .iter()
+                            .find(|(id, _)| id == &cmd.connection_id)
+                            .map(|(_, name)| name.clone())
+                            .or_else(|| {
+                                (ctx.connection_id.as_deref() == Some(cmd.connection_id.as_str()))
+                                    .then(|| ctx.server_name.clone())
+                                    .flatten()
+                            })
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| {
+                                if cmd.connection_id.is_empty() {
+                                    tr("选择服务器").to_owned()
+                                } else {
+                                    cmd.connection_id.clone()
+                                }
+                            });
+                        let list = servers.clone();
+                        let ws = workspace.clone();
+                        Some(
+                            micro_button("command-scope-server-picker", label)
+                                .ghost()
+                                .w_full()
+                                .justify_between()
+                                .border_1()
+                                .border_color(theme.line_soft)
+                                .bg(theme.surface)
+                                .icon(IconName::Server)
+                                .dropdown_caret(true)
+                                .disabled(list.is_empty())
+                                .dropdown_menu(move |menu, _, _| {
+                                    list.iter().fold(menu, |menu, (id, name)| {
+                                        let id = id.clone();
+                                        let ws = ws.clone();
+                                        menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                            move |_, _, cx| {
+                                                let _ = ws.update(cx, |this, cx| {
+                                                    if let Some(cmd) =
+                                                        this.command_panel.command_draft_mut()
+                                                    {
+                                                        cmd.connection_id = id.clone();
+                                                        this.command_panel.error = None;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            },
+                                        ))
+                                    })
+                                })
+                                .into_any_element(),
+                        )
+                    }
+                    ResourceScope::Group => {
+                        let label = if cmd.server_group.is_empty() {
+                            tr("选择服务器分组").to_owned()
+                        } else {
+                            cmd.server_group.clone()
+                        };
+                        let list = server_groups.clone();
+                        let ws = workspace.clone();
+                        Some(
+                            micro_button("command-scope-group-picker", label)
+                                .ghost()
+                                .w_full()
+                                .justify_between()
+                                .border_1()
+                                .border_color(theme.line_soft)
+                                .bg(theme.surface)
+                                .icon(IconName::Folder)
+                                .dropdown_caret(true)
+                                .disabled(list.is_empty())
+                                .dropdown_menu(move |menu, _, _| {
+                                    list.iter().fold(menu, |menu, grp| {
+                                        let grp = grp.clone();
+                                        let ws = ws.clone();
+                                        menu.item(PopupMenuItem::new(grp.clone()).on_click(
+                                            move |_, _, cx| {
+                                                let _ = ws.update(cx, |this, cx| {
+                                                    if let Some(cmd) =
+                                                        this.command_panel.command_draft_mut()
+                                                    {
+                                                        cmd.server_group = grp.clone();
+                                                        this.command_panel.error = None;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            },
+                                        ))
+                                    })
+                                })
+                                .into_any_element(),
+                        )
+                    }
+                    ResourceScope::Global => None,
+                };
+
+                let show_shells = cmd.mode != CommandMode::SwitchUser;
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(4.0))
+                    .flex_col()
+                    .gap(px(5.0))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&group)
-                                .small()
-                                .aria_label(crate::i18n::tr("命令分组")),
-                        ),
-                    )
-                    .when(!groups.is_empty(), |el| {
-                        el.child(
-                            small_icon_button(
-                                "commands-draft-groups",
-                                IconName::ChevronDown,
-                                crate::i18n::tr("选择已有分组"),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_strong)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tr("适用范围")),
                             )
-                            .dropdown_menu(move |menu, _, _| {
-                                groups.iter().fold(menu, |menu, name| {
-                                    let input = group.clone();
-                                    let name = name.clone();
-                                    menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                        move |_, window, cx| {
-                                            input.update(cx, |input, cx| {
-                                                input.set_value(name.clone(), window, cx)
-                                            });
-                                        },
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(5.0))
+                                    .child(scope_btn(
+                                        ResourceScope::Private,
+                                        "command-scope-private",
+                                        "服务器私有",
+                                        has_private,
                                     ))
-                                })
-                            }),
+                                    .child(scope_btn(
+                                        ResourceScope::Group,
+                                        "command-scope-group",
+                                        "分组共享",
+                                        has_group,
+                                    ))
+                                    .child(scope_btn(
+                                        ResourceScope::Global,
+                                        "command-scope-global",
+                                        "全局",
+                                        true,
+                                    )),
+                            )
+                            .children(target_picker),
+                    )
+                    .when(show_shells, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_strong)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(tr("适用终端")),
+                                )
+                                .child(div().flex().gap(px(5.0)).children(ALIAS_SHELLS.iter().map(
+                                    |shell| {
+                                        let active = cmd.shells.iter().any(|s| s == shell);
+                                        let key = (*shell).to_owned();
+                                        toggle_button(
+                                            SharedString::from(format!("command-shell-{shell}")),
+                                            shell_label(shell),
+                                            active,
+                                            theme,
+                                        )
+                                        .flex_1()
+                                        .min_w_0()
+                                        .px(px(4.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(cmd) =
+                                                this.command_panel.command_draft_mut()
+                                            {
+                                                if let Some(pos) =
+                                                    cmd.shells.iter().position(|s| s == &key)
+                                                {
+                                                    cmd.shells.remove(pos);
+                                                } else {
+                                                    cmd.shells.push(key.clone());
+                                                }
+                                                this.command_panel.error = None;
+                                                cx.notify();
+                                            }
+                                        }))
+                                    },
+                                ))),
                         )
                     })
             }))
@@ -1638,6 +2171,7 @@ impl TerminalWorkspace {
         &self,
         item: CommandItem,
         session_active: bool,
+        show_all: bool,
         theme: &KunTheme,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -1794,7 +2328,9 @@ impl TerminalWorkspace {
                                 theme.surface
                             })
                             .child(
-                                Icon::new(if interactive {
+                                Icon::new(if item.switch_user {
+                                    IconName::User
+                                } else if interactive {
                                     IconName::ListChecks
                                 } else {
                                     IconName::Play
@@ -1827,6 +2363,38 @@ impl TerminalWorkspace {
                         .text_xs()
                         .text_color(theme.secondary_text())
                         .child(item.description),
+                )
+            })
+            .when(show_all && (!item.shells.is_empty() || !item.applies_here), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.0))
+                        .children(item.shells.iter().map(|shell| {
+                            div()
+                                .px(px(4.0))
+                                .py(px(0.5))
+                                .rounded(px(3.0))
+                                .border_1()
+                                .border_color(theme.line_soft)
+                                .text_size(px(9.0))
+                                .text_color(theme.secondary_text())
+                                .child(shell_label(shell))
+                        }))
+                        .when(!item.applies_here, |el| {
+                            el.child(
+                                div()
+                                    .px(px(4.0))
+                                    .py(px(0.5))
+                                    .rounded(px(3.0))
+                                    .bg(theme.surface)
+                                    .text_size(px(9.0))
+                                    .text_color(theme.secondary_text())
+                                    .child(tr("不适用于当前终端")),
+                            )
+                        }),
                 )
             })
             .child(
@@ -1968,7 +2536,6 @@ fn render_delete_confirm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kun_proto::CommandCollapseState;
 
     #[test]
     fn interactive_cards_show_only_safe_step_previews_and_search_terms() {
@@ -1979,160 +2546,129 @@ mod tests {
             commands: vec![command],
             ..Default::default()
         };
+        let ctx = CommandContext {
+            shell_family: "posix".into(),
+            shell_os: "linux".into(),
+            ..Default::default()
+        };
+        let servers = HashMap::new();
 
-        let groups = build_command_groups(&state, "su - capaa");
+        let (groups, _) = build_command_groups(&state, &ctx, &servers, false, "su - capaa");
         let card = &groups[0].items[0];
         assert!(card.interactive);
         assert_eq!(card.command, "su - root → su - capaa");
-        assert!(build_command_groups(&state, "example-secret").is_empty());
+        assert!(
+            build_command_groups(&state, &ctx, &servers, false, "example-secret")
+                .0
+                .is_empty()
+        );
         let mut generic = state;
         generic.commands[0].steps[0].send = "su - other".into();
-        let groups = build_command_groups(&generic, "su - other");
+        let (groups, _) = build_command_groups(&generic, &ctx, &servers, false, "su - other");
         assert_eq!(
             groups[0].items[0].command,
             "su - other → •••••• → su - capaa"
         );
-        assert!(build_command_groups(&generic, "example-secret").is_empty());
+        assert!(
+            build_command_groups(&generic, &ctx, &servers, false, "example-secret")
+                .0
+                .is_empty()
+        );
     }
 
     #[test]
-    fn remove_custom_group_deletes_group_commands_and_resets_open_key() {
-        let mut state = CommandState {
-            groups: vec![
-                CommandGroup {
-                    id: "g1".into(),
-                    name: "Ops".into(),
-                },
-                CommandGroup {
-                    id: "g2".into(),
-                    name: "Deploy".into(),
-                },
-            ],
-            commands: vec![
-                CustomCommand {
-                    id: "c1".into(),
-                    name: "Status".into(),
-                    title: "Status".into(),
-                    description: String::new(),
-                    steps: Vec::new(),
-                    mcp_allowed: false,
-                    command: "systemctl status app".into(),
-                    group_id: "g1".into(),
-                },
-                CustomCommand {
-                    id: "c2".into(),
-                    name: "Logs".into(),
-                    title: "Logs".into(),
-                    description: String::new(),
-                    steps: Vec::new(),
-                    mcp_allowed: false,
-                    command: "journalctl -u app".into(),
-                    group_id: "g1".into(),
-                },
-                CustomCommand {
-                    id: "c3".into(),
-                    name: "Release".into(),
-                    title: "Release".into(),
-                    description: String::new(),
-                    steps: Vec::new(),
-                    mcp_allowed: false,
-                    command: "./deploy.sh".into(),
-                    group_id: "g2".into(),
-                },
-            ],
-            aliases: Vec::new(),
-            hidden_builtin_commands: Vec::new(),
-            collapsed_groups: CommandCollapseState {
-                open_key: "custom-g1".into(),
-            },
-        };
-
-        let removed = remove_custom_group(&mut state, "g1");
-        assert_eq!(removed, 2);
-        assert_eq!(state.groups.len(), 1);
-        assert_eq!(state.groups[0].id, "g2");
-        assert_eq!(state.commands.len(), 1);
-        assert_eq!(state.commands[0].id, "c3");
-        assert!(state.collapsed_groups.open_key.is_empty());
-    }
-
-    #[test]
-    fn build_command_groups_preserves_total_count_under_search_and_isolates_orphans() {
+    fn build_command_groups_filters_by_server_scope_and_shell_and_adapts_builtins() {
         let state = CommandState {
-            groups: vec![
-                CommandGroup {
-                    id: "empty".into(),
-                    name: "My commands".into(),
-                },
-                CommandGroup {
-                    id: "dsc".into(),
-                    name: "dsc".into(),
-                },
-            ],
             commands: vec![
                 CustomCommand {
-                    id: "orphan".into(),
-                    name: "Orphan".into(),
-                    title: "Orphan".into(),
-                    description: String::new(),
-                    steps: Vec::new(),
-                    mcp_allowed: false,
-                    command: "echo orphan".into(),
-                    group_id: "missing-group".into(),
+                    id: "priv".into(),
+                    title: "Host restart".into(),
+                    command: "systemctl restart app".into(),
+                    scope: ResourceScope::Private,
+                    connection_id: "srv-1".into(),
+                    shells: vec!["posix".into()],
+                    ..Default::default()
                 },
                 CustomCommand {
-                    id: "c1".into(),
-                    name: "Check Cluster".into(),
-                    title: "Check Cluster".into(),
-                    description: String::new(),
-                    steps: Vec::new(),
-                    mcp_allowed: false,
+                    id: "grp".into(),
+                    title: "DSC status".into(),
                     command: "kubectl get pods".into(),
-                    group_id: "dsc".into(),
+                    scope: ResourceScope::Group,
+                    server_group: "dsc".into(),
+                    shells: vec!["posix".into()],
+                    ..Default::default()
                 },
                 CustomCommand {
-                    id: "c2".into(),
-                    name: "Tail Logs".into(),
-                    title: "Tail Logs".into(),
-                    description: String::new(),
-                    steps: Vec::new(),
-                    mcp_allowed: false,
-                    command: "kubectl logs -f app".into(),
-                    group_id: "dsc".into(),
+                    id: "other-grp".into(),
+                    title: "Pay logs".into(),
+                    command: "journalctl -u pay".into(),
+                    scope: ResourceScope::Group,
+                    server_group: "pay".into(),
+                    shells: vec!["posix".into()],
+                    ..Default::default()
+                },
+                CustomCommand {
+                    id: "ps-global".into(),
+                    title: "PS Disk".into(),
+                    command: "Get-PSDrive".into(),
+                    scope: ResourceScope::Global,
+                    shells: vec!["powershell".into()],
+                    ..Default::default()
                 },
             ],
-            aliases: Vec::new(),
-            hidden_builtin_commands: Vec::new(),
-            collapsed_groups: CommandCollapseState::default(),
+            ..Default::default()
         };
+        let mut servers = HashMap::new();
+        servers.insert("srv-1".into(), "Dsc_245.5".into());
 
-        let all = build_command_groups(&state, "");
-        assert_eq!(all.len(), 4);
-        let empty = all
-            .iter()
-            .find(|group| group.custom_group_id.as_deref() == Some("empty"))
-            .unwrap();
-        assert_eq!(empty.total_count, 0);
-        assert!(empty.items.is_empty());
+        // Linux SSH in group "dsc" sees Private + Group(dsc) + Global(empty) + Linux builtins;
+        // hides Pay logs (other group) and PS Disk (powershell).
+        let linux_ctx = CommandContext {
+            connection_id: Some("srv-1".into()),
+            server_name: Some("Dsc_245.5".into()),
+            server_group: Some("dsc".into()),
+            shell_family: "posix".into(),
+            shell_os: "linux".into(),
+        };
+        let (groups, hidden) = build_command_groups(&state, &linux_ctx, &servers, false, "");
+        assert_eq!(hidden, 2);
+        assert_eq!(groups[0].key, "scope-private");
+        assert_eq!(groups[0].items[0].id, "priv");
+        assert_eq!(groups[1].key, "scope-group");
+        assert_eq!(groups[1].items[0].id, "grp");
+        let builtin = groups.iter().find(|g| g.key == "builtin").unwrap();
+        assert!(builtin.items.iter().any(|i| i.command == "free -h"));
+        assert!(builtin.items.iter().any(|i| i.command == "ss -tlnp"));
 
-        let dsc = all
-            .iter()
-            .find(|group| group.custom_group_id.as_deref() == Some("dsc"))
-            .unwrap();
-        assert_eq!(dsc.total_count, 2);
-        assert_eq!(dsc.items.len(), 2);
+        // show_all surfaces hidden groups and PowerShell items.
+        let (all_groups, _) = build_command_groups(&state, &linux_ctx, &servers, true, "");
+        assert!(all_groups.iter().any(|g| g.key == "scope-other-group-pay"));
+        let global = all_groups.iter().find(|g| g.key == "scope-global").unwrap();
+        assert_eq!(global.items.len(), 1);
+        assert!(!global.items[0].applies_here);
 
-        let fallback = all
-            .iter()
-            .find(|group| group.key == "custom-default")
-            .unwrap();
-        assert!(fallback.custom_group_id.is_none());
-        assert_eq!(fallback.total_count, 1);
+        // PowerShell context gets PowerShell builtins + ps-global, hides POSIX commands.
+        let ps_ctx = CommandContext {
+            shell_family: "powershell".into(),
+            shell_os: "windows".into(),
+            ..Default::default()
+        };
+        let (ps_groups, ps_hidden) = build_command_groups(&state, &ps_ctx, &servers, false, "");
+        assert_eq!(ps_hidden, 3);
+        let ps_builtin = ps_groups.iter().find(|g| g.key == "builtin").unwrap();
+        assert!(ps_builtin.items.iter().any(|i| i.command == "Get-Location"));
+        let ps_global = ps_groups.iter().find(|g| g.key == "scope-global").unwrap();
+        assert_eq!(ps_global.items[0].id, "ps-global");
 
-        let filtered = build_command_groups(&state, "pods");
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].custom_group_id.as_deref(), Some("dsc"));
-        assert_eq!(filtered[0].items.len(), 1);
-        assert_eq!(filtered[0].total_count, 2);
+        // macOS local terminal gets vm_stat and lsof, not free -h or journalctl.
+        let mac_ctx = CommandContext {
+            shell_family: "posix".into(),
+            shell_os: "macos".into(),
+            ..Default::default()
+        };
+        let (mac_groups, _) = build_command_groups(&state, &mac_ctx, &servers, false, "");
+        let mac_builtin = mac_groups.iter().find(|g| g.key == "builtin").unwrap();
+        assert!(mac_builtin.items.iter().any(|i| i.command.contains("vm_stat")));
+        assert!(!mac_builtin.items.iter().any(|i| i.command.contains("journalctl")));
     }
 }

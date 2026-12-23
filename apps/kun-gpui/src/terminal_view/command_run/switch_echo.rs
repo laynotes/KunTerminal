@@ -1,7 +1,8 @@
 //! Display-only matching. The password handshake always sees the original
 //! live bytes, including any control frames in the same packet as the echo.
 use super::super::internal_script;
-use super::switch_user::{Handshake, valid_su_user};
+use super::switch_user::{Handshake, SwitchPlan, valid_su_user};
+use kun_proto::SwitchStrategy;
 use kun_terminal::ReplayChunk;
 
 const PREFIX: &[u8] = b"/bin/bash -pc 'set +ax; unset p; ";
@@ -20,7 +21,8 @@ impl Handshake {
             saved.extend_from_slice(bytes);
             &saved
         };
-        let live = (self.echo.trim_start().as_bytes(), self.target.as_str());
+        let summary = self.plan.display();
+        let live = (self.echo.trim_start().as_bytes(), summary.as_str());
         let (display, consumed) = compact(input, input.len(), Some(live));
         self.pending_echo.extend_from_slice(&input[consumed..]);
         display.or_else(|| (!saved.is_empty()).then_some(saved))
@@ -29,15 +31,35 @@ impl Handshake {
 
 // A restored pane has no active handshake. Only replace an exact copy of a
 // generated command, reconstructed from its recorded account and nonce.
-fn replay_target(plain: &[u8]) -> Option<&str> {
+fn replay_display(plain: &[u8]) -> Option<String> {
     let line = std::str::from_utf8(plain).ok()?;
     let nonce = line.split_once("KunSu;")?.1.split_once('"')?.0;
     let user = line.split_once("/usr/bin/id -u ")?.1.split_once(' ')?.0;
     if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) || !valid_su_user(user) {
         return None;
     }
-    let expected = Handshake::script(user, nonce, line.starts_with(internal_script::MARKER));
-    (expected.trim_start() == line).then_some(user)
+    let tagged = line.starts_with(internal_script::MARKER);
+    let candidates = [
+        (SwitchStrategy::DirectSu, true),
+        (SwitchStrategy::ViaRootSu, true),
+        (SwitchStrategy::Sudo, true),
+        (SwitchStrategy::Sudo, false),
+    ];
+    for (strategy, has_password) in candidates {
+        if strategy == SwitchStrategy::ViaRootSu && user == "root" {
+            continue;
+        }
+        let plan = SwitchPlan::new(strategy, user);
+        let expected = Handshake::script(&plan, nonce, tagged, has_password);
+        if expected.trim_start() == line {
+            return Some(plan.display());
+        }
+    }
+    // Keep recognizing older recorded replays where root still used the two-hop template.
+    if user == "root" && Handshake::legacy_script(user, nonce, tagged).trim_start() == line {
+        return Some("su - root".to_owned());
+    }
+    None
 }
 
 pub(in crate::terminal_view) fn compact_replay(chunks: &mut [ReplayChunk]) {
@@ -125,13 +147,13 @@ fn candidate(raw: &[u8], live: Option<(&[u8], &str)>) -> Candidate {
                 }
                 plain.push(*byte);
                 i += 1;
-                if let Some((line, user)) = live {
+                if let Some((line, summary)) = live {
                     if plain.len() == line.len() {
-                        return Candidate::Complete(i, user.to_owned());
+                        return Candidate::Complete(i, summary.to_owned());
                     }
                 } else if plain.ends_with(END) {
-                    return match replay_target(&plain) {
-                        Some(user) => Candidate::Complete(i, user.to_owned()),
+                    return match replay_display(&plain) {
+                        Some(summary) => Candidate::Complete(i, summary),
                         None => Candidate::Other,
                     };
                 }
@@ -156,9 +178,9 @@ fn compact(input: &[u8], end: usize, live: Option<(&[u8], &str)>) -> (Option<Vec
             continue;
         }
         match candidate(&input[start..], live) {
-            Candidate::Complete(len, user) => {
+            Candidate::Complete(len, summary) => {
                 display.extend_from_slice(&input[cursor..start]);
-                display.extend_from_slice(format!("su - root → su - {user}").as_bytes());
+                display.extend_from_slice(summary.as_bytes());
                 cursor = start + len;
             }
             Candidate::Partial if live.is_some() => {
@@ -183,8 +205,9 @@ mod tests {
 
     #[test]
     fn only_the_current_script_is_compacted_live() {
-        let (line, mut switch) = Handshake::new("capaa");
-        let (other, _) = Handshake::new("capaa");
+        let (line, mut switch) =
+            Handshake::new(SwitchPlan::new(SwitchStrategy::ViaRootSu, "capaa"), true);
+        let (other, _) = Handshake::new(SwitchPlan::new(SwitchStrategy::ViaRootSu, "capaa"), true);
         let before = format!("Last login: yesterday\r\n{other}\r\n/bin/bash -pc 'echo hi'\r\n$ ");
         let wrapped = line
             .replace("unset p", "un\x1b[32mset\x1b[0m p")
@@ -204,8 +227,31 @@ mod tests {
     }
 
     #[test]
+    fn direct_root_and_sudo_scripts_compact_to_accurate_summaries() {
+        for (plan, has_password, expected) in [
+            (SwitchPlan::new(SwitchStrategy::DirectSu, "root"), true, "su - root"),
+            (SwitchPlan::new(SwitchStrategy::DirectSu, "deploy"), true, "su - deploy"),
+            (SwitchPlan::new(SwitchStrategy::Sudo, "root"), false, "sudo -i"),
+            (SwitchPlan::new(SwitchStrategy::Sudo, "deploy"), true, "sudo -iu deploy"),
+        ] {
+            let (script, mut switch) = Handshake::new(plan, has_password);
+            let live = switch
+                .compact_echo(format!("{script}\r\n").as_bytes())
+                .unwrap();
+            assert_eq!(live, format!(" {expected}\r\n").as_bytes());
+            let mut chunks = [ReplayChunk {
+                cols: 80,
+                rows: 24,
+                data: format!("$ {script}\r\n").into_bytes(),
+            }];
+            compact_replay(&mut chunks);
+            assert_eq!(chunks[0].data, format!("$  {expected}\r\n").as_bytes());
+        }
+    }
+
+    #[test]
     fn replay_preserves_paths_and_errors_across_resizes() {
-        let (script, _) = Handshake::new("capaa");
+        let (script, _) = Handshake::new(SwitchPlan::new(SwitchStrategy::ViaRootSu, "capaa"), true);
         let chunk = |cols, data: &str| ReplayChunk {
             cols,
             rows: 24,
@@ -229,7 +275,7 @@ mod tests {
 
     #[test]
     fn replay_requires_the_complete_template_and_preserves_non_matches() {
-        let (line, _) = Handshake::new("capaa");
+        let (line, _) = Handshake::new(SwitchPlan::new(SwitchStrategy::ViaRootSu, "capaa"), true);
         let changed = line.replace("unset p", "unset other");
         let text = format!("{line}\r\n{changed}\r\n/bin/bash -pc");
         let mut chunks: Vec<_> = text

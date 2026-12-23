@@ -635,14 +635,14 @@ impl TerminalChannel {
 
     pub(crate) async fn switch_user(
         &mut self,
-        target: &str,
-        password: &str,
+        plan: &crate::switch_user::SwitchPlan,
+        password: Option<&str>,
         authorized: impl Fn() -> bool,
     ) -> Result<(), &'static str> {
         if self.closed {
             return Err("TERMINAL_CLOSED");
         }
-        if !crate::switch_user::valid_su_user(target) {
+        if !crate::switch_user::valid_su_user(&plan.target) {
             return Err("INVALID_ARGUMENTS");
         }
         // Let any initial login banner settle before sending the handshake script.
@@ -663,10 +663,10 @@ impl TerminalChannel {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let line = format!(
             "{}\n",
-            crate::switch_user::su_interactive_script(target, &nonce, "")
+            crate::switch_user::switch_interactive_script(plan, &nonce, "", password.is_some())
         );
         self.send(&line).await?;
-        let mut observer = crate::switch_user::SuSwitchObserver::new(target, &nonce);
+        let mut observer = crate::switch_user::SuSwitchObserver::new(&plan.target, &nonce);
         let mut parser = vte::Parser::new();
         let mut sent_password = false;
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -690,6 +690,9 @@ impl TerminalChannel {
             match observer.observe(&mut parser, &bytes) {
                 crate::switch_user::SwitchSignal::Waiting => {}
                 crate::switch_user::SwitchSignal::Ready => {
+                    let Some(password) = password else {
+                        return Err("AUTH_FAILED");
+                    };
                     if sent_password {
                         return Err("SWITCH_USER_FAILED");
                     }
@@ -788,14 +791,14 @@ fn append_capped(out: &mut Vec<u8>, buffer: &mut VecDeque<u8>, data: &[u8], limi
 pub(crate) async fn execute_switched(
     route: SavedSshRoute,
     known_hosts: &Path,
-    target: &str,
-    password: &str,
+    plan: &crate::switch_user::SwitchPlan,
+    password: Option<&str>,
     command: &str,
     preview: Option<&mut Preview>,
     authorized: impl Fn() -> bool,
     shared: Option<&AuthenticatedSsh>,
 ) -> Response {
-    if !crate::switch_user::valid_su_user(target) {
+    if !crate::switch_user::valid_su_user(&plan.target) {
         return Err("INVALID_ARGUMENTS");
     }
     let mut live_route = None;
@@ -829,15 +832,15 @@ pub(crate) async fn execute_switched(
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let line = format!(
             "{}\n",
-            crate::switch_user::su_exec_script(target, &nonce, command)
+            crate::switch_user::switch_exec_script(plan, &nonce, command, password.is_some())
         );
         let mut observer = crate::switch_user::SuExecObserver::new(&nonce, MAX_OUTPUT);
         let mut sent_password = false;
         channel.send(&line).await?;
         let auth_deadline = Instant::now() + Duration::from_secs(15);
         loop {
-            // Root skips the password prompt. Once the command starts, use
-            // the execution deadline even when no password was needed.
+            // Root/NOPASSWD skips the password prompt. Once the command starts,
+            // use the execution deadline even when no password was needed.
             let dispatched = sent_password || observer.is_running();
             if !authorized() {
                 return Err(if dispatched {
@@ -871,6 +874,9 @@ pub(crate) async fn execute_switched(
             match observer.feed(&bytes) {
                 crate::switch_user::ExecSignal::Waiting => {}
                 crate::switch_user::ExecSignal::Ready => {
+                    let Some(password) = password else {
+                        return Err("AUTH_FAILED");
+                    };
                     if sent_password {
                         return Err("SWITCH_USER_FAILED");
                     }
@@ -886,12 +892,13 @@ pub(crate) async fn execute_switched(
                     }
                     let raw = observer.take_output();
                     if let Some(slot) = preview {
-                        *slot = Preview::from_bytes_with_secrets(&raw, &route, &[password]);
+                        let extra: Vec<&str> = password.into_iter().collect();
+                        *slot = Preview::from_bytes_with_secrets(&raw, &route, &extra);
                     }
                     return Ok(json!({
                         "exitCode": exit,
                         "success": exit == 0,
-                        "switchedUser": target,
+                        "switchedUser": plan.target,
                     }));
                 }
                 crate::switch_user::ExecSignal::Failed(err) => {

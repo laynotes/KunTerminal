@@ -202,6 +202,7 @@ impl ConnectionChange {
         }
         if let Self::Login(_, id) = self {
             let id = id.trim();
+            super::migrate_state_commands(disk);
             redact_command_secrets(&mut disk.commands);
             if disk.commands.commands.iter().find(|c| c.id == id)
                 != expected.commands.commands.iter().find(|c| c.id == id)

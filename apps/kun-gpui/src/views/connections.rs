@@ -368,11 +368,28 @@ pub(crate) struct LoginCommandPicker {
 }
 
 impl LoginCommandPicker {
+    #[cfg(test)]
     fn new(commands: &CommandState, id: String) -> Self {
+        Self::for_connection(commands, id, None, None)
+    }
+
+    fn for_connection(
+        commands: &CommandState,
+        id: String,
+        conn_id: Option<&str>,
+        server_group: Option<&str>,
+    ) -> Self {
         // Keep only display metadata. Never use a command body as the fallback title.
-        let choices = commands
+        let mut eligible: Vec<&kun_proto::CustomCommand> = commands
             .commands
             .iter()
+            .filter(|command| {
+                command.id == id || command.matches_context(conn_id, server_group)
+            })
+            .collect();
+        eligible.sort_by_key(|command| command.scope.priority());
+        let choices = eligible
+            .into_iter()
             .filter_map(|command| {
                 let title = if command.title.trim().is_empty() {
                     command.name.trim()
@@ -381,19 +398,24 @@ impl LoginCommandPicker {
                 };
                 if command.id.trim().is_empty()
                     || title.is_empty()
-                    || (command.command.trim().is_empty() && command.steps.is_empty())
+                    || (command.command.trim().is_empty()
+                        && command.steps.is_empty()
+                        && command.switch_user.is_none())
                 {
                     return None;
                 }
-                let mut label = commands
-                    .groups
-                    .iter()
-                    .find(|group| group.id == command.group_id && !group.name.is_empty())
-                    .map_or_else(
-                        || title.to_owned(),
-                        |group| format!("{} / {title}", group.name),
-                    );
-                if !command.steps.is_empty() {
+                let mut label = match command.scope {
+                    kun_proto::ResourceScope::Private => {
+                        format!("{} / {title}", tr("私有"))
+                    }
+                    kun_proto::ResourceScope::Group
+                        if !command.server_group.trim().is_empty() =>
+                    {
+                        format!("{} / {title}", command.server_group.trim())
+                    }
+                    _ => title.to_owned(),
+                };
+                if !command.steps.is_empty() || command.switch_user.is_some() {
                     label.push_str(" · ");
                     label.push_str(tr(if crate::terminal_view::su_target(command).is_some() {
                         "切换用户"
@@ -401,10 +423,15 @@ impl LoginCommandPicker {
                         "多步交互"
                     }));
                 }
+                let sends_secret = command.steps.iter().any(|step| step.secret)
+                    || command
+                        .switch_user
+                        .as_ref()
+                        .is_some_and(|spec| spec.has_password || !spec.password.is_empty());
                 Some(LoginCommandChoice {
                     id: command.id.clone(),
                     label,
-                    sends_secret: command.steps.iter().any(|step| step.secret),
+                    sends_secret,
                 })
             })
             .collect();
@@ -477,7 +504,12 @@ impl ConnectionEditor {
             22
         };
         let use_key = original.auth_type.trim().eq_ignore_ascii_case("key");
-        let login_command = LoginCommandPicker::new(&commands, original.login_command_id.clone());
+        let login_command = LoginCommandPicker::for_connection(
+            &commands,
+            original.login_command_id.clone(),
+            (!original.id.trim().is_empty()).then_some(original.id.as_str()),
+            (!original.group.trim().is_empty()).then_some(original.group.as_str()),
+        );
         let jump_mode = original.jump_mode;
         let jump_host_id = original.jump_host_id.clone();
         let mut input = |value: &str, placeholder: &'static str, masked| {
@@ -4008,12 +4040,21 @@ mod locale_tests {
                 CustomCommand {
                     id: "interactive".into(),
                     title: "Switch user".into(),
-                    group_id: "ops".into(),
+                    scope: kun_proto::ResourceScope::Group,
+                    server_group: "Ops".into(),
                     steps: vec![CommandStep {
                         send: "secret body".into(),
                         secret: true,
                         ..Default::default()
                     }],
+                    ..Default::default()
+                },
+                CustomCommand {
+                    id: "other-server".into(),
+                    title: "Other private".into(),
+                    scope: kun_proto::ResourceScope::Private,
+                    connection_id: "srv-other".into(),
+                    command: "other body".into(),
                     ..Default::default()
                 },
                 CustomCommand {
@@ -4029,7 +4070,12 @@ mod locale_tests {
             ],
             ..Default::default()
         };
-        let mut picker = LoginCommandPicker::new(&commands, "interactive".into());
+        let mut picker = LoginCommandPicker::for_connection(
+            &commands,
+            "interactive".into(),
+            Some("srv-1"),
+            Some("Ops"),
+        );
         assert_eq!(picker.choices.len(), 2);
         assert!(
             picker

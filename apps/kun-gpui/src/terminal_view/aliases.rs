@@ -419,7 +419,7 @@ impl TerminalView {
             // A plain login switch may never receive another prompt.
             login_switch = confirmed
                 && matches!(&inject.after, Some(AfterInject::Login(cmd))
-                if cmd.steps.is_empty() && matches!(syntax::transition(&cmd.command), Some(syntax::Transition::Enter(_))));
+                if cmd.steps.is_empty() && cmd.switch_user.is_none() && matches!(syntax::transition(&cmd.command), Some(syntax::Transition::Enter(_))));
         }
         self.continue_after_alias(inject.after, cx);
         if login_switch {

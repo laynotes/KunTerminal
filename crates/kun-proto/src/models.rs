@@ -164,6 +164,67 @@ pub struct CommandGroup {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceScope {
+    #[default]
+    Global,
+    Group,
+    Private,
+}
+
+impl ResourceScope {
+    /// Lower number has higher precedence when resolving/sorting: Private > Group > Global.
+    pub fn priority(self) -> u8 {
+        match self {
+            Self::Private => 0,
+            Self::Group => 1,
+            Self::Global => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchStrategy {
+    /// Directly run `su - <target>` (including `su - root`).
+    #[default]
+    DirectSu,
+    /// Two-hop `su - root` followed by `su - <target>` (`target != "root"`).
+    ViaRootSu,
+    /// Run `sudo -i` / `sudo -iu <target>` (password optional for `NOPASSWD`).
+    Sudo,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwitchUserSpec {
+    pub strategy: SwitchStrategy,
+    pub target_user: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub password: String,
+    #[serde(default)]
+    pub has_password: bool,
+}
+
+impl std::fmt::Debug for SwitchUserSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SwitchUserSpec")
+            .field("strategy", &self.strategy)
+            .field("target_user", &self.target_user)
+            .field(
+                "password",
+                &if self.password.is_empty() {
+                    ""
+                } else {
+                    "[redacted]"
+                },
+            )
+            .field("has_password", &self.has_password)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomCommand {
@@ -177,12 +238,50 @@ pub struct CustomCommand {
     pub description: String,
     #[serde(default)]
     pub command: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub group_id: String,
+    #[serde(default)]
+    pub scope: ResourceScope,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub connection_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_group: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shells: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<CommandStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_user: Option<SwitchUserSpec>,
     #[serde(default)]
     pub mcp_allowed: bool,
+}
+
+impl CustomCommand {
+    pub fn matches_context(&self, connection_id: Option<&str>, server_group: Option<&str>) -> bool {
+        match self.scope {
+            ResourceScope::Global => true,
+            ResourceScope::Group => server_group
+                .map(str::trim)
+                .filter(|g| !g.is_empty())
+                .is_some_and(|g| g.eq_ignore_ascii_case(self.server_group.trim())),
+            ResourceScope::Private => connection_id
+                .filter(|id| !id.is_empty())
+                .is_some_and(|id| id == self.connection_id),
+        }
+    }
+
+    pub fn applies_to_shell(&self, shell_family: &str) -> bool {
+        if shell_family.is_empty() {
+            return true;
+        }
+        if self.switch_user.is_some() {
+            return shell_family == "posix";
+        }
+        if self.shells.is_empty() {
+            return true;
+        }
+        self.shells.iter().any(|s| s == shell_family)
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,136 +1,427 @@
 use super::*;
-use crate::terminal_view::{valid_su_user, validate_step};
+use crate::i18n::english;
+use crate::terminal_view::{SwitchPlan, resolve_switch, valid_su_user, validate_step};
 use crate::views::controls::toggle_button;
 use gpui_kit::component::input::InputContentType;
-use kun_proto::CommandStep;
-
-// Keep the stored step shape for existing command IDs and encrypted passwords.
-// The switch executor treats these as a single action.
-fn switch_steps(target: &str) -> Vec<CommandStep> {
-    vec![
-        CommandStep {
-            send: "su - root".into(),
-            ..Default::default()
-        },
-        CommandStep {
-            wait_for: "Password:".into(),
-            secret: true,
-            ..Default::default()
-        },
-        CommandStep {
-            wait_for: "#".into(),
-            send: format!("su - {target}"),
-            ..Default::default()
-        },
-    ]
-}
+use kun_proto::{CommandStep, SwitchStrategy, SwitchUserSpec};
 
 #[cfg(test)]
 pub(super) fn su_template() -> CustomCommand {
     CustomCommand {
         title: format!("{} capaa", tr("切换到")),
-        steps: switch_steps("capaa"),
+        steps: vec![
+            CommandStep {
+                send: "su - root".into(),
+                ..Default::default()
+            },
+            CommandStep {
+                wait_for: "Password:".into(),
+                secret: true,
+                ..Default::default()
+            },
+            CommandStep {
+                wait_for: "#".into(),
+                send: "su - capaa".into(),
+                ..Default::default()
+            },
+        ],
         ..Default::default()
     }
 }
 
 pub(super) struct SwitchDraft {
+    strategy: SwitchStrategy,
     target: Entity<InputState>,
-    password: StepDraft,
-    root_id: String,
-    target_id: String,
+    password: Entity<InputState>,
+    keep_saved_password: bool,
+    clear_saved_password: bool,
 }
 
 impl SwitchDraft {
     pub(super) fn new(
-        saved: Option<(&str, &[CommandStep])>,
+        saved: Option<&CustomCommand>,
         window: &mut Window,
         cx: &mut Context<TerminalWorkspace>,
     ) -> Self {
-        let (user, password, root_id, target_id) = match saved {
-            Some((user, [root, secret, target])) => {
-                (user, secret.clone(), root.id.as_str(), target.id.as_str())
-            }
-            _ => (
-                "capaa",
-                CommandStep {
-                    secret: true,
-                    ..Default::default()
-                },
-                "",
-                "",
-            ),
+        let (strategy, user, keep_saved_password) = match saved.and_then(|cmd| {
+            resolve_switch(cmd).map(|plan| {
+                let has_saved = if let Some(spec) = &cmd.switch_user {
+                    spec.has_password || !spec.password.is_empty()
+                } else {
+                    cmd.steps.iter().any(|s| s.secret && !s.id.is_empty())
+                };
+                (plan.strategy, plan.target, has_saved)
+            })
+        }) {
+            Some(found) => found,
+            None => (SwitchStrategy::DirectSu, "root".to_owned(), false),
         };
-        let target = cx.new(|cx| InputState::new(window, cx).default_value(user.to_owned()));
-        crate::i18n::placeholder(&target, "目标用户", window, cx);
-        Self {
+        let target = cx.new(|cx| InputState::new(window, cx).default_value(user));
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        cx.subscribe_in(&target, window, |_, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe_in(&password, window, |_, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        let draft = Self {
+            strategy,
             target,
-            password: StepDraft::new(password, false, window, cx),
-            root_id: step_id(root_id),
-            target_id: step_id(target_id),
+            password,
+            keep_saved_password,
+            clear_saved_password: false,
+        };
+        draft.refresh_placeholders(window, cx);
+        draft
+    }
+
+    fn refresh_placeholders(&self, window: &mut Window, cx: &mut App) {
+        let target_hint = match self.strategy {
+            SwitchStrategy::ViaRootSu => "目标用户（如 capaa、deploy）",
+            SwitchStrategy::DirectSu | SwitchStrategy::Sudo => "例如 root、deploy",
+        };
+        crate::i18n::placeholder(&self.target, target_hint, window, cx);
+        let password_hint = if self.keep_saved_password && !self.clear_saved_password {
+            "留空以保留已保存的密码"
+        } else if self.strategy == SwitchStrategy::Sudo {
+            "留空则按免密 (NOPASSWD) 执行"
+        } else {
+            "输入密码"
+        };
+        crate::i18n::placeholder(&self.password, password_hint, window, cx);
+    }
+
+    pub(super) fn set_strategy(
+        &mut self,
+        strategy: SwitchStrategy,
+        window: &mut Window,
+        cx: &mut Context<TerminalWorkspace>,
+    ) {
+        if self.strategy == strategy {
+            return;
         }
+        let current = self.target.read(cx).value().trim().to_owned();
+        self.strategy = strategy;
+        match strategy {
+            SwitchStrategy::ViaRootSu => {
+                self.clear_saved_password = false;
+                if current == "root" {
+                    self.target
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    cx.focus_view(&self.target, window);
+                }
+            }
+            SwitchStrategy::DirectSu => {
+                self.clear_saved_password = false;
+                if current.is_empty() {
+                    self.target
+                        .update(cx, |input, cx| input.set_value("root", window, cx));
+                }
+            }
+            SwitchStrategy::Sudo => {
+                if current.is_empty() {
+                    self.target
+                        .update(cx, |input, cx| input.set_value("root", window, cx));
+                }
+            }
+        }
+        self.refresh_placeholders(window, cx);
     }
 
     pub(super) fn default_title(&self, cx: &App) -> String {
-        format!("{} {}", tr("切换到"), self.target.read(cx).value().trim())
-    }
-
-    pub(super) fn read(&self, cx: &App) -> Result<Vec<CommandStep>, &'static str> {
         let target = self.target.read(cx).value();
         let target = target.trim();
-        if !valid_su_user(target) {
-            return Err("请输入有效的目标用户名。");
+        if target.is_empty() {
+            tr("切换用户").to_owned()
+        } else {
+            format!("{} {target}", tr("切换到"))
         }
-        if !self.password.keep_saved && self.password.send.read(cx).value().is_empty() {
-            return Err("请输入 root 密码。");
-        }
-        let mut steps = switch_steps(target);
-        steps[0].id = self.root_id.clone();
-        steps[1] = self.password.read(1, cx)?;
-        steps[2].id = self.target_id.clone();
-        Ok(steps)
     }
 
-    pub(super) fn render(&self, theme: &KunTheme) -> AnyElement {
-        let field = |label: &'static str, input: Input| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_strong)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr(label)),
-                )
-                .child(input.small().aria_label(tr(label)))
+    pub(super) fn read(&self, cx: &App) -> Result<SwitchUserSpec, &'static str> {
+        let target = self.target.read(cx).value();
+        let target = target.trim().to_owned();
+        if !valid_su_user(&target) {
+            return Err("请输入有效的目标用户名。");
+        }
+        if self.strategy == SwitchStrategy::ViaRootSu && target == "root" {
+            return Err("经 root 中转时目标用户不能是 root，请改用「直接切换」。");
+        }
+        let password = self.password.read(cx).value().to_string();
+        if password.chars().any(char::is_control) {
+            return Err("密码不能包含换行或其他控制字符。");
+        }
+        let (password, has_password) = if !password.is_empty() {
+            (password, true)
+        } else if self.keep_saved_password && !self.clear_saved_password {
+            (String::new(), true)
+        } else if self.strategy == SwitchStrategy::Sudo {
+            (String::new(), false)
+        } else {
+            return Err(match self.strategy {
+                SwitchStrategy::ViaRootSu => "请输入 root 密码。",
+                SwitchStrategy::DirectSu if target == "root" => "请输入 root 密码。",
+                SwitchStrategy::DirectSu => "请输入目标用户密码。",
+                SwitchStrategy::Sudo => unreachable!(),
+            });
         };
+        Ok(SwitchUserSpec {
+            strategy: self.strategy,
+            target_user: target,
+            password,
+            has_password,
+        })
+    }
+
+    pub(super) fn render(
+        &self,
+        theme: &KunTheme,
+        cx: &Context<TerminalWorkspace>,
+    ) -> AnyElement {
+        let target_raw = self.target.read(cx).value();
+        let target = target_raw.trim();
+        let password_typed = !self.password.read(cx).value().is_empty();
+        let effective_has_password =
+            password_typed || (self.keep_saved_password && !self.clear_saved_password);
+
+        let strategy_btn = |strategy: SwitchStrategy, id: &'static str, label: &'static str| {
+            toggle_button(id, tr(label), self.strategy == strategy, theme)
+                .flex_1()
+                .min_w_0()
+                .px(px(4.))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let Some(draft) = &mut this.command_panel.draft else {
+                        return;
+                    };
+                    let Some(cmd) = draft.command.as_mut() else {
+                        return;
+                    };
+                    cmd.switch.set_strategy(strategy, window, cx);
+                    this.command_panel.error = None;
+                    cx.notify();
+                }))
+        };
+
+        let password_label = match self.strategy {
+            SwitchStrategy::ViaRootSu => tr("root 密码").to_owned(),
+            SwitchStrategy::DirectSu if target.is_empty() || target == "root" => {
+                tr("root 密码").to_owned()
+            }
+            SwitchStrategy::DirectSu => {
+                if english() {
+                    format!("{target} password")
+                } else {
+                    format!("{target} 密码")
+                }
+            }
+            SwitchStrategy::Sudo => tr("sudo 密码（免密可留空）").to_owned(),
+        };
+
+        let preview = if valid_su_user(target)
+            && !(self.strategy == SwitchStrategy::ViaRootSu && target == "root")
+        {
+            SwitchPlan::new(self.strategy, target).display()
+        } else {
+            match self.strategy {
+                SwitchStrategy::DirectSu => "su - <user>".to_owned(),
+                SwitchStrategy::ViaRootSu => "su - root → su - <user>".to_owned(),
+                SwitchStrategy::Sudo => "sudo -iu <user>".to_owned(),
+            }
+        };
+
+        let helper = match self.strategy {
+            SwitchStrategy::DirectSu if target == "root" || target.is_empty() => {
+                tr("认证成功后，直接进入 root 登录 Shell。仅在可信 Linux 主机使用。")
+            }
+            SwitchStrategy::DirectSu => {
+                tr("使用目标用户密码认证（当前已是 root 时自动免密）。仅在可信 Linux 主机使用。")
+            }
+            SwitchStrategy::ViaRootSu => {
+                tr("root 认证成功后，服务器会继续切换到目标用户。仅在可信 Linux 主机使用。")
+            }
+            SwitchStrategy::Sudo if effective_has_password => {
+                tr("优先尝试免密提权；若主机要求验证，则无回显输入上方密码。")
+            }
+            SwitchStrategy::Sudo => {
+                tr("免密模式（NOPASSWD）；若主机要求密码将提示补充。")
+            }
+        };
+
+        let show_root_chip = self.strategy != SwitchStrategy::ViaRootSu && target != "root";
+        let show_sudo_clear = self.strategy == SwitchStrategy::Sudo
+            && self.keep_saved_password
+            && !password_typed;
+
         div()
             .flex()
             .flex_col()
             .pt(px(2.0))
             .gap(px(8.0))
-            .child(field("目标用户", Input::new(&self.target)))
-            .child(field(
-                "root 密码",
-                Input::new(&self.password.send)
-                    .content_type(InputContentType::Password)
-                    .prefix(
-                        Icon::new(IconName::Lock)
-                            .size(px(13.))
-                            .text_color(theme.secondary_text()),
-                    ),
-            ))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
-                    .text_xs()
-                    .text_color(theme.secondary_text())
-                    .child(tr("root 认证成功后，服务器会直接切换到目标用户。"))
-                    .child(tr("仅在可信的 Linux 主机上使用。")),
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_strong)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("切换方式")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(5.0))
+                            .child(strategy_btn(
+                                SwitchStrategy::DirectSu,
+                                "switch-strategy-direct-su",
+                                "直接切换",
+                            ))
+                            .child(strategy_btn(
+                                SwitchStrategy::ViaRootSu,
+                                "switch-strategy-via-root",
+                                "经 root 中转",
+                            ))
+                            .child(strategy_btn(
+                                SwitchStrategy::Sudo,
+                                "switch-strategy-sudo",
+                                "sudo",
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_strong)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tr("目标用户")),
+                            )
+                            .when(show_root_chip, |el| {
+                                el.child(
+                                    micro_button("switch-target-root", tr("设为 root"))
+                                        .ghost()
+                                        .h(px(18.0))
+                                        .px(px(5.0))
+                                        .text_color(theme.accent_text())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(cmd) =
+                                                this.command_panel.command_draft_mut()
+                                            {
+                                                cmd.switch.target.update(cx, |input, cx| {
+                                                    input.set_value("root", window, cx);
+                                                });
+                                                this.command_panel.error = None;
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(
+                        Input::new(&self.target)
+                            .small()
+                            .aria_label(tr("目标用户")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_strong)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(password_label.clone()),
+                            )
+                            .when(show_sudo_clear, |el| {
+                                let label = if self.clear_saved_password {
+                                    tr("保留已存密码")
+                                } else {
+                                    tr("改用免密")
+                                };
+                                el.child(
+                                    micro_button("switch-sudo-passwordless", label)
+                                        .ghost()
+                                        .h(px(18.0))
+                                        .px(px(5.0))
+                                        .text_color(theme.accent_text())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(cmd) =
+                                                this.command_panel.command_draft_mut()
+                                            {
+                                                cmd.switch.clear_saved_password =
+                                                    !cmd.switch.clear_saved_password;
+                                                cmd.switch.refresh_placeholders(window, cx);
+                                                this.command_panel.error = None;
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(
+                        Input::new(&self.password)
+                            .content_type(InputContentType::Password)
+                            .prefix(
+                                Icon::new(IconName::Lock)
+                                    .size(px(13.))
+                                    .text_color(theme.secondary_text()),
+                            )
+                            .small()
+                            .aria_label(password_label),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(theme.canvas)
+                    .border_1()
+                    .border_color(theme.line_soft)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family("monospace")
+                            .text_color(theme.text)
+                            .truncate()
+                            .child(preview),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.secondary_text())
+                            .child(helper),
+                    ),
             )
             .into_any_element()
     }
@@ -269,7 +560,7 @@ impl TerminalWorkspace {
                 )),
         );
         if draft.mode == CommandMode::SwitchUser {
-            return body.child(draft.switch.render(theme)).into_any_element();
+            return body.child(draft.switch.render(theme, cx)).into_any_element();
         }
         if draft.mode == CommandMode::Plain {
             return body
@@ -524,7 +815,7 @@ mod tests {
                 assert_eq!(window.find_all(id).len(), 1);
             }
             let fields = window.find_all("input-state");
-            assert_eq!(fields.len(), 5);
+            assert_eq!(fields.len(), 4);
             let password = fields.last().unwrap().bounds();
             let save = window.find("commands-save").bounds();
             assert!(password.bottom() <= save.top());
@@ -534,11 +825,11 @@ mod tests {
             );
             workspace.update(cx, |ws, cx| {
                 let switch = switch_draft(ws);
-                assert_eq!(switch.target.read(cx).value().as_ref(), "capaa");
+                assert_eq!(switch.strategy, SwitchStrategy::DirectSu);
+                assert_eq!(switch.target.read(cx).value().as_ref(), "root");
                 assert!(
                     switch
                         .password
-                        .send
                         .read(cx)
                         .context_menu_capabilities()
                         .is_masked()
@@ -546,7 +837,6 @@ mod tests {
                 assert_eq!(switch.read(cx).unwrap_err(), "请输入 root 密码。");
                 switch
                     .password
-                    .send
                     .update(cx, |input, cx| input.set_value("test-only", window, cx));
             });
             window.click("command-plain", cx);
@@ -564,9 +854,14 @@ mod tests {
             window.click("commands-save", cx);
         });
         let saved = store.load_readonly().state.commands.commands.remove(0);
-        assert_eq!(saved.title, format!("{} capaa", tr("切换到")));
-        assert_eq!(su_target(&saved), Some("capaa"));
-        assert!(saved.steps[1].send.is_empty());
+        assert_eq!(saved.title, format!("{} root", tr("切换到")));
+        assert_eq!(
+            resolve_switch(&saved),
+            Some(SwitchPlan::new(SwitchStrategy::DirectSu, "root"))
+        );
+        let saved_spec = saved.switch_user.as_ref().unwrap();
+        assert!(saved_spec.password.is_empty());
+        assert!(saved_spec.has_password);
         assert!(
             !std::fs::read_to_string(store.path())
                 .unwrap()
@@ -579,7 +874,7 @@ mod tests {
         });
         let command = String::from_utf8(writes.try_recv().unwrap()).unwrap();
         assert!(command.contains("/bin/su -l --session-command"));
-        assert!(command.contains(" capaa </dev/tty"));
+        assert!(command.contains(" root "));
         assert!(!command.contains("test-only"));
         for prompt in ["Password: ", "\r\nroot@test # "] {
             assert!(writes.is_empty());
@@ -590,19 +885,40 @@ mod tests {
             cx.executor().advance_clock(Duration::from_millis(200));
         }
         assert!(writes.is_empty());
-        // Previous releases allowed the literal instruction “出现#” in the
-        // last wait. Editing must preserve the password and command binding.
-        let mut legacy = saved.clone();
+        // Legacy 3-step commands (including old “出现#” waits) open in ViaRootSu
+        // mode and preserve their encrypted password when migrated to switch_user.
+        let mut legacy = su_template();
+        legacy.id = "legacy-switch".into();
+        legacy.steps[0].id = "legacy-root".into();
+        legacy.steps[1].id = "legacy-secret".into();
+        legacy.steps[1].send = "legacy-pw".into();
+        legacy.steps[2].id = "legacy-target".into();
         legacy.steps[2].wait_for = "出现#".into();
+        let persisted_legacy = store
+            .update_commands(|state| state.commands.push(legacy))
+            .unwrap()
+            .commands
+            .into_iter()
+            .find(|c| c.id == "legacy-switch")
+            .unwrap();
         cx.update(|window, cx| {
             workspace.update(cx, |ws, cx| {
-                ws.open_command_draft(Some(legacy), None, window, cx);
+                ws.open_command_draft(Some(persisted_legacy), None, window, cx);
                 let switch = switch_draft(ws);
-                assert!(switch.password.send.read(cx).value().is_empty());
+                assert_eq!(switch.strategy, SwitchStrategy::ViaRootSu);
+                assert_eq!(switch.target.read(cx).value().as_ref(), "capaa");
+                assert!(switch.password.read(cx).value().is_empty());
                 switch
                     .target
                     .update(cx, |input, cx| input.set_value("bad; id", window, cx));
                 assert_eq!(switch.read(cx).unwrap_err(), "请输入有效的目标用户名。");
+                switch
+                    .target
+                    .update(cx, |input, cx| input.set_value("root", window, cx));
+                assert_eq!(
+                    switch.read(cx).unwrap_err(),
+                    "经 root 中转时目标用户不能是 root，请改用「直接切换」。"
+                );
                 switch
                     .target
                     .update(cx, |input, cx| input.set_value("deploy", window, cx));
@@ -610,17 +926,105 @@ mod tests {
             window.render_frame(cx);
             window.click("commands-save", cx);
         });
-        let edited = store.read_command_with_secrets(&saved.id).unwrap();
-        assert_eq!(su_target(&edited), Some("deploy"));
-        assert_eq!(edited.steps[1].send, "test-only");
-        assert_eq!(edited.steps[2].wait_for, "#");
-        assert!(
-            edited
-                .steps
-                .iter()
-                .zip(&saved.steps)
-                .all(|(a, b)| a.id == b.id)
+        let edited = store.read_command_with_secrets("legacy-switch").unwrap();
+        assert_eq!(
+            resolve_switch(&edited),
+            Some(SwitchPlan::new(SwitchStrategy::ViaRootSu, "deploy"))
         );
+        assert_eq!(edited.switch_user.as_ref().unwrap().password, "legacy-pw");
+        assert!(edited.steps.is_empty());
+
+        // Creating a passwordless sudo switch requires no password and toggles cleanly.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.open_command_draft(Some(CustomCommand::default()), None, window, cx);
+            });
+            window.render_frame(cx);
+            window.click("command-switch-user", cx);
+            window.render_frame(cx);
+            window.click("switch-strategy-sudo", cx);
+            window.render_frame(cx);
+            workspace.update(cx, |ws, cx| {
+                let switch = switch_draft(ws);
+                assert_eq!(switch.strategy, SwitchStrategy::Sudo);
+                let spec = switch.read(cx).unwrap();
+                assert_eq!(spec.strategy, SwitchStrategy::Sudo);
+                assert_eq!(spec.target_user, "root");
+                assert!(!spec.has_password);
+                assert!(spec.password.is_empty());
+            });
+            window.click("commands-save", cx);
+        });
+        let sudo_saved = store
+            .load_readonly()
+            .state
+            .commands
+            .commands
+            .into_iter()
+            .find(|c| {
+                c.switch_user
+                    .as_ref()
+                    .is_some_and(|s| s.strategy == SwitchStrategy::Sudo)
+            })
+            .unwrap();
+        assert!(!sudo_saved.switch_user.as_ref().unwrap().has_password);
+        assert_eq!(
+            resolve_switch(&sudo_saved).unwrap().display(),
+            "sudo -i"
+        );
+
+        // Switching from DirectSu(root) to ViaRootSu clears root; clicking "设为 root"
+        // in DirectSu restores root; editing saved sudo password can toggle to passwordless.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.open_command_draft(Some(CustomCommand::default()), None, window, cx);
+            });
+            window.render_frame(cx);
+            window.click("command-switch-user", cx);
+            window.render_frame(cx);
+            window.click("switch-strategy-via-root", cx);
+            window.render_frame(cx);
+            workspace.update(cx, |ws, cx| {
+                assert_eq!(switch_draft(ws).strategy, SwitchStrategy::ViaRootSu);
+                assert!(switch_draft(ws).target.read(cx).value().is_empty());
+            });
+            window.click("switch-strategy-direct-su", cx);
+            window.render_frame(cx);
+            workspace.update(cx, |ws, cx| {
+                assert_eq!(switch_draft(ws).target.read(cx).value().as_ref(), "root");
+                switch_draft(ws)
+                    .target
+                    .update(cx, |input, cx| input.set_value("deploy", window, cx));
+            });
+            window.render_frame(cx);
+            window.click("switch-target-root", cx);
+            window.render_frame(cx);
+            workspace.update(cx, |ws, cx| {
+                assert_eq!(switch_draft(ws).target.read(cx).value().as_ref(), "root");
+            });
+
+            let saved_sudo_pw = CustomCommand {
+                id: "sudo-pw".into(),
+                title: "Sudo deploy".into(),
+                switch_user: Some(SwitchUserSpec {
+                    strategy: SwitchStrategy::Sudo,
+                    target_user: "deploy".into(),
+                    has_password: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            workspace.update(cx, |ws, cx| {
+                ws.open_command_draft(Some(saved_sudo_pw), None, window, cx);
+                assert!(switch_draft(ws).read(cx).unwrap().has_password);
+            });
+            window.render_frame(cx);
+            window.click("switch-sudo-passwordless", cx);
+            window.render_frame(cx);
+            workspace.update(cx, |ws, cx| {
+                assert!(!switch_draft(ws).read(cx).unwrap().has_password);
+            });
+        });
     }
 
     #[gpui_kit::test]

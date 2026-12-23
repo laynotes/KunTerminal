@@ -161,7 +161,7 @@ impl Broker {
         grant: Grant,
         route: SavedSshRoute,
         terminal: bool,
-        switch_user: Option<(String, String)>,
+        switch_user: Option<(crate::switch_user::SwitchPlan, Option<String>)>,
     ) -> Result<Value> {
         // Reserve before dialing so parallel opens cannot overrun the limit.
         let slot = self
@@ -183,16 +183,20 @@ impl Broker {
             {
                 Ok(Ok(mut channel)) => {
                     let mut extra_secrets = Vec::new();
-                    if let Some((target, password)) = switch_user {
+                    if let Some((plan, password)) = switch_user {
                         let authorized = || self.recheck(&grant).is_ok();
-                        if let Err(code) = channel.switch_user(&target, &password, authorized).await
+                        if let Err(code) = channel
+                            .switch_user(&plan, password.as_deref(), authorized)
+                            .await
                         {
                             channel.close().await;
                             disconnect_ssh(ssh, "terminal switch user failed");
                             return Err(code);
                         }
-                        extra_secrets.push(password);
-                        current_user = Some(target);
+                        if let Some(password) = password {
+                            extra_secrets.push(password);
+                        }
+                        current_user = Some(plan.target);
                     }
                     Some(AsyncMutex::new(Terminal {
                         route,
@@ -291,21 +295,15 @@ impl Broker {
         if !authorized() {
             return Err("AUTHORIZATION_CHANGED");
         }
-        if let Some(target) = crate::switch_user::su_target(action) {
-            let target = target.to_owned();
+        if let Some(plan) = crate::switch_user::resolve_switch(action) {
             let resolved = self
                 .config
                 .decrypt_command_secrets(action)
                 .map_err(|_| "SWITCH_USER_FAILED")?;
-            let password = resolved
-                .steps
-                .iter()
-                .find(|step| step.secret)
-                .map(|step| step.send.clone())
-                .ok_or("SWITCH_USER_FAILED")?;
+            let password = crate::switch_user::switch_password(&resolved)?;
             if let Err(code) = guard
                 .channel
-                .switch_user(&target, &password, authorized)
+                .switch_user(&plan, password.as_deref(), authorized)
                 .await
             {
                 if !handle.active() || code == "TERMINAL_CLOSED" {
@@ -313,10 +311,12 @@ impl Broker {
                 }
                 return Err(code);
             }
-            if !guard.extra_secrets.contains(&password) {
+            if let Some(password) = password
+                && !guard.extra_secrets.contains(&password)
+            {
                 guard.extra_secrets.push(password);
             }
-            return Ok(json!({"success":true,"switchedUser":target}));
+            return Ok(json!({"success":true,"switchedUser":plan.target}));
         }
         let line = format!("{}\n", action.command);
         tokio::time::timeout(Duration::from_secs(10), guard.channel.send(&line))

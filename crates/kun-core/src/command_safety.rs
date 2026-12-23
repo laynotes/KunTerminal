@@ -80,14 +80,14 @@ pub fn mcp_command_kind(command: &CustomCommand) -> Option<McpCommandKind> {
     {
         return None;
     }
-    if command.steps.is_empty() {
-        let line = &command.command;
-        (!line.trim().is_empty() && line.len() <= 4096 && clean(line))
-            .then_some(McpCommandKind::Command)
-    } else {
+    if command.switch_user.is_some() || !command.steps.is_empty() {
         crate::switch_user::su_target(command).map(|target| McpCommandKind::SwitchUser {
             target: target.to_owned(),
         })
+    } else {
+        let line = &command.command;
+        (!line.trim().is_empty() && line.len() <= 4096 && clean(line))
+            .then_some(McpCommandKind::Command)
     }
 }
 

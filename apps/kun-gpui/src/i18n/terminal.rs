@@ -9,6 +9,29 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "AI 助手" => "AI Copilot",
         "说明（可选）" => "Description (optional)",
         "新建快捷命令或分组" => "New command or group",
+        "新建快捷命令或别名" => "New command or alias",
+        "新建切换用户" => "New switch user",
+        "当前服务器" => "Current server",
+        "分组共享" => "Group shared",
+        "全局命令" => "Global commands",
+        "其他分组" => "Other groups",
+        "服务器私有" => "Server only",
+        "全局" => "Global",
+        "分组" => "Group",
+        "适用范围" => "Scope",
+        "适用终端" => "Shells",
+        "选择服务器" => "Select server",
+        "选择服务器分组" => "Select server group",
+        "请选择所属服务器" => "Select a server",
+        "请选择所属服务器。" => "Select a server.",
+        "请选择所属服务器分组" => "Select a server group",
+        "请选择所属服务器分组。" => "Select a server group.",
+        "在此范围新建命令" => "New command in this scope",
+        "该范围暂无命令" => "No commands in this scope yet",
+        "显示全部" => "Show all",
+        "当前终端没有适用的别名" => "No aliases apply to this terminal",
+        "已被更高优先级覆盖" => "Overridden by narrower scope",
+        "不适用于当前终端" => "Not used by this terminal",
         "编辑命令" => "Edit command",
         "保存后，所有绑定此命令的连接都会使用新内容。" => {
             "Saving updates this command for all linked connections."
@@ -17,8 +40,34 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "多步交互" => "Interactive",
         "命令名称（留空时按目标用户命名）" => "Name (defaults to the target user)",
         "切换用户" => "Switch user",
+        "切换方式" => "Method",
+        "直接切换" => "Direct su",
+        "经 root 中转" => "Via root",
+        "sudo" => "sudo",
+        "设为 root" => "Use root",
+        "改用免密" => "Use passwordless",
+        "保留已存密码" => "Keep saved password",
         "目标用户" => "Target user",
+        "例如 root、deploy" => "e.g. root, deploy",
+        "目标用户（如 capaa、deploy）" => "Target user (e.g. capaa, deploy)",
         "root 密码" => "Root password",
+        "sudo 密码（免密可留空）" => "sudo password (optional for NOPASSWD)",
+        "留空则按免密 (NOPASSWD) 执行" => "Leave blank for passwordless (NOPASSWD)",
+        "认证成功后，直接进入 root 登录 Shell。仅在可信 Linux 主机使用。" => {
+            "Starts a root login shell after authentication. Use only on trusted Linux hosts."
+        }
+        "使用目标用户密码认证（当前已是 root 时自动免密）。仅在可信 Linux 主机使用。" => {
+            "Authenticates with the target user's password (passwordless if already root). Use only on trusted Linux hosts."
+        }
+        "root 认证成功后，服务器会继续切换到目标用户。仅在可信 Linux 主机使用。" => {
+            "After root authentication, the server switches to the target user. Use only on trusted Linux hosts."
+        }
+        "优先尝试免密提权；若主机要求验证，则无回显输入上方密码。" => {
+            "Tries passwordless sudo first; enters the password above without echo if required."
+        }
+        "免密模式（NOPASSWD）；若主机要求密码将提示补充。" => {
+            "Passwordless mode (NOPASSWD); prompts you to add a password if the host requires one."
+        }
         "root 认证成功后，服务器会直接切换到目标用户。" => {
             "After root authentication, the server switches directly to the target user."
         }
@@ -38,6 +87,15 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "root 认证失败或服务器不允许此认证方式" => {
             "Root authentication failed or the server blocked this method"
         }
+        "目标用户认证失败或服务器不允许此认证方式" => {
+            "Target account authentication failed or the server blocked this method"
+        }
+        "sudo 认证失败或当前账号无提权权限" => {
+            "sudo authentication failed or this account lacks permission"
+        }
+        "此服务器需要 sudo 密码，请编辑命令填写密码" => {
+            "This server requires a sudo password. Edit the command to add one."
+        }
         "服务器的 su 不支持 --session-command，未发送密码" => {
             "The server's su lacks --session-command. No password was sent."
         }
@@ -54,10 +112,24 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "切换用户需要 Linux、Bash 和 su，未发送密码" => {
             "Switching users requires Linux, Bash and su. No password was sent."
         }
+        "切换用户需要 Linux、Bash 和 sudo，未发送密码" => {
+            "Switching users requires Linux, Bash and sudo. No password was sent."
+        }
         "切换用户超时，未发送密码" => "Switch timed out. No password was sent.",
         "切换用户已中断，未发送密码" => "Switch interrupted. No password was sent.",
         "请输入有效的目标用户名。" => "Enter a valid target username.",
+        "经 root 中转时目标用户不能是 root，请改用「直接切换」。" => {
+            "Via-root mode requires a non-root target user. Use Direct su instead."
+        }
+        "经 root 中转时目标用户不能是 root，请改用直接切换。" => {
+            "Via-root mode requires a non-root target user. Use Direct su instead."
+        }
+        "密码不能包含换行或其他控制字符。" => {
+            "Passwords cannot contain line breaks or control characters."
+        }
         "请输入 root 密码。" => "Enter the root password.",
+        "请输入目标用户密码。" => "Enter the target user's password.",
+        "快捷命令标识无效" => "Invalid quick command ID",
         "添加步骤" => "Add step",
         "添加密码步骤" => "Add password step",
         "删除步骤" => "Remove step",

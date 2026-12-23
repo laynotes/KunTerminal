@@ -400,11 +400,9 @@ impl Broker {
         if targets.peek().is_none() {
             return Ok(json!({"servers":[]}));
         }
-        // Actions are global. Sanitize their names against all profiles once,
-        // so a different server cannot expose a name masked on the first one.
-        let mut actions = vec![];
-        let mut allowed_switches = std::collections::HashSet::new();
-        let mut action_size = 0;
+        // Sanitize every eligible action name against all profiles once so a
+        // different server cannot expose a name masked on another profile.
+        let mut catalog: Vec<(&CustomCommand, bool, Value)> = vec![];
         for action in state
             .commands
             .commands
@@ -415,52 +413,62 @@ impl Broker {
                 continue;
             };
             let title = action_display_title(action);
-            let item = match kind {
+            let (is_switch, item) = match kind {
                 McpCommandKind::Command => {
                     let name = if title.trim() == action.command.trim() {
                         "Action"
                     } else {
                         label(title, profiles, None, "Action")
                     };
-                    json!({
-                        "id": self.id("action", &action.id),
-                        "name": name,
-                        "kind": "command",
-                    })
+                    (
+                        false,
+                        json!({
+                            "id": self.id("action", &action.id),
+                            "name": name,
+                            "kind": "command",
+                        }),
+                    )
                 }
                 McpCommandKind::SwitchUser { target } => {
-                    allowed_switches.insert(action.id.as_str());
                     let name = label(title, profiles, None, "Switch user");
-                    json!({
-                        "id": self.id("action", &action.id),
-                        "name": name,
-                        "kind": "switch_user",
-                        "targetUser": target,
-                    })
+                    (
+                        true,
+                        json!({
+                            "id": self.id("action", &action.id),
+                            "name": name,
+                            "kind": "switch_user",
+                            "targetUser": target,
+                        }),
+                    )
                 }
             };
-            action_size += item.to_string().len() + 16;
-            if action_size > ipc::MAX_RESPONSE {
-                return Err("TOO_MANY_RESULTS");
-            }
-            actions.push(item);
+            catalog.push((action, is_switch, item));
         }
         let mut servers = vec![];
         let mut size = 0;
         for target in targets {
             let (host, port, ip) = address(target).ok_or("NOT_AVAILABLE")?;
             let name = label(&target.name, profiles, Some(target.host.trim()), &host);
+            let mut server_actions = vec![];
+            let mut default_switch_allowed = false;
+            for (action, is_switch, item) in &catalog {
+                if !action.matches_context(Some(&target.id), Some(&target.group)) {
+                    continue;
+                }
+                if *is_switch && action.id == target.login_command_id {
+                    default_switch_allowed = true;
+                }
+                server_actions.push(item.clone());
+            }
             let mut server = json!({
                 "id": self.id("server", &target.id),
                 "name": name,
                 "host": host,
                 "ip": ip,
                 "port": port,
-                "actions": actions,
+                "actions": server_actions,
             });
-            if !target.login_command_id.is_empty()
-                && allowed_switches.contains(target.login_command_id.as_str())
-            {
+            if !target.login_command_id.is_empty() && default_switch_allowed {
                 server["defaultSwitchActionId"] =
                     json!(self.id("action", &target.login_command_id));
             }
@@ -550,7 +558,10 @@ impl Broker {
             let mut matches = state.commands.commands.iter().filter(|a| action_matches(a));
             let command = matches
                 .next()
-                .filter(|c| action_allowed(c, &state.settings))
+                .filter(|c| {
+                    action_allowed(c, &state.settings)
+                        && c.matches_context(Some(&target.id), Some(&target.group))
+                })
                 .ok_or("NOT_AVAILABLE")?;
             if matches.next().is_some() {
                 return Err("NOT_AVAILABLE");
@@ -564,7 +575,9 @@ impl Broker {
             let command = matches
                 .next()
                 .filter(|c| {
-                    action_allowed(c, &state.settings) && crate::switch_user::su_target(c).is_some()
+                    action_allowed(c, &state.settings)
+                        && c.matches_context(Some(&target.id), Some(&target.group))
+                        && crate::switch_user::su_target(c).is_some()
                 })
                 .ok_or("NOT_AVAILABLE")?;
             if matches.next().is_some() {
@@ -742,21 +755,15 @@ impl Broker {
         let known_hosts = self.config.config_dir().join("known_hosts");
         let authorized =
             || shared.as_ref().is_none_or(|s| s.active()) && self.recheck(&grant).is_ok();
-        let decrypt_switch = |cmd: &CustomCommand| -> Result<(String, String), &'static str> {
-            let target = crate::switch_user::su_target(cmd)
-                .ok_or("INVALID_ARGUMENTS")?
-                .to_owned();
+        let decrypt_switch = |cmd: &CustomCommand|
+            -> Result<(crate::switch_user::SwitchPlan, Option<String>), &'static str> {
+            let plan = crate::switch_user::resolve_switch(cmd).ok_or("INVALID_ARGUMENTS")?;
             let resolved = self
                 .config
                 .decrypt_command_secrets(cmd)
                 .map_err(|_| "SWITCH_USER_FAILED")?;
-            let password = resolved
-                .steps
-                .iter()
-                .find(|step| step.secret)
-                .map(|step| step.send.clone())
-                .ok_or("SWITCH_USER_FAILED")?;
-            Ok((target, password))
+            let password = crate::switch_user::switch_password(&resolved)?;
+            Ok((plan, password))
         };
         match call {
             Call::UploadFile {
@@ -875,7 +882,7 @@ impl Broker {
 
         let mut preview = ssh::Preview::default();
         let mut result = if let Some(switch_cmd) = grant.switch_action.as_ref() {
-            let (switch_target, password) = decrypt_switch(switch_cmd)?;
+            let (switch_plan, password) = decrypt_switch(switch_cmd)?;
             let (command, capture) = match call {
                 Call::RunAction { .. } => (
                     grant
@@ -896,8 +903,8 @@ impl Broker {
             let mut out = ssh::execute_switched(
                 route,
                 &known_hosts,
-                &switch_target,
-                &password,
+                &switch_plan,
+                password.as_deref(),
                 &command,
                 capture,
                 authorized,
@@ -908,7 +915,7 @@ impl Broker {
                 out = json!({
                     "exitCode": out["exitCode"],
                     "success": out["success"],
-                    "switchedUser": switch_target,
+                    "switchedUser": switch_plan.target,
                 });
             }
             out

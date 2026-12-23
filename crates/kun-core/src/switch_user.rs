@@ -1,6 +1,35 @@
-//! Shared switch-user template matching, shell builders, and OSC handshake observers.
-use kun_proto::CustomCommand;
+//! Shared switch-user strategy resolution, shell builders, and OSC handshake observers.
+use kun_proto::{CustomCommand, SwitchStrategy};
 use vte::Perform;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchPlan {
+    pub strategy: SwitchStrategy,
+    pub target: String,
+}
+
+impl SwitchPlan {
+    pub fn new(strategy: SwitchStrategy, target: impl Into<String>) -> Self {
+        Self {
+            strategy,
+            target: target.into(),
+        }
+    }
+
+    pub fn display(&self) -> String {
+        match self.strategy {
+            SwitchStrategy::DirectSu => format!("su - {}", self.target),
+            SwitchStrategy::ViaRootSu => format!("su - root → su - {}", self.target),
+            SwitchStrategy::Sudo => {
+                if self.target == "root" {
+                    "sudo -i".to_owned()
+                } else {
+                    format!("sudo -iu {}", self.target)
+                }
+            }
+        }
+    }
+}
 
 pub fn is_password_prompt(line: &str) -> bool {
     let Some(label) = line.trim().strip_suffix([':', '：']) else {
@@ -22,31 +51,110 @@ pub fn valid_su_user(user: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
 }
 
-/// Recognize the standard 3-step `su - root` -> password -> `su - <user>` template.
-/// Never reinterpret arbitrary custom sequences.
-pub fn su_target(command: &CustomCommand) -> Option<&str> {
-    let [start, password, target] = command.steps.as_slice() else {
-        return None;
-    };
-    if start.secret
-        || !password.secret
-        || target.secret
-        || !start.wait_for.trim().is_empty()
-        || start.send.trim() != "su - root"
-        || !is_password_prompt(&password.wait_for)
-        || !matches!(target.wait_for.trim(), "#" | "出现#" | "出现 #")
-    {
-        return None;
+fn legacy_su_target(command: &CustomCommand) -> Option<&str> {
+    match command.steps.as_slice() {
+        // Legacy 2-step `su - root` -> password.
+        [start, password] => {
+            if !start.secret
+                && password.secret
+                && start.wait_for.trim().is_empty()
+                && start.send.trim() == "su - root"
+                && is_password_prompt(&password.wait_for)
+            {
+                Some("root")
+            } else {
+                None
+            }
+        }
+        // Legacy 3-step `su - root` -> password -> `su - <user>`.
+        [start, password, target] => {
+            if start.secret
+                || !password.secret
+                || target.secret
+                || !start.wait_for.trim().is_empty()
+                || start.send.trim() != "su - root"
+                || !is_password_prompt(&password.wait_for)
+                || !matches!(target.wait_for.trim(), "#" | "出现#" | "出现 #")
+            {
+                return None;
+            }
+            let user = target.send.trim().strip_prefix("su - ")?;
+            valid_su_user(user).then_some(user)
+        }
+        _ => None,
     }
-    let user = target.send.trim().strip_prefix("su - ")?;
-    valid_su_user(user).then_some(user)
+}
+
+/// Resolve structured `switch_user` commands or legacy 2/3-step `su` templates.
+/// Never reinterpret arbitrary custom sequences.
+pub fn resolve_switch(command: &CustomCommand) -> Option<SwitchPlan> {
+    if let Some(spec) = &command.switch_user {
+        let user = spec.target_user.trim();
+        if !valid_su_user(user)
+            || (spec.strategy == SwitchStrategy::ViaRootSu && user == "root")
+        {
+            return None;
+        }
+        return Some(SwitchPlan {
+            strategy: spec.strategy,
+            target: user.to_owned(),
+        });
+    }
+    let user = legacy_su_target(command)?;
+    let strategy = if user == "root" {
+        SwitchStrategy::DirectSu
+    } else {
+        SwitchStrategy::ViaRootSu
+    };
+    Some(SwitchPlan {
+        strategy,
+        target: user.to_owned(),
+    })
+}
+
+/// Return the validated target account for a structured or legacy switch-user command.
+pub fn su_target(command: &CustomCommand) -> Option<&str> {
+    if let Some(spec) = &command.switch_user {
+        let user = spec.target_user.trim();
+        if !valid_su_user(user)
+            || (spec.strategy == SwitchStrategy::ViaRootSu && user == "root")
+        {
+            return None;
+        }
+        return Some(user);
+    }
+    legacy_su_target(command)
+}
+
+/// Extract the decrypted password (if configured) from a resolved switch-user command.
+pub fn switch_password(command: &CustomCommand) -> Result<Option<String>, &'static str> {
+    if let Some(spec) = &command.switch_user {
+        if spec.has_password || !spec.password.is_empty() {
+            if spec.password.is_empty() {
+                return Err("SWITCH_USER_FAILED");
+            }
+            return Ok(Some(spec.password.clone()));
+        }
+        return if spec.strategy == SwitchStrategy::Sudo {
+            Ok(None)
+        } else {
+            Err("SWITCH_USER_FAILED")
+        };
+    }
+    command
+        .steps
+        .iter()
+        .find(|step| step.secret)
+        .filter(|step| !step.send.is_empty())
+        .map(|step| Some(step.send.clone()))
+        .ok_or("SWITCH_USER_FAILED")
 }
 
 pub fn quote_shell(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-fn bootstrap_script(nonce: &str, user: &str) -> String {
+fn via_root_bootstrap_script(nonce: &str, user: &str) -> String {
     // Use positional parameters for the non-secret script. The password only
     // goes to an isolated no-echo reader and a builtin pipe writer; exec drops
     // it before the target shell or command starts.
@@ -65,9 +173,66 @@ fn bootstrap_script(nonce: &str, user: &str) -> String {
     )
 }
 
-pub fn su_interactive_script(user: &str, nonce: &str, filter: &str) -> String {
-    debug_assert!(valid_su_user(user));
-    let verify = format!(
+fn direct_su_bootstrap_script(nonce: &str, user: &str, interactive: bool) -> String {
+    let (session_check, root_exec, auth_exec) = if interactive {
+        (
+            r#"[[ $(LC_ALL=C /bin/su --help </dev/null 2>&1) == *--session-command* ]] || { printf "$k;U\007"; exit 1; }; "#,
+            format!(r#"exec /bin/su -l --session-command "$1" {user} </dev/tty"#),
+            format!(
+                r#"exec /bin/su -l --session-command "$1" {user} < <(builtin printf "%s\n" "$p")"#
+            ),
+        )
+    } else {
+        (
+            "",
+            format!(r#"exec /bin/su -l -c "$1" {user} </dev/null"#),
+            format!(r#"exec /bin/su -l -c "$1" {user} < <(builtin printf "%s\n" "$p")"#),
+        )
+    };
+    format!(
+        concat!(
+            r#"set +ax; unset p; PATH=/usr/bin:/bin; k="\033]777;KunSu;{0}"; "#,
+            r#"[[ -t 0 && -x /bin/su && -x /usr/bin/id ]] || {{ printf "$k;N\007"; exit 1; }}; "#,
+            r#"{2}"#,
+            r#"/usr/bin/id -u {1} >/dev/null 2>&1 || {{ printf "$k;M\007"; exit 1; }}; "#,
+            r#"if (( EUID == 0 )); then {3}; fi; "#,
+            r#"t=$(stty -g) && trap "stty $t" EXIT && stty -echo || {{ printf "$k;N\007"; exit 1; }}; "#,
+            r#"printf "$k;R\007" && IFS= read -r p && stty "$t" && trap - EXIT && "#,
+            r#"{4}"#,
+        ),
+        nonce, user, session_check, root_exec, auth_exec,
+    )
+}
+
+fn sudo_bootstrap_script(nonce: &str, user: &str, interactive: bool, has_password: bool) -> String {
+    let non_interactive_stdin = if interactive { "</dev/tty" } else { "</dev/null" };
+    let auth_tail = if has_password {
+        format!(
+            concat!(
+                r#"t=$(stty -g) && trap "stty $t" EXIT && stty -echo || {{ printf "$k;N\007"; exit 1; }}; "#,
+                r#"printf "$k;R\007" && IFS= read -r p && stty "$t" && trap - EXIT && "#,
+                r#"exec "$S" -S -p "" -H -u {0} -- /bin/sh -c "$1" < <(builtin printf "%s\n" "$p")"#,
+            ),
+            user
+        )
+    } else {
+        r#"printf "$k;P\007"; exit 1"#.to_owned()
+    };
+    format!(
+        concat!(
+            r#"set +ax; unset p; PATH=/usr/bin:/bin:/usr/sbin:/sbin; k="\033]777;KunSu;{0}"; "#,
+            r#"S=$(command -v sudo 2>/dev/null); "#,
+            r#"[[ -t 0 && -n "$S" && -x "$S" && -x /usr/bin/id ]] || {{ printf "$k;N\007"; exit 1; }}; "#,
+            r#"/usr/bin/id -u {1} >/dev/null 2>&1 || {{ printf "$k;M\007"; exit 1; }}; "#,
+            r#"if (( EUID == 0 )) || "$S" -n -H -u {1} true </dev/null 2>/dev/null; then exec "$S" -n -H -u {1} -- /bin/sh -c "$1" {2}; fi; "#,
+            r#"{3}"#,
+        ),
+        nonce, user, non_interactive_stdin, auth_tail,
+    )
+}
+
+fn interactive_verify(user: &str, nonce: &str, filter: &str) -> String {
+    format!(
         concat!(
             r#"k="\033]777;KunSu;{0}"; u=$(/usr/bin/id -un) || exit 1; "#,
             r#"[ "$u" = {1} ] || {{ printf "$k;I\007"; exit 1; }}; "#,
@@ -77,22 +242,11 @@ pub fn su_interactive_script(user: &str, nonce: &str, filter: &str) -> String {
             r#"case "$SHELL" in */bash|*/zsh) exec "$SHELL" -il;; *) exec "$SHELL" -i;; esac"#,
         ),
         nonce, user, filter,
-    );
-    let enter = format!(
-        r#"printf "\033]777;KunSu;{nonce};A\007"; exec /bin/su -l --session-command {} {user} </dev/tty"#,
-        quote_shell(&verify)
-    );
-    let bootstrap = bootstrap_script(nonce, user);
-    format!(
-        r#" /bin/bash -pc {} kun {} ; (set -- "$?"; printf '\033]777;KunSu;{nonce};X\007'; exit "$1")"#,
-        quote_shell(&bootstrap),
-        quote_shell(&enter)
     )
 }
 
-pub fn su_exec_script(user: &str, nonce: &str, command: &str) -> String {
-    debug_assert!(valid_su_user(user));
-    let run_verify = format!(
+fn exec_verify(user: &str, nonce: &str, command: &str) -> String {
+    format!(
         concat!(
             r#"k="\033]777;KunSu;{0}"; u=$(/usr/bin/id -un) || exit 1; "#,
             r#"[ "$u" = {1} ] || {{ printf "$k;I\007"; exit 1; }}; "#,
@@ -102,23 +256,107 @@ pub fn su_exec_script(user: &str, nonce: &str, command: &str) -> String {
         nonce,
         user,
         quote_shell(command),
+    )
+}
+
+fn wrap_bootstrap(bootstrap: &str, enter: &str, nonce: &str) -> String {
+    format!(
+        r#" /bin/bash -pc {} kun {} ; (set -- "$?"; printf '\033]777;KunSu;{nonce};X\007'; exit "$1")"#,
+        quote_shell(bootstrap),
+        quote_shell(enter)
+    )
+}
+
+/// Legacy two-hop `su - root` -> `su - <user>` interactive script (kept for replay matching).
+pub fn su_interactive_script(user: &str, nonce: &str, filter: &str) -> String {
+    debug_assert!(valid_su_user(user));
+    let verify = interactive_verify(user, nonce, filter);
+    let enter = format!(
+        r#"printf "\033]777;KunSu;{nonce};A\007"; exec /bin/su -l --session-command {} {user} </dev/tty"#,
+        quote_shell(&verify)
     );
+    let bootstrap = via_root_bootstrap_script(nonce, user);
+    wrap_bootstrap(&bootstrap, &enter, nonce)
+}
+
+pub fn switch_interactive_script(
+    plan: &SwitchPlan,
+    nonce: &str,
+    filter: &str,
+    has_password: bool,
+) -> String {
+    let user = plan.target.as_str();
+    debug_assert!(valid_su_user(user));
+    match plan.strategy {
+        SwitchStrategy::ViaRootSu => su_interactive_script(user, nonce, filter),
+        SwitchStrategy::DirectSu => {
+            let verify = interactive_verify(user, nonce, filter);
+            let enter = format!(
+                r#"printf "\033]777;KunSu;{nonce};A\007"; exec </dev/tty; {verify}"#
+            );
+            let bootstrap = direct_su_bootstrap_script(nonce, user, true);
+            wrap_bootstrap(&bootstrap, &enter, nonce)
+        }
+        SwitchStrategy::Sudo => {
+            let verify = interactive_verify(user, nonce, filter);
+            let enter = format!(
+                concat!(
+                    r#"printf "\033]777;KunSu;{0};A\007"; exec </dev/tty; "#,
+                    r#"cd "${{HOME:-/}}" 2>/dev/null || true; "#,
+                    r#"if command -v getent >/dev/null 2>&1; then s=$(getent passwd {1} 2>/dev/null); s=${{s##*:}}; [ -n "$s" ] && [ -x "$s" ] && SHELL="$s"; export SHELL; fi; "#,
+                    r#"{2}"#,
+                ),
+                nonce, user, verify,
+            );
+            let bootstrap = sudo_bootstrap_script(nonce, user, true, has_password);
+            wrap_bootstrap(&bootstrap, &enter, nonce)
+        }
+    }
+}
+
+pub fn su_exec_script(user: &str, nonce: &str, command: &str) -> String {
+    debug_assert!(valid_su_user(user));
+    let run_verify = exec_verify(user, nonce, command);
     let enter = format!(
         r#"printf "\033]777;KunSu;{nonce};A\007"; exec /bin/su -l --session-command {} {user} </dev/tty"#,
         quote_shell(&run_verify)
     );
-    let bootstrap = bootstrap_script(nonce, user);
-    format!(
-        r#" /bin/bash -pc {} kun {} ; (set -- "$?"; printf '\033]777;KunSu;{nonce};X\007'; exit "$1")"#,
-        quote_shell(&bootstrap),
-        quote_shell(&enter)
-    )
+    let bootstrap = via_root_bootstrap_script(nonce, user);
+    wrap_bootstrap(&bootstrap, &enter, nonce)
+}
+
+pub fn switch_exec_script(
+    plan: &SwitchPlan,
+    nonce: &str,
+    command: &str,
+    has_password: bool,
+) -> String {
+    let user = plan.target.as_str();
+    debug_assert!(valid_su_user(user));
+    match plan.strategy {
+        SwitchStrategy::ViaRootSu => su_exec_script(user, nonce, command),
+        SwitchStrategy::DirectSu => {
+            let run_verify = exec_verify(user, nonce, command);
+            let enter = format!(r#"printf "\033]777;KunSu;{nonce};A\007"; {run_verify}"#);
+            let bootstrap = direct_su_bootstrap_script(nonce, user, false);
+            wrap_bootstrap(&bootstrap, &enter, nonce)
+        }
+        SwitchStrategy::Sudo => {
+            let run_verify = exec_verify(user, nonce, command);
+            let enter = format!(
+                r#"printf "\033]777;KunSu;{nonce};A\007"; cd "${{HOME:-/}}" 2>/dev/null || true; {run_verify}"#
+            );
+            let bootstrap = sudo_bootstrap_script(nonce, user, false, has_password);
+            wrap_bootstrap(&bootstrap, &enter, nonce)
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum SuError {
     Unsupported,
     MissingUser,
+    PasswordRequired,
     AuthDenied,
     Mismatch,
     TargetFailed,
@@ -128,7 +366,7 @@ pub enum SuError {
 impl SuError {
     pub fn code(self) -> &'static str {
         match self {
-            Self::AuthDenied => "AUTH_FAILED",
+            Self::AuthDenied | Self::PasswordRequired => "AUTH_FAILED",
             Self::Unsupported
             | Self::MissingUser
             | Self::Mismatch
@@ -211,6 +449,9 @@ impl Perform for SuSwitchObserver {
             (SwitchPhase::Start, b"M", []) => {
                 self.signal = SwitchSignal::Failed(SuError::MissingUser)
             }
+            (SwitchPhase::Start, b"P", []) => {
+                self.signal = SwitchSignal::Failed(SuError::PasswordRequired)
+            }
             (SwitchPhase::Start | SwitchPhase::Authenticate, b"A", []) => {
                 self.phase = SwitchPhase::Switch
             }
@@ -253,7 +494,7 @@ enum ExecPhase {
     Done,
 }
 
-/// Tracks the `su_exec_script` OSC handshake and captures raw command output
+/// Tracks the `su_exec_script` / `switch_exec_script` OSC handshake and captures raw command output
 /// strictly between `\x1b]777;KunSu;<nonce>;B\x07` and `\x1b]777;KunSu;<nonce>;E;<rc>\x07`.
 pub struct SuExecObserver {
     nonce: String,
@@ -345,6 +586,10 @@ impl SuExecObserver {
                     self.phase = ExecPhase::Done;
                     return ExecSignal::Failed(SuError::MissingUser);
                 }
+                (ExecPhase::Start, b"P") => {
+                    self.phase = ExecPhase::Done;
+                    return ExecSignal::Failed(SuError::PasswordRequired);
+                }
                 (ExecPhase::Start | ExecPhase::Authenticate, b"A") => {
                     self.phase = ExecPhase::Switch;
                 }
@@ -435,7 +680,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kun_proto::CommandStep;
+    use kun_proto::{CommandStep, SwitchUserSpec};
 
     fn sample_su(user: &str) -> CustomCommand {
         CustomCommand {
@@ -466,6 +711,34 @@ mod tests {
     fn validates_su_target_and_rejects_custom_sequences() {
         assert_eq!(su_target(&sample_su("deploy")), Some("deploy"));
         assert_eq!(su_target(&sample_su("svc-1.test_a")), Some("svc-1.test_a"));
+        assert_eq!(
+            resolve_switch(&sample_su("root")),
+            Some(SwitchPlan::new(SwitchStrategy::DirectSu, "root"))
+        );
+        assert_eq!(
+            resolve_switch(&sample_su("deploy")),
+            Some(SwitchPlan::new(SwitchStrategy::ViaRootSu, "deploy"))
+        );
+        let two_step_root = CustomCommand {
+            id: "r".into(),
+            steps: vec![
+                CommandStep {
+                    send: "su - root".into(),
+                    ..Default::default()
+                },
+                CommandStep {
+                    wait_for: "Password:".into(),
+                    send: "enc:v1:abc".into(),
+                    secret: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_switch(&two_step_root),
+            Some(SwitchPlan::new(SwitchStrategy::DirectSu, "root"))
+        );
         assert!(su_target(&sample_su("root;id")).is_none());
         let mut bad = sample_su("deploy");
         bad.steps[1].wait_for = "Enter code:".into();
@@ -473,6 +746,88 @@ mod tests {
         let mut custom = sample_su("deploy");
         custom.steps[0].send = "sudo -i".into();
         assert!(su_target(&custom).is_none());
+    }
+
+    #[test]
+    fn resolves_structured_switch_plans_and_displays_accurately() {
+        let direct_root = CustomCommand {
+            id: "1".into(),
+            switch_user: Some(SwitchUserSpec {
+                strategy: SwitchStrategy::DirectSu,
+                target_user: "root".into(),
+                has_password: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let plan = resolve_switch(&direct_root).unwrap();
+        assert_eq!(plan.display(), "su - root");
+
+        let direct_user = CustomCommand {
+            id: "2".into(),
+            switch_user: Some(SwitchUserSpec {
+                strategy: SwitchStrategy::DirectSu,
+                target_user: "deploy".into(),
+                has_password: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(resolve_switch(&direct_user).unwrap().display(), "su - deploy");
+
+        let via_root = CustomCommand {
+            id: "3".into(),
+            switch_user: Some(SwitchUserSpec {
+                strategy: SwitchStrategy::ViaRootSu,
+                target_user: "capaa".into(),
+                has_password: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_switch(&via_root).unwrap().display(),
+            "su - root → su - capaa"
+        );
+
+        let invalid_via_root = CustomCommand {
+            id: "4".into(),
+            switch_user: Some(SwitchUserSpec {
+                strategy: SwitchStrategy::ViaRootSu,
+                target_user: "root".into(),
+                has_password: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(resolve_switch(&invalid_via_root).is_none());
+        assert!(su_target(&invalid_via_root).is_none());
+
+        let sudo_root = CustomCommand {
+            id: "5".into(),
+            switch_user: Some(SwitchUserSpec {
+                strategy: SwitchStrategy::Sudo,
+                target_user: "root".into(),
+                has_password: false,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(resolve_switch(&sudo_root).unwrap().display(), "sudo -i");
+        assert_eq!(switch_password(&sudo_root), Ok(None));
+
+        let sudo_user = CustomCommand {
+            id: "6".into(),
+            switch_user: Some(SwitchUserSpec {
+                strategy: SwitchStrategy::Sudo,
+                target_user: "deploy".into(),
+                password: "pw".into(),
+                has_password: true,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(resolve_switch(&sudo_user).unwrap().display(), "sudo -iu deploy");
+        assert_eq!(switch_password(&sudo_user), Ok(Some("pw".into())));
     }
 
     #[test]
@@ -503,6 +858,15 @@ mod tests {
         );
         assert_eq!(sw.observe(&mut parser, b"$ "), SwitchSignal::Verified);
 
+        let mut pw_req = SuSwitchObserver::new("root", nonce);
+        assert_eq!(
+            pw_req.observe(
+                &mut parser,
+                format!("\x1b]777;KunSu;{nonce};P\x07").as_bytes()
+            ),
+            SwitchSignal::Failed(SuError::PasswordRequired)
+        );
+
         // Split B and E markers across chunks and skip R (EUID == 0 path).
         let mut ex = SuExecObserver::new(nonce, 1024);
         assert_eq!(
@@ -525,12 +889,49 @@ mod tests {
     }
 
     #[test]
-    fn scripts_include_no_echo_and_quoted_payload() {
+    fn scripts_include_no_echo_and_quoted_payload_for_all_strategies() {
         let nonce = "0123456789abcdef0123456789abcdef";
         let interactive = su_interactive_script("deploy", nonce, "");
         assert!(interactive.contains("stty -echo"));
         assert!(interactive.contains("--session-command"));
         assert!(interactive.contains("exec \"$SHELL\" -il"));
+
+        let direct_root = switch_interactive_script(
+            &SwitchPlan::new(SwitchStrategy::DirectSu, "root"),
+            nonce,
+            "",
+            true,
+        );
+        assert!(direct_root.contains("exec </dev/tty;"));
+        assert!(!direct_root.contains("su -l -c \"$1\" root"));
+
+        let direct_exec = switch_exec_script(
+            &SwitchPlan::new(SwitchStrategy::DirectSu, "root"),
+            nonce,
+            "whoami",
+            true,
+        );
+        assert!(!direct_exec.contains("--session-command"));
+        assert!(direct_exec.contains("/bin/su -l -c \"$1\" root"));
+
+        let sudo_pwless = switch_interactive_script(
+            &SwitchPlan::new(SwitchStrategy::Sudo, "deploy"),
+            nonce,
+            "",
+            false,
+        );
+        assert!(sudo_pwless.contains("command -v sudo"));
+        assert!(sudo_pwless.contains(r#"printf "$k;P\007"; exit 1"#));
+        assert!(!sudo_pwless.contains("stty -echo"));
+
+        let sudo_pw = switch_interactive_script(
+            &SwitchPlan::new(SwitchStrategy::Sudo, "deploy"),
+            nonce,
+            "",
+            true,
+        );
+        assert!(sudo_pw.contains("stty -echo"));
+        assert!(sudo_pw.contains("-S -p \"\" -H -u deploy"));
 
         let exec = su_exec_script("deploy", nonce, "echo 'hi'");
         assert!(exec.contains("stty -echo"));

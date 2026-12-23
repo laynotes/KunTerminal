@@ -4,7 +4,7 @@
 //! (`~/.zshrc`, `$PROFILE`, registry AutoRun) are modified.
 use serde::{Deserialize, Serialize};
 
-use crate::models::CommandState;
+use crate::models::{CommandState, ResourceScope};
 
 pub const ALIAS_SHELLS: [&str; 3] = ["posix", "powershell", "cmd"];
 
@@ -40,6 +40,12 @@ pub struct CommandAlias {
     /// Missing or `null` falls back to the struct default (`["posix"]`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shells: Vec<String>,
+    #[serde(default)]
+    pub scope: ResourceScope,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub connection_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_group: String,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
 }
@@ -56,8 +62,30 @@ impl Default for CommandAlias {
             expansion: String::new(),
             description: String::new(),
             shells: vec!["posix".into()],
+            scope: ResourceScope::Global,
+            connection_id: String::new(),
+            server_group: String::new(),
             enabled: true,
         }
+    }
+}
+
+impl CommandAlias {
+    pub fn matches_context(&self, connection_id: Option<&str>, server_group: Option<&str>) -> bool {
+        match self.scope {
+            ResourceScope::Global => true,
+            ResourceScope::Group => server_group
+                .map(str::trim)
+                .filter(|g| !g.is_empty())
+                .is_some_and(|g| g.eq_ignore_ascii_case(self.server_group.trim())),
+            ResourceScope::Private => connection_id
+                .filter(|id| !id.is_empty())
+                .is_some_and(|id| id == self.connection_id),
+        }
+    }
+
+    pub fn applies_to_shell(&self, shell_family: &str) -> bool {
+        shell_family.is_empty() || self.shells.iter().any(|s| s == shell_family)
     }
 }
 
@@ -126,6 +154,16 @@ impl CommandAlias {
         if command_key(&self.expansion) == name {
             return Err("展开内容不能与别名相同".into());
         }
+        match self.scope {
+            ResourceScope::Global => {}
+            ResourceScope::Group if self.server_group.trim().is_empty() => {
+                return Err("请选择所属服务器分组".into());
+            }
+            ResourceScope::Private if self.connection_id.trim().is_empty() => {
+                return Err("请选择所属服务器".into());
+            }
+            _ => {}
+        }
         Ok(())
     }
 
@@ -168,15 +206,41 @@ pub fn normalize_alias(alias: &mut CommandAlias) {
     alias.name = alias.name.trim().to_owned();
     alias.expansion = command_key(&alias.expansion).to_owned();
     alias.description = alias.description.trim().to_owned();
+    alias.connection_id = alias.connection_id.trim().to_owned();
+    alias.server_group = alias.server_group.trim().to_owned();
+    match alias.scope {
+        ResourceScope::Global => {
+            alias.connection_id.clear();
+            alias.server_group.clear();
+        }
+        ResourceScope::Group => alias.connection_id.clear(),
+        ResourceScope::Private => alias.server_group.clear(),
+    }
     if alias.shells.iter().any(|s| s.trim() != s) {
         alias.shells = alias.shells.iter().map(|s| s.trim().to_owned()).collect();
     }
 }
 
-/// Validate every alias and reject duplicate names inside the same shell.
+/// Filter aliases applicable to a terminal context and order them by precedence:
+/// `Private > Group > Global`, so `alias_injection` / `alias_sync_injection`
+/// automatically lets narrower scopes override broader scopes on name collision.
+pub fn effective_aliases(
+    aliases: &[CommandAlias],
+    connection_id: Option<&str>,
+    server_group: Option<&str>,
+) -> Vec<CommandAlias> {
+    let mut matched: Vec<&CommandAlias> = aliases
+        .iter()
+        .filter(|alias| alias.matches_context(connection_id, server_group))
+        .collect();
+    matched.sort_by_key(|alias| alias.scope.priority());
+    matched.into_iter().cloned().collect()
+}
+
+/// Validate every alias and reject duplicate names inside the same scope and shell.
 /// Disabled aliases neither inject nor reserve a name.
 pub fn validate_command_aliases(aliases: &[CommandAlias]) -> Result<(), String> {
-    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut seen: Vec<(u8, String, String, String)> = Vec::new();
     for alias in aliases {
         alias.validate()?;
         if alias.description.chars().count() > MAX_DESCRIPTION {
@@ -185,16 +249,25 @@ pub fn validate_command_aliases(aliases: &[CommandAlias]) -> Result<(), String> 
         if !alias.enabled {
             continue;
         }
+        let scope_target = match alias.scope {
+            ResourceScope::Global => String::new(),
+            ResourceScope::Group => alias.server_group.trim().to_ascii_lowercase(),
+            ResourceScope::Private => alias.connection_id.trim().to_owned(),
+        };
+        let scope_kind = alias.scope.priority();
         let key = alias.name.trim().to_ascii_lowercase();
         for shell in &alias.shells {
-            if seen.iter().any(|(s, n)| s == shell && n == &key) {
+            if seen
+                .iter()
+                .any(|(sk, st, s, n)| *sk == scope_kind && st == &scope_target && s == shell && n == &key)
+            {
                 return Err(format!(
                     "{} 下已存在同名别名 {}",
                     shell_label(shell),
                     alias.name.trim()
                 ));
             }
-            seen.push((shell.clone(), key.clone()));
+            seen.push((scope_kind, scope_target.clone(), shell.clone(), key.clone()));
         }
     }
     Ok(())
@@ -376,6 +449,9 @@ mod tests {
             expansion: "ls -l".into(),
             description: "详细列表".into(),
             shells: vec!["posix".into()],
+            scope: ResourceScope::Global,
+            connection_id: String::new(),
+            server_group: String::new(),
             enabled: true,
         };
         assert_eq!(item.validate(), Ok(()));
@@ -387,7 +463,74 @@ mod tests {
         // An empty alias JSON falls back to the defaults.
         let default: CommandAlias = serde_json::from_str("{}").unwrap();
         assert_eq!(default.shells, vec!["posix".to_string()]);
+        assert_eq!(default.scope, ResourceScope::Global);
         assert!(default.enabled);
+    }
+
+    #[test]
+    fn scoped_aliases_allow_cross_scope_names_and_prioritize_private_over_group_over_global() {
+        let global = CommandAlias {
+            id: "g".into(),
+            name: "logs".into(),
+            expansion: "tail -f /var/log/syslog".into(),
+            scope: ResourceScope::Global,
+            ..Default::default()
+        };
+        let group_a = CommandAlias {
+            id: "ga".into(),
+            name: "logs".into(),
+            expansion: "tail -f /app/dsc.log".into(),
+            scope: ResourceScope::Group,
+            server_group: "dsc".into(),
+            ..Default::default()
+        };
+        let group_b = CommandAlias {
+            id: "gb".into(),
+            name: "logs".into(),
+            expansion: "tail -f /app/pay.log".into(),
+            scope: ResourceScope::Group,
+            server_group: "pay".into(),
+            ..Default::default()
+        };
+        let private = CommandAlias {
+            id: "p".into(),
+            name: "logs".into(),
+            expansion: "tail -f /app/node1.log".into(),
+            scope: ResourceScope::Private,
+            connection_id: "srv-1".into(),
+            ..Default::default()
+        };
+        let all = vec![global.clone(), group_a.clone(), group_b.clone(), private.clone()];
+        assert_eq!(validate_command_aliases(&all), Ok(()));
+
+        // Duplicate inside the same group & shell is still rejected.
+        let mut dup = all.clone();
+        dup.push(CommandAlias {
+            id: "ga2".into(),
+            name: "logs".into(),
+            expansion: "echo other".into(),
+            scope: ResourceScope::Group,
+            server_group: "DSC".into(),
+            ..Default::default()
+        });
+        assert!(validate_command_aliases(&dup).is_err());
+
+        // srv-1 in dsc gets private > group > global.
+        let eff_srv1 = effective_aliases(&all, Some("srv-1"), Some("dsc"));
+        let inj_srv1 = alias_injection(&eff_srv1, "posix").unwrap();
+        assert!(inj_srv1.line.contains("/app/node1.log"));
+        assert!(!inj_srv1.line.contains("/app/dsc.log"));
+
+        // srv-2 in dsc gets group > global.
+        let eff_srv2 = effective_aliases(&all, Some("srv-2"), Some("dsc"));
+        let inj_srv2 = alias_injection(&eff_srv2, "posix").unwrap();
+        assert!(inj_srv2.line.contains("/app/dsc.log"));
+        assert!(!inj_srv2.line.contains("syslog"));
+
+        // Local terminal gets global only.
+        let eff_local = effective_aliases(&all, None, None);
+        let inj_local = alias_injection(&eff_local, "posix").unwrap();
+        assert!(inj_local.line.contains("syslog"));
     }
 
     #[test]

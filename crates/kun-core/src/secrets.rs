@@ -138,6 +138,10 @@ pub(crate) fn redact_command_secrets(state: &mut CommandState) {
                 step.send.clear();
             }
         }
+        if let Some(switch) = &mut command.switch_user {
+            switch.has_password |= !switch.password.is_empty();
+            switch.password.clear();
+        }
     }
 }
 

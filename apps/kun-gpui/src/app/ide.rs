@@ -359,7 +359,8 @@ impl KunTerminalApp {
             terminal.shell = info.shell;
             terminal.start_output(rx, false, cx);
             terminal.set_font_family(&font, cx);
-            terminal.start_session_aliases(&aliases, None, cx);
+            let effective = kun_proto::effective_aliases(&aliases, None, None);
+            terminal.start_session_aliases(&effective, None, cx);
             if !backend.is_daemon() {
                 terminal.set_close_on_drop(Arc::clone(&backend));
             }

@@ -121,6 +121,7 @@ impl ConfigStore {
 
         parsed.settings = normalize_settings(parsed.settings);
         parsed.settings = redact_settings(parsed.settings);
+        migrate_state_commands(&mut parsed);
         redact_command_secrets(&mut parsed.commands);
         parsed.connections = parsed
             .connections
@@ -273,8 +274,12 @@ impl ConfigStore {
 
     pub(crate) fn ssh_snapshot(&self) -> Result<LegacyConfigState, CoreError> {
         match fs::read_to_string(&self.path) {
-            Ok(raw) => serde_json::from_str(&raw)
-                .map_err(|err| CoreError::Internal(format!("解析配置文件失败: {err}"))),
+            Ok(raw) => {
+                let mut parsed: LegacyConfigState = serde_json::from_str(&raw)
+                    .map_err(|err| CoreError::Internal(format!("解析配置文件失败: {err}")))?;
+                migrate_state_commands(&mut parsed);
+                Ok(parsed)
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 Ok(LegacyConfigState::default())
             }
@@ -427,6 +432,16 @@ impl ConfigStore {
             step.send = decrypt_secret(self.config_dir(), &step.send)
                 .map_err(|_| CoreError::Internal("解密快捷命令密码失败".into()))?;
         }
+        if let Some(switch) = &mut resolved.switch_user
+            && (switch.has_password || !switch.password.is_empty())
+        {
+            if !switch.password.starts_with(ENCRYPTED_SECRET_PREFIX) {
+                return Err(CoreError::Validation("请重新设置快捷命令密码".into()));
+            }
+            switch.password = decrypt_secret(self.config_dir(), &switch.password)
+                .map_err(|_| CoreError::Internal("解密快捷命令密码失败".into()))?;
+            switch.has_password = true;
+        }
         Ok(resolved)
     }
 
@@ -453,16 +468,63 @@ impl ConfigStore {
         let mut commands = stored.clone();
         redact_command_secrets(&mut commands);
         edit(&mut commands);
+        let server_groups = collect_server_groups(
+            &read_connection_groups(&raw),
+            &parse_raw_connections(&raw).unwrap_or_default(),
+        );
+        migrate_legacy_command_groups(&mut commands, &server_groups);
         for alias in &mut commands.aliases {
             kun_proto::normalize_alias(alias);
         }
         commands.validate_aliases().map_err(CoreError::Validation)?;
         for command in &mut commands.commands {
-            if command.steps.is_empty() && !command.mcp_allowed {
+            normalize_command_scope(command)?;
+            if command.steps.is_empty() && command.switch_user.is_none() && !command.mcp_allowed {
                 continue;
             }
             let prior = stored.commands.iter().find(|old| old.id == command.id);
-            if !command.steps.is_empty() {
+            if let Some(switch) = &mut command.switch_user {
+                if command.id.trim().is_empty() {
+                    return Err(CoreError::Validation("快捷命令标识无效".into()));
+                }
+                switch.target_user = switch.target_user.trim().to_owned();
+                if !crate::switch_user::valid_su_user(&switch.target_user) {
+                    return Err(CoreError::Validation("请输入有效的目标用户名。".into()));
+                }
+                if switch.strategy == kun_proto::SwitchStrategy::ViaRootSu
+                    && switch.target_user == "root"
+                {
+                    return Err(CoreError::Validation(
+                        "经 root 中转时目标用户不能是 root，请改用直接切换。".into(),
+                    ));
+                }
+                command.command.clear();
+                command.steps.clear();
+                command.shells.clear();
+                if !switch.password.is_empty() {
+                    switch.password = encrypt_plaintext(self.config_dir(), &switch.password)
+                        .map_err(|_| CoreError::Internal("加密快捷命令密码失败".into()))?;
+                    switch.has_password = true;
+                } else if switch.has_password {
+                    let preserved = prior.and_then(|old| {
+                        old.switch_user
+                            .as_ref()
+                            .filter(|s| s.password.starts_with(ENCRYPTED_SECRET_PREFIX))
+                            .map(|s| s.password.as_str())
+                            .or_else(|| {
+                                old.steps
+                                    .iter()
+                                    .find(|s| s.secret && s.send.starts_with(ENCRYPTED_SECRET_PREFIX))
+                                    .map(|s| s.send.as_str())
+                            })
+                    });
+                    switch.password = preserved
+                        .ok_or_else(|| CoreError::Validation("请填写快捷命令密码".into()))?
+                        .to_owned();
+                } else if switch.strategy != kun_proto::SwitchStrategy::Sudo {
+                    return Err(CoreError::Validation("请填写快捷命令密码".into()));
+                }
+            } else if !command.steps.is_empty() {
                 command.command.clear();
             }
             let mut ids = HashSet::new();
@@ -498,7 +560,12 @@ impl ConfigStore {
                         old.command == command.command
                             && old.title == command.title
                             && old.name == command.name
+                            && old.scope == command.scope
+                            && old.connection_id == command.connection_id
+                            && old.server_group == command.server_group
+                            && old.shells == command.shells
                             && old.steps == command.steps
+                            && old.switch_user == command.switch_user
                     });
             }
         }
@@ -816,6 +883,7 @@ impl ConfigStore {
         }
         let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
+        cascade_commands_group_delete(&mut state, name)?;
         let mut groups = read_connection_groups(&state);
         if !groups.iter().any(|group| group == name) {
             groups.push(name.to_owned());
@@ -840,6 +908,7 @@ impl ConfigStore {
         }
         let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
+        cascade_commands_group_rename(&mut state, old_name, new_name)?;
         let mut groups = Vec::new();
         for existing in read_connection_groups(&state) {
             let next = if existing == old_name {
@@ -901,6 +970,7 @@ impl ConfigStore {
         }
         let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
+        cascade_commands_group_delete(&mut state, name)?;
         let mut groups = read_connection_groups(&state);
         groups.retain(|group| group != name);
         write_connection_groups(&mut state, &groups);
@@ -1013,6 +1083,9 @@ impl ConfigStore {
                 state.remove("portForwards");
             }
         }
+        if cascade_commands_connection_delete(&mut state, id)? {
+            changed = true;
+        }
         if changed {
             self.write_route_change(&mut state)?;
         }
@@ -1116,12 +1189,226 @@ fn connection_id(value: &Value) -> Option<&str> {
     value.get("id").and_then(Value::as_str)
 }
 
-fn parse_commands(state: &Map<String, Value>) -> Result<CommandState, CoreError> {
-    match state.get("commands") {
-        None => Ok(CommandState::default()),
-        Some(value) => serde_json::from_value(value.clone())
-            .map_err(|_| CoreError::Internal("读取命令配置失败".into())),
+fn collect_server_groups(groups: &[String], connections: &[Connection]) -> Vec<String> {
+    let mut result = Vec::new();
+    for group in groups
+        .iter()
+        .map(String::as_str)
+        .chain(connections.iter().map(|c| c.group.as_str()))
+    {
+        let trimmed = group.trim();
+        if !trimmed.is_empty()
+            && !result
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            result.push(trimmed.to_owned());
+        }
     }
+    result
+}
+
+pub(crate) fn migrate_state_commands(state: &mut LegacyConfigState) {
+    let server_groups = collect_server_groups(&state.connection_groups, &state.connections);
+    migrate_legacy_command_groups(&mut state.commands, &server_groups);
+}
+
+fn migrate_legacy_command_groups(commands: &mut CommandState, server_groups: &[String]) {
+    if commands.groups.is_empty() {
+        return;
+    }
+    for cmd in &mut commands.commands {
+        if cmd.scope != kun_proto::ResourceScope::Global || cmd.group_id.trim().is_empty() {
+            continue;
+        }
+        if let Some(legacy_group) = commands
+            .groups
+            .iter()
+            .find(|g| g.id == cmd.group_id)
+            .map(|g| g.name.trim())
+            .filter(|name| !name.is_empty())
+            && let Some(canonical) = server_groups
+                .iter()
+                .find(|sg| sg.eq_ignore_ascii_case(legacy_group))
+        {
+            cmd.scope = kun_proto::ResourceScope::Group;
+            cmd.server_group = canonical.clone();
+            cmd.group_id.clear();
+        }
+    }
+}
+
+fn normalize_command_scope(command: &mut CustomCommand) -> Result<(), CoreError> {
+    command.connection_id = command.connection_id.trim().to_owned();
+    command.server_group = command.server_group.trim().to_owned();
+    match command.scope {
+        kun_proto::ResourceScope::Global => {
+            command.connection_id.clear();
+            command.server_group.clear();
+        }
+        kun_proto::ResourceScope::Group => {
+            if command.server_group.is_empty() {
+                return Err(CoreError::Validation("请选择所属服务器分组".into()));
+            }
+            command.connection_id.clear();
+            command.group_id.clear();
+        }
+        kun_proto::ResourceScope::Private => {
+            if command.connection_id.is_empty() {
+                return Err(CoreError::Validation("请选择所属服务器".into()));
+            }
+            command.server_group.clear();
+            command.group_id.clear();
+        }
+    }
+    if !command.shells.is_empty() {
+        let mut normalized = Vec::new();
+        for shell in &command.shells {
+            let trimmed = shell.trim();
+            if kun_proto::shell_supported(trimmed) && !normalized.iter().any(|s| s == trimmed) {
+                normalized.push(trimmed.to_owned());
+            }
+        }
+        command.shells = normalized;
+    }
+    Ok(())
+}
+
+fn write_commands_to_raw(state: &mut Map<String, Value>, commands: &CommandState) -> Result<(), CoreError> {
+    let entry = state
+        .entry("commands")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let mut fields = entry.as_object().cloned().unwrap_or_default();
+    fields.extend(encode_object(commands)?);
+    *entry = Value::Object(fields);
+    Ok(())
+}
+
+fn cascade_commands_group_rename(
+    state: &mut Map<String, Value>,
+    old_name: &str,
+    new_name: &str,
+) -> Result<(), CoreError> {
+    if !state.contains_key("commands") {
+        return Ok(());
+    }
+    let mut commands = parse_commands(state)?;
+    let mut changed = false;
+    for cmd in &mut commands.commands {
+        if cmd.scope == kun_proto::ResourceScope::Group
+            && cmd.server_group.trim().eq_ignore_ascii_case(old_name)
+        {
+            cmd.server_group = new_name.to_owned();
+            changed = true;
+        }
+    }
+    for alias in &mut commands.aliases {
+        if alias.scope == kun_proto::ResourceScope::Group
+            && alias.server_group.trim().eq_ignore_ascii_case(old_name)
+        {
+            alias.server_group = new_name.to_owned();
+            changed = true;
+        }
+    }
+    if changed {
+        write_commands_to_raw(state, &commands)?;
+    }
+    Ok(())
+}
+
+fn cascade_commands_group_delete(
+    state: &mut Map<String, Value>,
+    group_name: &str,
+) -> Result<(), CoreError> {
+    if !state.contains_key("commands") {
+        return Ok(());
+    }
+    let mut commands = parse_commands(state)?;
+    let mut changed = false;
+    for cmd in &mut commands.commands {
+        if cmd.scope == kun_proto::ResourceScope::Group
+            && cmd.server_group.trim().eq_ignore_ascii_case(group_name)
+        {
+            cmd.scope = kun_proto::ResourceScope::Global;
+            cmd.server_group.clear();
+            // Widening scope revokes prior MCP consent until reviewed again.
+            cmd.mcp_allowed = false;
+            changed = true;
+        }
+    }
+    let mut global_keys: HashSet<(String, String)> = commands
+        .aliases
+        .iter()
+        .filter(|a| a.enabled && a.scope == kun_proto::ResourceScope::Global)
+        .flat_map(|a| {
+            let name = a.name.trim().to_ascii_lowercase();
+            a.shells.iter().map(move |s| (s.clone(), name.clone()))
+        })
+        .collect();
+    for alias in &mut commands.aliases {
+        if alias.scope == kun_proto::ResourceScope::Group
+            && alias.server_group.trim().eq_ignore_ascii_case(group_name)
+        {
+            alias.scope = kun_proto::ResourceScope::Global;
+            alias.server_group.clear();
+            if alias.enabled {
+                let name = alias.name.trim().to_ascii_lowercase();
+                let collides = alias
+                    .shells
+                    .iter()
+                    .any(|s| global_keys.contains(&(s.clone(), name.clone())));
+                if collides {
+                    alias.enabled = false;
+                } else {
+                    for s in &alias.shells {
+                        global_keys.insert((s.clone(), name.clone()));
+                    }
+                }
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        write_commands_to_raw(state, &commands)?;
+    }
+    Ok(())
+}
+
+fn cascade_commands_connection_delete(
+    state: &mut Map<String, Value>,
+    conn_id: &str,
+) -> Result<bool, CoreError> {
+    if !state.contains_key("commands") {
+        return Ok(false);
+    }
+    let mut commands = parse_commands(state)?;
+    let before_cmds = commands.commands.len();
+    commands.commands.retain(|cmd| {
+        !(cmd.scope == kun_proto::ResourceScope::Private && cmd.connection_id == conn_id)
+    });
+    let before_aliases = commands.aliases.len();
+    commands.aliases.retain(|alias| {
+        !(alias.scope == kun_proto::ResourceScope::Private && alias.connection_id == conn_id)
+    });
+    let changed =
+        commands.commands.len() != before_cmds || commands.aliases.len() != before_aliases;
+    if changed {
+        write_commands_to_raw(state, &commands)?;
+    }
+    Ok(changed)
+}
+
+fn parse_commands(state: &Map<String, Value>) -> Result<CommandState, CoreError> {
+    let mut commands: CommandState = match state.get("commands") {
+        None => CommandState::default(),
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|_| CoreError::Internal("读取命令配置失败".into()))?,
+    };
+    let groups = read_connection_groups(state);
+    let connections = parse_raw_connections(state).unwrap_or_default();
+    let server_groups = collect_server_groups(&groups, &connections);
+    migrate_legacy_command_groups(&mut commands, &server_groups);
+    Ok(commands)
 }
 
 fn parse_raw_connections(state: &Map<String, Value>) -> Result<Vec<Connection>, CoreError> {
@@ -1407,6 +1694,7 @@ mod tests {
                     description: " 详细列表 ".into(),
                     shells: vec!["posix".into()],
                     enabled: true,
+                    ..Default::default()
                 });
                 state.aliases.push(kun_proto::CommandAlias {
                     id: "a2".into(),
@@ -1415,6 +1703,7 @@ mod tests {
                     description: String::new(),
                     shells: vec!["powershell".into()],
                     enabled: true,
+                    ..Default::default()
                 });
             })
             .unwrap();
@@ -1461,8 +1750,139 @@ mod tests {
                 description: String::new(),
                 shells: vec![shell.into()],
                 enabled,
+                ..Default::default()
             });
         })
+    }
+
+    #[test]
+    fn legacy_command_groups_migrate_to_matching_server_groups_and_cascade_on_group_and_connection_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        store.add_connection_group("dsc").unwrap();
+        store
+            .save_connection(Connection {
+                id: "srv-dsc".into(),
+                name: "Dsc_245.5".into(),
+                host: "10.0.0.5".into(),
+                port: 22,
+                username: "clog".into(),
+                group: "dsc".into(),
+                protocol: "ssh".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .update_commands(|state| {
+                state.groups.push(kun_proto::CommandGroup {
+                    id: "cg-dsc".into(),
+                    name: "DSC".into(),
+                });
+                state.groups.push(kun_proto::CommandGroup {
+                    id: "cg-other".into(),
+                    name: "我的命令".into(),
+                });
+                state.commands.push(CustomCommand {
+                    id: "c-legacy-dsc".into(),
+                    title: "DSC Cmd".into(),
+                    command: "uptime".into(),
+                    group_id: "cg-dsc".into(),
+                    ..Default::default()
+                });
+                state.commands.push(CustomCommand {
+                    id: "c-legacy-other".into(),
+                    title: "Global Cmd".into(),
+                    command: "pwd".into(),
+                    group_id: "cg-other".into(),
+                    ..Default::default()
+                });
+                state.commands.push(CustomCommand {
+                    id: "c-private".into(),
+                    title: "Private Cmd".into(),
+                    command: "whoami".into(),
+                    scope: kun_proto::ResourceScope::Private,
+                    connection_id: "srv-dsc".into(),
+                    ..Default::default()
+                });
+                state.aliases.push(kun_proto::CommandAlias {
+                    id: "a-group".into(),
+                    name: "logs".into(),
+                    expansion: "tail -f /app/dsc.log".into(),
+                    scope: kun_proto::ResourceScope::Group,
+                    server_group: "dsc".into(),
+                    ..Default::default()
+                });
+                state.aliases.push(kun_proto::CommandAlias {
+                    id: "a-private".into(),
+                    name: "logs".into(),
+                    expansion: "tail -f /app/node5.log".into(),
+                    scope: kun_proto::ResourceScope::Private,
+                    connection_id: "srv-dsc".into(),
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+
+        let loaded = store.load_readonly().state.commands;
+        let migrated = loaded
+            .commands
+            .iter()
+            .find(|c| c.id == "c-legacy-dsc")
+            .unwrap();
+        assert_eq!(migrated.scope, kun_proto::ResourceScope::Group);
+        assert_eq!(migrated.server_group, "dsc");
+        let stayed_global = loaded
+            .commands
+            .iter()
+            .find(|c| c.id == "c-legacy-other")
+            .unwrap();
+        assert_eq!(stayed_global.scope, kun_proto::ResourceScope::Global);
+
+        // Renaming server group updates both commands and aliases.
+        store.rename_connection_group("dsc", "prod-dsc").unwrap();
+        let after_rename = store.load_readonly().state.commands;
+        assert_eq!(
+            after_rename
+                .commands
+                .iter()
+                .find(|c| c.id == "c-legacy-dsc")
+                .unwrap()
+                .server_group,
+            "prod-dsc"
+        );
+        assert_eq!(
+            after_rename
+                .aliases
+                .iter()
+                .find(|a| a.id == "a-group")
+                .unwrap()
+                .server_group,
+            "prod-dsc"
+        );
+
+        // Deleting server removes private commands & aliases bound to it.
+        store.delete_connection("srv-dsc").unwrap();
+        let after_conn_del = store.load_readonly().state.commands;
+        assert!(!after_conn_del.commands.iter().any(|c| c.id == "c-private"));
+        assert!(!after_conn_del.aliases.iter().any(|a| a.id == "a-private"));
+
+        // Deleting server group downgrades group-scoped commands & aliases to global.
+        store.delete_connection_group("prod-dsc").unwrap();
+        let after_grp_del = store.load_readonly().state.commands;
+        let downgraded_cmd = after_grp_del
+            .commands
+            .iter()
+            .find(|c| c.id == "c-legacy-dsc")
+            .unwrap();
+        assert_eq!(downgraded_cmd.scope, kun_proto::ResourceScope::Global);
+        assert!(downgraded_cmd.server_group.is_empty());
+        let downgraded_alias = after_grp_del
+            .aliases
+            .iter()
+            .find(|a| a.id == "a-group")
+            .unwrap();
+        assert_eq!(downgraded_alias.scope, kun_proto::ResourceScope::Global);
+        assert!(downgraded_alias.server_group.is_empty());
     }
 
     #[test]

@@ -669,7 +669,10 @@ exec /bin/bash -c "$3"
         ("unsupported", "", ";U\x07"),
         ("missing", "", ";M\x07"),
     ] {
-        let (line, mut handshake) = Handshake::new("capaa");
+        let (line, mut handshake) = Handshake::new(
+            SwitchPlan::new(kun_proto::SwitchStrategy::ViaRootSu, "capaa"),
+            true,
+        );
         let script = line
             .replace("/bin/su", "./mock-su")
             .replace("/usr/bin/id", "./mock-id")
@@ -1712,7 +1715,10 @@ fn switch_compacts_fragmented_readline_and_zsh_echo_only(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn restored_switch_echo_is_compact_without_replaying_the_handshake(cx: &mut TestAppContext) {
     let (s, cx) = Session::new(cx, true);
-    let (line, switch) = Handshake::new("capaa");
+    let (line, switch) = Handshake::new(
+        SwitchPlan::new(kun_proto::SwitchStrategy::ViaRootSu, "capaa"),
+        true,
+    );
     let echo = wrapped_switch_echo(&line, false);
     let ready = format!("\x1b]777;KunSu;{};R\x07", switch.nonce());
     s.replay(

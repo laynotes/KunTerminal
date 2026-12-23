@@ -4,8 +4,8 @@ pub mod models;
 
 pub use aliases::{
     ALIAS_CONFLICT_MARKER, ALIAS_SHELLS, AliasInjection, CommandAlias, alias_injection,
-    alias_sync_injection, command_key, normalize_alias, shell_label, shell_supported,
-    validate_command_aliases,
+    alias_sync_injection, command_key, effective_aliases, normalize_alias, shell_label,
+    shell_supported, validate_command_aliases,
 };
 pub use frame::{Frame, FrameKind, MAX_FRAME_LEN, ProtoError, decode_frame, encode_frame};
 pub use models::*;

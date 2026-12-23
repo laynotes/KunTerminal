@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 fn command_panel(
     cx: &mut TestAppContext,
-    groups: usize,
+    _groups: usize,
     commands: usize,
 ) -> (
     Entity<TerminalWorkspace>,
@@ -18,23 +18,17 @@ fn command_panel(
     let store = kun_core::ConfigStore::at(dir.path().join("config.json"));
     let state = store
         .update_commands(|state| {
-            for i in 0..groups {
-                state.groups.push(CommandGroup {
-                    id: format!("g{i}"),
-                    name: format!("Custom group {i}"),
-                });
-            }
             for i in 0..commands {
                 state.commands.push(CustomCommand {
                     id: format!("c{i}"),
                     title: format!("Command {i}"),
                     command: "pwd".into(),
                     description: "Demo".into(),
-                    group_id: format!("g{}", groups - 1),
+                    scope: ResourceScope::Global,
                     ..Default::default()
                 });
             }
-            state.collapsed_groups.open_key = "custom-g0".into();
+            state.collapsed_groups.open_key = "scope-global".into();
         })
         .unwrap();
     cx.update(|app| {
@@ -72,7 +66,11 @@ fn draw(window: &mut Window, cx: &mut App) {
 
 fn scroll_to_bottom(window: &mut Window, cx: &mut App) {
     draw(window, cx);
-    window.scroll("toggle-builtin", ScrollDelta::Lines(point(0., -300.)), cx);
+    window.scroll(
+        "toggle-scope-global",
+        ScrollDelta::Lines(point(0., -300.)),
+        cx,
+    );
     draw(window, cx);
 }
 
@@ -109,20 +107,20 @@ fn bottom_command_menu_reveals_both_buttons_then_restores_position(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn last_group_delete_and_expansion_reveal_only_the_selected_group(cx: &mut TestAppContext) {
-    let (ws, _dir, cx) = command_panel(cx, 18, 12);
+fn expanding_builtin_and_global_sections_reveals_selected_section(cx: &mut TestAppContext) {
+    let (ws, _dir, cx) = command_panel(cx, 1, 12);
     cx.update(|window, cx| {
         let scroll = ws.read(cx).command_panel.scroll.handle.clone();
         scroll_to_bottom(window, cx);
-        window.hover("toggle-custom-g17", cx);
-        window.click("group-delete-custom-g17", cx);
+        window.click("toggle-builtin", cx);
         draw(window, cx);
-        assert_visible(window, &scroll, "confirm-delete-group-custom-g17");
-        window.click("cancel-delete-group-custom-g17", cx);
+        assert_visible(window, &scroll, "toggle-builtin");
+        assert_visible(window, &scroll, "command-run-pwd");
+        window.scroll("toggle-builtin", ScrollDelta::Lines(point(0., 300.)), cx);
         draw(window, cx);
-        window.click("toggle-custom-g17", cx);
+        window.click("toggle-scope-global", cx);
         draw(window, cx);
-        assert_visible(window, &scroll, "toggle-custom-g17");
+        assert_visible(window, &scroll, "toggle-scope-global");
         assert_visible(window, &scroll, "command-run-c0");
     });
 }
@@ -269,8 +267,9 @@ fn history_duplicates_require_an_explicit_copy_and_keep_matching_search(cx: &mut
             ws.new_command_from_history("pwd".into(), "", 0, window, cx);
         });
         draw(window, app);
+        let ctx = ws.read(app).command_context(app);
         let panel = &ws.read(app).command_panel;
-        assert_eq!(panel.history_duplicate(app), Some("Command 0"));
+        assert_eq!(panel.history_duplicate(&ctx, app), Some("Command 0"));
         let draft = panel.draft.as_ref().unwrap().command.as_ref().unwrap();
         let body = draft.body.clone();
         body.update(app, |_, cx| {
@@ -282,15 +281,16 @@ fn history_duplicates_require_an_explicit_copy_and_keep_matching_search(cx: &mut
     });
     cx.update(|window, app| {
         draw(window, app);
+        let ctx = ws.read(app).command_context(app);
         let panel = &ws.read(app).command_panel;
         assert_eq!(panel.state.commands.len(), 1);
         let draft = panel.draft.as_ref().unwrap().command.as_ref().unwrap();
         let body = draft.body.clone();
         body.update(app, |input, cx| input.set_value("git diff", window, cx));
-        assert_eq!(ws.read(app).command_panel.history_duplicate(app), None);
+        assert_eq!(ws.read(app).command_panel.history_duplicate(&ctx, app), None);
         body.update(app, |input, cx| input.set_value("df -h", window, cx));
         assert_eq!(
-            ws.read(app).command_panel.history_duplicate(app),
+            ws.read(app).command_panel.history_duplicate(&ctx, app),
             Some(tr("磁盘空间占用"))
         );
         body.update(app, |input, cx| input.set_value("pwd", window, cx));
@@ -335,14 +335,14 @@ fn validation_scrolls_to_the_missing_step_in_a_long_form(cx: &mut TestAppContext
 fn header_and_group_entries_open_the_same_three_mode_editor(cx: &mut TestAppContext) {
     let (ws, _dir, cx) = command_panel(cx, 1, 0);
     cx.update(|window, app| {
-        for (button, group) in [
-            ("commands-add", ""),
-            ("group-add-custom-g0", "Custom group 0"),
-            ("empty-add-custom-g0", "Custom group 0"),
+        for button in [
+            "commands-add",
+            "group-add-scope-global",
+            "empty-add-scope-global",
         ] {
             draw(window, app);
             if button.starts_with("group-") {
-                window.hover("toggle-custom-g0", app);
+                window.hover("toggle-scope-global", app);
             }
             window.click(button, app);
             if button == "commands-add" {
@@ -357,7 +357,7 @@ fn header_and_group_entries_open_the_same_three_mode_editor(cx: &mut TestAppCont
             let draft = ws.read(app).command_panel.draft.as_ref().unwrap();
             let command = draft.command.as_ref().unwrap();
             assert_eq!(command.mode, CommandMode::Plain);
-            assert_eq!(command.group.read(app).value().as_ref(), group);
+            assert_eq!(command.scope, ResourceScope::Global);
             let body = command.body.clone();
             draft
                 .title
@@ -375,7 +375,7 @@ fn header_and_group_entries_open_the_same_three_mode_editor(cx: &mut TestAppCont
                 let draft = ws.read(app).command_panel.draft.as_ref().unwrap();
                 let command = draft.command.as_ref().unwrap();
                 assert_eq!(command.mode, mode);
-                assert_eq!(command.group.read(app).value().as_ref(), group);
+                assert_eq!(command.scope, ResourceScope::Global);
                 assert_eq!(draft.title.read(app).value().as_ref(), "My switch");
                 assert_eq!(command.body.read(app).value().as_ref(), "whoami");
             }
@@ -391,8 +391,8 @@ fn switch_user_created_in_a_populated_group_saves_there(cx: &mut TestAppContext)
     cx.simulate_resize(size(px(860.), px(720.)));
     cx.update(|window, app| {
         draw(window, app);
-        window.hover("toggle-custom-g0", app);
-        window.click("group-add-custom-g0", app);
+        window.hover("toggle-scope-global", app);
+        window.click("group-add-scope-global", app);
         draw(window, app);
         window.input("Switch account", app);
         window.click("command-switch-user", app);
@@ -413,15 +413,20 @@ fn switch_user_created_in_a_populated_group_saves_there(cx: &mut TestAppContext)
     });
     let store = kun_core::ConfigStore::at(dir.path().join("config.json"));
     let state = store.load_readonly().state.commands;
-    assert_eq!(state.groups.len(), 1);
     assert_eq!(state.commands.len(), 2);
     let saved = &state.commands[1];
     assert_eq!(saved.title, "Switch account");
-    assert_eq!(saved.group_id, "g0");
-    assert_eq!(su_target(saved), Some("capaa"));
-    assert!(saved.steps[1].send.is_empty());
+    assert_eq!(saved.scope, ResourceScope::Global);
+    assert_eq!(crate::terminal_view::su_target(saved), Some("root"));
+    assert!(saved.switch_user.as_ref().unwrap().password.is_empty());
+    assert!(saved.switch_user.as_ref().unwrap().has_password);
     assert_eq!(
-        store.read_command_with_secrets(&saved.id).unwrap().steps[1].send,
+        store
+            .read_command_with_secrets(&saved.id)
+            .unwrap()
+            .switch_user
+            .unwrap()
+            .password,
         "only-for-test"
     );
 }

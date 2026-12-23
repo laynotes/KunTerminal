@@ -4,18 +4,19 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit::{
     AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 use kun_proto::{
-    ALIAS_SHELLS, CommandAlias, alias_injection, shell_label, shell_supported,
+    ALIAS_SHELLS, CommandAlias, ResourceScope, alias_injection, shell_label, shell_supported,
     validate_command_aliases,
 };
 use uuid::Uuid;
 
-use super::{CommandItem, PanelTab, PendingDelete, render_delete_confirm};
+use super::{CommandContext, CommandItem, PanelTab, PendingDelete, render_delete_confirm};
 use crate::i18n::tr;
 use crate::persistence::auto_apply_aliases;
 use crate::terminal_view::TerminalSessionStatus;
@@ -34,6 +35,9 @@ pub(in crate::terminal_workspace) struct AliasDraft {
     expansion: Entity<InputState>,
     description: Entity<InputState>,
     shells: Vec<String>,
+    scope: ResourceScope,
+    connection_id: String,
+    server_group: String,
     enabled: bool,
     from_history: bool,
 }
@@ -53,6 +57,9 @@ impl AliasDraft {
             expansion,
             description,
             shells: source.shells,
+            scope: source.scope,
+            connection_id: source.connection_id,
+            server_group: source.server_group,
             enabled: source.enabled,
             from_history,
         }
@@ -69,6 +76,17 @@ impl AliasDraft {
                 .filter(|shell| self.shells.iter().any(|item| item == *shell))
                 .map(|shell| (*shell).to_owned())
                 .collect(),
+            scope: self.scope,
+            connection_id: if self.scope == ResourceScope::Private {
+                self.connection_id.trim().to_owned()
+            } else {
+                String::new()
+            },
+            server_group: if self.scope == ResourceScope::Group {
+                self.server_group.trim().to_owned()
+            } else {
+                String::new()
+            },
             enabled: self.enabled,
         }
     }
@@ -118,9 +136,14 @@ fn alias_applies_to(alias: &CommandAlias, family: &str) -> bool {
     family.is_empty() || alias.shells.iter().any(|shell| shell == family)
 }
 
+fn alias_applies_to_context(alias: &CommandAlias, ctx: &CommandContext) -> bool {
+    alias.matches_context(ctx.connection_id.as_deref(), ctx.server_group.as_deref())
+        && alias_applies_to(alias, &ctx.shell_family)
+}
+
 fn alias_matches_query(alias: &CommandAlias, query: &str) -> bool {
     query.is_empty()
-        || [&alias.name, &alias.expansion, &alias.description]
+        || [&alias.name, &alias.expansion, &alias.description, &alias.server_group]
             .iter()
             .any(|s| s.to_lowercase().contains(query))
 }
@@ -136,24 +159,31 @@ fn upsert_alias(aliases: &mut Vec<CommandAlias>, alias: CommandAlias) {
     }
 }
 
-fn enabled_definitions<'a>(
-    aliases: &'a [CommandAlias],
-    family: &'a str,
-) -> impl Iterator<Item = (&'a str, &'a str)> {
+fn enabled_definitions(aliases: &[CommandAlias], family: &str) -> Vec<(String, String)> {
+    let mut seen: Vec<String> = Vec::new();
     aliases
         .iter()
-        .filter(move |a| a.enabled && alias_applies_to(a, family))
-        .map(|a| (a.name.as_str(), a.expansion.as_str()))
+        .filter(|a| a.enabled && alias_applies_to(a, family))
+        .filter_map(|a| {
+            let key = a.name.trim().to_ascii_lowercase();
+            if seen.contains(&key) {
+                None
+            } else {
+                seen.push(key);
+                Some((a.name.clone(), a.expansion.clone()))
+            }
+        })
+        .collect()
 }
 
 fn hidden_aliases_hint(count: usize) -> String {
     if crate::i18n::english() {
         format!(
-            "{count} alias{} for other shells hidden",
+            "{count} alias{} for other scopes/shells hidden",
             if count == 1 { "" } else { "es" }
         )
     } else {
-        format!("已隐藏其他 Shell 的 {count} 个别名")
+        format!("已隐藏其他范围/终端的 {count} 个别名")
     }
 }
 
@@ -169,20 +199,22 @@ impl TerminalWorkspace {
             .values()
             .filter(|pane| {
                 let view = pane.read(cx);
+                let (conn_id, _, group) = self.pane_scope(view, cx);
                 view.status == TerminalSessionStatus::Active
                     && shell_supported(view.shell_family())
+                    && alias.matches_context(conn_id.as_deref(), group.as_deref())
                     && alias_applies_to(alias, view.shell_family())
             })
             .count()
     }
 
-    /// Count enabled and total aliases for the selected shell filter.
+    /// Count enabled and total aliases for the selected scope & shell filter.
     pub(super) fn alias_counts(&self, cx: &App) -> (usize, usize) {
-        let family = self.focused_shell_family(cx);
+        let ctx = self.command_context(cx);
         let mut total = 0usize;
         let mut enabled = 0usize;
         for alias in &self.command_panel.state.aliases {
-            if self.command_panel.show_all_aliases || alias_applies_to(alias, &family) {
+            if self.command_panel.show_all_aliases || alias_applies_to_context(alias, &ctx) {
                 total += 1;
                 if alias.enabled {
                     enabled += 1;
@@ -293,10 +325,10 @@ impl TerminalWorkspace {
         let id = alias.id.clone();
         if self.change_aliases(move |aliases| upsert_alias(aliases, alias), cx) {
             self.command_panel.alias_draft = None;
-            let family = self.focused_shell_family(cx);
+            let ctx = self.command_context(cx);
             let panel = &mut self.command_panel;
             if let Some(saved) = panel.state.aliases.iter().find(|item| item.id == id) {
-                panel.show_all_aliases |= !alias_applies_to(saved, &family);
+                panel.show_all_aliases |= !alias_applies_to_context(saved, &ctx);
                 let query = panel.search.read(cx).value().trim().to_lowercase();
                 if !alias_matches_query(saved, &query) {
                     panel
@@ -349,23 +381,35 @@ impl TerminalWorkspace {
         ) {
             return false;
         }
-        let after = &self.command_panel.state.aliases;
+        let after = self.command_panel.state.aliases.clone();
         // Future switches need the latest definitions even if auto-apply was
         // off during the edit. Keep live writes scoped to matching panes.
-        for pane in self.panes.values() {
+        let pane_updates: Vec<_> = self
+            .panes
+            .values()
+            .map(|pane| {
+                let view = pane.read(cx);
+                let before_eff = self.effective_aliases_for_pane(&before, view, cx);
+                let after_eff = self.effective_aliases_for_pane(&after, view, cx);
+                (pane.clone(), before_eff, after_eff)
+            })
+            .collect();
+        for (pane, before_eff, after_eff) in pane_updates {
             pane.update(cx, |view, cx| {
                 let family = view.shell_family();
                 if automatic
-                    && enabled_definitions(&before, family).ne(enabled_definitions(after, family))
+                    && enabled_definitions(&before_eff, family)
+                        != enabled_definitions(&after_eff, family)
                 {
-                    view.sync_aliases(after, cx);
+                    view.sync_aliases(&after_eff, cx);
                 } else {
-                    view.set_alias_definitions(after);
+                    view.set_alias_definitions(&after_eff);
                 }
             });
         }
         if let Ok(Some(terminal)) = self.app.read_with(cx, |app, _| app.ide_terminal()) {
-            terminal.update(cx, |view, _| view.set_alias_definitions(after));
+            let ide_aliases = kun_proto::effective_aliases(&after, None, None);
+            terminal.update(cx, |view, _| view.set_alias_definitions(&ide_aliases));
         }
         true
     }
@@ -427,7 +471,9 @@ impl TerminalWorkspace {
     fn can_apply_aliases(&self, cx: &App) -> bool {
         self.focused_pane_entity().is_some_and(|pane| {
             let view = pane.read(cx);
-            view.alias_ready().is_ok() && view.alias_script(self.command_panel.aliases()).is_some()
+            let effective =
+                self.effective_aliases_for_pane(self.command_panel.aliases(), view, cx);
+            view.alias_ready().is_ok() && view.alias_script(&effective).is_some()
         })
     }
 
@@ -436,9 +482,13 @@ impl TerminalWorkspace {
             window.push_notification(warning_notification(tr("请先回到空闲的命令提示符"), cx), cx);
             return;
         };
+        let effective = {
+            let view = pane.read(cx);
+            self.effective_aliases_for_pane(self.command_panel.aliases(), view, cx)
+        };
         let result = pane.update(cx, |view, cx| {
             let script = view
-                .alias_script(self.command_panel.aliases())
+                .alias_script(&effective)
                 .ok_or("当前 Shell 没有可用的命令别名")?;
             view.apply_alias_script(script, cx)
         });
@@ -525,7 +575,9 @@ impl TerminalWorkspace {
     ) -> AnyElement {
         let panel = &self.command_panel;
         let automatic = auto_apply_aliases(cx);
-        let focused_family = self.focused_shell_family(cx);
+        let ctx = self.command_context(cx);
+        let server_names = self.server_name_map(cx);
+        let focused_family = ctx.shell_family.as_str();
         let focused_conflicts: Vec<String> = self
             .focused_pane_entity()
             .map(|pane| pane.read(cx).alias_conflicts().to_vec())
@@ -533,25 +585,50 @@ impl TerminalWorkspace {
         let all_aliases = &panel.state.aliases;
         let scoped_count = all_aliases
             .iter()
-            .filter(|alias| alias_applies_to(alias, &focused_family))
+            .filter(|alias| alias_applies_to_context(alias, &ctx))
             .count();
-        let other_shells = all_aliases.len() - scoped_count;
+        let other_count = all_aliases.len() - scoped_count;
         let show_all = panel.show_all_aliases;
-        let aliases: Vec<CommandAlias> = all_aliases
+        let mut aliases: Vec<CommandAlias> = all_aliases
             .iter()
-            .filter(|alias| show_all || alias_applies_to(alias, &focused_family))
+            .filter(|alias| show_all || alias_applies_to_context(alias, &ctx))
             .filter(|alias| alias_matches_query(alias, query))
             .cloned()
             .collect();
+        aliases.sort_by_key(|alias| {
+            (
+                !alias_applies_to_context(alias, &ctx),
+                alias.scope.priority(),
+            )
+        });
+        // Track highest-priority enabled alias per name in the current context so
+        // lower-priority shadowed aliases can display an explicit override badge.
+        let mut winning_scope: std::collections::HashMap<String, u8> =
+            std::collections::HashMap::new();
+        for alias in all_aliases
+            .iter()
+            .filter(|a| a.enabled && alias_applies_to_context(a, &ctx))
+        {
+            let key = alias.name.trim().to_ascii_lowercase();
+            let prio = alias.scope.priority();
+            winning_scope
+                .entry(key)
+                .and_modify(|best| {
+                    if prio < *best {
+                        *best = prio;
+                    }
+                })
+                .or_insert(prio);
+        }
         let empty = all_aliases.is_empty();
-        let none_for_shell = !show_all && !empty && scoped_count == 0;
+        let none_for_context = !show_all && !empty && scoped_count == 0;
         let mut list = div()
             .flex()
             .flex_col()
             .gap(px(6.0))
             .px(px(12.0))
             .pb(px(12.0));
-        if other_shells > 0 {
+        if other_count > 0 || show_all {
             list = list.child(
                 div()
                     .flex()
@@ -559,7 +636,7 @@ impl TerminalWorkspace {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        toggle_button("aliases-show-all", tr("全部 Shell"), show_all, theme)
+                        toggle_button("aliases-show-all", tr("显示全部"), show_all, theme)
                             .on_click(cx.listener(|ws, _, _, cx| {
                                 ws.command_panel.dismiss_delete();
                                 ws.command_panel.show_all_aliases =
@@ -567,12 +644,12 @@ impl TerminalWorkspace {
                                 cx.notify();
                             })),
                     )
-                    .when(!show_all, |el| {
+                    .when(!show_all && other_count > 0, |el| {
                         el.child(
                             div()
                                 .text_size(px(10.0))
                                 .text_color(theme.secondary_text())
-                                .child(hidden_aliases_hint(other_shells)),
+                                .child(hidden_aliases_hint(other_count)),
                         )
                     }),
             );
@@ -593,8 +670,8 @@ impl TerminalWorkspace {
         if aliases.is_empty() {
             let message = if empty {
                 tr("为常用命令创建别名，例如 ll → ls -l")
-            } else if none_for_shell {
-                tr("当前 Shell 没有适用的别名")
+            } else if none_for_context {
+                tr("当前终端没有适用的别名")
             } else {
                 tr("无匹配命令")
             };
@@ -629,9 +706,26 @@ impl TerminalWorkspace {
                 Some(PendingDelete::Alias(pending)) if pending == &alias.id
             );
             let applies_here =
-                !focused_family.is_empty() && alias_applies_to(&alias, &focused_family);
+                !focused_family.is_empty() && alias_applies_to_context(&alias, &ctx);
+            let shadowed = alias.enabled
+                && alias_applies_to_context(&alias, &ctx)
+                && winning_scope
+                    .get(&alias.name.trim().to_ascii_lowercase())
+                    .is_some_and(|best| *best < alias.scope.priority());
+            let scope_badge = match alias.scope {
+                ResourceScope::Private => {
+                    let srv = server_names
+                        .get(&alias.connection_id)
+                        .map(String::as_str)
+                        .unwrap_or(alias.connection_id.as_str());
+                    format!("{} · {srv}", tr("私有"))
+                }
+                ResourceScope::Group => format!("{} · {}", tr("分组"), alias.server_group),
+                ResourceScope::Global => tr("全局").to_owned(),
+            };
             let conflict = alias.enabled
                 && applies_here
+                && !shadowed
                 && focused_conflicts
                     .iter()
                     .any(|name| name.eq_ignore_ascii_case(&alias.name));
@@ -711,6 +805,24 @@ impl TerminalWorkspace {
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .px(px(4.0))
+                                        .py(px(0.5))
+                                        .rounded(px(3.0))
+                                        .bg(if alias.scope == ResourceScope::Global {
+                                            theme.surface
+                                        } else {
+                                            theme.primary_soft
+                                        })
+                                        .text_size(px(9.0))
+                                        .text_color(if alias.scope == ResourceScope::Global {
+                                            theme.secondary_text()
+                                        } else {
+                                            theme.accent_text()
+                                        })
+                                        .child(scope_badge),
+                                )
                                 .children(
                                     alias
                                         .shells
@@ -733,6 +845,18 @@ impl TerminalWorkspace {
                                                 .child(label)
                                         }),
                                 )
+                                .when(shadowed, |el| {
+                                    el.child(
+                                        div()
+                                            .px(px(4.0))
+                                            .py(px(0.5))
+                                            .rounded(px(3.0))
+                                            .bg(theme.warning_soft)
+                                            .text_size(px(9.0))
+                                            .text_color(theme.warning_text())
+                                            .child(tr("已被更高优先级覆盖")),
+                                    )
+                                })
                                 .when(!alias.enabled, |el| {
                                     el.child(
                                         div()
@@ -946,6 +1070,150 @@ impl TerminalWorkspace {
                     .map(|injection| (shell_label(shell).to_owned(), injection.line))
             })
             .collect();
+        let ctx = self.command_context(cx);
+        let (server_groups, servers) = self.server_catalog(cx);
+        let workspace = cx.weak_entity();
+        let current_scope = draft.scope;
+        let has_private = ctx.connection_id.is_some() || !servers.is_empty();
+        let has_group = ctx.server_group.is_some() || !server_groups.is_empty();
+        let default_conn_id = ctx
+            .connection_id
+            .clone()
+            .or_else(|| servers.first().map(|(id, _)| id.clone()))
+            .unwrap_or_default();
+        let default_group = ctx
+            .server_group
+            .clone()
+            .or_else(|| server_groups.first().cloned())
+            .unwrap_or_default();
+        let scope_btn =
+            |scope: ResourceScope, id: &'static str, label: &'static str, enabled: bool| {
+                let conn_fallback = default_conn_id.clone();
+                let group_fallback = default_group.clone();
+                toggle_button(id, tr(label), current_scope == scope, theme)
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(4.0))
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let Some(draft) = this.command_panel.alias_draft.as_mut() else {
+                            return;
+                        };
+                        draft.scope = scope;
+                        match scope {
+                            ResourceScope::Private => {
+                                if draft.connection_id.is_empty() {
+                                    draft.connection_id = conn_fallback.clone();
+                                }
+                            }
+                            ResourceScope::Group => {
+                                if draft.server_group.is_empty() {
+                                    draft.server_group = group_fallback.clone();
+                                }
+                            }
+                            ResourceScope::Global => {}
+                        }
+                        this.command_panel.error = None;
+                        cx.notify();
+                    }))
+            };
+        let scope_picker = match current_scope {
+            ResourceScope::Private => {
+                let label = servers
+                    .iter()
+                    .find(|(id, _)| id == &draft.connection_id)
+                    .map(|(_, name)| name.clone())
+                    .or_else(|| {
+                        (ctx.connection_id.as_deref() == Some(draft.connection_id.as_str()))
+                            .then(|| ctx.server_name.clone())
+                            .flatten()
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        if draft.connection_id.is_empty() {
+                            tr("选择服务器").to_owned()
+                        } else {
+                            draft.connection_id.clone()
+                        }
+                    });
+                let list = servers.clone();
+                let ws = workspace.clone();
+                Some(
+                    micro_button("alias-scope-server-picker", label)
+                        .ghost()
+                        .w_full()
+                        .justify_between()
+                        .border_1()
+                        .border_color(theme.line_soft)
+                        .bg(theme.surface)
+                        .icon(IconName::Server)
+                        .dropdown_caret(true)
+                        .disabled(list.is_empty())
+                        .dropdown_menu(move |menu, _, _| {
+                            list.iter().fold(menu, |menu, (id, name)| {
+                                let id = id.clone();
+                                let ws = ws.clone();
+                                menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                    move |_, _, cx| {
+                                        let _ = ws.update(cx, |this, cx| {
+                                            if let Some(draft) =
+                                                this.command_panel.alias_draft.as_mut()
+                                            {
+                                                draft.connection_id = id.clone();
+                                                this.command_panel.error = None;
+                                                cx.notify();
+                                            }
+                                        });
+                                    },
+                                ))
+                            })
+                        })
+                        .into_any_element(),
+                )
+            }
+            ResourceScope::Group => {
+                let label = if draft.server_group.is_empty() {
+                    tr("选择服务器分组").to_owned()
+                } else {
+                    draft.server_group.clone()
+                };
+                let list = server_groups.clone();
+                let ws = workspace.clone();
+                Some(
+                    micro_button("alias-scope-group-picker", label)
+                        .ghost()
+                        .w_full()
+                        .justify_between()
+                        .border_1()
+                        .border_color(theme.line_soft)
+                        .bg(theme.surface)
+                        .icon(IconName::Folder)
+                        .dropdown_caret(true)
+                        .disabled(list.is_empty())
+                        .dropdown_menu(move |menu, _, _| {
+                            list.iter().fold(menu, |menu, grp| {
+                                let grp = grp.clone();
+                                let ws = ws.clone();
+                                menu.item(PopupMenuItem::new(grp.clone()).on_click(
+                                    move |_, _, cx| {
+                                        let _ = ws.update(cx, |this, cx| {
+                                            if let Some(draft) =
+                                                this.command_panel.alias_draft.as_mut()
+                                            {
+                                                draft.server_group = grp.clone();
+                                                this.command_panel.error = None;
+                                                cx.notify();
+                                            }
+                                        });
+                                    },
+                                ))
+                            })
+                        })
+                        .into_any_element(),
+                )
+            }
+            ResourceScope::Global => None,
+        };
         let form = div()
             .flex()
             .flex_col()
@@ -1019,6 +1287,42 @@ impl TerminalWorkspace {
                 Input::new(&draft.description)
                     .small()
                     .aria_label(tr("说明（可选）")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.secondary_text())
+                            .child(tr("适用范围")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(5.0))
+                            .child(scope_btn(
+                                ResourceScope::Private,
+                                "alias-scope-private",
+                                "服务器私有",
+                                has_private,
+                            ))
+                            .child(scope_btn(
+                                ResourceScope::Group,
+                                "alias-scope-group",
+                                "分组共享",
+                                has_group,
+                            ))
+                            .child(scope_btn(
+                                ResourceScope::Global,
+                                "alias-scope-global",
+                                "全局",
+                                true,
+                            )),
+                    )
+                    .children(scope_picker),
             )
             .child(
                 div()
@@ -1222,6 +1526,7 @@ mod tests {
                     description: "list".into(),
                     shells: vec!["posix".into()],
                     enabled: true,
+                    ..Default::default()
                 });
             })
             .unwrap();

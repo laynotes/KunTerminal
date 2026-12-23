@@ -29,7 +29,7 @@ use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb, hsla_from_termin
 pub(crate) use aliases::{AfterInject, AliasStateChanged};
 pub(crate) use command_capture::CapturedCommand;
 use command_capture::CommandCapture;
-pub(crate) use command_run::{su_target, valid_su_user, validate_step};
+pub(crate) use command_run::{SwitchPlan, resolve_switch, su_target, valid_su_user, validate_step};
 pub(crate) use directory::directory_command;
 use interaction::TerminalSearch;
 pub(crate) use output::{BackgroundOutput, DetectedPortEvent};

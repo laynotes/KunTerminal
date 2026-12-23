@@ -42,28 +42,59 @@ fn menu_only_lists_switch_templates_and_prefers_this_profile() {
             ..Default::default()
         });
     }
-    state.groups.push(kun_proto::CommandGroup {
-        id: "group".into(),
-        name: "Production".into(),
-    });
-    state.commands[1].group_id = "group".into();
+    state.commands[1].scope = kun_proto::ResourceScope::Group;
+    state.commands[1].server_group = "Production".into();
     let mut duplicate = state.commands[1].clone();
     duplicate.id = "other".into();
     state.commands.push(duplicate);
-    let options = switch_options(&state, Some("deploy"));
+    // Out-of-scope private & other-group commands are excluded for this server.
+    let mut foreign = state.commands[2].clone();
+    foreign.id = "foreign-private".into();
+    foreign.scope = kun_proto::ResourceScope::Private;
+    foreign.connection_id = "other-srv".into();
+    state.commands.push(foreign);
+
+    let options = switch_options(&state, Some("srv-1"), Some("Production"), Some("deploy"));
     assert_eq!(options.len(), 3);
     assert!(options[1].label.contains("Production"));
     assert_ne!(options[1].label, options[2].label);
     assert_eq!(
         options[2].label,
-        switch_options(&state, Some("other"))[0].label
+        switch_options(&state, Some("srv-1"), Some("Production"), Some("other"))[0].label
     );
     assert_eq!(options[0].target, "deploy");
     assert!(
         options
             .iter()
-            .all(|o| !o.label.contains("fixture-password"))
+            .all(|o| !o.label.contains("fixture-password") && o.id != "foreign-private")
     );
+
+    let mut clean_state = CommandState::default();
+    clean_state.commands.push(CustomCommand {
+        id: "r1".into(),
+        title: "切换root".into(),
+        switch_user: Some(kun_proto::SwitchUserSpec {
+            strategy: kun_proto::SwitchStrategy::DirectSu,
+            target_user: "root".into(),
+            has_password: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    clean_state.commands.push(CustomCommand {
+        id: "r2".into(),
+        title: "生产提权".into(),
+        switch_user: Some(kun_proto::SwitchUserSpec {
+            strategy: kun_proto::SwitchStrategy::Sudo,
+            target_user: "root".into(),
+            has_password: false,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let clean = switch_options(&clean_state, None, None, None);
+    assert_eq!(clean[0].label, "切换root");
+    assert_eq!(clean[1].label, "生产提权  ·  root  ·  sudo");
 }
 
 #[gpui_kit::test]
@@ -156,7 +187,7 @@ fn live_status_actions_use_the_original_ssh_session(cx: &mut TestAppContext) {
         window.press("enter", cx);
         window.render_frame(cx);
         assert_eq!(ws.read(cx).drawer, Some(Drawer::Commands));
-        assert_eq!(window.find_all("input-state").len(), 5);
+        assert_eq!(window.find_all("input-state").len(), 4);
         assert!(
             window.find("commands-save").bounds().bottom()
                 <= window.find("status-user").bounds().top()

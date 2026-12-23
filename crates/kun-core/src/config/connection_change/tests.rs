@@ -585,6 +585,90 @@ fn mcp_switch_user_grants_require_unchanged_saved_steps_and_password() {
 }
 
 #[test]
+fn structured_switch_user_encrypts_secrets_supports_passwordless_sudo_and_revokes_mcp() {
+    let (_dir, store) = fixture(json!({}));
+    let command = kun_proto::CustomCommand {
+        id: "sw-root".into(),
+        title: "Switch root".into(),
+        switch_user: Some(kun_proto::SwitchUserSpec {
+            strategy: kun_proto::SwitchStrategy::DirectSu,
+            target_user: "root".into(),
+            password: "root-secret".into(),
+            has_password: true,
+        }),
+        ..Default::default()
+    };
+    let saved = store
+        .update_commands(|state| state.commands.push(command))
+        .unwrap();
+    let spec = saved.commands[0].switch_user.as_ref().unwrap();
+    assert!(spec.password.is_empty());
+    assert!(spec.has_password);
+    assert_eq!(
+        store
+            .read_command_with_secrets("sw-root")
+            .unwrap()
+            .switch_user
+            .unwrap()
+            .password,
+        "root-secret"
+    );
+
+    // Grant MCP and verify unchanged edit keeps consent, while strategy/target/password change revokes it.
+    let edit = |change: fn(&mut kun_proto::CustomCommand)| {
+        let updated = store
+            .update_commands(|state| change(&mut state.commands[0]))
+            .unwrap();
+        updated.commands[0].mcp_allowed
+    };
+    let grant = || edit(|cmd| cmd.mcp_allowed = true);
+    assert!(grant());
+    assert!(edit(|_| {}));
+    assert!(!edit(|cmd| {
+        cmd.switch_user.as_mut().unwrap().target_user = "deploy".into();
+    }));
+    assert!(grant());
+    assert!(!edit(|cmd| {
+        cmd.switch_user.as_mut().unwrap().strategy = kun_proto::SwitchStrategy::Sudo;
+    }));
+    assert!(grant());
+    assert!(!edit(|cmd| {
+        cmd.switch_user.as_mut().unwrap().has_password = false;
+    }));
+    assert_eq!(
+        store
+            .read_command_with_secrets("sw-root")
+            .unwrap()
+            .switch_user
+            .unwrap()
+            .password,
+        ""
+    );
+    assert!(
+        !store
+            .load_readonly()
+            .state
+            .commands
+            .commands[0]
+            .switch_user
+            .as_ref()
+            .unwrap()
+            .has_password
+    );
+    // ViaRootSu cannot target root.
+    assert!(
+        store
+            .update_commands(|state| {
+                let spec = state.commands[0].switch_user.as_mut().unwrap();
+                spec.strategy = kun_proto::SwitchStrategy::ViaRootSu;
+                spec.target_user = "root".into();
+                spec.password = "pw".into();
+            })
+            .is_err()
+    );
+}
+
+#[test]
 fn mcp_rechecks_inherited_and_transitive_jump_routes_after_edits() {
     let (_dir, store) = fixture(json!({
         "connections":[

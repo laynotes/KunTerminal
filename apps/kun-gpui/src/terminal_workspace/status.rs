@@ -5,7 +5,7 @@ mod tests;
 use super::*;
 use crate::i18n::{english, tr};
 use crate::persistence::DesktopRuntime;
-use crate::terminal_view::su_target;
+use crate::terminal_view::resolve_switch;
 use crate::views::controls::{micro_button, notice_notification};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::{Anchor, ClipboardItem, Task};
@@ -70,36 +70,66 @@ impl Target {
 struct SwitchOption {
     id: String,
     target: String,
+    scope_priority: u8,
     label: String,
 }
 
-fn switch_options(state: &CommandState, preferred: Option<&str>) -> Vec<SwitchOption> {
+fn title_mentions_target(name: &str, target: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let target_lower = target.to_ascii_lowercase();
+    let Some(pos) = lower.find(&target_lower) else {
+        return false;
+    };
+    let before_ok = pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric();
+    let after = pos + target_lower.len();
+    let after_ok = after == lower.len() || !lower.as_bytes()[after].is_ascii_alphanumeric();
+    before_ok && after_ok
+}
+
+fn switch_options(
+    state: &CommandState,
+    conn_id: Option<&str>,
+    server_group: Option<&str>,
+    preferred: Option<&str>,
+) -> Vec<SwitchOption> {
     let mut options: Vec<_> = state
         .commands
         .iter()
+        .filter(|cmd| cmd.matches_context(conn_id, server_group))
         .filter_map(|cmd| {
-            let target = su_target(cmd)?;
+            let plan = resolve_switch(cmd)?;
+            let target = plan.target.as_str();
             let name = if cmd.title.is_empty() {
                 &cmd.name
             } else {
                 &cmd.title
             };
-            let label = if name.trim().is_empty() || name == target {
+            let trimmed = name.trim();
+            let mut label = if trimmed.is_empty() || trimmed == target {
                 target.to_owned()
+            } else if title_mentions_target(trimmed, target) {
+                short(trimmed, 28)
             } else {
-                format!("{}  ·  {target}", short(name, 28))
+                format!("{}  ·  {target}", short(trimmed, 28))
             };
-            let label = state
-                .groups
-                .iter()
-                .find(|group| !cmd.group_id.is_empty() && group.id == cmd.group_id)
-                .map_or_else(
-                    || label.clone(),
-                    |group| format!("{}  /  {label}", short(&group.name, 16)),
-                );
+            if plan.strategy == kun_proto::SwitchStrategy::Sudo
+                && !trimmed.to_ascii_lowercase().contains("sudo")
+            {
+                label.push_str("  ·  sudo");
+            }
+            let label = match cmd.scope {
+                kun_proto::ResourceScope::Private => {
+                    format!("{}  /  {label}", t("私有", "Private"))
+                }
+                kun_proto::ResourceScope::Group if !cmd.server_group.trim().is_empty() => {
+                    format!("{}  /  {label}", short(cmd.server_group.trim(), 16))
+                }
+                _ => label,
+            };
             Some(SwitchOption {
                 id: cmd.id.clone(),
-                target: target.into(),
+                target: plan.target,
+                scope_priority: cmd.scope.priority(),
                 label,
             })
         })
@@ -115,7 +145,7 @@ fn switch_options(state: &CommandState, preferred: Option<&str>) -> Vec<SwitchOp
             entry.label = format!("#{}  {}", index + 1, entry.label);
         }
     }
-    options.sort_by_key(|entry| Some(entry.id.as_str()) != preferred);
+    options.sort_by_key(|entry| (Some(entry.id.as_str()) != preferred, entry.scope_priority));
     options
 }
 
@@ -269,32 +299,49 @@ impl StatusBar {
                 else {
                     return menu;
                 };
-                let bound = config
+                let matched_conn = config
                     .connections
                     .iter()
-                    .find(|c| files::same_server(session, c))
+                    .find(|c| files::same_server(session, c));
+                let bound = matched_conn
                     .map(|c| c.login_command_id.as_str())
                     .filter(|id| !id.is_empty());
+                let conn_id = matched_conn
+                    .map(|c| c.id.as_str())
+                    .or_else(|| (!profile.is_empty()).then_some(profile.as_str()));
+                let server_group = matched_conn
+                    .map(|c| c.group.trim())
+                    .filter(|g| !g.is_empty());
                 let recent = ws.recent_switch.get(&profile).map(String::as_str);
-                let options = switch_options(&config.commands, recent.or(bound));
+                let current_user = origin
+                    .current(ws, cx)
+                    .and_then(|pane| pane.read(cx).reported_user().map(str::to_owned));
+                let options = switch_options(&config.commands, conn_id, server_group, recent.or(bound));
                 menu = menu.scrollable(true);
                 if !options.is_empty() {
                     menu = menu.label(tr("切换用户"));
                     for option in options {
                         let ws = workspace.clone();
                         let origin = origin.clone();
-                        let title = if bound == Some(option.id.as_str()) {
+                        let is_current = current_user.as_deref() == Some(option.target.as_str());
+                        let title = if is_current {
+                            format!("{}  ·  {}", t("当前", "Current"), option.label)
+                        } else if bound == Some(option.id.as_str()) {
                             format!("{}  ·  {}", t("登录时运行", "On login"), option.label)
                         } else {
                             option.label.clone()
                         };
+                        let icon = if is_current {
+                            IconName::Check
+                        } else if bound == Some(option.id.as_str()) {
+                            IconName::UserCheck
+                        } else {
+                            IconName::User
+                        };
                         menu = menu.item(
                             PopupMenuItem::new(title)
-                                .icon(Icon::new(if bound == Some(option.id.as_str()) {
-                                    IconName::UserCheck
-                                } else {
-                                    IconName::User
-                                }))
+                                .icon(Icon::new(icon))
+                                .disabled(is_current)
                                 .on_click(move |_, window, cx| {
                                     let _ = ws.update(cx, |ws, cx| {
                                         ws.switch_user(&origin, &option, window, cx)

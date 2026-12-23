@@ -659,7 +659,8 @@ impl TerminalWorkspace {
         *session_id = Some(info.id.clone());
         self.recovery.attached(pane_id, &info);
         let is_ssh = connection.is_some();
-        let aliases = self.command_panel.aliases();
+        let aliases =
+            self.effective_aliases_for_pane(self.command_panel.aliases(), pane.read(cx), cx);
         pane.update(cx, |view, cx| {
             view.attach_session(info.id, info.os_type, info.shell, transport, rx, cx);
             let after = if is_ssh {
@@ -674,7 +675,7 @@ impl TerminalWorkspace {
             } else {
                 None
             };
-            view.start_session_aliases(aliases, after, cx);
+            view.start_session_aliases(&aliases, after, cx);
         });
         cx.notify();
         true
@@ -776,7 +777,9 @@ impl TerminalWorkspace {
             if let Some(rx) = rx {
                 // A restored shell is already running. Remember definitions
                 // for future user switches without writing into its replay.
-                view.set_alias_definitions(self.command_panel.aliases());
+                let effective =
+                    self.effective_aliases_for_pane(self.command_panel.aliases(), &view, cx);
+                view.set_alias_definitions(&effective);
                 view.start_output(rx, true, cx);
             }
             if !self.backend.is_daemon() {

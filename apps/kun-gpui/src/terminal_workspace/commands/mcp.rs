@@ -70,7 +70,9 @@ impl TerminalWorkspace {
                     "桌面端通过 SSH 无回显输入密码，不会发送给客户端。在设为「放开」的服务器上，客户端可自动提权执行。"
                 },
                 if english() { "Allow" } else { "允许" },
-                format!("su - root → su - {target}"),
+                kun_core::switch_user::resolve_switch(&command)
+                    .map(|plan| plan.display())
+                    .unwrap_or_else(|| format!("su - {target}")),
             ),
         };
         let name = if command.title.is_empty() {
