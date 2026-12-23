@@ -10,7 +10,7 @@
 - The Commands drawer organizes entries automatically by the focused terminal context (Current server, Group shared, Global commands, and Built-in commands), showing only applicable items by default with a **Show all** toggle for cross-scope and cross-shell management.
 - Legacy custom command groups whose names match an existing server group automatically migrate into that server group, removing duplicate group management. Renaming or deleting server groups and deleting servers cascade cleanly to scoped commands and aliases.
 - Aliases can share names across different scopes and merge by precedence (**Server only > Group shared > Global**) when injected, with clear badges when a broader alias is overridden. Edits sync only to matching active sessions.
-- The status-bar switch menu, connection login-command picker, and MCP action exposure/authorization now strictly filter by the target server's scope.
+- The status-bar switch menu, connection login-command picker, and MCP action lists, prompts, and authorization checks strictly filter by target server scope, ordered by precedence with optional `shells` metadata.
 
 ### Shell- and OS-aware built-in commands
 
