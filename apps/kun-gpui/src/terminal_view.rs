@@ -362,6 +362,11 @@ impl TerminalView {
             cx.notify();
             return;
         }
+        if bytes == b"\x03"
+            && let Some(capture) = self.capture.take()
+        {
+            capture.fail(crate::i18n::tr("已取消命令。"));
+        }
         self.track_history_input(bytes, cx);
         self.engine.reset_scroll();
         self.drag_anchor = None;

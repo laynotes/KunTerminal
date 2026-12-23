@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::{
     Entity, Render, TestAppContext, VisualTestContext, base::Root, test::TestWindowExt,
 };
-use kun_core::{InProcessBackend, ai::Message};
+use kun_core::ai::Message;
 use kun_terminal::{PtyError, TerminalTransport};
 
 use super::*;
@@ -26,7 +26,7 @@ impl TerminalTransport for Sink {
 }
 
 struct ReplyPanel {
-    workspace: Entity<TerminalWorkspace>,
+    workspace: Entity<AiPanel>,
     message: Message,
 }
 
@@ -49,17 +49,7 @@ fn reply<'a>(
     let sink = Arc::new(Sink::default());
     let mut terminal = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let workspace = cx.new(|cx| {
-            TerminalWorkspace::new(
-                Arc::new(InProcessBackend::new()),
-                ThemeMode::Light,
-                14.,
-                Default::default(),
-                WeakEntity::new_invalid(),
-                window,
-                cx,
-            )
-        });
+        let workspace = cx.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
         let pane = cx.new(|cx| {
             let mut view = TerminalView::new(
                 "session-1".into(),
@@ -75,13 +65,7 @@ fn reply<'a>(
             view
         });
         workspace.update(cx, |ws, cx| {
-            ws.insert_tab(
-                "pane-1".into(),
-                pane.clone(),
-                "Demo server".into(),
-                window,
-                cx,
-            );
+            ws.bind_host(super::super::AiHost::terminal(Some(&pane), cx), window, cx);
         });
         terminal = Some(pane);
         let panel = cx.new(|_| ReplyPanel {

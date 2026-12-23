@@ -3,6 +3,8 @@
 //! knowledge matching.
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kun_proto::{Connection, CustomCommand, McpPolicy};
 use serde::{Deserialize, Serialize};
@@ -123,6 +125,43 @@ impl AiToolCall {
             Self::WriteFile { remote_path, .. } => format!("write_file {remote_path}"),
             Self::ListFiles { path, .. } => format!("list_files {path}"),
             Self::CheckServer { .. } => "check_server".to_owned(),
+            Self::ProposeMemory { note } => note.clone(),
+        }
+    }
+
+    pub fn display_title(&self) -> String {
+        let reason = self.reason().trim();
+        if !reason.is_empty() && !matches!(self, Self::ProposeMemory { .. }) {
+            return reason.to_owned();
+        }
+        match self {
+            Self::CheckServer { .. } => "结构化健康体检".to_owned(),
+            Self::ReadFile { remote_path, .. } => {
+                let name = Path::new(remote_path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(remote_path.as_str());
+                format!("读取文件 {name}")
+            }
+            Self::WriteFile { remote_path, .. } => {
+                let name = Path::new(remote_path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(remote_path.as_str());
+                format!("写入文件 {name}")
+            }
+            Self::ListFiles { path, .. } => format!("列出目录 {path}"),
+            Self::ExecCommand { command, .. } => {
+                let first_line = command.lines().next().unwrap_or(command.as_str()).trim();
+                let compact: String = first_line.chars().take(52).collect();
+                if first_line.chars().count() > 52 {
+                    format!("{compact}…")
+                } else {
+                    compact
+                }
+            }
             Self::ProposeMemory { note } => note.clone(),
         }
     }
@@ -665,9 +704,10 @@ pub fn compute_unified_diff(old_text: &str, new_text: &str) -> String {
 pub fn start_execute_tool(
     connection_id: String,
     call: AiToolCall,
+    cancel: Arc<AtomicBool>,
 ) -> Result<tokio::task::JoinHandle<Result<AiToolResult, String>>, crate::CoreError> {
     Ok(crate::ssh::ssh_runtime()?.spawn(async move {
-        execute_tool_background(&connection_id, call).await
+        execute_tool_background(&connection_id, call, cancel).await
     }))
 }
 
@@ -712,6 +752,7 @@ pub fn start_probe_host_profile(
                 switch_action_id: None,
                 reason: "Probe host system profile".to_owned(),
             },
+            Arc::new(AtomicBool::new(false)),
         )
         .await?;
         let mut os = String::new();
@@ -742,7 +783,16 @@ pub fn start_probe_host_profile(
 async fn execute_tool_background(
     connection_id: &str,
     call: AiToolCall,
+    cancel: Arc<AtomicBool>,
 ) -> Result<AiToolResult, String> {
+    let check_cancelled = || {
+        if cancel.load(Ordering::Acquire) {
+            Err("已取消执行。".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    check_cancelled()?;
     let started = std::time::Instant::now();
     let tool_name = call.name().to_owned();
     let store = ConfigStore::default_store();
@@ -788,6 +838,7 @@ async fn execute_tool_background(
                     .map_err(|_| "无法解密已保存的提权凭据。".to_owned())?;
                 let password = switch_user::switch_password(&resolved)
                     .map_err(|_| "提权密码缺失，请检查快捷命令配置。".to_owned())?;
+                let cancel_flag = cancel.clone();
                 let res = ssh_mcp::execute_switched(
                     route,
                     &known_hosts,
@@ -795,13 +846,20 @@ async fn execute_tool_background(
                     password.as_deref(),
                     &command,
                     Some(&mut preview),
-                    || true,
+                    move || !cancel_flag.load(Ordering::Acquire),
                     None,
                 )
                 .await
-                .map_err(|code| format!("后台提权执行失败：{code}"))?;
+                .map_err(|code| {
+                    if cancel.load(Ordering::Acquire) {
+                        "已取消执行。".to_owned()
+                    } else {
+                        format!("后台提权执行失败：{code}")
+                    }
+                })?;
                 (res, Some(plan.target))
             } else {
+                let cancel_flag = cancel.clone();
                 let res = ssh_mcp::execute(
                     route,
                     &known_hosts,
@@ -809,13 +867,20 @@ async fn execute_tool_background(
                         command,
                         preview: Some(&mut preview),
                     },
-                    || true,
+                    move || !cancel_flag.load(Ordering::Acquire),
                     None,
                 )
                 .await
-                .map_err(|code| format!("后台 SSH 执行失败：{code}"))?;
+                .map_err(|code| {
+                    if cancel.load(Ordering::Acquire) {
+                        "已取消执行。".to_owned()
+                    } else {
+                        format!("后台 SSH 执行失败：{code}")
+                    }
+                })?;
                 (res, None)
             };
+            check_cancelled()?;
             let exit_code = out["exitCode"].as_i64().map(|v| v as i32);
             let success = out["success"].as_bool().unwrap_or(exit_code == Some(0));
             Ok(AiToolResult {
@@ -846,15 +911,23 @@ async fn execute_tool_background(
                     lines: journal_lines.unwrap_or(40).clamp(1, 200),
                 }),
             };
+            let cancel_flag = cancel.clone();
             let res = ssh_mcp::execute(
                 route,
                 &known_hosts,
                 Operation::Check { request: &request },
-                || true,
+                move || !cancel_flag.load(Ordering::Acquire),
                 None,
             )
             .await
-            .map_err(|code| format!("后台健康检查失败：{code}"))?;
+            .map_err(|code| {
+                if cancel.load(Ordering::Acquire) {
+                    "已取消执行。".to_owned()
+                } else {
+                    format!("后台健康检查失败：{code}")
+                }
+            })?;
+            check_cancelled()?;
             Ok(AiToolResult {
                 tool: tool_name,
                 success: true,
@@ -871,9 +944,23 @@ async fn execute_tool_background(
             ..
         } => {
             let limit = max_bytes.unwrap_or(32 * 1024).clamp(256, 65536);
-            let res = mcp_files::read(route, &known_hosts, &remote_path, limit, || true)
-                .await
-                .map_err(|code| format!("读取远端文件失败：{code}"))?;
+            let cancel_flag = cancel.clone();
+            let res = mcp_files::read(
+                route,
+                &known_hosts,
+                &remote_path,
+                limit,
+                move || !cancel_flag.load(Ordering::Acquire),
+            )
+            .await
+            .map_err(|code| {
+                if cancel.load(Ordering::Acquire) {
+                    "已取消执行。".to_owned()
+                } else {
+                    format!("读取远端文件失败：{code}")
+                }
+            })?;
+            check_cancelled()?;
             Ok(AiToolResult {
                 tool: tool_name,
                 success: true,
@@ -893,31 +980,58 @@ async fn execute_tool_background(
         } => {
             let mut backup_path = None;
             if backup
+                && !cancel.load(Ordering::Acquire)
                 && let Ok(read_route) = build_route()
-                && let Ok(existing) =
-                    mcp_files::read(read_route, &known_hosts, &remote_path, 256 * 1024, || true)
-                        .await
-                && let Some(old_text) = existing["text"].as_str()
-                && let Ok(bak_route) = build_route()
             {
-                let bak = format!("{remote_path}.bak");
-                if mcp_files::write(bak_route, &known_hosts, &bak, old_text, true, || true)
+                let cancel_read = cancel.clone();
+                if let Ok(existing) = mcp_files::read(
+                    read_route,
+                    &known_hosts,
+                    &remote_path,
+                    256 * 1024,
+                    move || !cancel_read.load(Ordering::Acquire),
+                )
+                .await
+                    && let Some(old_text) = existing["text"].as_str()
+                    && !cancel.load(Ordering::Acquire)
+                    && let Ok(bak_route) = build_route()
+                {
+                    let bak = format!("{remote_path}.bak");
+                    let cancel_bak = cancel.clone();
+                    if mcp_files::write(
+                        bak_route,
+                        &known_hosts,
+                        &bak,
+                        old_text,
+                        true,
+                        move || !cancel_bak.load(Ordering::Acquire),
+                    )
                     .await
                     .is_ok()
-                {
-                    backup_path = Some(bak);
+                    {
+                        backup_path = Some(bak);
+                    }
                 }
             }
+            check_cancelled()?;
+            let cancel_write = cancel.clone();
             let res = mcp_files::write(
                 route,
                 &known_hosts,
                 &remote_path,
                 &content,
                 overwrite,
-                || true,
+                move || !cancel_write.load(Ordering::Acquire),
             )
             .await
-            .map_err(|code| format!("写入远端文件失败：{code}"))?;
+            .map_err(|code| {
+                if cancel.load(Ordering::Acquire) {
+                    "已取消执行。".to_owned()
+                } else {
+                    format!("写入远端文件失败：{code}")
+                }
+            })?;
+            check_cancelled()?;
             let bytes = res["bytes"].as_u64().unwrap_or(content.len() as u64);
             let mut msg = format!("已写入 {remote_path}（{bytes} 字节）");
             if let Some(bak) = &backup_path {
@@ -934,9 +1048,22 @@ async fn execute_tool_background(
             })
         }
         AiToolCall::ListFiles { path, .. } => {
-            let res = mcp_files::list(route, &known_hosts, &path, || true)
-                .await
-                .map_err(|code| format!("列出远端目录失败：{code}"))?;
+            let cancel_flag = cancel.clone();
+            let res = mcp_files::list(
+                route,
+                &known_hosts,
+                &path,
+                move || !cancel_flag.load(Ordering::Acquire),
+            )
+            .await
+            .map_err(|code| {
+                if cancel.load(Ordering::Acquire) {
+                    "已取消执行。".to_owned()
+                } else {
+                    format!("列出远端目录失败：{code}")
+                }
+            })?;
+            check_cancelled()?;
             Ok(AiToolResult {
                 tool: tool_name,
                 success: true,
@@ -961,10 +1088,12 @@ async fn execute_tool_background(
 
 #[derive(Clone, Debug)]
 pub struct KnowledgeHit<'a> {
+    pub id: &'a str,
     pub title: &'a str,
     pub content: &'a str,
     pub scope: &'a str,
     pub score: usize,
+    pub title_or_tag_hit: bool,
     pub matched_terms: Vec<String>,
 }
 
@@ -972,6 +1101,43 @@ fn is_cjk(c: char) -> bool {
     matches!(
         c as u32,
         0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF
+    )
+}
+
+fn is_stop_term(term: &str) -> bool {
+    matches!(
+        term,
+        "一下"
+            | "一个"
+            | "一次"
+            | "当前"
+            | "目前"
+            | "如何"
+            | "怎么"
+            | "什么"
+            | "帮我"
+            | "请帮"
+            | "可以"
+            | "需要"
+            | "进行"
+            | "使用"
+            | "这个"
+            | "那个"
+            | "是否"
+            | "已经"
+            | "我们"
+            | "以及"
+            | "关于"
+            | "查看"
+            | "检查"
+            | "做一"
+            | "the"
+            | "and"
+            | "for"
+            | "with"
+            | "this"
+            | "that"
+            | "please"
     )
 }
 
@@ -983,7 +1149,7 @@ pub fn extract_search_terms(query: &str) -> Vec<String> {
     let mut ascii_buf = String::new();
     let mut cjk_buf: Vec<char> = Vec::new();
     let flush_ascii = |buf: &mut String, out: &mut BTreeSet<String>| {
-        if buf.len() >= 2 {
+        if buf.len() >= 2 && !is_stop_term(buf.as_str()) {
             out.insert(std::mem::take(buf));
         } else {
             buf.clear();
@@ -997,7 +1163,9 @@ pub fn extract_search_terms(query: &str) -> Vec<String> {
                 let mut s = String::with_capacity(6);
                 s.push(pair[0]);
                 s.push(pair[1]);
-                out.insert(s);
+                if !is_stop_term(&s) {
+                    out.insert(s);
+                }
             }
         }
         buf.clear();
@@ -1034,6 +1202,7 @@ pub fn match_knowledge_docs<'a>(
         .iter()
         .filter_map(|doc| {
             let content = doc["content"].as_str()?;
+            let id = doc["id"].as_str().unwrap_or_default();
             let title = doc["title"].as_str().unwrap_or_default();
             let scope = doc["scope"].as_str().unwrap_or("global");
             let scope_target = doc["scopeTarget"].as_str().unwrap_or_default();
@@ -1054,6 +1223,7 @@ pub fn match_knowledge_docs<'a>(
             let body_lower = content.to_lowercase();
             let tags_lower = doc["tags"].as_str().unwrap_or_default().to_lowercase();
             let mut score = 0usize;
+            let mut title_or_tag_hit = false;
             let mut matched = Vec::new();
             for term in &terms {
                 let in_title = title_lower.contains(term.as_str());
@@ -1061,6 +1231,9 @@ pub fn match_knowledge_docs<'a>(
                 let in_body = body_lower.contains(term.as_str());
                 if in_title || in_tags || in_body {
                     matched.push(term.clone());
+                    if in_title || in_tags {
+                        title_or_tag_hit = true;
+                    }
                     score += if in_title { 3 } else if in_tags { 2 } else { 1 };
                 }
             }
@@ -1073,16 +1246,32 @@ pub fn match_knowledge_docs<'a>(
                 score += 1;
             }
             Some(KnowledgeHit {
+                id,
                 title,
                 content,
                 scope,
                 score,
+                title_or_tag_hit,
                 matched_terms: matched,
             })
         })
         .collect();
     hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(b.title)));
     hits
+}
+
+/// High-precision knowledge matching for automatic prompt injection.
+/// Drops weak single-body-term noise so generic ops prompts do not cite unrelated docs.
+pub fn match_knowledge_docs_relevant<'a>(
+    query: &str,
+    connection_id: Option<&str>,
+    connection_group: Option<&str>,
+    docs: &'a [Value],
+) -> Vec<KnowledgeHit<'a>> {
+    match_knowledge_docs(query, connection_id, connection_group, docs)
+        .into_iter()
+        .filter(|hit| hit.title_or_tag_hit || hit.score >= 3 || hit.matched_terms.len() >= 2)
+        .collect()
 }
 
 pub fn local_mcp_config_json(executable: &Path) -> Option<String> {
@@ -1183,5 +1372,38 @@ mod tests {
         );
         assert!(diff.contains("-   server 127.0.0.1:8080;"));
         assert!(diff.contains("+   server 127.0.0.1:8081;"));
+    }
+
+    #[test]
+    fn relevant_knowledge_drops_weak_noise_and_display_title_prefers_reason() {
+        let docs = vec![json!({
+            "id": "ui-doc",
+            "title": "终端资产前端对接接口设计",
+            "content": "当前接口返回主机列表字段与分页参数。",
+            "scope": "global"
+        })];
+        let hits = match_knowledge_docs_relevant(
+            "对当前主机做一次只读健康体检",
+            None,
+            None,
+            &docs,
+        );
+        assert!(hits.is_empty(), "expected weak noise to be filtered: {hits:?}");
+
+        let with_reason = AiToolCall::ExecCommand {
+            command: "systemctl status mclcm --no-pager -l".into(),
+            switch_action_id: None,
+            reason: "检查 mclcm 服务状态".into(),
+        };
+        assert_eq!(with_reason.display_title(), "检查 mclcm 服务状态");
+        let without_reason = AiToolCall::CheckServer {
+            services: vec![],
+            mounts: vec![],
+            top_processes: None,
+            journal_unit: None,
+            journal_lines: None,
+            reason: String::new(),
+        };
+        assert_eq!(without_reason.display_title(), "结构化健康体检");
     }
 }

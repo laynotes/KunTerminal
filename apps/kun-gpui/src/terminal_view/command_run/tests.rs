@@ -1716,7 +1716,9 @@ fn switch_compacts_fragmented_readline_and_zsh_echo_only(cx: &mut TestAppContext
     let (s, cx) = Session::new(cx, false);
     for zsh in [false, true] {
         let (command, ready) = s.start_switch(true, cx);
-        s.output("\x1b[2J\x1b[HLast login: today\r\n[clog@MCDCAP ~]$ ", cx);
+        // ED 2 sends the old viewport to scrollback, which ai_context also
+        // reads. Clear it with ED 3 so each shell must emit exactly one echo.
+        s.output("\x1b[2J\x1b[3J\x1b[HLast login: today\r\n[clog@MCDCAP ~]$ ", cx);
         for packet in wrapped_switch_echo(&command, zsh).as_bytes().chunks(11) {
             s.output(std::str::from_utf8(packet).unwrap(), cx);
         }
@@ -1733,6 +1735,7 @@ fn switch_compacts_fragmented_readline_and_zsh_echo_only(cx: &mut TestAppContext
             assert!(screen.contains("Last login: today"));
             assert_eq!(screen.matches("su - root → su - capaa").count(), 1);
             assert!(!screen.contains("/bin/bash -pc") && !screen.contains("KunSu;"));
+            assert!(!screen.contains("demo"));
             assert!(screen.contains("Password:"));
             assert!(screen.contains("su: Authentication failure"));
             assert!(screen.contains("echo ok"));
@@ -1762,5 +1765,107 @@ fn restored_switch_echo_is_compact_without_replaying_the_handshake(cx: &mut Test
         assert!(screen.contains("su - root → su - capaa"));
         assert!(!screen.contains("KunSu;") && !screen.contains("/bin/bash -pc"));
         assert!(screen.contains("Last login: today") && screen.contains("[capaa@MCDCAP ~]$"));
+    });
+}
+
+fn new_switch_session(cx: &mut TestAppContext) -> (Session, tempfile::TempDir, &mut VisualTestContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.json"));
+    store
+        .update_commands(|state| state.commands.push(switch_template()))
+        .unwrap();
+    cx.update(|cx| cx.set_global(DesktopRuntime::with_config(store)));
+    let (s, cx) = Session::new(cx, false);
+    s.pane.update(cx, |view, _| {
+        view.shell_os = "linux".into();
+    });
+    (s, dir, cx)
+}
+
+fn reset_switch_pane(s: &Session, cx: &mut VisualTestContext) {
+    s.pane.update(cx, |view, _| {
+        view.take_command_run();
+        view.capture = None;
+        view.command_history = super::super::history::Recorder::default();
+        view.engine.clear_history();
+        view.output.feed(&mut view.engine, b"\x1b[2J\x1b[H");
+    });
+}
+
+#[gpui_kit::test]
+fn switch_allows_idle_grid_prompt_after_clear_osc133a_or_empty_keystroke(cx: &mut TestAppContext) {
+    let (s, _dir, cx) = new_switch_session(cx);
+
+    // Case A: Clear screen + cursor-home makes history parser mark overflow.
+    s.output("\x1b[2J\x1b[H[clog@MCDCAP ~]$ ", cx);
+    s.pane.update(cx, |view, cx| {
+        assert!(!view.history_at_prompt());
+        assert!(view.run_switch_command("switch", "capaa", cx));
+    });
+
+    // Case B: OSC 133;A without 133;B disables fallback prompt detection.
+    reset_switch_pane(&s, cx);
+    s.output("\x1b]133;A\x07[clog@MCDCAP ~]$ ", cx);
+    s.pane.update(cx, |view, cx| {
+        assert!(!view.history_at_prompt());
+        assert!(view.run_switch_command("switch", "capaa", cx));
+    });
+
+    // Case C: Stray Backspace at an empty prompt marks history dirty while grid stays idle.
+    reset_switch_pane(&s, cx);
+    s.output("[clog@MCDCAP ~]$ ", cx);
+    s.pane.update(cx, |view, cx| {
+        view.write_bytes(b"\x7f", cx);
+        assert!(!view.history_at_prompt());
+        assert!(view.run_switch_command("switch", "capaa", cx));
+    });
+
+    // Case D: Manual Ctrl+C clears a dangling foreground AI capture.
+    reset_switch_pane(&s, cx);
+    s.output("[clog@MCDCAP ~]$ ", cx);
+    let _rx = s.pane.update(cx, |view, cx| {
+        let rx = view.run_confirmed_command("sleep 10", cx).unwrap();
+        assert!(!view.run_switch_command("switch", "capaa", cx));
+        view.write_bytes(b"\x03", cx);
+        assert!(view.capture.is_none());
+        rx
+    });
+    s.output("\r\n[clog@MCDCAP ~]$ ", cx);
+    s.pane.update(cx, |view, cx| {
+        assert!(view.run_switch_command("switch", "capaa", cx));
+    });
+}
+
+#[gpui_kit::test]
+fn switch_still_blocks_active_command_or_unsubmitted_input(cx: &mut TestAppContext) {
+    let (s, _dir, cx) = new_switch_session(cx);
+
+    // Case A: OSC 133;C marks a command currently executing.
+    s.output(
+        "\x1b]133;A\x07[clog@MCDCAP ~]$ \x1b]133;B\x07\x1b]133;C\x07[clog@MCDCAP ~]$ ",
+        cx,
+    );
+    s.pane.update(cx, |view, cx| {
+        assert!(view.history_in_command());
+        assert!(!view.run_switch_command("switch", "capaa", cx));
+    });
+
+    // Case B: Unsubmitted command ending in '$' on a user@host prompt.
+    reset_switch_pane(&s, cx);
+    s.output("[clog@MCDCAP ~]$ echo $", cx);
+    s.pane.update(cx, |view, cx| {
+        assert!(!view.run_switch_command("switch", "capaa", cx));
+    });
+
+    // Case C: Unsubmitted '$'-ending input on a bare '$ ' prompt after a keystroke.
+    reset_switch_pane(&s, cx);
+    s.output("$ ", cx);
+    s.pane.update(cx, |view, cx| {
+        view.write_bytes(b"echo $", cx);
+    });
+    s.output("echo $", cx);
+    s.pane.update(cx, |view, cx| {
+        assert!(view.history_dirty());
+        assert!(!view.run_switch_command("switch", "capaa", cx));
     });
 }

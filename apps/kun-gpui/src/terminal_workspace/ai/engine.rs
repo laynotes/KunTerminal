@@ -1,0 +1,1696 @@
+//! Turn-scoped ReAct execution engine: multi-tool sequential queue, per-scope
+//! async routing, step-budget auto-summarization, full-lifecycle cancellation,
+//! context compaction, and memory persistence.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use gpui_kit::component::input::InputState;
+use gpui_kit::{AppContext, Context, Window, px};
+use kun_core::ConfigStore;
+use kun_core::ai::{
+    AiExecutionChannel, AiPolicyMode, AiToolCall, AiToolResult, Attachment, BUILTIN_SKILLS,
+    ChatRequest, Reply, StreamEvent, SwitchActionInfo, ToolApprovalDecision,
+    available_switch_actions, compute_unified_diff, evaluate_tool_policy,
+    match_knowledge_docs_relevant, redact, start_chat_stream, start_execute_tool,
+    start_read_file_preview,
+};
+use kun_core::config::AiCollection;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::host::TerminalTarget;
+use super::model::{
+    ActiveExecution, ContextChipKind, InlinePlan, KnowledgeRef, KnowledgeRefKind,
+    PendingToolAction, STEP_BUDGET_INCREMENT, ToolRun, ToolRunState, Turn, TurnStatus, TurnStep,
+    build_llm_history, compact_turns_outputs,
+};
+use super::{AiPanel, ai_error, ai_notice};
+use crate::app::ai_settings::AiProviders;
+use crate::i18n::tr;
+
+impl AiPanel {
+    /// Resolve a turn in either the active scope or a background saved scope
+    /// so switching terminal tabs mid-run never leaks output across hosts.
+    pub(super) fn find_turn_mut(&mut self, scope: &str, turn_id: Uuid) -> Option<&mut Turn> {
+        if self.copilot.active_scope == scope {
+            self.copilot.turns.iter_mut().find(|t| t.id == turn_id)
+        } else {
+            self.copilot
+                .saved_scopes
+                .get_mut(scope)
+                .and_then(|saved| saved.turns.iter_mut().find(|t| t.id == turn_id))
+        }
+    }
+
+    fn is_scope_visible(&self, scope: &str) -> bool {
+        self.copilot.active_scope == scope
+    }
+
+    fn follow_if_near_bottom(&self, scope: &str) {
+        if self.is_scope_visible(scope) && self.copilot.auto_follow_bottom {
+            self.copilot.scroll.handle.scroll_to_bottom();
+        }
+    }
+
+    fn update_follow_state_before_append(&mut self, scope: &str) {
+        if !self.is_scope_visible(scope) {
+            return;
+        }
+        let scroll = &self.copilot.scroll.handle;
+        let distance = scroll.max_offset().y + scroll.offset().y;
+        self.copilot.auto_follow_bottom = distance <= px(48.0);
+        if !self.copilot.auto_follow_bottom {
+            self.copilot.unread_below = true;
+        }
+    }
+
+    pub(super) fn send_quick_prompt(
+        &mut self,
+        prompt: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copilot
+            .input
+            .update(cx, |input, cx| input.set_value(prompt, window, cx));
+        self.send_ai_message(window, cx);
+    }
+
+    pub(super) fn send_ai_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = self.copilot.input.read(cx).value().trim().to_owned();
+        let providers = cx.global::<AiProviders>();
+        if prompt.is_empty()
+            || self.copilot.is_active_turn_running()
+            || providers.saving
+            || providers.local_unavailable()
+        {
+            return;
+        }
+        if !self.copilot.attachments.is_empty() && !providers.supports_images() {
+            self.copilot.error = Some(ai_error("请移除图片或选择支持图片的模型", cx));
+            cx.notify();
+            return;
+        }
+        if self.copilot.pending_action.is_some() {
+            self.copilot.error = Some(ai_error("请先处理当前待确认的操作卡片。", cx));
+            cx.notify();
+            return;
+        }
+
+        let mut effective_prompt = prompt.clone();
+        let mut skill_badge = self.copilot.skill.as_deref().and_then(|id| {
+            BUILTIN_SKILLS
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.slash.to_owned())
+        });
+        if let Some(first_word) = prompt.split_whitespace().next()
+            && first_word.starts_with('/')
+            && let Some(skill) = BUILTIN_SKILLS
+                .iter()
+                .find(|s| s.slash.eq_ignore_ascii_case(first_word))
+        {
+            self.copilot.skill = Some(skill.id.to_owned());
+            skill_badge = Some(skill.slash.to_owned());
+            let rest = prompt[first_word.len()..].trim();
+            effective_prompt = if rest.is_empty() {
+                tr(skill.name).to_owned()
+            } else {
+                rest.to_owned()
+            };
+        }
+
+        let skill_id = self.copilot.skill.clone();
+        let attachments = std::mem::take(&mut self.copilot.attachments);
+        let attachment_names: Vec<String> = attachments.iter().map(|a| a.name.clone()).collect();
+        let mut snippet = self.copilot.attached_snippet.take();
+        let context_chips = std::mem::take(&mut self.copilot.context_chips);
+        let manual_refs = std::mem::take(&mut self.copilot.manual_knowledge_refs);
+        let chip_labels: Vec<String> = context_chips.iter().map(|c| c.label.clone()).collect();
+
+        let force_terminal_tail = context_chips
+            .iter()
+            .any(|c| c.kind == ContextChipKind::TerminalTail);
+        let force_memory = context_chips
+            .iter()
+            .any(|c| c.kind == ContextChipKind::HostMemory);
+        if snippet.is_none()
+            && context_chips
+                .iter()
+                .any(|c| c.kind == ContextChipKind::TerminalSelection)
+        {
+            snippet = self
+                .focused_pane_entity()
+                .and_then(|pane| pane.read(cx).selected_ai_snippet());
+        }
+
+        self.copilot
+            .input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.copilot.autocomplete = None;
+        self.copilot.error = None;
+        self.copilot.auto_follow_bottom = true;
+        self.copilot.unread_below = false;
+
+        let mut turn = Turn::new_user_turn(
+            redact(&effective_prompt),
+            snippet.as_deref().map(redact),
+            attachment_names,
+            skill_id,
+            skill_badge,
+            chip_labels,
+            self.copilot.channel,
+        );
+        turn.knowledge_refs = manual_refs;
+        let turn_id = turn.id;
+        let scope = self.copilot.active_scope.clone();
+        self.copilot.turns.push(turn);
+        self.copilot.scroll.handle.scroll_to_bottom();
+
+        self.start_turn_execution(
+            scope,
+            turn_id,
+            effective_prompt,
+            attachments,
+            snippet,
+            force_terminal_tail,
+            force_memory,
+            true,
+            None,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn regenerate_turn(
+        &mut self,
+        turn_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.retry_turn(turn_id, window, cx);
+    }
+
+    pub(super) fn retry_turn(
+        &mut self,
+        turn_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.copilot.is_active_turn_running() {
+            return;
+        }
+        let scope = self.copilot.active_scope.clone();
+        let Some((prompt, snippet)) = self
+            .copilot
+            .turns
+            .iter_mut()
+            .find(|t| t.id == turn_id)
+            .map(|turn| {
+                turn.steps.clear();
+                turn.streaming_text.clear();
+                turn.final_answer = None;
+                turn.memory_proposal = None;
+                turn.error = None;
+                turn.react_steps = 0;
+                turn.process_expanded = true;
+                turn.status = TurnStatus::Thinking;
+                (turn.user_prompt.clone(), turn.attached_snippet.clone())
+            })
+        else {
+            return;
+        };
+        self.copilot.pending_action = None;
+        self.copilot.pending_turn_id = None;
+        self.copilot.auto_follow_bottom = true;
+        self.start_turn_execution(
+            scope,
+            turn_id,
+            prompt,
+            Vec::new(),
+            snippet,
+            false,
+            false,
+            true,
+            None,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn continue_turn_budget(
+        &mut self,
+        turn_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.copilot.is_active_turn_running() {
+            return;
+        }
+        let scope = self.copilot.active_scope.clone();
+        let Some((prompt, snippet)) = self
+            .copilot
+            .turns
+            .iter_mut()
+            .find(|t| t.id == turn_id)
+            .map(|turn| {
+                turn.step_budget += STEP_BUDGET_INCREMENT;
+                turn.status = TurnStatus::Thinking;
+                turn.process_expanded = true;
+                turn.streaming_text.clear();
+                turn.error = None;
+                (turn.user_prompt.clone(), turn.attached_snippet.clone())
+            })
+        else {
+            return;
+        };
+        let extra = "Continue troubleshooting from the tool observations already collected above. Do not repeat identical inspection commands; focus on remaining gaps or root-cause verification.";
+        self.copilot.auto_follow_bottom = true;
+        self.start_turn_execution(
+            scope,
+            turn_id,
+            prompt,
+            Vec::new(),
+            snippet,
+            false,
+            false,
+            true,
+            Some(extra.to_owned()),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn summarize_inline_plan(
+        &mut self,
+        turn_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.copilot.is_active_turn_running() {
+            return;
+        }
+        let scope = self.copilot.active_scope.clone();
+        let Some(report) = self
+            .copilot
+            .turns
+            .iter_mut()
+            .find(|t| t.id == turn_id)
+            .and_then(|turn| {
+                let plan = turn.inline_plan.as_mut()?;
+                if plan.ai_summarized {
+                    return None;
+                }
+                plan.ai_summarized = true;
+                turn.status = TurnStatus::Summarizing;
+                turn.streaming_text.clear();
+                Some(plan.report())
+            })
+        else {
+            return;
+        };
+        let prompt = format!(
+            "Summarize the root cause, confirmed findings, and recommended next actions in the user's language based strictly on these executed step outputs:\n\n{}",
+            redact(&report)
+        );
+        self.copilot.auto_follow_bottom = true;
+        self.start_turn_execution(
+            scope,
+            turn_id,
+            prompt,
+            Vec::new(),
+            None,
+            false,
+            false,
+            false,
+            Some("Provide a concise Markdown summary without calling tools.".to_owned()),
+            window,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_turn_execution(
+        &mut self,
+        scope: String,
+        turn_id: Uuid,
+        prompt: String,
+        attachments: Vec<Attachment>,
+        snippet: Option<String>,
+        force_terminal_tail: bool,
+        force_memory: bool,
+        allow_tools: bool,
+        extra_instruction: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.focused_pane_entity();
+        let terminal = pane
+            .as_ref()
+            .and_then(|pane| TerminalTarget::capture(pane, cx));
+        let host_name = self.host.title.clone();
+        let connection_id = self.host.connection_id.clone();
+        let terminal_ctx = pane
+            .filter(|_| self.copilot.include_terminal || force_terminal_tail)
+            .map(|pane| pane.read(cx).ai_context())
+            .unwrap_or_default();
+        let store = ConfigStore::default_store();
+        let config = store.load_readonly();
+        let conn_info = connection_id
+            .as_deref()
+            .and_then(|id| config.state.connections.iter().find(|c| c.id == id));
+        let production = self.host.production || conn_info.is_some_and(|c| c.marks.production);
+        let conn_group = conn_info.map(|c| c.group.as_str());
+        let switches: Vec<SwitchActionInfo> = connection_id
+            .as_deref()
+            .map(|id| available_switch_actions(&config, id))
+            .unwrap_or_default();
+
+        let include_memory = self.copilot.include_memory;
+        // Populate per-turn knowledge & memory refs only on initial dispatch (when empty or missing).
+        if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
+            if include_memory || force_memory {
+                if let Some(conn_id) = connection_id.as_deref()
+                    && let Some(memory) = config
+                        .state
+                        .ai_server_memories
+                        .iter()
+                        .find(|v| v["connectionId"].as_str() == Some(conn_id))
+                {
+                    let mem_id = format!("mem:{conn_id}");
+                    if !turn.knowledge_refs.iter().any(|r| r.id == mem_id) {
+                        let notes = memory["facts"]["notes"].as_str().unwrap_or_default();
+                        let os = memory["facts"]["os"].as_str().unwrap_or_default();
+                        let content = if os.is_empty() {
+                            notes.to_owned()
+                        } else if notes.is_empty() {
+                            format!("OS: {os}")
+                        } else {
+                            format!("OS: {os}\n{notes}")
+                        };
+                        if !content.trim().is_empty() {
+                            let preview: String = content.chars().take(120).collect();
+                            turn.knowledge_refs.push(KnowledgeRef {
+                                id: mem_id,
+                                kind: KnowledgeRefKind::Memory,
+                                title: format!("{} ({host_name})", tr("主机记忆")),
+                                preview,
+                                content,
+                                ignored: false,
+                            });
+                        }
+                    }
+                }
+            }
+            let hits = match_knowledge_docs_relevant(
+                &prompt,
+                connection_id.as_deref(),
+                conn_group,
+                &config.state.ai_knowledge_documents,
+            );
+            for hit in hits.into_iter().take(3) {
+                let doc_id = if hit.id.is_empty() {
+                    format!("kb:{}", hit.title)
+                } else {
+                    format!("kb:{}", hit.id)
+                };
+                if !turn.knowledge_refs.iter().any(|r| r.id == doc_id) {
+                    let preview: String = hit.content.chars().take(120).collect();
+                    turn.knowledge_refs.push(KnowledgeRef {
+                        id: doc_id,
+                        kind: KnowledgeRefKind::Document,
+                        title: hit.title.to_owned(),
+                        preview,
+                        content: hit.content.chars().take(1200).collect(),
+                        ignored: false,
+                    });
+                }
+            }
+        }
+
+        self.copilot.executions.insert(
+            scope.clone(),
+            ActiveExecution::new(
+                (&self.copilot).into(),
+                turn_id,
+                connection_id,
+                host_name,
+                production,
+                switches,
+                terminal,
+            ),
+        );
+        self.dispatch_turn_llm(
+            scope,
+            turn_id,
+            prompt,
+            attachments,
+            snippet,
+            terminal_ctx,
+            allow_tools,
+            extra_instruction,
+            window,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_turn_llm(
+        &mut self,
+        scope: String,
+        turn_id: Uuid,
+        prompt: String,
+        attachments: Vec<Attachment>,
+        snippet: Option<String>,
+        terminal_ctx: String,
+        allow_tools: bool,
+        extra_instruction: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((connection_id, host_name, production, switches, policy)) =
+            self.copilot.execution(&scope, turn_id).map(|exec| {
+                (
+                    exec.connection_id.clone(),
+                    exec.host_name.clone(),
+                    exec.production,
+                    exec.switches.clone(),
+                    exec.policy,
+                )
+            })
+        else {
+            return;
+        };
+
+        let store = ConfigStore::default_store();
+        let config = store.load_readonly();
+        let agent_enabled = allow_tools && policy.mode != AiPolicyMode::ReadOnly;
+        let mut instructions = String::new();
+        if agent_enabled {
+            instructions.push_str(
+                "You are an autonomous DevOps troubleshooting agent. Prefer read-only inspection first and avoid repeating commands whose observations are already in the conversation history. When you need to inspect or act on the server, invoke tools (always fill the concise `reason` field in the user's language, or return JSON {\"reply\":\"...\",\"tool_call\":{...}}). Never request or print passwords. ",
+            );
+            if policy.allow_privilege && !switches.is_empty() {
+                instructions.push_str("Available desktop-isolated switch_user actions (passwords are held securely by the desktop, never ask user for passwords): ");
+                for sw in &switches {
+                    instructions.push_str(&format!(
+                        "[id={}, name={}, target={}, via={}, default={}] ",
+                        sw.id, sw.name, sw.target_user, sw.strategy_display, sw.is_default
+                    ));
+                }
+                instructions.push_str(
+                    "If a command fails with Permission denied or requires root/privileged access, pass the matching `switch_action_id` in `exec_command`. ",
+                );
+            }
+            if production {
+                instructions.push_str(
+                    "WARNING: This host is marked PRODUCTION. Always verify safely before any mutation and explain rollback steps. ",
+                );
+            }
+        } else if !allow_tools {
+            instructions.push_str(
+                "Summarization mode: do NOT invoke any tools. Produce a concise, structured Markdown summary directly from the collected observations in the user's language. ",
+            );
+        } else {
+            instructions.push_str(
+                "Read-only Q&A mode: explain and suggest commands in Markdown; do not invoke mutating tools. ",
+            );
+        }
+        if let Some(extra) = extra_instruction {
+            instructions.push_str(&extra);
+            instructions.push(' ');
+        }
+
+        let active_skill = self
+            .find_turn_mut(&scope, turn_id)
+            .and_then(|t| t.skill_id.clone());
+        if let Some(skill_id) = active_skill {
+            if let Some(builtin) = BUILTIN_SKILLS.iter().find(|s| s.id == skill_id) {
+                instructions.push_str(builtin.instructions);
+                instructions.push(' ');
+            } else if let Some(item) = config
+                .state
+                .custom_ai_skills
+                .iter()
+                .find(|item| item["id"].as_str() == Some(skill_id.as_str()))
+            {
+                instructions.push_str(
+                    &item["instructions"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(1500)
+                        .collect::<String>(),
+                );
+                instructions.push(' ');
+            }
+        }
+
+        // Build context from terminal output + non-ignored per-turn knowledge refs.
+        let mut context = terminal_ctx;
+        if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
+            for r in turn.knowledge_refs.iter().filter(|r| !r.ignored) {
+                match r.kind {
+                    KnowledgeRefKind::Memory => {
+                        context.push_str(&format!("\nHost notes: {}", r.content));
+                    }
+                    KnowledgeRefKind::Document => {
+                        context.push_str(&format!("\nKnowledge ({}): {}", r.title, r.content));
+                    }
+                }
+            }
+        }
+        if let Some(s) = snippet {
+            context.push_str(&format!("\nUser-selected terminal snippet:\n{s}"));
+        }
+
+        let turns_snapshot = if self.is_scope_visible(&scope) {
+            self.copilot.turns.as_slice()
+        } else {
+            self.copilot
+                .saved_scopes
+                .get(&scope)
+                .map(|s| s.turns.as_slice())
+                .unwrap_or(&[])
+        };
+        let history = build_llm_history(turns_snapshot, turn_id, true);
+        let goal = redact(&prompt);
+        let request = ChatRequest {
+            history,
+            prompt,
+            context: redact(&context),
+            instructions,
+            attachments,
+            enable_tools: agent_enabled,
+            allow_privilege_escalation: policy.allow_privilege && !switches.is_empty(),
+            has_ssh_connection: connection_id.is_some(),
+        };
+
+        let result = store
+            .load_ai_provider()
+            .and_then(|provider| start_chat_stream(provider, request));
+        match result {
+            Ok((abort, rx)) => {
+                if let Some(exec) = self.copilot.execution_mut(&scope, turn_id) {
+                    exec.llm_abort = Some(abort);
+                }
+                if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
+                    turn.streaming_text.clear();
+                    turn.status = if allow_tools {
+                        TurnStatus::Thinking
+                    } else {
+                        TurnStatus::Summarizing
+                    };
+                }
+                cx.spawn_in(window, async move |this, cx| {
+                    while let Ok(event) = rx.recv().await {
+                        match event {
+                            StreamEvent::Delta(chunk) => {
+                                let _ = this.update(cx, |ws, cx| {
+                                    let is_active = ws.copilot.execution(&scope, turn_id).is_some();
+                                    if !is_active {
+                                        return;
+                                    }
+                                    ws.update_follow_state_before_append(&scope);
+                                    if let Some(turn) = ws.find_turn_mut(&scope, turn_id) {
+                                        turn.streaming_text.push_str(&chunk);
+                                    }
+                                    ws.follow_if_near_bottom(&scope);
+                                    cx.notify();
+                                });
+                            }
+                            StreamEvent::Done(reply) => {
+                                let _ = this.update_in(cx, |ws, window, cx| {
+                                    ws.finish_llm_response(
+                                        &scope,
+                                        turn_id,
+                                        reply,
+                                        goal.clone(),
+                                        connection_id.clone(),
+                                        host_name.clone(),
+                                        production,
+                                        switches.clone(),
+                                        agent_enabled,
+                                        allow_tools,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                                break;
+                            }
+                            StreamEvent::Error(err) => {
+                                let _ = this.update(cx, |ws, cx| {
+                                    let is_active = ws.copilot.execution(&scope, turn_id).is_some();
+                                    if !is_active {
+                                        return;
+                                    }
+                                    ws.copilot.executions.remove(&scope);
+                                    if let Some(turn) = ws.find_turn_mut(&scope, turn_id) {
+                                        turn.streaming_text.clear();
+                                        turn.status = TurnStatus::Failed;
+                                        turn.error = Some(err);
+                                    }
+                                    cx.notify();
+                                });
+                                break;
+                            }
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(err) => {
+                self.copilot.executions.remove(&scope);
+                if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
+                    turn.status = TurnStatus::Failed;
+                    turn.error = Some(err.to_string());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_llm_response(
+        &mut self,
+        scope: &str,
+        turn_id: Uuid,
+        Reply {
+            mut text,
+            commands,
+            mut tool_calls,
+            usage,
+        }: Reply,
+        goal: String,
+        connection_id: Option<String>,
+        host_name: String,
+        production: bool,
+        switches: Vec<SwitchActionInfo>,
+        agent_enabled: bool,
+        allow_tools: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_active = self.copilot.execution(scope, turn_id).is_some();
+        if !is_active {
+            return;
+        }
+        if let Some(exec) = self.copilot.execution_mut(scope, turn_id) {
+            exec.llm_abort = None;
+        }
+
+        // Convert plain command suggestions into inline tool call or InlinePlan.
+        let mut created_plan = None;
+        if agent_enabled && tool_calls.is_empty() && !commands.is_empty() {
+            if commands.len() == 1 {
+                if let Some(first) = commands.first() {
+                    tool_calls.push(AiToolCall::ExecCommand {
+                        command: first.command.clone(),
+                        switch_action_id: None,
+                        reason: first.description.clone(),
+                    });
+                }
+            } else {
+                if let Some(target) = self
+                    .copilot
+                    .execution(scope, turn_id)
+                    .and_then(|e| e.terminal.as_ref())
+                {
+                    created_plan = Some(InlinePlan::new(
+                        goal,
+                        Some(target.pane_id.clone()),
+                        Some(target.session_id.clone()),
+                        commands,
+                    ));
+                } else {
+                    // The IDE can use background tools without an open terminal.
+                    for command in &commands {
+                        super::code::append_suggestion(&mut text, command);
+                    }
+                }
+            }
+        } else if !agent_enabled && !commands.is_empty() {
+            for command in &commands {
+                super::code::append_suggestion(&mut text, command);
+            }
+        }
+
+        let has_tools = agent_enabled && !tool_calls.is_empty();
+        self.update_follow_state_before_append(scope);
+        if let Some(turn) = self.find_turn_mut(scope, turn_id) {
+            turn.streaming_text.clear();
+            if usage.is_some() {
+                turn.last_usage = usage;
+            }
+            if let Some(plan) = created_plan {
+                if !text.trim().is_empty() {
+                    turn.steps.push(TurnStep::Thought {
+                        text: text.trim().to_owned(),
+                    });
+                }
+                turn.inline_plan = Some(plan);
+                turn.process_expanded = false;
+                turn.status = TurnStatus::Completed;
+            } else if has_tools {
+                if !text.trim().is_empty() {
+                    turn.steps.push(TurnStep::Thought {
+                        text: text.trim().to_owned(),
+                    });
+                }
+                turn.process_expanded = true;
+            } else {
+                if !text.trim().is_empty() {
+                    turn.final_answer = Some(text.trim().to_owned());
+                }
+                if turn.tool_count() > 0 {
+                    turn.process_expanded = false;
+                }
+                turn.status = if !allow_tools && turn.react_steps >= turn.step_budget {
+                    TurnStatus::StepLimitReached
+                } else {
+                    TurnStatus::Completed
+                };
+            }
+        }
+
+        if let Some(turn) = self.find_turn_mut(scope, turn_id)
+            && turn.inline_plan.is_some()
+            && self.is_scope_visible(scope)
+        {
+            self.save_inline_plan(turn_id, cx);
+        }
+
+        if has_tools {
+            if let Some(exec) = self.copilot.execution_mut(scope, turn_id) {
+                exec.connection_id = connection_id;
+                exec.host_name = host_name;
+                exec.production = production;
+                exec.switches = switches;
+                for call in tool_calls {
+                    exec.tool_queue.push_back(call);
+                }
+            }
+            self.run_next_queued_tool(scope.to_owned(), turn_id, window, cx);
+        } else {
+            self.copilot.executions.remove(scope);
+            self.follow_if_near_bottom(scope);
+            cx.notify();
+        }
+    }
+
+    fn run_next_queued_tool(
+        &mut self,
+        scope: String,
+        turn_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = self.copilot.execution_mut(&scope, turn_id).and_then(|e| {
+            let call = e.tool_queue.pop_front()?;
+            Some((
+                call,
+                e.connection_id.clone(),
+                e.host_name.clone(),
+                e.production,
+                e.switches.clone(),
+            ))
+        });
+
+        if let Some((call, connection_id, host_name, production, switches)) = next {
+            self.begin_tool_call(
+                scope,
+                turn_id,
+                call,
+                connection_id,
+                host_name,
+                production,
+                switches,
+                window,
+                cx,
+            );
+            return;
+        }
+
+        // Queue empty -> either auto-summarize at step limit or continue ReAct loop.
+        let (reached_limit, prompt, snippet) = match self.find_turn_mut(&scope, turn_id) {
+            Some(turn) => (
+                turn.react_steps >= turn.step_budget,
+                turn.user_prompt.clone(),
+                turn.attached_snippet.clone(),
+            ),
+            None => {
+                self.copilot.executions.remove(&scope);
+                return;
+            }
+        };
+
+        let terminal_ctx = if self.is_scope_visible(&scope) {
+            self.copilot
+                .execution(&scope, turn_id)
+                .filter(|exec| exec.policy.include_terminal)
+                .and_then(|exec| exec.terminal.as_ref())
+                .and_then(|target| target.resolve(cx))
+                .map(|pane| pane.read(cx).ai_context())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        if reached_limit {
+            if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
+                turn.process_expanded = false;
+                turn.status = TurnStatus::Summarizing;
+            }
+            let summary_prompt = "We reached the autonomous inspection step budget for this round. Summarize what has been confirmed so far, healthy items, detected anomalies, open gaps, and recommended next steps directly in the user's language (no tool calls).".to_owned();
+            self.dispatch_turn_llm(
+                scope,
+                turn_id,
+                summary_prompt,
+                Vec::new(),
+                snippet,
+                terminal_ctx,
+                false,
+                Some("Do not invoke any tools; produce the final interim report now.".to_owned()),
+                window,
+                cx,
+            );
+        } else {
+            let followup = format!(
+                "Analyze the latest tool observations above for the user request `{}`. If further inspection or a safe fix is required, call the next tool (do not repeat identical checks); otherwise provide a clear root-cause summary in the user's language.",
+                redact(&prompt)
+            );
+            self.dispatch_turn_llm(
+                scope,
+                turn_id,
+                followup,
+                Vec::new(),
+                snippet,
+                terminal_ctx,
+                true,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_tool_call(
+        &mut self,
+        scope: String,
+        turn_id: Uuid,
+        mut call: AiToolCall,
+        connection_id: Option<String>,
+        host_name: String,
+        production: bool,
+        available_switches: Vec<SwitchActionInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let AiToolCall::ProposeMemory { note } = call {
+            if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
+                turn.memory_proposal = Some(redact(&note));
+            }
+            self.follow_if_near_bottom(&scope);
+            self.run_next_queued_tool(scope, turn_id, window, cx);
+            return;
+        }
+        let Some(policy) = self
+            .copilot
+            .execution(&scope, turn_id)
+            .map(|exec| exec.policy)
+        else {
+            return;
+        };
+        if !policy.allow_privilege
+            && let AiToolCall::ExecCommand {
+                switch_action_id, ..
+            } = &mut call
+        {
+            *switch_action_id = None;
+        }
+        let session_allow = if self.is_scope_visible(&scope) {
+            self.copilot.session_allow_ro_priv
+        } else {
+            self.copilot
+                .saved_scopes
+                .get(&scope)
+                .is_some_and(|s| s.session_allow_ro_priv)
+        };
+        let decision = evaluate_tool_policy(
+            &call,
+            policy.mode,
+            production && policy.guard_production,
+            session_allow,
+        );
+        match decision {
+            ToolApprovalDecision::AutoApprove => {
+                self.execute_agent_tool(scope, turn_id, call, connection_id, host_name, window, cx);
+            }
+            ToolApprovalDecision::NeedsConfirmation {
+                risky,
+                elevated,
+                production,
+                can_session_allow_ro_priv,
+            } => {
+                let id = Uuid::new_v4();
+                let command_input = match &call {
+                    AiToolCall::ExecCommand { command, .. } => {
+                        let initial = command.clone();
+                        Some(cx.new(|cx| InputState::new(window, cx).default_value(initial)))
+                    }
+                    _ => None,
+                };
+                let selected_switch_id = call.switch_action_id().map(str::to_owned).or_else(|| {
+                    if elevated {
+                        available_switches.first().map(|s| s.id.clone())
+                    } else {
+                        None
+                    }
+                });
+                let loading_diff =
+                    matches!(&call, AiToolCall::WriteFile { .. }) && connection_id.is_some();
+                let write_preview_args = match (&call, &connection_id) {
+                    (
+                        AiToolCall::WriteFile {
+                            remote_path,
+                            content,
+                            ..
+                        },
+                        Some(conn_id),
+                    ) => Some((conn_id.clone(), remote_path.clone(), content.clone())),
+                    _ => None,
+                };
+                let pending = PendingToolAction {
+                    id,
+                    call,
+                    command_input,
+                    selected_switch_id,
+                    available_switches: if policy.allow_privilege {
+                        available_switches
+                    } else {
+                        Vec::new()
+                    },
+                    diff_preview: None,
+                    loading_diff,
+                    risky,
+                    elevated,
+                    production,
+                    can_session_allow_ro_priv,
+                    connection_id,
+                    host_name,
+                };
+                if self.is_scope_visible(&scope) {
+                    self.copilot.pending_action = Some(pending);
+                    self.copilot.pending_turn_id = Some(turn_id);
+                } else if let Some(saved) = self.copilot.saved_scopes.get_mut(&scope) {
+                    saved.pending_action = Some(pending);
+                    saved.pending_turn_id = Some(turn_id);
+                }
+                if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
+                    turn.status = TurnStatus::WaitingApproval;
+                    turn.process_expanded = true;
+                }
+                if let Some((conn_id, remote_path, new_content)) = write_preview_args
+                    && let Ok(job) = start_read_file_preview(conn_id, remote_path)
+                {
+                    let scope_clone = scope.clone();
+                    cx.spawn(async move |this, cx| {
+                        let old = job
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .unwrap_or_default();
+                        let diff = compute_unified_diff(&old, &new_content);
+                        let _ = this.update(cx, |ws, cx| {
+                            let target = if ws.is_scope_visible(&scope_clone) {
+                                ws.copilot.pending_action.as_mut()
+                            } else {
+                                ws.copilot
+                                    .saved_scopes
+                                    .get_mut(&scope_clone)
+                                    .and_then(|s| s.pending_action.as_mut())
+                            };
+                            if let Some(pending) = target.filter(|p| p.id == id) {
+                                pending.diff_preview = Some(diff);
+                                pending.loading_diff = false;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                self.follow_if_near_bottom(&scope);
+                cx.notify();
+            }
+        }
+    }
+
+    // A click delivered after the user has changed surfaces must apply only
+    // to the exact approval card that supplied the button.
+    fn take_pending_tool(&mut self, id: Uuid) -> Option<(Uuid, PendingToolAction)> {
+        let state = &mut self.copilot;
+        let turn = state.pending_turn_id?;
+        let action = state.pending_action.as_ref()?;
+        let execution = state.execution(&state.active_scope, turn)?;
+        if action.id != id || action.connection_id != execution.connection_id {
+            return None;
+        }
+        state.pending_turn_id = None;
+        Some((turn, state.pending_action.take()?))
+    }
+
+    pub(super) fn approve_pending_tool(
+        &mut self,
+        id: Uuid,
+        allow_ro_priv_session: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = self.copilot.active_scope.clone();
+        let Some((turn_id, mut pending)) = self.take_pending_tool(id) else {
+            return;
+        };
+        if allow_ro_priv_session && pending.can_session_allow_ro_priv {
+            self.copilot.session_allow_ro_priv = true;
+        }
+        if let (
+            AiToolCall::ExecCommand {
+                command,
+                switch_action_id,
+                ..
+            },
+            Some(input),
+        ) = (&mut pending.call, &pending.command_input)
+        {
+            let edited = input.read(cx).value().trim().to_owned();
+            if !edited.is_empty() {
+                *command = edited;
+            }
+            *switch_action_id = pending.selected_switch_id.clone();
+        }
+        self.execute_agent_tool(
+            scope,
+            turn_id,
+            pending.call,
+            pending.connection_id,
+            pending.host_name,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn reject_pending_tool(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = self.copilot.active_scope.clone();
+        let Some((turn_id, pending)) = self.take_pending_tool(id) else {
+            return;
+        };
+        if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
+            turn.react_steps += 1;
+            turn.status = TurnStatus::Thinking;
+            turn.steps.push(TurnStep::Tool(ToolRun {
+                id: Uuid::new_v4(),
+                tool_name: pending.call.name().to_owned(),
+                title: format!("{}（{}）", pending.call.display_title(), tr("已拒绝")),
+                command_or_target: redact(&pending.call.summary()),
+                switched_user: None,
+                state: ToolRunState::Rejected,
+                started_at: None,
+                exit_code: None,
+                duration_ms: None,
+                output: tr("用户拒绝了此次执行请求。").to_owned(),
+                backup_path: None,
+                expanded: false,
+                compacted: false,
+            }));
+        }
+        self.run_next_queued_tool(scope, turn_id, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_agent_tool(
+        &mut self,
+        scope: String,
+        turn_id: Uuid,
+        call: AiToolCall,
+        connection_id: Option<String>,
+        host_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(exec) = self
+            .copilot
+            .execution(&scope, turn_id)
+            .filter(|exec| exec.connection_id == connection_id)
+        else {
+            return;
+        };
+        let target = exec.terminal.clone();
+        let Some(turn) = self.find_turn_mut(&scope, turn_id) else {
+            return;
+        };
+        let use_background =
+            turn.channel == AiExecutionChannel::BackgroundSsh && connection_id.is_some();
+        let trace_id = Uuid::new_v4();
+        let command_or_target = redact(&call.summary());
+        let title = redact(&call.display_title());
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+
+        self.update_follow_state_before_append(&scope);
+        if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
+            turn.react_steps += 1;
+            turn.status = TurnStatus::RunningTool;
+            turn.process_expanded = true;
+            turn.steps.push(TurnStep::Tool(ToolRun {
+                id: trace_id,
+                tool_name: call.name().to_owned(),
+                title,
+                command_or_target: command_or_target.clone(),
+                switched_user: None,
+                state: ToolRunState::Running,
+                started_at: Some(Instant::now()),
+                exit_code: None,
+                duration_ms: None,
+                output: String::new(),
+                backup_path: None,
+                expanded: false,
+                compacted: false,
+            }));
+        }
+        if let Some(exec) = self.copilot.execution_mut(&scope, turn_id) {
+            exec.tool_cancel = Some(cancel_flag.clone());
+            exec.active_trace_id = Some(trace_id);
+            exec.tool_abort = None;
+            exec.pty_running = false;
+        }
+        self.follow_if_near_bottom(&scope);
+        cx.notify();
+
+        if use_background {
+            let conn_id = connection_id.unwrap();
+            match start_execute_tool(conn_id, call, cancel_flag.clone()) {
+                Ok(job) => {
+                    if let Some(exec) = self.copilot.execution_mut(&scope, turn_id) {
+                        exec.tool_abort = Some(job.abort_handle());
+                    }
+                    cx.spawn_in(window, async move |this, cx| {
+                        let outcome = match job.await {
+                            Ok(Ok(res)) => Ok(res),
+                            Ok(Err(err)) => Err(err),
+                            Err(err) => {
+                                if cancel_flag.load(Ordering::Acquire) || err.is_cancelled() {
+                                    Err("已取消执行。".into())
+                                } else {
+                                    Err(err.to_string())
+                                }
+                            }
+                        };
+                        let _ = this.update_in(cx, |ws, window, cx| {
+                            ws.complete_agent_tool(
+                                &scope,
+                                turn_id,
+                                trace_id,
+                                host_name,
+                                outcome,
+                                window,
+                                cx,
+                            );
+                        });
+                    })
+                    .detach();
+                }
+                Err(err) => {
+                    self.complete_agent_tool(
+                        &scope,
+                        turn_id,
+                        trace_id,
+                        host_name,
+                        Err(err.to_string()),
+                        window,
+                        cx,
+                    );
+                }
+            }
+        } else if let AiToolCall::ExecCommand { command, .. } = call {
+            let Some(pane) = target.and_then(|t| t.resolve(cx)).filter(|p| {
+                self.is_scope_visible(&scope)
+                    && self.focused_pane_entity().as_ref() == Some(p)
+                    && p.read(cx).connection_id == connection_id
+            }) else {
+                self.complete_agent_tool(
+                    &scope,
+                    turn_id,
+                    trace_id,
+                    host_name,
+                    Err(tr("当前没有活跃终端会话。").to_owned()),
+                    window,
+                    cx,
+                );
+                return;
+            };
+            if let Some(exec) = self.copilot.execution_mut(&scope, turn_id) {
+                exec.pty_running = true;
+            }
+            let started = Instant::now();
+            match pane.update(cx, |view, cx| view.run_confirmed_command(&command, cx)) {
+                Ok(rx) => {
+                    cx.spawn_in(window, async move |this, cx| {
+                        let outcome = match rx.recv().await {
+                            Ok(Ok(cap)) => Ok(AiToolResult {
+                                tool: "exec_command".into(),
+                                success: cap.exit_code == 0,
+                                exit_code: Some(cap.exit_code),
+                                output: redact(&cap.output),
+                                switched_user: None,
+                                backup_path: None,
+                                duration_ms: started.elapsed().as_millis() as u64,
+                            }),
+                            Ok(Err(err)) => Err(err),
+                            Err(_) => Err("终端连接已关闭。".into()),
+                        };
+                        let _ = this.update_in(cx, |ws, window, cx| {
+                            ws.complete_agent_tool(
+                                &scope,
+                                turn_id,
+                                trace_id,
+                                host_name,
+                                outcome,
+                                window,
+                                cx,
+                            );
+                        });
+                    })
+                    .detach();
+                }
+                Err(err) => {
+                    self.complete_agent_tool(
+                        &scope,
+                        turn_id,
+                        trace_id,
+                        host_name,
+                        Err(err),
+                        window,
+                        cx,
+                    );
+                }
+            }
+        } else {
+            self.complete_agent_tool(
+                &scope,
+                turn_id,
+                trace_id,
+                host_name,
+                Err(tr("此工具需要已保存的 SSH 连接（请切换到后台 SSH 通道）。").to_owned()),
+                window,
+                cx,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn complete_agent_tool(
+        &mut self,
+        scope: &str,
+        turn_id: Uuid,
+        trace_id: Uuid,
+        host_name: String,
+        outcome: Result<AiToolResult, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(exec) = self
+            .copilot
+            .execution_mut(scope, turn_id)
+            .filter(|exec| exec.active_trace_id == Some(trace_id))
+        else {
+            return;
+        };
+        exec.tool_cancel = None;
+        exec.tool_abort = None;
+        exec.active_trace_id = None;
+        exec.pty_running = false;
+
+        let (audit_cmd, audit_out, audit_ok, audit_priv, audit_ms) = match outcome {
+            Ok(res) => {
+                let mut cmd = String::new();
+                if let Some(turn) = self.find_turn_mut(scope, turn_id)
+                    && let Some(TurnStep::Tool(run)) = turn.steps.iter_mut().find(
+                        |s| matches!(s, TurnStep::Tool(r) if r.id == trace_id),
+                    )
+                {
+                    cmd = run.command_or_target.clone();
+                    run.state = if res.success {
+                        ToolRunState::Succeeded
+                    } else {
+                        ToolRunState::Failed
+                    };
+                    run.exit_code = res.exit_code;
+                    run.duration_ms = Some(res.duration_ms);
+                    run.switched_user = res.switched_user.clone();
+                    run.backup_path = res.backup_path.clone();
+                    run.output = redact(&res.output);
+                    run.expanded = !res.success;
+                }
+                (
+                    cmd,
+                    redact(&res.output),
+                    res.success,
+                    res.switched_user,
+                    res.duration_ms,
+                )
+            }
+            Err(err) => {
+                let mut cmd = String::new();
+                let cancelled = err.contains("已取消");
+                if let Some(turn) = self.find_turn_mut(scope, turn_id)
+                    && let Some(TurnStep::Tool(run)) = turn.steps.iter_mut().find(
+                        |s| matches!(s, TurnStep::Tool(r) if r.id == trace_id),
+                    )
+                {
+                    cmd = run.command_or_target.clone();
+                    run.state = if cancelled {
+                        ToolRunState::Cancelled
+                    } else {
+                        ToolRunState::Failed
+                    };
+                    run.output = redact(&err);
+                    run.duration_ms = Some(run.running_elapsed_ms());
+                    run.expanded = !cancelled;
+                }
+                (cmd, redact(&err), false, None, 0)
+            }
+        };
+
+        let record = json!({
+            "id": Uuid::new_v4().to_string(),
+            "source": "AI Copilot",
+            "host": host_name,
+            "action": "tool",
+            "command": redact(&audit_cmd),
+            "output": audit_out.chars().take(1200).collect::<String>(),
+            "success": audit_ok,
+            "switchedUser": audit_priv,
+            "durationMs": audit_ms,
+            "createdAt": jiff::Timestamp::now().to_string(),
+        });
+        let _ = ConfigStore::default_store().update_ai_records(AiCollection::Audit, |records| {
+            records.push(record);
+            if records.len() > 200 {
+                let drain = records.len() - 200;
+                records.drain(..drain);
+            }
+        });
+
+        self.follow_if_near_bottom(scope);
+        self.run_next_queued_tool(scope.to_owned(), turn_id, window, cx);
+    }
+
+    pub(super) fn abort_active_turn(&mut self, cx: &mut Context<Self>) -> bool {
+        let scope = self.copilot.active_scope.clone();
+        let Some(exec) = self.copilot.executions.remove(&scope) else {
+            return false;
+        };
+        if let Some(abort) = exec.llm_abort {
+            abort.abort();
+        }
+        if let Some(cancel) = exec.tool_cancel {
+            cancel.store(true, Ordering::Release);
+        }
+        if let Some(abort) = exec.tool_abort {
+            abort.abort();
+        }
+        if exec.pty_running
+            && let Some(pane) = exec.terminal.and_then(|target| target.resolve(cx))
+        {
+            pane.update(cx, |view, cx| view.cancel_confirmed_command(cx));
+        }
+        if let Some(turn) = self.find_turn_mut(&scope, exec.turn_id) {
+            for step in &mut turn.steps {
+                if let TurnStep::Tool(run) = step
+                    && run.state == ToolRunState::Running
+                {
+                    run.state = ToolRunState::Cancelled;
+                    run.duration_ms = Some(run.running_elapsed_ms());
+                    run.output = tr("已由用户中止后台执行。").to_owned();
+                }
+            }
+            if !turn.streaming_text.trim().is_empty() {
+                turn.final_answer = Some(std::mem::take(&mut turn.streaming_text));
+            } else {
+                turn.streaming_text.clear();
+            }
+            turn.status = TurnStatus::Cancelled;
+        }
+        self.copilot.pending_action = None;
+        self.copilot.pending_turn_id = None;
+        self.copilot.notice = Some(ai_notice(tr("已中止当前排查与后台任务"), cx));
+        cx.notify();
+        true
+    }
+
+    pub(super) fn compact_ai_history(&mut self, cx: &mut Context<Self>) {
+        let freed_chars = compact_turns_outputs(&mut self.copilot.turns);
+        if freed_chars == 0 {
+            self.copilot.notice = Some(ai_notice(tr("当前没有可压缩的历史工具输出"), cx));
+        } else {
+            let approx_tokens = (freed_chars as f64 * 0.45).round() as usize;
+            let msg = if crate::i18n::english() {
+                format!("Compacted history outputs (~{approx_tokens} tokens freed)")
+            } else {
+                format!("已压缩历史工具输出（释放约 {approx_tokens} tokens）")
+            };
+            self.copilot.notice = Some(ai_notice(msg, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_turn_to_memory(&mut self, turn_id: Uuid, cx: &mut Context<Self>) {
+        let Some(note) = self
+            .copilot
+            .turns
+            .iter()
+            .find(|t| t.id == turn_id)
+            .map(|t| {
+                let summary = t
+                    .final_answer
+                    .as_deref()
+                    .unwrap_or(&t.user_prompt)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                redact(&summary.chars().take(280).collect::<String>())
+            })
+        else {
+            return;
+        };
+        self.persist_memory_note(&note, cx);
+    }
+
+    pub(super) fn accept_memory_proposal(&mut self, turn_id: Uuid, cx: &mut Context<Self>) {
+        let Some(note) = self
+            .copilot
+            .turns
+            .iter_mut()
+            .find(|t| t.id == turn_id)
+            .and_then(|t| t.memory_proposal.take())
+        else {
+            return;
+        };
+        self.persist_memory_note(&note, cx);
+    }
+
+    fn persist_memory_note(&mut self, note: &str, cx: &mut Context<Self>) {
+        let host_title = self.host.title.clone();
+        let key = if let Some(id) = self.host.connection_id.clone() {
+            id
+        } else if self.focused_pane_entity().is_some() {
+            host_title.clone()
+        } else {
+            self.copilot.error = Some(ai_error("当前没有活跃终端会话。", cx));
+            cx.notify();
+            return;
+        };
+        let stamp = jiff::Timestamp::now().to_string();
+        match ConfigStore::default_store().update_ai_records(
+            AiCollection::ServerMemory,
+            |records| {
+                if let Some(existing) = records
+                    .iter_mut()
+                    .find(|v| v["connectionId"].as_str() == Some(key.as_str()))
+                {
+                    let mut notes = existing["facts"]["notes"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    if !notes.is_empty() {
+                        notes.push('\n');
+                    }
+                    notes.push_str(note);
+                    existing["facts"]["notes"] = json!(notes);
+                    existing["updatedAt"] = json!(stamp);
+                } else {
+                    records.push(json!({
+                        "connectionId": key,
+                        "host": host_title,
+                        "facts": { "notes": note },
+                        "updatedAt": stamp,
+                    }));
+                }
+            },
+        ) {
+            Ok(()) => {
+                self.copilot.notice = Some(ai_notice(tr("已存入当前主机记忆"), cx));
+            }
+            Err(err) => {
+                self.copilot.error = Some(ai_error(err.to_string(), cx));
+            }
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{WeakEntity, base::Root};
+
+    #[gpui_kit::test]
+    fn ide_approval_is_bound_to_the_original_turn_host_and_policy(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::AiHost;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(AiProviders::default());
+        });
+        cx.add_empty_window().update(|window, cx| {
+            let panel = cx.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+            panel.update(cx, |panel, cx| {
+                let mut first = None;
+                for name in ["A", "B"] {
+                    let mut host = kun_proto::Connection {
+                        id: name.into(),
+                        ..Default::default()
+                    };
+                    host.marks.production = true;
+                    panel.bind_host(AiHost::ide(Some(&host), None, cx), window, cx);
+                    let turn = Turn::new_user_turn(
+                        name.into(),
+                        None,
+                        vec![],
+                        None,
+                        None,
+                        vec![],
+                        AiExecutionChannel::BackgroundSsh,
+                    );
+                    let id = turn.id;
+                    panel.copilot.turns.push(turn);
+                    let scope = panel.copilot.active_scope.clone();
+                    panel.copilot.policy_mode = AiPolicyMode::Strict;
+                    panel.copilot.production_guard = true;
+                    panel.copilot.executions.insert(
+                        scope.clone(),
+                        ActiveExecution::new(
+                            (&panel.copilot).into(),
+                            id,
+                            Some(host.id.clone()),
+                            name.into(),
+                            true,
+                            vec![],
+                            None,
+                        ),
+                    );
+                    // Changes to controls on another surface cannot weaken this turn.
+                    panel.copilot.production_guard = false;
+                    panel.begin_tool_call(
+                        scope,
+                        id,
+                        AiToolCall::ExecCommand {
+                            command: "whoami".into(),
+                            switch_action_id: Some("switch".into()),
+                            reason: String::new(),
+                        },
+                        Some(host.id),
+                        name.into(),
+                        true,
+                        vec![],
+                        window,
+                        cx,
+                    );
+                    let pending = panel.copilot.pending_action.as_ref().unwrap();
+                    assert!(pending.production && pending.elevated);
+                    if let Some(previous) = first {
+                        let current = pending.id;
+                        assert!(panel.take_pending_tool(previous).is_none());
+                        assert_eq!(panel.take_pending_tool(current).unwrap().0, id);
+                    } else {
+                        first = Some(pending.id);
+                    }
+                }
+                assert!(panel.abort_active_turn(cx));
+                let a = kun_proto::Connection {
+                    id: "A".into(),
+                    ..Default::default()
+                };
+                panel.bind_host(AiHost::ide(Some(&a), None, cx), window, cx);
+                assert!(panel.take_pending_tool(first.unwrap()).is_some());
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn background_turn_completion_does_not_leak_across_host_scopes(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            app.set_global(AiProviders::default());
+        });
+        let mut workspace = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+            workspace = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        cx.update(|_, app| {
+            workspace.update(app, |ws, _| {
+                let mut turn_a = Turn::new_user_turn(
+                    "host-a check".into(),
+                    None,
+                    vec![],
+                    None,
+                    None,
+                    vec![],
+                    AiExecutionChannel::BackgroundSsh,
+                );
+                let tid = turn_a.id;
+                turn_a.status = TurnStatus::Thinking;
+                ws.copilot.active_scope = "conn:host-b".into();
+                ws.copilot.saved_scopes.insert(
+                    "conn:host-a".into(),
+                    super::super::model::SavedScopeState {
+                        turns: vec![turn_a],
+                        ..Default::default()
+                    },
+                );
+                if let Some(target) = ws.find_turn_mut("conn:host-a", tid) {
+                    target.final_answer = Some("host-a result".into());
+                    target.status = TurnStatus::Completed;
+                }
+                assert!(ws.copilot.turns.is_empty());
+                let saved = ws.copilot.saved_scopes.get("conn:host-a").unwrap();
+                assert_eq!(saved.turns[0].final_answer.as_deref(), Some("host-a result"));
+                assert_eq!(saved.turns[0].status, TurnStatus::Completed);
+            });
+        });
+    }
+}

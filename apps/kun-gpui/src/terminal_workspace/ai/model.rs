@@ -1,0 +1,810 @@
+//! Unified Turn-based timeline model, per-host scope state, and ReAct history projection.
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use gpui_kit::Entity;
+use gpui_kit::component::input::InputState;
+use kun_core::ai::{
+    AiExecutionChannel, AiToolCall, Message, SuggestedCommand, SwitchActionInfo, TokenUsage, redact,
+};
+use uuid::Uuid;
+
+use super::host::TerminalTarget;
+use crate::i18n::tr;
+
+pub(super) const DEFAULT_STEP_BUDGET: usize = 8;
+pub(super) const STEP_BUDGET_INCREMENT: usize = 4;
+pub(super) const MAX_SINGLE_TOOL_OBS_CHARS: usize = 4_000;
+pub(super) const MAX_TURN_OBS_BUDGET_CHARS: usize = 24_000;
+pub(super) const MAX_HISTORY_TURN_SUMMARY_CHARS: usize = 1_500;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum TurnStatus {
+    Thinking,
+    RunningTool,
+    WaitingApproval,
+    Summarizing,
+    Completed,
+    StepLimitReached,
+    Cancelled,
+    Failed,
+}
+
+impl TurnStatus {
+    pub(super) fn is_running(self) -> bool {
+        matches!(self, Self::Thinking | Self::RunningTool | Self::Summarizing)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ToolRunState {
+    Running,
+    Succeeded,
+    Failed,
+    Rejected,
+    Cancelled,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ToolRun {
+    pub id: Uuid,
+    pub tool_name: String,
+    pub title: String,
+    pub command_or_target: String,
+    pub switched_user: Option<String>,
+    pub state: ToolRunState,
+    pub started_at: Option<Instant>,
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<u64>,
+    pub output: String,
+    pub backup_path: Option<String>,
+    pub expanded: bool,
+    pub compacted: bool,
+}
+
+impl ToolRun {
+    pub(super) fn running_elapsed_ms(&self) -> u64 {
+        self.duration_ms.unwrap_or_else(|| {
+            self.started_at
+                .map(|started| started.elapsed().as_millis() as u64)
+                .unwrap_or(0)
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum TurnStep {
+    Thought { text: String },
+    Tool(ToolRun),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum KnowledgeRefKind {
+    Memory,
+    Document,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct KnowledgeRef {
+    pub id: String,
+    pub kind: KnowledgeRefKind,
+    pub title: String,
+    pub preview: String,
+    pub content: String,
+    pub ignored: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PlanPhase {
+    Waiting,
+    Running,
+    Paused,
+    Cancelled,
+    Completed,
+}
+
+impl PlanPhase {
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting_confirm",
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Cancelled => "cancelled",
+            Self::Completed => "completed",
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => tr("等待确认"),
+            Self::Running => tr("执行中"),
+            Self::Paused => tr("已暂停"),
+            Self::Cancelled => tr("已取消"),
+            Self::Completed => tr("已完成"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PlanStep {
+    pub proposal: SuggestedCommand,
+    pub result: Option<String>,
+    pub expanded: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct InlinePlan {
+    pub id: Uuid,
+    pub title: String,
+    pub pane: Option<String>,
+    pub session: Option<String>,
+    pub steps: Vec<PlanStep>,
+    pub index: usize,
+    pub phase: PlanPhase,
+    pub running_terminal: Option<TerminalTarget>,
+    pub pause_after_command: bool,
+    pub show_all: bool,
+    pub confirming: bool,
+    pub ai_summarized: bool,
+}
+
+impl InlinePlan {
+    pub(super) fn new(
+        goal: String,
+        pane: Option<String>,
+        session: Option<String>,
+        commands: Vec<SuggestedCommand>,
+    ) -> Self {
+        let title = semantic_plan_title(&goal, &commands);
+        Self {
+            id: Uuid::new_v4(),
+            title,
+            pane,
+            session,
+            steps: commands
+                .into_iter()
+                .map(|proposal| PlanStep {
+                    proposal,
+                    result: None,
+                    expanded: false,
+                })
+                .collect(),
+            index: 0,
+            phase: PlanPhase::Waiting,
+            running_terminal: None,
+            pause_after_command: false,
+            show_all: false,
+            confirming: false,
+            ai_summarized: false,
+        }
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        matches!(
+            self.phase,
+            PlanPhase::Waiting | PlanPhase::Running | PlanPhase::Paused
+        )
+    }
+
+    pub(super) fn advance(&mut self) {
+        self.confirming = false;
+        self.running_terminal = None;
+        self.index += 1;
+        self.phase = if self.index >= self.steps.len() {
+            PlanPhase::Completed
+        } else if self.pause_after_command {
+            PlanPhase::Paused
+        } else {
+            PlanPhase::Waiting
+        };
+        self.pause_after_command = false;
+    }
+
+    pub(super) fn report(&self) -> String {
+        let mut report = format!(
+            "# {}\n\n{}\n\n{}\n",
+            tr("AI 任务"),
+            redact(&self.title),
+            self.phase.label()
+        );
+        for (index, step) in self.steps.iter().enumerate() {
+            report.push_str(&format!(
+                "\n## {}. {}\n\n",
+                index + 1,
+                redact(&step.proposal.description)
+            ));
+            for line in redact(&step.proposal.command).lines() {
+                report.push_str("    ");
+                report.push_str(line);
+                report.push('\n');
+            }
+            report.push('\n');
+            if let Some(output) = &step.result {
+                for line in redact(&display_plan_result(output)).lines() {
+                    report.push_str("    ");
+                    report.push_str(line);
+                    report.push('\n');
+                }
+            } else {
+                report.push_str(tr("未执行"));
+                report.push('\n');
+            }
+        }
+        report
+    }
+}
+
+pub(super) fn semantic_plan_title(goal: &str, commands: &[SuggestedCommand]) -> String {
+    let trimmed = goal.trim();
+    if trimmed.chars().count() > 4 {
+        return trimmed.chars().take(48).collect();
+    }
+    if let Some(first) = commands.first() {
+        let desc = first.description.trim();
+        if !desc.is_empty() {
+            return desc.chars().take(48).collect();
+        }
+    }
+    tr("多步排查清单").to_owned()
+}
+
+pub(super) fn display_plan_result(result: &str) -> String {
+    if let Some(rest) = result.strip_prefix("Exit ") {
+        format!("{} {rest}", tr("退出码"))
+    } else {
+        crate::i18n::error(result)
+    }
+}
+
+pub(super) struct PendingToolAction {
+    pub id: Uuid,
+    pub call: AiToolCall,
+    pub command_input: Option<Entity<InputState>>,
+    pub selected_switch_id: Option<String>,
+    pub available_switches: Vec<SwitchActionInfo>,
+    pub diff_preview: Option<String>,
+    pub loading_diff: bool,
+    pub risky: bool,
+    pub elevated: bool,
+    pub production: bool,
+    pub can_session_allow_ro_priv: bool,
+    pub connection_id: Option<String>,
+    pub host_name: String,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Turn {
+    pub id: Uuid,
+    pub user_prompt: String,
+    pub attached_snippet: Option<String>,
+    pub attached_images: Vec<String>,
+    pub skill_id: Option<String>,
+    pub skill_badge: Option<String>,
+    pub context_chips: Vec<String>,
+    pub knowledge_refs: Vec<KnowledgeRef>,
+    pub refs_expanded: bool,
+    pub steps: Vec<TurnStep>,
+    pub process_expanded: bool,
+    pub channel: AiExecutionChannel,
+    pub streaming_text: String,
+    pub final_answer: Option<String>,
+    pub memory_proposal: Option<String>,
+    pub inline_plan: Option<InlinePlan>,
+    pub status: TurnStatus,
+    pub react_steps: usize,
+    pub step_budget: usize,
+    pub last_usage: Option<TokenUsage>,
+    pub error: Option<String>,
+    pub compacted: bool,
+}
+
+impl Turn {
+    pub(super) fn new_user_turn(
+        prompt: String,
+        attached_snippet: Option<String>,
+        attached_images: Vec<String>,
+        skill_id: Option<String>,
+        skill_badge: Option<String>,
+        context_chips: Vec<String>,
+        channel: AiExecutionChannel,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            user_prompt: prompt,
+            attached_snippet,
+            attached_images,
+            skill_id,
+            skill_badge,
+            context_chips,
+            knowledge_refs: Vec::new(),
+            refs_expanded: false,
+            steps: Vec::new(),
+            process_expanded: true,
+            channel,
+            streaming_text: String::new(),
+            final_answer: None,
+            memory_proposal: None,
+            inline_plan: None,
+            status: TurnStatus::Thinking,
+            react_steps: 0,
+            step_budget: DEFAULT_STEP_BUDGET,
+            last_usage: None,
+            error: None,
+            compacted: false,
+        }
+    }
+
+    pub(super) fn tool_count(&self) -> usize {
+        self.steps
+            .iter()
+            .filter(|step| matches!(step, TurnStep::Tool(_)))
+            .count()
+    }
+
+    pub(super) fn failed_tool_count(&self) -> usize {
+        self.steps
+            .iter()
+            .filter(|step| {
+                matches!(
+                    step,
+                    TurnStep::Tool(ToolRun {
+                        state: ToolRunState::Failed,
+                        ..
+                    })
+                )
+            })
+            .count()
+    }
+
+    pub(super) fn total_tool_duration_ms(&self) -> u64 {
+        self.steps
+            .iter()
+            .filter_map(|step| match step {
+                TurnStep::Tool(run) => Some(run.running_elapsed_ms()),
+                TurnStep::Thought { .. } => None,
+            })
+            .sum()
+    }
+
+    pub(super) fn has_running_tool(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step, TurnStep::Tool(run) if run.state == ToolRunState::Running))
+    }
+
+    pub(super) fn first_compactable_tool(&self) -> bool {
+        self.steps.iter().any(|step| {
+            matches!(
+                step,
+                TurnStep::Tool(run)
+                    if !run.compacted
+                        && run.state != ToolRunState::Running
+                        && run.output.chars().count() > 180
+            )
+        }) || self
+            .inline_plan
+            .as_ref()
+            .is_some_and(|plan| !self.compacted && !plan.pending())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ArchivedChat {
+    pub id: Uuid,
+    pub title: String,
+    pub meta: String,
+    pub turns: Vec<Turn>,
+}
+
+#[derive(Default)]
+pub(super) struct SavedScopeState {
+    pub turns: Vec<Turn>,
+    pub pending_action: Option<PendingToolAction>,
+    pub pending_turn_id: Option<Uuid>,
+    pub session_allow_ro_priv: bool,
+    pub draft: String,
+    pub skill: Option<String>,
+    pub attached_snippet: Option<String>,
+    pub context_chips: Vec<ContextChip>,
+    pub manual_knowledge_refs: Vec<KnowledgeRef>,
+    pub attachments: Vec<kun_core::ai::Attachment>,
+}
+
+// Capture the initiating host's policy before switching views. Changing
+// another host's controls must never authorize a tool already in flight.
+#[derive(Clone, Copy)]
+pub(super) struct TurnPolicy {
+    pub mode: kun_core::ai::AiPolicyMode,
+    pub allow_privilege: bool,
+    pub guard_production: bool,
+    pub include_terminal: bool,
+}
+
+impl From<&super::Copilot> for TurnPolicy {
+    fn from(panel: &super::Copilot) -> Self {
+        Self {
+            mode: panel.policy_mode,
+            allow_privilege: panel.allow_privilege_escalation,
+            guard_production: panel.production_guard,
+            include_terminal: panel.include_terminal,
+        }
+    }
+}
+
+pub(super) struct ActiveExecution {
+    pub policy: TurnPolicy,
+    pub turn_id: Uuid,
+    pub connection_id: Option<String>,
+    pub host_name: String,
+    pub production: bool,
+    pub switches: Vec<SwitchActionInfo>,
+    pub llm_abort: Option<tokio::task::AbortHandle>,
+    pub tool_cancel: Option<Arc<AtomicBool>>,
+    pub tool_abort: Option<tokio::task::AbortHandle>,
+    pub tool_queue: VecDeque<AiToolCall>,
+    pub active_trace_id: Option<Uuid>,
+    pub terminal: Option<TerminalTarget>,
+    pub pty_running: bool,
+}
+
+impl ActiveExecution {
+    pub(super) fn new(
+        policy: TurnPolicy,
+        turn_id: Uuid,
+        connection_id: Option<String>,
+        host_name: String,
+        production: bool,
+        switches: Vec<SwitchActionInfo>,
+        terminal: Option<TerminalTarget>,
+    ) -> Self {
+        Self {
+            policy,
+            turn_id,
+            connection_id,
+            host_name,
+            production,
+            switches,
+            llm_abort: None,
+            tool_cancel: None,
+            tool_abort: None,
+            tool_queue: VecDeque::new(),
+            active_trace_id: None,
+            terminal,
+            pty_running: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ContextChipKind {
+    TerminalTail,
+    TerminalSelection,
+    HostMemory,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ContextChip {
+    pub id: String,
+    pub label: String,
+    pub kind: ContextChipKind,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct AutocompleteEntry {
+    pub label: String,
+    pub subtitle: String,
+    pub action: AutocompleteAction,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum AutocompleteAction {
+    Skill { id: String },
+    Context { chip: ContextChip },
+    Knowledge { ref_item: KnowledgeRef },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum AutocompleteKind {
+    Slash,
+    At,
+}
+
+/// Format a tool output cleanly with head/tail clipping so long outputs stay within budget.
+pub(super) fn truncate_middle(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars || max_chars < 40 {
+        return text.to_owned();
+    }
+    let head_len = max_chars * 2 / 3;
+    let tail_len = max_chars.saturating_sub(head_len + 24);
+    let head: String = text.chars().take(head_len).collect();
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(tail_len)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{head}\n… (truncated {total} -> {max_chars} chars) …\n{tail}")
+}
+
+fn summarize_completed_turn_tools(turn: &Turn) -> Option<String> {
+    let tools: Vec<&ToolRun> = turn
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            TurnStep::Tool(run) => Some(run),
+            TurnStep::Thought { .. } => None,
+        })
+        .collect();
+    if tools.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for run in tools.iter().take(10) {
+        let status = match run.state {
+            ToolRunState::Succeeded => "ok",
+            ToolRunState::Failed => "failed",
+            ToolRunState::Rejected => "rejected",
+            ToolRunState::Cancelled => "cancelled",
+            ToolRunState::Running => "running",
+        };
+        let snippet: String = run
+            .output
+            .lines()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" | ")
+            .chars()
+            .take(180)
+            .collect();
+        lines.push(format!(
+            "- [{}] {} (cmd: `{}` exit={:?}): {}",
+            status,
+            run.title,
+            run.command_or_target.chars().take(100).collect::<String>(),
+            run.exit_code,
+            redact(&snippet)
+        ));
+    }
+    Some(truncate_middle(
+        &lines.join("\n"),
+        MAX_HISTORY_TURN_SUMMARY_CHARS,
+    ))
+}
+
+/// Build token-budgeted LLM history from the unified Turn timeline.
+/// Keeps recent prior turns compact while retaining the active turn's exact
+/// tool calls and observations so the agent never forgets earlier steps.
+pub(super) fn build_llm_history(
+    turns: &[Turn],
+    active_turn_id: Uuid,
+    include_active_steps: bool,
+) -> Vec<Message> {
+    let mut messages = Vec::new();
+    let prior_turns: Vec<&Turn> = turns
+        .iter()
+        .filter(|turn| turn.id != active_turn_id)
+        .collect();
+    let start = prior_turns.len().saturating_sub(6);
+
+    for turn in &prior_turns[start..] {
+        let mut user_content = redact(&turn.user_prompt);
+        if let Some(snippet) = &turn.attached_snippet {
+            user_content.push_str(&format!("\n\n```\n{}\n```", redact(snippet)));
+        }
+        messages.push(Message {
+            role: "user".into(),
+            content: user_content,
+        });
+        if let Some(tool_summary) = summarize_completed_turn_tools(turn) {
+            messages.push(Message {
+                role: "tool".into(),
+                content: format!("Prior turn tool summary:\n{tool_summary}"),
+            });
+        }
+        if let Some(answer) = &turn.final_answer
+            && !answer.trim().is_empty()
+        {
+            messages.push(Message {
+                role: "assistant".into(),
+                content: truncate_middle(&redact(answer), 2_000),
+            });
+        }
+    }
+
+    if include_active_steps
+        && let Some(active) = turns.iter().find(|turn| turn.id == active_turn_id)
+    {
+        let mut active_user = redact(&active.user_prompt);
+        if let Some(snippet) = &active.attached_snippet {
+            active_user.push_str(&format!("\n\n```\n{}\n```", redact(snippet)));
+        }
+        messages.push(Message {
+            role: "user".into(),
+            content: active_user,
+        });
+
+        let tool_indices: Vec<usize> = active
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, step)| matches!(step, TurnStep::Tool(_)).then_some(idx))
+            .collect();
+        let full_from = tool_indices.len().saturating_sub(2);
+        let mut used_budget = 0usize;
+
+        for (step_idx, step) in active.steps.iter().enumerate() {
+            match step {
+                TurnStep::Thought { text, .. } => {
+                    if !text.trim().is_empty() {
+                        messages.push(Message {
+                            role: "assistant".into(),
+                            content: truncate_middle(&redact(text), 600),
+                        });
+                    }
+                }
+                TurnStep::Tool(run) => {
+                    if run.state == ToolRunState::Running {
+                        continue;
+                    }
+                    let tool_pos = tool_indices
+                        .iter()
+                        .position(|&idx| idx == step_idx)
+                        .unwrap_or(0);
+                    let remaining = MAX_TURN_OBS_BUDGET_CHARS.saturating_sub(used_budget);
+                    let cap = if run.compacted {
+                        220
+                    } else if tool_pos >= full_from {
+                        MAX_SINGLE_TOOL_OBS_CHARS.min(remaining.max(220))
+                    } else {
+                        650.min(remaining.max(220))
+                    };
+                    let body = truncate_middle(&redact(&run.output), cap);
+                    used_budget = used_budget.saturating_add(body.chars().count());
+                    let obs = format!(
+                        "Tool `{}` ({}) [state={:?}, exit_code={:?}, switched_user={:?}]:\n{}",
+                        run.tool_name,
+                        run.command_or_target,
+                        run.state,
+                        run.exit_code,
+                        run.switched_user,
+                        body
+                    );
+                    messages.push(Message {
+                        role: "tool".into(),
+                        content: obs,
+                    });
+                }
+            }
+        }
+    }
+    messages
+}
+
+/// Compact verbose completed tool outputs across all turns to free context tokens.
+/// Returns the approximate number of characters freed.
+pub(super) fn compact_turns_outputs(turns: &mut [Turn]) -> usize {
+    let mut freed = 0usize;
+    for turn in turns {
+        let mut changed = false;
+        for step in &mut turn.steps {
+            if let TurnStep::Tool(run) = step
+                && !run.compacted
+                && run.state != ToolRunState::Running
+            {
+                let before = run.output.chars().count();
+                if before > 200 {
+                    run.output = truncate_middle(&run.output, 180);
+                    freed += before.saturating_sub(run.output.chars().count());
+                }
+                run.compacted = true;
+                changed = true;
+            }
+        }
+        if turn.inline_plan.as_ref().is_some_and(|plan| !plan.pending()) && !turn.compacted {
+            changed = true;
+        }
+        if changed {
+            turn.compacted = true;
+        }
+    }
+    freed
+}
+
+pub(super) fn format_duration_ms(ms: u64) -> String {
+    if ms >= 1_000 {
+        format!("{:.1}s", ms as f64 / 1_000.0)
+    } else {
+        format!("{ms}ms")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_llm_history_keeps_active_tool_outputs_without_dropping_context() {
+        let mut turn = Turn::new_user_turn(
+            "check host".into(),
+            None,
+            vec![],
+            None,
+            None,
+            vec![],
+            AiExecutionChannel::BackgroundSsh,
+        );
+        turn.steps.push(TurnStep::Thought {
+            text: "Running structured check first.".into(),
+        });
+        turn.steps.push(TurnStep::Tool(ToolRun {
+            id: Uuid::new_v4(),
+            tool_name: "check_server".into(),
+            title: "结构化体检".into(),
+            command_or_target: "check_server".into(),
+            switched_user: None,
+            state: ToolRunState::Succeeded,
+            started_at: None,
+            exit_code: Some(0),
+            duration_ms: Some(1200),
+            output: "load 3.41, mclcm failed".into(),
+            backup_path: None,
+            expanded: false,
+            compacted: false,
+        }));
+        let history = build_llm_history(&[turn.clone()], turn.id, true);
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[0].role, "user");
+        assert_eq!(history[1].role, "assistant");
+        assert_eq!(history[2].role, "tool");
+        assert!(history[2].content.contains("load 3.41, mclcm failed"));
+    }
+
+    #[test]
+    fn semantic_plan_title_avoids_bare_summary_label() {
+        let cmds = vec![SuggestedCommand {
+            description: "检查 mclcm 服务日志".into(),
+            command: "journalctl -u mclcm -n 50".into(),
+        }];
+        assert_eq!(semantic_plan_title("总结", &cmds), "检查 mclcm 服务日志");
+        assert_eq!(
+            semantic_plan_title("排查 mclcm 203/EXEC 异常", &cmds),
+            "排查 mclcm 203/EXEC 异常"
+        );
+    }
+
+    #[test]
+    fn compact_turns_reduces_verbose_tool_outputs() {
+        let mut turn = Turn::new_user_turn(
+            "inspect".into(),
+            None,
+            vec![],
+            None,
+            None,
+            vec![],
+            AiExecutionChannel::BackgroundSsh,
+        );
+        turn.steps.push(TurnStep::Tool(ToolRun {
+            id: Uuid::new_v4(),
+            tool_name: "exec_command".into(),
+            title: "logs".into(),
+            command_or_target: "cat /var/log/app.log".into(),
+            switched_user: None,
+            state: ToolRunState::Succeeded,
+            started_at: None,
+            exit_code: Some(0),
+            duration_ms: Some(200),
+            output: "line\n".repeat(400),
+            backup_path: None,
+            expanded: false,
+            compacted: false,
+        }));
+        let freed = compact_turns_outputs(std::slice::from_mut(&mut turn));
+        assert!(freed > 1000);
+        assert!(turn.compacted);
+    }
+}

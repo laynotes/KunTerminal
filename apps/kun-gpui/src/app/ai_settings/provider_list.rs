@@ -1,7 +1,9 @@
 //! The list reflects saved providers only. Drafts live in the editor.
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button as NativeButton, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
     Anchor, AnyElement, App, Context, FontWeight, SharedString, WeakEntity, Window, div,
@@ -50,11 +52,14 @@ pub(super) fn render(
     // configs. An untouched profile should have no placeholder row.
     if !catalog.has_configured_api() {
         return div()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .items_center()
+            .justify_center()
             .gap(px(10.))
-            .py(px(24.))
+            .p(px(24.))
             .text_xs()
             .text_color(theme.secondary_text())
             .child(t("尚未添加 API 提供商", "No API providers yet"))
@@ -64,31 +69,39 @@ pub(super) fn render(
 
     let providers = catalog.api_providers();
     let active_id = catalog.active_api_id();
-    div()
-        .min_w_0()
+    let header = div()
+        .id("ai-provider-list-header")
+        .test_support()
+        .flex_shrink_0()
+        .px(px(14.))
+        .pt(px(10.))
+        .pb(px(6.))
         .flex()
-        .flex_col()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
         .gap(px(6.))
         .child(
             div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.secondary_text())
-                        .child(format!(
-                            "{} ({})",
-                            t("已配置的提供商", "Configured providers"),
-                            providers.len()
-                        )),
-                )
-                .child(add),
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.secondary_text())
+                .child(format!(
+                    "{} ({})",
+                    t("已配置的提供商", "Configured providers"),
+                    providers.len()
+                )),
         )
+        .child(add);
+    let rows = div()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .px(px(14.))
+        .pb(px(14.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
         .children(providers.iter().map(|provider| {
             let active = catalog.using_openai() && active_id.as_ref() == Some(&provider.id);
             let model = if active && !catalog.current.openai_model.trim().is_empty() {
@@ -97,7 +110,16 @@ pub(super) fn render(
                 provider.models.first().map(String::as_str).unwrap_or("")
             };
             provider_row(provider, model, active, form, app, theme, catalog.saving)
-        }))
+        }));
+    div()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(rows.overflow_y_scrollbar().id("ai-provider-list-scroll"))
         .into_any_element()
 }
 
@@ -259,6 +281,7 @@ fn provider_row(
     };
 
     div()
+        .flex_shrink_0()
         .flex()
         .flex_wrap()
         .justify_end()

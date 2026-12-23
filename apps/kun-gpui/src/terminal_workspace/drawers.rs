@@ -54,6 +54,13 @@ impl Drawer {
         }
     }
 
+    fn min_width(self) -> f32 {
+        match self {
+            Self::Ai => 340.,
+            Self::Forwards | Self::History | Self::Commands => 300.,
+        }
+    }
+
     fn preference(self, widths: &mut PanelWidths) -> &mut f32 {
         match self {
             Self::Forwards => &mut widths.forwards_width,
@@ -66,11 +73,17 @@ impl Drawer {
 
 pub(super) struct Resize(Drawer);
 
-fn constrained(width: f32, available: f32) -> f32 {
+fn constrained_for(kind: Drawer, width: f32, available: f32) -> f32 {
     // Preserve the saved width when the window is temporarily smaller.
+    let min_w = kind.min_width();
     width
         .round()
-        .clamp(300., (available - 185.).clamp(300., 600.))
+        .clamp(min_w, (available - 185.).clamp(min_w, 600.))
+}
+
+#[cfg(test)]
+fn constrained(width: f32, available: f32) -> f32 {
+    constrained_for(Drawer::Commands, width, available)
 }
 
 impl TerminalWorkspace {
@@ -112,7 +125,9 @@ impl TerminalWorkspace {
         match target {
             Some(Drawer::Commands) => self.focus_command_search(window, cx),
             Some(Drawer::History) => self.focus_history_search(window, cx),
-            Some(Drawer::Ai) => self.focus_ai_input(window, cx),
+            Some(Drawer::Ai) => self
+                .ai_panel
+                .update(cx, |panel, cx| panel.focus_ai_input(window, cx)),
             Some(Drawer::Forwards) => window.focus(&self.drawer_focus, cx),
             None => self.focus_active_terminal(window, cx),
         }
@@ -128,7 +143,8 @@ impl TerminalWorkspace {
         let kind = event.drag(cx).0;
         if self.drawer == Some(kind) {
             let width = f32::from(event.bounds.right() - event.event.position.x);
-            *kind.preference(&mut self.widths) = constrained(width, event.bounds.size.width.into());
+            *kind.preference(&mut self.widths) =
+                constrained_for(kind, width, event.bounds.size.width.into());
             cx.notify();
         }
     }
@@ -156,11 +172,17 @@ impl TerminalWorkspace {
                 continue;
             }
             let mut widths = self.widths;
-            let width = constrained(*kind.preference(&mut widths), available);
+            let width = constrained_for(kind, *kind.preference(&mut widths), available);
             let panel = match kind {
                 Drawer::Commands => self.render_commands_panel(width, theme, open, cx),
                 Drawer::Forwards => self.render_port_forward_panel(width, theme, open, window, cx),
-                Drawer::Ai => self.render_ai_panel(width, theme, open, cx),
+                Drawer::Ai => {
+                    let host = ai::AiHost::terminal(self.focused_pane_entity().as_ref(), cx);
+                    self.ai_panel.update(cx, |panel, cx| {
+                        panel.mount(host, width, theme, open, window, cx);
+                    });
+                    self.ai_panel.clone().into_any_element()
+                }
                 Drawer::History => self.render_history_panel(width, open, theme, cx),
             };
             if !open {
@@ -227,7 +249,11 @@ impl TerminalWorkspace {
                             {
                                 if ws.forwards_visible() && ws.dismiss_forward_delete() {
                                     cx.notify();
-                                } else {
+                                } else if ws.drawer != Some(Drawer::Ai)
+                                    || !ws
+                                        .ai_panel
+                                        .update(cx, |panel, cx| panel.handle_ai_escape(cx))
+                                {
                                     ws.set_drawer(None, window, cx);
                                 }
                                 cx.stop_propagation();
@@ -252,4 +278,6 @@ fn narrow_window_does_not_replace_a_preferred_drawer_width() {
     assert_eq!(constrained(saved.ai_width, 1000.), 380.);
     assert_eq!(constrained(850., 1200.), 600.);
     assert_eq!(constrained(50., 560.), 300.);
+    assert_eq!(constrained_for(Drawer::Ai, 50., 560.), 340.);
+    assert_eq!(constrained_for(Drawer::Ai, saved.ai_width, 1000.), 380.);
 }

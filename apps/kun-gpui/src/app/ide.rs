@@ -1,3 +1,7 @@
+#[cfg(test)]
+mod ai_tests;
+mod identity;
+
 use crate::feedback::Timed;
 use std::sync::Arc;
 
@@ -7,13 +11,15 @@ use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, FocusHandle, PromptLevel, ScrollHandle, Window,
 };
 use kun_core::CoreError;
+use kun_core::ai::SwitchActionInfo;
 use kun_core::sftp::{Directory, RemotePath, SftpConnection};
-use kun_proto::{Connection, SessionInfo};
+use kun_proto::{Connection, CustomCommand, SessionInfo};
 use kun_terminal::{PtyEvent, TerminalTransport};
 
 use super::connections::ConnectedProfiles;
 use super::{Feedback, KunTerminalApp};
-use crate::terminal_view::{TerminalSessionStatus, TerminalView};
+use crate::terminal_view::{AfterInject, TerminalSessionStatus, TerminalView};
+use identity::FileIdentity;
 
 #[derive(Clone)]
 pub(crate) enum IdeAction {
@@ -29,10 +35,15 @@ pub(crate) enum IdeAction {
     Refresh(RemotePath),
     CopyPath(RemotePath),
     Save,
+    SwitchFiles(String, Option<SwitchActionInfo>),
+    SwitchTerminal(String, SwitchActionInfo),
+    SyncDirectory(String),
     Terminal,
     CloseTerminal,
     ToggleExplorer,
     ResizeExplorer(f32),
+    ToggleAi,
+    ResizeAi(f32),
     ResizeTerminal(f32),
     Prompt(IdePromptKind),
     Apply,
@@ -81,6 +92,7 @@ pub(crate) struct IdeState {
     pub profile: Option<Connection>,
     client: Option<Arc<SftpConnection>>,
     pub user: String,
+    pub file_switch: Option<SwitchActionInfo>,
     pub root: Option<RemotePath>,
     pub folders: Vec<IdeFolder>,
     pub documents: Vec<IdeDocument>,
@@ -102,6 +114,8 @@ pub(crate) struct IdeLayout {
     pub terminal_collapsed: bool,
     pub explorer_width: f32,
     pub terminal_height: f32,
+    pub ai_collapsed: bool,
+    pub ai_width: f32,
 }
 
 impl Default for IdeLayout {
@@ -111,12 +125,18 @@ impl Default for IdeLayout {
             terminal_collapsed: true,
             explorer_width: 260.0,
             terminal_height: 250.0,
+            ai_collapsed: true,
+            ai_width: 400.,
         }
     }
 }
 
 impl IdeState {
-    pub fn new(window: &mut Window, cx: &mut Context<KunTerminalApp>) -> Self {
+    pub fn new(
+        panels: crate::persistence::PanelWidths,
+        window: &mut Window,
+        cx: &mut Context<KunTerminalApp>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx));
         crate::i18n::placeholder(&search, "搜索服务器…", window, cx);
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
@@ -127,6 +147,11 @@ impl IdeState {
         .detach();
         Self {
             host_search: Some(search),
+            layout: IdeLayout {
+                ai_collapsed: panels.ide_ai_collapsed,
+                ai_width: panels.ide_ai_width,
+                ..Default::default()
+            },
             ..Self::default()
         }
     }
@@ -253,6 +278,31 @@ impl KunTerminalApp {
                 self.ide.layout.explorer_collapsed = !self.ide.layout.explorer_collapsed;
                 self.ide.reveal_active_tab();
             }
+            IdeAction::ToggleAi => {
+                self.ide.layout.ai_collapsed = !self.ide.layout.ai_collapsed;
+                if self.ide.layout.ai_collapsed {
+                    if let Some(doc) = self
+                        .ide
+                        .documents
+                        .iter()
+                        .find(|doc| self.ide.active.as_ref() == Some(&doc.path))
+                    {
+                        cx.focus_view(&doc.editor, window);
+                    } else {
+                        window.focus(&self.root_focus, cx);
+                    }
+                } else {
+                    let panel = self.terminal_workspace.read(cx).ai_panel.clone();
+                    panel.update(cx, |panel, cx| panel.focus_ai_input(window, cx));
+                }
+                self.ide.reveal_active_tab();
+                self.record_layout(cx);
+            }
+            IdeAction::ResizeAi(width) => {
+                self.ide.layout.ai_width = width;
+                self.ide.reveal_active_tab();
+                self.record_layout(cx);
+            }
             IdeAction::ResizeExplorer(width) => {
                 self.ide.layout.explorer_width = width;
                 self.ide.reveal_active_tab();
@@ -272,6 +322,21 @@ impl KunTerminalApp {
                 {
                     self.begin_ide_request(&id, true, window, cx);
                 }
+            }
+            IdeAction::SwitchFiles(host, action) if !self.ide.busy => {
+                if self.ide.profile.as_ref().is_some_and(|p| p.id == host) {
+                    self.switch_file_identity(
+                        action.map_or(FileIdentity::Login, FileIdentity::Saved),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            IdeAction::SwitchTerminal(session, action) if !self.ide.busy => {
+                self.sync_ide_terminal(&session, Some(action), window, cx);
+            }
+            IdeAction::SyncDirectory(session) if !self.ide.busy => {
+                self.sync_ide_terminal(&session, None, window, cx);
             }
             IdeAction::CloseTerminal => {
                 if let Some(terminal) = self.ide.terminal.take() {
@@ -331,25 +396,42 @@ impl KunTerminalApp {
         info: SessionInfo,
         transport: Arc<dyn TerminalTransport>,
         rx: async_channel::Receiver<PtyEvent>,
+        login: Result<Option<CustomCommand>, CoreError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(profile) = self
+            .ide
+            .profile
+            .as_ref()
+            .filter(|p| p.id == info.connection_id)
+        else {
+            let _ = self.backend.close_session(&info.id);
+            self.ide
+                .feedback(false, "SSH 连接配置已移除或目标已更改，请重新连接。", cx);
+            return;
+        };
         let backend = self.backend.clone();
         let size = self.config_info.state.settings.terminal_font_size as f32;
         let font = self.config_info.state.settings.terminal_font_family.clone();
         let theme = self.active_skin;
         // Read the live alias list so aliases created in this session apply to
         // a newly opened IDE terminal on the server too.
-        let aliases = cx
-            .try_global::<crate::persistence::DesktopRuntime>()
-            .map(|runtime| runtime.config.load_readonly().state.commands.aliases)
-            .unwrap_or_default();
+        let config = self.config_store.load_readonly().state;
+        let group = config
+            .connections
+            .iter()
+            .find(|p| self.ide.matches_host(p))
+            .map(|p| p.group.as_str());
+        let aliases =
+            kun_proto::effective_aliases(&config.commands.aliases, Some(&profile.id), group);
         let terminal = cx.new(|cx| {
+            let pane = format!("ide-terminal-{}", info.id);
             let mut terminal = TerminalView::new(
                 info.id,
-                "ide-terminal".into(),
+                pane,
                 info.name,
-                None,
+                Some(profile.id.clone()),
                 transport,
                 theme,
                 size,
@@ -359,8 +441,14 @@ impl KunTerminalApp {
             terminal.shell = info.shell;
             terminal.start_output(rx, false, cx);
             terminal.set_font_family(&font, cx);
-            let effective = kun_proto::effective_aliases(&aliases, None, None);
-            terminal.start_session_aliases(&effective, None, cx);
+            let after = match login {
+                Ok(command) => command.map(AfterInject::Login),
+                Err(err) => {
+                    terminal.notice(&crate::i18n::error(&err), cx);
+                    None
+                }
+            };
+            terminal.start_session_aliases(&aliases, after, cx);
             if !backend.is_daemon() {
                 terminal.set_close_on_drop(Arc::clone(&backend));
             }
@@ -372,6 +460,17 @@ impl KunTerminalApp {
         });
         let focus = terminal.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
+        let mut last_user = None;
+        let mut last_status = terminal.read(cx).status;
+        cx.observe(&terminal, move |_, terminal, cx| {
+            let view = terminal.read(cx);
+            if last_status != view.status || last_user.as_deref() != view.reported_user() {
+                last_status = view.status;
+                last_user = view.reported_user().map(str::to_owned);
+                cx.notify();
+            }
+        })
+        .detach();
         self.ide.terminal = Some(terminal);
         self.ide.layout.terminal_collapsed = false;
         cx.notify();
@@ -680,11 +779,6 @@ impl KunTerminalApp {
     }
 
     fn ide_prompt(&mut self, kind: IdePromptKind, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(kind, IdePromptKind::User) && self.ide.documents.iter().any(|doc| doc.dirty(cx))
-        {
-            self.ide.feedback(false, "请先保存或关闭修改过的文件。", cx);
-            return;
-        }
         let return_focus = window.focused(cx);
         let focus = cx.focus_handle();
         let input = (!matches!(kind, IdePromptKind::Delete(..))).then(|| {
@@ -704,7 +798,7 @@ impl KunTerminalApp {
             input
         });
         let password = matches!(kind, IdePromptKind::User).then(|| {
-            let input = cx.new(|cx| InputState::new(window, cx));
+            let input = cx.new(|cx| InputState::new(window, cx).masked(true));
             crate::i18n::placeholder(&input, "sudo 口令（可选）", window, cx);
             input
         });
@@ -776,92 +870,55 @@ impl KunTerminalApp {
             }
             return;
         }
-        let password = prompt
-            .password
-            .as_ref()
-            .map(|input| input.read(cx).value().to_string())
-            .unwrap_or_default();
-        let keepalive = self.config_info.state.settings.keepalive;
-        let root = self.ide.root.clone();
-        let store = self.config_store.clone();
-        let backend = self.backend.clone();
+        if matches!(prompt.kind, IdePromptKind::User) {
+            let identity = if profile.username == name {
+                FileIdentity::Login
+            } else {
+                let password = prompt
+                    .password
+                    .as_ref()
+                    .map(|input| input.read(cx).value().to_string())
+                    .unwrap_or_default();
+                FileIdentity::Temporary { name, password }
+            };
+            self.switch_file_identity(identity, window, cx);
+            return;
+        }
         self.ide.busy = true;
         let work = cx.background_spawn(async move {
-            enum ResultValue {
-                Changed(RemotePath),
-                User(SftpConnection, String, Directory<RemotePath>),
+            match prompt.kind {
+                IdePromptKind::Navigate | IdePromptKind::User => unreachable!("handled above"),
+                IdePromptKind::NewFile(parent) => {
+                    if name.is_empty()
+                        || name == "."
+                        || name == ".."
+                        || name.contains(['/', '\\', '\n', '\r', '\0'])
+                    {
+                        return Err(CoreError::Validation("请输入有效的文件名。".into()));
+                    }
+                    client.write_text_file(&parent.join(name), "", None)?;
+                    Ok(parent)
+                }
+                IdePromptKind::NewFolder(parent) => {
+                    client.create_remote_dir(&parent, &name)?;
+                    Ok(parent)
+                }
+                IdePromptKind::Rename(path, _) => {
+                    client.rename(&path, &name)?;
+                    Ok(remote_parent(&path))
+                }
+                IdePromptKind::Delete(path, _) => {
+                    client.delete(client.preview_delete(std::slice::from_ref(&path))?)?;
+                    Ok(remote_parent(&path))
+                }
             }
-            let result = (|| -> Result<ResultValue, CoreError> {
-                match prompt.kind {
-                    IdePromptKind::Navigate => unreachable!("navigation handled above"),
-                    IdePromptKind::User => {
-                        let (profile, hops) = store.resolve_ssh_route_with_secrets(profile)?;
-                        let client = if profile.username == name {
-                            backend.open_sftp_with_hops(&profile, &hops, keepalive)?
-                        } else {
-                            SftpConnection::connect_as_with_hops(
-                                &profile,
-                                &hops,
-                                keepalive,
-                                &kun_core::default_known_hosts_path(),
-                                &name,
-                                &password,
-                            )?
-                        };
-                        let directory =
-                            client.list(&root.unwrap_or_else(|| RemotePath::from(".")))?;
-                        Ok(ResultValue::User(client, name, directory))
-                    }
-                    IdePromptKind::NewFile(parent) => {
-                        if name.is_empty()
-                            || name == "."
-                            || name == ".."
-                            || name.contains(['/', '\\', '\n', '\r', '\0'])
-                        {
-                            return Err(CoreError::Validation("请输入有效的文件名。".into()));
-                        }
-                        client.write_text_file(&parent.join(name), "", None)?;
-                        Ok(ResultValue::Changed(parent))
-                    }
-                    IdePromptKind::NewFolder(parent) => {
-                        client.create_remote_dir(&parent, &name)?;
-                        Ok(ResultValue::Changed(parent))
-                    }
-                    IdePromptKind::Rename(path, _) => {
-                        client.rename(&path, &name)?;
-                        Ok(ResultValue::Changed(remote_parent(&path)))
-                    }
-                    IdePromptKind::Delete(path, _) => {
-                        client.delete(client.preview_delete(std::slice::from_ref(&path))?)?;
-                        Ok(ResultValue::Changed(remote_parent(&path)))
-                    }
-                }
-            })();
-            result.map(|value| match value {
-                ResultValue::Changed(parent) => (parent, None),
-                ResultValue::User(client, user, directory) => {
-                    (directory.path.clone(), Some((client, user, directory)))
-                }
-            })
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |app, window, cx| {
                 app.ide.busy = false;
                 match result {
-                    Ok((parent, None)) => app.read_ide_folder(parent, false, window, cx),
-                    Ok((parent, Some((client, user, directory)))) => {
-                        app.ide.client = Some(Arc::new(client));
-                        app.ide.user = user;
-                        app.ide.root = Some(parent);
-                        app.ide.folders = vec![IdeFolder {
-                            directory,
-                            open: true,
-                        }];
-                        app.ide.loading.clear();
-                        app.ide.documents.clear();
-                        app.ide.active = None;
-                    }
+                    Ok(parent) => app.read_ide_folder(parent, false, window, cx),
                     Err(err) => app.ide.feedback(false, err.to_string(), cx),
                 }
                 cx.notify();

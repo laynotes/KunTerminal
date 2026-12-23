@@ -1,0 +1,1188 @@
+//! Chronological Turn timeline renderer with collapsible process groups,
+//! full-width borderless assistant replies, message action bars, and smart scrolling.
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::Icon;
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*, px};
+use kun_core::ai::{AiExecutionChannel, Message};
+use uuid::Uuid;
+
+use super::model::{
+    KnowledgeRefKind, ToolRun, ToolRunState, Turn, TurnStatus, TurnStep, format_duration_ms,
+};
+use super::{AiPanel, ai_notice, render_message, waiting};
+use crate::i18n::tr;
+use crate::theme::KunTheme;
+use crate::views::controls::{icon_tile, micro_button};
+
+impl AiPanel {
+    pub(super) fn render_ai_timeline(
+        &self,
+        session_active: bool,
+        has_selection: bool,
+        has_default_switch: Option<String>,
+        theme: &KunTheme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let state = &self.copilot;
+        let empty = state.turns.is_empty();
+        let scrolled_up = {
+            let scroll = &state.scroll.handle;
+            scroll.max_offset().y + scroll.offset().y > px(80.0)
+        };
+        let running = state.is_active_turn_running();
+
+        let body = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .p(px(12.0))
+            .when(empty, |el| {
+                el.child(self.render_empty_state(
+                    session_active,
+                    has_selection,
+                    has_default_switch,
+                    theme,
+                    cx,
+                ))
+            })
+            .children(
+                state
+                    .turns
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, turn)| self.render_turn(idx, turn, theme, cx)),
+            );
+
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(state.scroll.viewport("ai-transcript", body))
+            .when(scrolled_up, |el| {
+                el.child(
+                    div()
+                        .id("ai-scroll-bottom")
+                        .absolute()
+                        .right(px(14.0))
+                        .bottom(px(10.0))
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme.line)
+                        .bg(theme.surface)
+                        .shadow_md()
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(theme.primary))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .on_click(cx.listener(|ws, _, _, cx| {
+                            ws.copilot.auto_follow_bottom = true;
+                            ws.copilot.unread_below = false;
+                            ws.copilot.scroll.handle.scroll_to_bottom();
+                            cx.notify();
+                        }))
+                        .when(state.unread_below && running, |pill| {
+                            pill.child(div().size(px(6.0)).rounded_full().bg(theme.primary))
+                        })
+                        .child(if state.unread_below && running {
+                            tr("有新输出 ↓")
+                        } else {
+                            tr("↓ 回到底部")
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_empty_state(
+        &self,
+        session_active: bool,
+        has_selection: bool,
+        default_switch: Option<String>,
+        theme: &KunTheme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        div()
+            .pt(px(28.0))
+            .pb(px(12.0))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .items_center()
+            .gap(px(8.0))
+            .child(icon_tile(theme, IconName::Sparkles))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("问问 AI 助手")),
+            )
+            .child(div().text_xs().text_color(theme.secondary_text()).child(
+                if !session_active && self.host.connection_id.is_some() {
+                    tr("已关联主机，可通过后台 SSH 排查。").to_owned()
+                } else if let Some(sw) = default_switch {
+                    format!("{} · {sw}", tr("已关联终端输出与后台通道"))
+                } else {
+                    tr("可引用当前终端输出、后台排查或添加图片").to_owned()
+                },
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .mt(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .when(has_selection, |s| {
+                        s.child(starter_chip(
+                            "ai-starter-selection",
+                            tr("诊断终端选中的报错内容"),
+                            theme,
+                            cx.listener(|ws, _, window, cx| {
+                                ws.attach_terminal_selection(cx);
+                                ws.send_quick_prompt(
+                                    "帮我分析选中的终端报错并给出排查建议",
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ))
+                    })
+                    .when(self.host.connection_id.is_some(), |s| {
+                        s.child(starter_chip(
+                            "ai-starter-health",
+                            tr("一键后台只读体检（CPU / 内存 / 磁盘）"),
+                            theme,
+                            cx.listener(|ws, _, window, cx| {
+                                ws.send_quick_prompt(
+                                    "/health 对当前主机做一次只读健康体检",
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ))
+                        .child(starter_chip(
+                            "ai-starter-nginx",
+                            tr("使用 /nginx502 排查网关与上游故障"),
+                            theme,
+                            cx.listener(|ws, _, window, cx| {
+                                ws.send_quick_prompt(
+                                    "/nginx502 排查 Nginx 502 及上游监听异常",
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ))
+                    })
+                    .when(session_active, |s| {
+                        s.child(starter_chip(
+                            "ai-starter-logs",
+                            tr("分析当前终端最近报错与日志"),
+                            theme,
+                            cx.listener(|ws, _, window, cx| {
+                                ws.send_quick_prompt(
+                                    "/logs 分析当前终端最近的错误输出并排查根因",
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_turn(
+        &self,
+        turn_idx: usize,
+        turn: &Turn,
+        theme: &KunTheme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let turn_id = turn.id;
+        let mut col = div()
+            .id(("ai-turn", turn_idx))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .when(turn_idx > 0, |el| {
+                el.pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.line_soft)
+            });
+
+        // 1. User message anchor bubble
+        col = col.child(
+            div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .child(
+                    div()
+                        .max_w_full()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(10.0))
+                        .border_1()
+                        .border_color(theme.primary.opacity(0.28))
+                        .bg(theme.primary_soft)
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(5.0))
+                                .when_some(turn.skill_badge.clone(), |el, badge| {
+                                    el.child(
+                                        div()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(theme.surface)
+                                            .text_color(theme.accent_text())
+                                            .font_family("monospace")
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(badge),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(12.5))
+                                        .text_color(theme.text)
+                                        .child(turn.user_prompt.clone()),
+                                ),
+                        )
+                        .when(
+                            !turn.context_chips.is_empty()
+                                || turn.attached_snippet.is_some()
+                                || !turn.attached_images.is_empty(),
+                            |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(4.0))
+                                        .children(turn.context_chips.iter().map(|chip| {
+                                            user_meta_chip(chip.clone(), theme)
+                                        }))
+                                        .when(turn.attached_snippet.is_some(), |row| {
+                                            row.child(user_meta_chip(
+                                                tr("终端选中片段").to_owned(),
+                                                theme,
+                                            ))
+                                        })
+                                        .children(
+                                            turn.attached_images
+                                                .iter()
+                                                .map(|name| user_meta_chip(name.clone(), theme)),
+                                        ),
+                                )
+                            },
+                        ),
+                ),
+        );
+
+        // 2. Per-turn Knowledge & Memory references row
+        let active_refs: Vec<_> = turn
+            .knowledge_refs
+            .iter()
+            .filter(|r| !r.ignored)
+            .collect();
+        if !active_refs.is_empty() {
+            let mem_count = active_refs
+                .iter()
+                .filter(|r| r.kind == KnowledgeRefKind::Memory)
+                .count();
+            let doc_count = active_refs
+                .iter()
+                .filter(|r| r.kind == KnowledgeRefKind::Document)
+                .count();
+            let mut summary_parts = Vec::new();
+            if mem_count > 0 {
+                summary_parts.push(tr("主机记忆").to_owned());
+            }
+            if doc_count > 0 {
+                summary_parts.push(format!("{doc_count} {}", tr("篇知识")));
+            }
+            let summary = format!("{}：{}", tr("已参考"), summary_parts.join(" · "));
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id(("ai-refs-toggle", turn_idx))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(theme.secondary_text())
+                            .hover(|s| s.text_color(theme.text))
+                            .on_click(cx.listener(move |ws, _, _, cx| {
+                                if let Some(t) =
+                                    ws.copilot.turns.iter_mut().find(|t| t.id == turn_id)
+                                {
+                                    t.refs_expanded = !t.refs_expanded;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(Icon::new(IconName::FileText).size(px(11.5)))
+                            .child(summary)
+                            .child(
+                                Icon::new(if turn.refs_expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(px(11.5)),
+                            ),
+                    )
+                    .when(turn.refs_expanded, |el| {
+                        el.child(
+                            div()
+                                .p(px(6.0))
+                                .rounded(px(7.0))
+                                .border_1()
+                                .border_color(theme.line_soft)
+                                .bg(theme.canvas)
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .children(active_refs.into_iter().enumerate().map(|(ri, r)| {
+                                    let ref_id = r.id.clone();
+                                    div()
+                                        .p(px(6.0))
+                                        .rounded(px(5.0))
+                                        .bg(theme.surface)
+                                        .border_1()
+                                        .border_color(theme.line_soft)
+                                        .flex()
+                                        .items_start()
+                                        .justify_between()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(1.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .truncate()
+                                                        .child(r.title.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.5))
+                                                        .text_color(theme.secondary_text())
+                                                        .child(r.preview.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            micro_button(
+                                                SharedString::from(format!(
+                                                    "ai-ignore-ref-{turn_idx}-{ri}"
+                                                )),
+                                                tr("忽略此篇"),
+                                            )
+                                            .on_click(cx.listener(move |ws, _, _, cx| {
+                                                if let Some(t) = ws
+                                                    .copilot
+                                                    .turns
+                                                    .iter_mut()
+                                                    .find(|t| t.id == turn_id)
+                                                    && let Some(item) = t
+                                                        .knowledge_refs
+                                                        .iter_mut()
+                                                        .find(|x| x.id == ref_id)
+                                                {
+                                                    item.ignored = true;
+                                                    cx.notify();
+                                                }
+                                            })),
+                                        )
+                                })),
+                        )
+                    }),
+            );
+        }
+
+        // 3. Collapsible Process Group (排查过程)
+        if !turn.steps.is_empty() {
+            col = col.child(self.render_process_group(turn_idx, turn, theme, cx));
+        }
+
+        // 4. Contextual waiting indicator
+        if turn.status == TurnStatus::Thinking && turn.streaming_text.is_empty() {
+            col = col.child(waiting::indicator_with_label(
+                theme,
+                tr("正在分析并规划下一步…"),
+            ));
+        } else if turn.status == TurnStatus::Summarizing && turn.streaming_text.is_empty() {
+            col = col.child(waiting::indicator_with_label(
+                theme,
+                tr("已达步数上限，正在自动汇总阶段性结论…"),
+            ));
+        }
+
+        // 5. Inline approval card, memory proposal card, and refactored InlinePlan card
+        if let Some(approval) = self.render_pending_tool_card(turn_id, theme, cx) {
+            col = col.child(approval);
+        }
+        if let Some(note) = &turn.memory_proposal {
+            col = col.child(self.render_memory_proposal(turn_id, note, theme, cx));
+        }
+        if let Some(plan) = self.render_inline_plan(turn_idx, turn_id, turn, theme, cx) {
+            col = col.child(plan);
+        }
+
+        // 6. Full-width borderless final conclusion (or live streaming buffer)
+        if !turn.streaming_text.is_empty() {
+            col = col.child(render_message(
+                turn_idx * 100 + 99,
+                &Message {
+                    role: "assistant".into(),
+                    content: turn.streaming_text.clone(),
+                },
+                theme,
+                &self.copilot.extensions,
+            ));
+        } else if let Some(answer) = &turn.final_answer {
+            col = col.child(render_message(
+                turn_idx * 100,
+                &Message {
+                    role: "assistant".into(),
+                    content: answer.clone(),
+                },
+                theme,
+                &self.copilot.extensions,
+            ));
+        }
+
+        // 7. Cancelled / Error banner with retry
+        if turn.status == TurnStatus::Cancelled {
+            col = col.child(
+                div()
+                    .px(px(9.0))
+                    .py(px(6.0))
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(theme.line)
+                    .bg(theme.canvas)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.secondary_text())
+                            .child(tr("已中止本轮排查与后台命令。")),
+                    )
+                    .child(
+                        micro_button(
+                            SharedString::from(format!("ai-retry-{turn_idx}")),
+                            tr("重试本轮"),
+                        )
+                        .on_click(cx.listener(move |ws, _, window, cx| {
+                            ws.retry_turn(turn_id, window, cx);
+                        })),
+                    ),
+            );
+        } else if turn.status == TurnStatus::Failed {
+            let msg = turn
+                .error
+                .as_deref()
+                .map(crate::i18n::error)
+                .unwrap_or_else(|| tr("执行失败，请重试。").to_owned());
+            col = col.child(
+                div()
+                    .px(px(9.0))
+                    .py(px(6.0))
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(theme.error_text().opacity(0.35))
+                    .bg(theme.danger_soft)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.error_text())
+                            .child(msg),
+                    )
+                    .child(
+                        micro_button(
+                            SharedString::from(format!("ai-retry-err-{turn_idx}")),
+                            tr("重试"),
+                        )
+                        .on_click(cx.listener(move |ws, _, window, cx| {
+                            ws.retry_turn(turn_id, window, cx);
+                        })),
+                    ),
+            );
+        }
+
+        // 8. Message action bar below completed / step-limit answers
+        if let Some(answer) = &turn.final_answer
+            && matches!(turn.status, TurnStatus::Completed | TurnStatus::StepLimitReached)
+        {
+            let copy_payload = answer.clone();
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0))
+                    .pt(px(2.0))
+                    .child(
+                        micro_button(
+                            SharedString::from(format!("ai-copy-answer-{turn_idx}")),
+                            tr("复制全文"),
+                        )
+                        .icon(IconName::Copy)
+                        .ghost()
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_payload.clone()));
+                            ws.copilot.notice = Some(ai_notice(tr("已复制完整结论"), cx));
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        micro_button(
+                            SharedString::from(format!("ai-regen-{turn_idx}")),
+                            tr("重新生成"),
+                        )
+                        .icon(IconName::RotateCw)
+                        .ghost()
+                        .on_click(cx.listener(move |ws, _, window, cx| {
+                            ws.regenerate_turn(turn_id, window, cx);
+                        })),
+                    )
+                    .child(
+                        micro_button(
+                            SharedString::from(format!("ai-save-mem-{turn_idx}")),
+                            tr("存入主机记忆"),
+                        )
+                        .icon(IconName::Bookmark)
+                        .ghost()
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            ws.save_turn_to_memory(turn_id, cx);
+                        })),
+                    )
+                    .when(turn.status == TurnStatus::StepLimitReached, |bar| {
+                        bar.child(div().flex_1().min_w(px(4.0))).child(
+                            micro_button(
+                                SharedString::from(format!("ai-continue-{turn_idx}")),
+                                tr("继续深入排查 +4 步"),
+                            )
+                            .bg(theme.primary_soft)
+                            .text_color(theme.accent_text())
+                            .on_click(cx.listener(move |ws, _, window, cx| {
+                                ws.continue_turn_budget(turn_id, window, cx);
+                            })),
+                        )
+                    }),
+            );
+        }
+
+        col.into_any_element()
+    }
+
+    fn render_process_group(
+        &self,
+        turn_idx: usize,
+        turn: &Turn,
+        theme: &KunTheme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let turn_id = turn.id;
+        let tool_count = turn.tool_count();
+        let failed_count = turn.failed_tool_count();
+        let total_ms = turn.total_tool_duration_ms();
+        let is_running = turn.has_running_tool() || turn.status == TurnStatus::RunningTool;
+        let channel_label = match turn.channel {
+            AiExecutionChannel::BackgroundSsh => tr("后台 SSH"),
+            AiExecutionChannel::ForegroundPty => tr("当前终端"),
+        };
+
+        let header_title = if let Some(TurnStep::Tool(run)) = turn
+            .steps
+            .iter()
+            .find(|s| matches!(s, TurnStep::Tool(r) if r.state == ToolRunState::Running))
+        {
+            format!("{} · {}", tr("排查中"), run.title)
+        } else if turn.status == TurnStatus::Cancelled {
+            format!("{} · {}", tr("排查过程"), tr("已中止"))
+        } else if tool_count == 0 {
+            tr("思考过程").to_owned()
+        } else if crate::i18n::english() {
+            format!("Inspection · {tool_count} steps")
+        } else {
+            format!("排查过程 · 已完成 {tool_count} 步")
+        };
+
+        div()
+            .flex_shrink_0()
+            .w_full()
+            .min_w_0()
+            .rounded(px(9.0))
+            .border_1()
+            .border_color(if is_running {
+                theme.primary.opacity(0.55)
+            } else {
+                theme.line_soft
+            })
+            .bg(theme.canvas)
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(("ai-proc-head", turn_idx))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(9.0))
+                    .py(px(7.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        if let Some(t) = ws.copilot.turns.iter_mut().find(|t| t.id == turn_id) {
+                            t.process_expanded = !t.process_expanded;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        Icon::new(if turn.process_expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(px(12.0))
+                        .flex_shrink_0()
+                        .text_color(theme.secondary_text()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .truncate()
+                            .child(header_title),
+                    )
+                    .when(failed_count > 0, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded_full()
+                                .bg(theme.danger_soft)
+                                .text_color(theme.error_text())
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(if crate::i18n::english() {
+                                    format!("{failed_count} failed")
+                                } else {
+                                    format!("{failed_count} 项异常")
+                                }),
+                        )
+                    })
+                    .when(tool_count > 0, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.line_soft)
+                                .text_size(px(10.0))
+                                .text_color(theme.secondary_text())
+                                .child(channel_label),
+                        )
+                    })
+                    .when(total_ms > 0, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family("monospace")
+                                .text_size(px(10.5))
+                                .text_color(theme.secondary_text())
+                                .child(format_duration_ms(total_ms)),
+                        )
+                    }),
+            )
+            .when(turn.process_expanded, |el| {
+                el.child(
+                    div()
+                        .border_t_1()
+                        .border_color(theme.line_soft)
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .children(turn.steps.iter().enumerate().map(|(si, step)| match step {
+                            TurnStep::Thought { text, .. } => div()
+                                .flex()
+                                .items_start()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .mt(px(5.0))
+                                        .size(px(6.0))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(theme.line),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .text_size(px(11.5))
+                                        .text_color(theme.secondary_text())
+                                        .child(text.clone()),
+                                )
+                                .into_any_element(),
+                            TurnStep::Tool(run) => {
+                                self.render_tool_run(turn_idx, si, turn_id, run, theme, cx)
+                            }
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_tool_run(
+        &self,
+        turn_idx: usize,
+        step_idx: usize,
+        turn_id: Uuid,
+        run: &ToolRun,
+        theme: &KunTheme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let run_id = run.id;
+        let (icon, color) = match run.state {
+            ToolRunState::Running => (IconName::RefreshCw, theme.accent_text()),
+            ToolRunState::Succeeded => (IconName::CircleCheck, theme.accent_text()),
+            ToolRunState::Failed => (IconName::CircleAlert, theme.error_text()),
+            ToolRunState::Rejected | ToolRunState::Cancelled => {
+                (IconName::X, theme.secondary_text())
+            }
+        };
+        let dur_text = if run.state == ToolRunState::Running {
+            tr("执行中").to_owned()
+        } else {
+            run.duration_ms.map(format_duration_ms).unwrap_or_default()
+        };
+        let cmd_copy = run.command_or_target.clone();
+        let out_copy = run.output.clone();
+        let cmd_rerun = run.command_or_target.clone();
+        let is_exec_cmd = run.tool_name == "exec_command";
+
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .id(SharedString::from(format!("ai-tool-{turn_idx}-{step_idx}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(4.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.surface))
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        if let Some(turn) = ws.copilot.turns.iter_mut().find(|t| t.id == turn_id)
+                            && let Some(TurnStep::Tool(r)) = turn
+                                .steps
+                                .iter_mut()
+                                .find(|s| matches!(s, TurnStep::Tool(x) if x.id == run_id))
+                        {
+                            r.expanded = !r.expanded;
+                            cx.notify();
+                        }
+                    }))
+                    .child(Icon::new(icon).size(px(12.5)).flex_shrink_0().text_color(color))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if run.state == ToolRunState::Failed {
+                                theme.error_text()
+                            } else if matches!(
+                                run.state,
+                                ToolRunState::Cancelled | ToolRunState::Rejected
+                            ) {
+                                theme.secondary_text()
+                            } else {
+                                theme.text
+                            })
+                            .truncate()
+                            .child(run.title.clone()),
+                    )
+                    .when_some(run.switched_user.as_ref(), |el, user| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(4.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(theme.warning_soft)
+                                .text_color(theme.warning_text())
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("→ {user}")),
+                        )
+                    })
+                    .when_some(
+                        run.exit_code
+                            .filter(|&code| code != 0 && run.state == ToolRunState::Failed),
+                        |el, code| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(4.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(theme.danger_soft)
+                                    .text_color(theme.error_text())
+                                    .font_family("monospace")
+                                    .text_size(px(9.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("exit {code}")),
+                            )
+                        },
+                    )
+                    .when(!dur_text.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family("monospace")
+                                .text_size(px(10.0))
+                                .text_color(theme.secondary_text())
+                                .child(dur_text),
+                        )
+                    }),
+            )
+            .when(run.expanded, |el| {
+                el.child(
+                    div()
+                        .ml(px(18.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(theme.line)
+                        .bg(theme.surface)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .px(px(7.0))
+                                .py(px(5.0))
+                                .bg(theme.canvas)
+                                .border_b_1()
+                                .border_color(theme.line_soft)
+                                .font_family("monospace")
+                                .text_size(px(10.5))
+                                .text_color(theme.text)
+                                .child(format!("$ {}", run.command_or_target)),
+                        )
+                        .child(
+                            div()
+                                .px(px(7.0))
+                                .py(px(4.0))
+                                .border_b_1()
+                                .border_color(theme.line_soft)
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(4.0))
+                                .child(
+                                    micro_button(
+                                        SharedString::from(format!(
+                                            "ai-copy-cmd-{turn_idx}-{step_idx}"
+                                        )),
+                                        tr("复制命令"),
+                                    )
+                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            cmd_copy.clone(),
+                                        ));
+                                        ws.copilot.notice =
+                                            Some(ai_notice(tr("已复制命令"), cx));
+                                        cx.notify();
+                                    })),
+                                )
+                                .when(!run.output.is_empty(), |row| {
+                                    row.child(
+                                        micro_button(
+                                            SharedString::from(format!(
+                                                "ai-copy-out-{turn_idx}-{step_idx}"
+                                            )),
+                                            tr("复制输出"),
+                                        )
+                                        .on_click(cx.listener(move |ws, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                out_copy.clone(),
+                                            ));
+                                            ws.copilot.notice =
+                                                Some(ai_notice(tr("已复制输出"), cx));
+                                            cx.notify();
+                                        })),
+                                    )
+                                })
+                                .when(is_exec_cmd, |row| {
+                                    row.child(
+                                        micro_button(
+                                            SharedString::from(format!(
+                                                "ai-rerun-{turn_idx}-{step_idx}"
+                                            )),
+                                            tr("在终端重跑"),
+                                        )
+                                        .on_click(cx.listener(move |ws, _, window, cx| {
+                                            if let Some(pane) = ws.focused_pane_entity() {
+                                                let session = pane.read(cx).session_id.clone();
+                                                ws.confirm_chat_command(
+                                                    &session,
+                                                    SharedString::from(cmd_rerun.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "ai-tool-out-{turn_idx}-{step_idx}"
+                                )))
+                                .max_h(px(150.0))
+                                .overflow_y_scroll()
+                                .p(px(7.0))
+                                .font_family("monospace")
+                                .text_size(px(10.5))
+                                .text_color(theme.text)
+                                .child(if run.output.is_empty() {
+                                    tr("（等待输出…）").to_owned()
+                                } else {
+                                    run.output.clone()
+                                }),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+fn starter_chip(
+    id: &'static str,
+    label: &'static str,
+    theme: &KunTheme,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .w_full()
+        .px(px(10.0))
+        .py(px(7.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme.line)
+        .bg(theme.canvas)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.primary_soft).border_color(theme.primary))
+        .text_xs()
+        .text_color(theme.text)
+        .child(label)
+        .on_click(on_click)
+}
+
+fn user_meta_chip(label: String, theme: &KunTheme) -> impl IntoElement {
+    div()
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded(px(4.0))
+        .bg(theme.surface)
+        .border_1()
+        .border_color(theme.line_soft)
+        .text_size(px(10.0))
+        .text_color(theme.secondary_text())
+        .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::model::{ToolRun, ToolRunState, Turn, TurnStatus, TurnStep};
+    use super::*;
+    use crate::app::ai_settings::AiProviders;
+    use gpui_kit::{WeakEntity, base::Root, test::TestWindowExt};
+
+    #[gpui_kit::test]
+    fn round_one_process_group_renders_above_round_two_user_message(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            app.set_global(AiProviders::default());
+            app.set_reduce_motion(true);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = AiPanel::new(WeakEntity::new_invalid(), window, cx);
+                let mut turn1 = Turn::new_user_turn(
+                    "健康体检".into(),
+                    None,
+                    vec![],
+                    None,
+                    None,
+                    vec![],
+                    AiExecutionChannel::BackgroundSsh,
+                );
+                turn1.status = TurnStatus::Completed;
+                turn1.process_expanded = false;
+                turn1.steps.push(TurnStep::Tool(ToolRun {
+                    id: Uuid::new_v4(),
+                    tool_name: "check_server".into(),
+                    title: "结构化体检".into(),
+                    command_or_target: "check_server".into(),
+                    switched_user: None,
+                    state: ToolRunState::Succeeded,
+                    started_at: None,
+                    exit_code: Some(0),
+                    duration_ms: Some(1200),
+                    output: "ok".into(),
+                    backup_path: None,
+                    expanded: false,
+                    compacted: false,
+                }));
+                turn1.final_answer = Some("结论 1".into());
+
+                let mut turn2 = Turn::new_user_turn(
+                    "继续看日志".into(),
+                    None,
+                    vec![],
+                    None,
+                    None,
+                    vec![],
+                    AiExecutionChannel::BackgroundSsh,
+                );
+                turn2.status = TurnStatus::Completed;
+                turn2.final_answer = Some("结论 2".into());
+
+                ws.copilot.turns = vec![turn1, turn2];
+                ws
+            });
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.render_frame(app);
+            let round1_proc = window.find(("ai-proc-head", 0usize)).bounds();
+            let round2_turn = window.find(("ai-turn", 1usize)).bounds();
+            assert!(
+                round1_proc.bottom() <= round2_turn.top(),
+                "expected round 1 process group ({round1_proc:?}) above round 2 ({round2_turn:?})"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn memory_settings_button_switches_to_ai_memory_without_reentrant_borrow(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = kun_core::ConfigStore::at(dir.path().join("config.json"));
+        cx.update(|app| {
+            app.set_global(crate::persistence::DesktopRuntime::with_config(
+                store.clone(),
+            ));
+            let mut providers = AiProviders::default();
+            providers.current = store.load_readonly().state.settings.ai;
+            app.set_global(providers);
+            gpui_kit::init(app);
+            app.set_reduce_motion(true);
+        });
+        let mut app_holder = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                let app = crate::app::KunTerminalApp::new(None, None, window, cx);
+                app.terminal_workspace_entity().update(cx, |ws, cx| {
+                    // A detached SSH placeholder supplies a host without scheduling a real PTY reader.
+                    ws.open_batch_ssh(
+                        &kun_proto::Connection {
+                            id: "memory-test".into(),
+                            host: "example.invalid".into(),
+                            ..Default::default()
+                        },
+                        None,
+                        window,
+                        cx,
+                    );
+                    ws.open_drawer(crate::terminal_workspace::Drawer::Ai, window, cx);
+                });
+                app
+            });
+            app_holder = Some(app.clone());
+            Root::new(app, window, cx)
+        });
+        let app = app_holder.unwrap();
+        cx.run_until_parked();
+        cx.update(|window, app_cx| {
+            window.render_frame(app_cx);
+            window.click("ai-peek-memory", app_cx);
+            window.render_frame(app_cx);
+            window.click("ai-open-mem-settings", app_cx);
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.current_tabs(),
+                (
+                    crate::app::MainTab::Settings,
+                    crate::views::settings::SettingsTab::Ai
+                )
+            );
+        });
+    }
+}

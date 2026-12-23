@@ -408,7 +408,7 @@ impl TerminalWorkspace {
             });
         }
         if let Ok(Some(terminal)) = self.app.read_with(cx, |app, _| app.ide_terminal()) {
-            let ide_aliases = kun_proto::effective_aliases(&after, None, None);
+            let ide_aliases = self.effective_aliases_for_pane(&after, terminal.read(cx), cx);
             terminal.update(cx, |view, _| view.set_alias_definitions(&ide_aliases));
         }
         true

@@ -1,8 +1,3 @@
-use std::time::Duration;
-
-use kun_proto::Connection;
-use russh::ChannelMsg;
-use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -10,9 +5,6 @@ use uuid::Uuid;
 
 use super::{RemotePath, SftpConnection, file_error};
 use crate::CoreError;
-use crate::ssh::{
-    SshForwardHooks, connect_authenticated_with_hops, disconnect_jump_handles, ssh_runtime,
-};
 
 pub const EDITOR_FILE_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -145,106 +137,4 @@ impl SftpConnection {
             result
         })
     }
-
-    /// Starts an SFTP subsystem under a user authorized by sudo on the remote host.
-    pub fn connect_as(
-        profile: &Connection,
-        keepalive: i32,
-        known_hosts: &std::path::Path,
-        user: &str,
-        password: &str,
-    ) -> Result<Self, CoreError> {
-        Self::connect_as_with_hops(profile, &[], keepalive, known_hosts, user, password)
-    }
-
-    pub fn connect_as_with_hops(
-        profile: &Connection,
-        hops: &[Connection],
-        keepalive: i32,
-        known_hosts: &std::path::Path,
-        user: &str,
-        password: &str,
-    ) -> Result<Self, CoreError> {
-        if user.is_empty()
-            || user.contains(char::is_control)
-            || password.contains(['\n', '\r', '\0'])
-        {
-            return Err(CoreError::Validation(
-                "请输入有效的远端用户名和口令。".into(),
-            ));
-        }
-        let runtime = ssh_runtime()?;
-        runtime.block_on(async {
-            let auth = connect_authenticated_with_hops(
-                profile,
-                hops,
-                keepalive,
-                known_hosts,
-                SshForwardHooks::default(),
-                None,
-            )
-            .await?;
-            let port = if profile.port > 0 { profile.port } else { 22 };
-            let id = Uuid::new_v4().simple().to_string();
-            let prompt = format!("KUN-PASSWORD-{id}:");
-            let ready = format!("KUN-SFTP-{id}");
-            let script = format!("for server in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/bin/sftp-server; do if [ -x \"$server\" ]; then printf '%s\\n' {} >&2; exec \"$server\"; fi; done; printf '%s\\n' 'sftp-server unavailable' >&2; exit 127", shell_arg(&ready));
-            let command = format!("sudo -S -p {} -u {} -- sh -c {}", shell_arg(&prompt), shell_arg(user), shell_arg(&script));
-            let session_res = tokio::time::timeout(Duration::from_secs(15), async {
-                let mut channel = auth.handle.channel_open_session().await.map_err(sftp_user_error)?;
-                channel.exec(true, command).await.map_err(sftp_user_error)?;
-                let mut diagnostics = Vec::new();
-                let mut sent = false;
-                while let Some(message) = channel.wait().await {
-                    match message {
-                        ChannelMsg::ExtendedData { data, .. } => {
-                            diagnostics.extend_from_slice(&data);
-                            if diagnostics.len() > 8192 { return Err(CoreError::Auth("远端 sudo 输出超限。".into())); }
-                            let text = String::from_utf8_lossy(&diagnostics);
-                            if text.contains(&ready) {
-                                return SftpSession::new(channel.into_stream()).await.map_err(sftp_user_error);
-                            }
-                            if text.contains(&prompt) {
-                                if sent || password.is_empty() { return Err(CoreError::Auth("远端 sudo 需要有效口令。".into())); }
-                                channel.data_bytes(format!("{password}\n").into_bytes()).await.map_err(sftp_user_error)?;
-                                sent = true;
-                                diagnostics.clear();
-                            }
-                        }
-                        ChannelMsg::Failure | ChannelMsg::Eof | ChannelMsg::Close => break,
-                        _ => {},
-                    }
-                }
-                Err(CoreError::Auth(format!("远端 sudo 无法启动 SFTP：{}", String::from_utf8_lossy(&diagnostics).trim())))
-            })
-            .await
-            .map_err(|_| CoreError::Ssh("切换远端文件用户超时。".into()));
-            let session = match session_res {
-                Ok(Ok(session)) => session,
-                Ok(Err(err)) => {
-                    disconnect_jump_handles(auth.jump_handles).await;
-                    return Err(err);
-                }
-                Err(err) => {
-                    disconnect_jump_handles(auth.jump_handles).await;
-                    return Err(err);
-                }
-            };
-            Ok(Self {
-                session,
-                ssh: auth.handle,
-                jump_handles: auth.jump_handles,
-                runtime,
-                host: (auth.host, port),
-            })
-        })
-    }
-}
-
-fn shell_arg(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
-
-fn sftp_user_error(error: impl std::fmt::Display) -> CoreError {
-    CoreError::Ssh(format!("切换远端文件用户失败：{error}"))
 }

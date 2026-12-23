@@ -1,4 +1,4 @@
-mod ai;
+pub(crate) mod ai;
 mod commands;
 mod drawers;
 pub(crate) use drawers::Drawer;
@@ -45,7 +45,7 @@ use crate::views::connections::marks;
 use crate::views::controls::{
     Button, action_button, icon_button, small_icon_button, toolbar_icon, warning_notification,
 };
-use ai::Copilot;
+use ai::{AiPanel, PanelEvent};
 use commands::CommandPanel;
 use panel_scroll::PanelScroll;
 use picker::TerminalPicker;
@@ -210,7 +210,7 @@ pub struct TerminalWorkspace {
     port_forwards: PortForwardPanel,
     command_panel: CommandPanel,
     history: history::HistoryPanel,
-    copilot: Copilot,
+    pub(crate) ai_panel: Entity<AiPanel>,
     picker: TerminalPicker,
     app: WeakEntity<KunTerminalApp>,
     on_log: Option<Box<dyn Fn(&str, crate::i18n::Message, &mut App) + 'static>>,
@@ -227,6 +227,17 @@ impl TerminalWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let workspace = cx.weak_entity();
+        let ai_panel = cx.new(|cx| AiPanel::new(app.clone(), window, cx));
+        cx.subscribe_in(
+            &ai_panel,
+            window,
+            |ws, _, event: &PanelEvent, window, cx| {
+                if matches!(event, PanelEvent::CloseDrawer) && ws.drawer == Some(Drawer::Ai) {
+                    ws.set_drawer(None, window, cx);
+                }
+            },
+        )
+        .detach();
         cx.observe_global::<crate::persistence::AutoApplyAliases>(|ws, cx| {
             if ws.drawer == Some(Drawer::Commands) {
                 cx.notify();
@@ -252,7 +263,7 @@ impl TerminalWorkspace {
             port_forwards: PortForwardPanel::new(window, cx),
             command_panel: CommandPanel::new(custom_commands, window, cx),
             history: history::HistoryPanel::new(window, cx),
-            copilot: Copilot::new(window, cx),
+            ai_panel,
             picker: TerminalPicker::new(app.clone(), window, cx),
             app,
             on_log: None,
@@ -277,7 +288,7 @@ impl TerminalWorkspace {
     pub(crate) fn update_blocked(&self, cx: &App) -> bool {
         self.port_forward_modal_open()
             || self.command_panel.has_draft()
-            || self.copilot.busy()
+            || self.ai_panel.read(cx).busy()
             || self.panes.values().any(|p| {
                 let view = p.read(cx);
                 (view.connection_id.is_some() && view.status == TerminalSessionStatus::Connecting)
@@ -508,7 +519,6 @@ impl TerminalWorkspace {
         if self.has_active_ssh_pane(cx) {
             self.port_forwards.clear_selected_connection();
         }
-        self.sync_ai_scope(cx);
     }
 
     pub fn focus_active_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {

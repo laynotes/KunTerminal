@@ -64,6 +64,8 @@ pub(crate) struct SavedWindow {
 #[serde(default)]
 pub(crate) struct PanelWidths {
     pub ai_width: f32,
+    pub ide_ai_width: f32,
+    pub ide_ai_collapsed: bool,
     pub commands_width: f32,
     pub history_width: f32,
     pub forwards_width: f32,
@@ -73,6 +75,8 @@ impl Default for PanelWidths {
     fn default() -> Self {
         Self {
             ai_width: 380.,
+            ide_ai_width: 400.,
+            ide_ai_collapsed: true,
             commands_width: 360.,
             history_width: 370.,
             forwards_width: 360.,
@@ -384,6 +388,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(legacy.panels.ai_width, 432.);
+        assert_eq!(legacy.panels.ide_ai_width, 400.);
+        assert!(legacy.panels.ide_ai_collapsed);
         assert_eq!(legacy.panels.history_width, 370.);
     }
 
@@ -422,6 +428,8 @@ mod tests {
             active: Some("tab".into()),
             panels: PanelWidths {
                 ai_width: 465.,
+                ide_ai_width: 432.,
+                ide_ai_collapsed: false,
                 commands_width: 410.,
                 history_width: 350.,
                 forwards_width: 505.,

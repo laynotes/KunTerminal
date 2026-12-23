@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use gpui_kit::{Animation, AnimationExt, IntoElement, Role, div, prelude::*, px};
 
-use crate::i18n::tr;
 use crate::theme::KunTheme;
 
 fn pulse(phase: f32, index: usize) -> f32 {
@@ -12,9 +11,11 @@ fn pulse(phase: f32, index: usize) -> f32 {
     (1.0 - (t * std::f32::consts::TAU).cos()) * 0.5
 }
 
-pub(super) fn indicator(theme: &KunTheme) -> impl IntoElement + use<> {
+pub(super) fn indicator_with_label(
+    theme: &KunTheme,
+    label: &'static str,
+) -> impl IntoElement + use<> {
     let accent = theme.accent_text();
-    let label = tr("正在生成回复…");
     let dots = div()
         .relative()
         .flex_shrink_0()
@@ -51,6 +52,11 @@ pub(super) fn indicator(theme: &KunTheme) -> impl IntoElement + use<> {
         .text_color(theme.secondary_text())
         .child(dots)
         .child(label)
+}
+
+#[cfg(test)]
+pub(super) fn indicator(theme: &KunTheme) -> impl IntoElement + use<> {
+    indicator_with_label(theme, crate::i18n::tr("正在生成回复…"))
 }
 
 #[cfg(test)]

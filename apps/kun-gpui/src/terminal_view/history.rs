@@ -59,6 +59,7 @@ struct Stream {
     prompt: Option<String>,
     integrated: bool,
     dirty: bool,
+    in_command: bool,
     submitted: Option<Instant>,
     running: Option<Running>,
     finished: Option<Running>,
@@ -110,6 +111,7 @@ impl Stream {
         self.submitted = None;
         self.running = None;
         self.finished = None;
+        self.in_command = false;
     }
 
     fn begin(&mut self, command: Option<String>) {
@@ -151,6 +153,7 @@ impl Stream {
             && !self.overflow
             && self.line.len() <= 512
             && looks_like_prompt(&self.line)
+            && syntax::prompt_command(&self.line).is_none()
         {
             // Do not relabel an in-progress command ending with "$" as a prompt.
             if self.dirty && self.prompt.is_some() {
@@ -256,6 +259,7 @@ impl Perform for Stream {
         if intermediate == b"?" && matches!(params.iter().next(), Some([1049] | [1047] | [47])) {
             self.alt = action == 'h';
             self.watch_switch = false;
+            self.in_command = false;
             self.reset_line();
             self.prompt = None;
             self.submitted = None;
@@ -288,6 +292,7 @@ impl Perform for Stream {
             self.prompt = None;
             self.cwd = None;
             self.user = None;
+            self.in_command = false;
             // Associate the directory with this switch even if the login
             // shell exits before it can finish the verification handshake.
             self.switched_session = if *phase == b"X" {
@@ -323,6 +328,7 @@ impl Perform for Stream {
                 self.watch_switch = false;
                 self.integrated = true;
                 self.user = None;
+                self.in_command = false;
                 self.finish(None);
                 self.prompt = None;
                 self.reset_line();
@@ -331,6 +337,7 @@ impl Perform for Stream {
                 self.integrated = true;
                 self.dirty = false;
                 self.overflow = false;
+                self.in_command = false;
                 self.prompt = Some(self.line.clone());
             }
             b"E" if params[0] == b"633" => {
@@ -358,6 +365,7 @@ impl Perform for Stream {
                 }
                 self.prompt = None;
                 self.dirty = true;
+                self.in_command = true;
                 self.reset_line();
             }
             b"D" => {
@@ -372,6 +380,7 @@ impl Perform for Stream {
                 }
                 self.finish(code);
                 self.prompt = None;
+                self.in_command = false;
                 self.reset_line();
             }
             _ => {}
@@ -442,6 +451,18 @@ impl TerminalView {
             && self.ime_marked_text.is_empty()
             && !self.engine.is_alt_screen()
             && self.command_history.stream.idle()
+    }
+
+    pub(super) fn history_in_command(&self) -> bool {
+        self.command_history.stream.in_command
+    }
+
+    pub(super) fn history_known_prompt(&self) -> Option<&str> {
+        self.command_history.stream.prompt.as_deref()
+    }
+
+    pub(super) fn history_dirty(&self) -> bool {
+        self.command_history.stream.dirty
     }
 
     pub(super) fn track_history_input(&mut self, data: &[u8], cx: &mut Context<Self>) {

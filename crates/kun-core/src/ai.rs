@@ -27,7 +27,8 @@ pub use tools::{
     AiExecutionChannel, AiPolicyMode, AiToolCall, AiToolResult, BUILTIN_SKILLS, BuiltinSkill,
     KnowledgeHit, SwitchActionInfo, ToolApprovalDecision, available_switch_actions,
     compute_unified_diff, dangerous_command, evaluate_tool_policy, extract_search_terms,
-    match_knowledge_docs, start_execute_tool, start_probe_host_profile, start_read_file_preview,
+    match_knowledge_docs, match_knowledge_docs_relevant, start_execute_tool,
+    start_probe_host_profile, start_read_file_preview,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -85,11 +86,19 @@ pub struct SuggestedCommand {
     pub description: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Reply {
     pub text: String,
     pub commands: Vec<SuggestedCommand>,
     pub tool_calls: Vec<AiToolCall>,
+    pub usage: Option<TokenUsage>,
 }
 
 #[derive(Clone, Debug)]
@@ -190,12 +199,31 @@ fn messages(request: ChatRequest) -> Vec<Value> {
             request.instructions
         ))
     })];
-    messages.extend(request.history.into_iter().map(|message| {
-        json!({
-            "role": if message.role == "assistant" { "assistant" } else { "user" },
-            "content": redact(&message.content)
-        })
-    }));
+    let prompt_trimmed = request.prompt.trim();
+    let history_len = request.history.len();
+    for (idx, message) in request.history.into_iter().enumerate() {
+        // Avoid duplicating the final user message when callers append it to
+        // history and also pass the same prompt separately.
+        if idx + 1 == history_len
+            && message.role == "user"
+            && !prompt_trimmed.is_empty()
+            && message.content.trim() == prompt_trimmed
+        {
+            continue;
+        }
+        let (role, content) = match message.role.as_str() {
+            "assistant" => ("assistant", redact(&message.content)),
+            "tool" => (
+                "user",
+                format!("[Tool Observation]\n{}", redact(&message.content)),
+            ),
+            _ => ("user", redact(&message.content)),
+        };
+        messages.push(json!({
+            "role": role,
+            "content": content
+        }));
+    }
     let current = redact(&format!(
         "Terminal context:\n{}\n\nUser:\n{}",
         request.context, request.prompt
@@ -597,6 +625,7 @@ async fn call_api_stream(
     let mut total_bytes = 0usize;
     let mut accumulated_text = String::new();
     let mut tool_acc: BTreeMap<usize, (String, String)> = BTreeMap::new();
+    let mut parsed_usage: Option<TokenUsage> = None;
     let mut saw_sse_data = false;
     let mut raw_fallback = String::new();
 
@@ -633,6 +662,9 @@ async fn call_api_stream(
             let Ok(chunk_json) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
+            if let Some(usage) = parse_token_usage(&chunk_json) {
+                parsed_usage = Some(usage);
+            }
             if let Some(delta) = chunk_json.pointer("/choices/0/delta") {
                 if let Some(text) = delta.get("content").and_then(Value::as_str)
                     && !text.is_empty()
@@ -666,12 +698,34 @@ async fn call_api_stream(
 
     let mut reply = parse_reply(&accumulated_text);
     reply.text = redact(&reply.text);
+    reply.usage = parsed_usage;
     for (_, (name, args)) in tool_acc {
         if let Some(call) = tools::parse_openai_tool_call(name.trim(), args.trim()) {
             reply.tool_calls.push(call);
         }
     }
     Ok(reply)
+}
+
+fn parse_token_usage(parsed: &Value) -> Option<TokenUsage> {
+    let usage = parsed.get("usage")?;
+    let prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
+    let completion_tokens = usage
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total_tokens = usage
+        .get("total_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(prompt_tokens + completion_tokens);
+    if total_tokens == 0 && prompt_tokens == 0 && completion_tokens == 0 {
+        return None;
+    }
+    Some(TokenUsage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+    })
 }
 
 fn extract_non_stream_reply(parsed: &Value) -> Reply {
@@ -693,6 +747,7 @@ fn extract_non_stream_reply(parsed: &Value) -> Reply {
         .unwrap_or_default();
     let mut reply = parse_reply(&text_raw);
     reply.text = redact(&reply.text);
+    reply.usage = parse_token_usage(parsed);
     if let Some(calls) = parsed
         .pointer("/choices/0/message/tool_calls")
         .and_then(Value::as_array)
@@ -863,12 +918,14 @@ fn parse_reply(body: &str) -> Reply {
             text,
             commands,
             tool_calls,
+            usage: None,
         }
     } else {
         Reply {
             text: body.trim().to_owned(),
             commands: Vec::new(),
             tool_calls: Vec::new(),
+            usage: None,
         }
     }
 }
@@ -1161,5 +1218,61 @@ mod tests {
         assert_eq!(normalize_reasoning_effort("MAX"), Some("max"));
         assert_eq!(normalize_reasoning_effort(""), None);
         assert_eq!(normalize_reasoning_effort("ultra"), None);
+    }
+
+    #[test]
+    fn messages_deduplicate_final_user_prompt_and_frame_tool_observations() {
+        let built = messages(ChatRequest {
+            history: vec![
+                Message {
+                    role: "user".into(),
+                    content: "first".into(),
+                },
+                Message {
+                    role: "tool".into(),
+                    content: "df -h output".into(),
+                },
+                Message {
+                    role: "user".into(),
+                    content: "check disk".into(),
+                },
+            ],
+            prompt: "check disk".into(),
+            context: "ctx".into(),
+            ..Default::default()
+        });
+        // system + first + framed tool observation + current user
+        assert_eq!(built.len(), 4);
+        assert_eq!(built[1]["role"], "user");
+        assert_eq!(built[1]["content"], "first");
+        assert_eq!(built[2]["role"], "user");
+        assert!(
+            built[2]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("[Tool Observation]\n")
+        );
+        assert!(built[3]["content"].as_str().unwrap().contains("check disk"));
+    }
+
+    #[test]
+    fn extracts_token_usage_from_non_stream_reply() {
+        let parsed = json!({
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 300,
+                "total_tokens": 1500
+            }
+        });
+        let reply = extract_non_stream_reply(&parsed);
+        assert_eq!(
+            reply.usage,
+            Some(TokenUsage {
+                prompt_tokens: 1200,
+                completion_tokens: 300,
+                total_tokens: 1500,
+            })
+        );
     }
 }

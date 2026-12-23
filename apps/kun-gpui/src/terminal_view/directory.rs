@@ -75,6 +75,16 @@ impl TerminalView {
             && self.integration_at_prompt()
     }
 
+    // An explicit action in the selected IDE shell may use an idle ordinary
+    // prompt. Automatic pane selection above still requires OSC integration.
+    pub(crate) fn can_sync_ide_directory(&self) -> bool {
+        self.available_for_directory()
+            && self.pending_directory.is_none()
+            && self.alias_inject.is_none()
+            && !self.history_in_command()
+            && self.history_at_prompt()
+    }
+
     // Only used for a newly created, unbound SSH terminal. The existing
     // login runner waits for the first prompt and cancels on manual input.
     pub(crate) fn start_pending_directory(&mut self, cx: &mut Context<Self>) {

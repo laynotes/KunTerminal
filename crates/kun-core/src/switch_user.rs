@@ -267,6 +267,32 @@ fn wrap_bootstrap(bootstrap: &str, enter: &str, nonce: &str) -> String {
     )
 }
 
+/// Run a fixed protocol server instead of an interactive login shell. The
+/// authentication pipe must not become the server's stdin. OpenSSH attaches
+/// the same read/write PTY slave to fd 1, including across su -c (where a
+/// controlling /dev/tty is not guaranteed). Leave failure handling to the
+/// caller if the remote PTY cannot be made binary safe.
+pub(crate) fn su_stream_script(plan: &SwitchPlan, nonce: &str, server: &str) -> String {
+    let user = plan.target.as_str();
+    debug_assert!(valid_su_user(user));
+    let run = format!(
+        r#"exec 0<&1 2>/dev/null; PATH=/usr/bin:/bin; stty raw -echo -echonl || exit 1; {server}"#
+    );
+    let (bootstrap, enter) = match plan.strategy {
+        SwitchStrategy::DirectSu => (direct_su_bootstrap_script(nonce, user, false), run),
+        SwitchStrategy::ViaRootSu => (
+            via_root_bootstrap_script(nonce, user),
+            format!(
+                r#"exec /bin/su -l --session-command {} {user} </dev/null"#,
+                quote_shell(&run)
+            ),
+        ),
+        SwitchStrategy::Sudo => unreachable!("sudo uses a non-PTY channel"),
+    };
+    let enter = format!(r#"printf "\033]777;KunSu;{nonce};A\007"; {enter}"#);
+    wrap_bootstrap(&bootstrap, &enter, nonce)
+}
+
 /// Legacy two-hop `su - root` -> `su - <user>` interactive script (kept for replay matching).
 pub fn su_interactive_script(user: &str, nonce: &str, filter: &str) -> String {
     debug_assert!(valid_su_user(user));
@@ -421,6 +447,20 @@ impl SuSwitchObserver {
             return SwitchSignal::Verified;
         }
         self.signal
+    }
+
+    /// Protocol servers wait for a client request and never send a shell prompt.
+    pub(crate) fn observe_stream(
+        &mut self,
+        parser: &mut vte::Parser,
+        bytes: &[u8],
+    ) -> SwitchSignal {
+        match self.observe(parser, bytes) {
+            SwitchSignal::Waiting if self.phase == SwitchPhase::AwaitShell => {
+                SwitchSignal::Verified
+            }
+            signal => signal,
+        }
     }
 }
 

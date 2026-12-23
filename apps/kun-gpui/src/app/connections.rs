@@ -946,6 +946,11 @@ impl KunTerminalApp {
             .filter(|conn| !is_ftp(conn))
             .cloned()
         {
+            if terminal && !self.ide.matches_host(&conn) {
+                self.ide
+                    .feedback(false, "SSH 连接配置已移除或目标已更改，请重新连接。", cx);
+                return;
+            }
             let operation = if terminal {
                 SshOperation::IdeTerminal
             } else {
@@ -1508,7 +1513,10 @@ impl KunTerminalApp {
         let queued = batch.is_some();
         let work = async move {
             let outcome = (|| {
-                let (conn, hops, keepalive) = if request.operation == SshOperation::Connect {
+                let (conn, hops, keepalive) = if matches!(
+                    request.operation,
+                    SshOperation::Connect | SshOperation::IdeTerminal
+                ) {
                     let route = store.saved_ssh_route(&request.conn, retry.is_some())?;
                     if queued
                         && (route.target.login_command_id != request.conn.login_command_id
@@ -1564,11 +1572,7 @@ impl KunTerminalApp {
                         .map(|session| {
                             // Resolve on the worker after host verification. A missing
                             // command/key must never break a successful SSH login.
-                            let login = if request.operation == SshOperation::Connect {
-                                store.read_login_command_with_secrets(&conn)
-                            } else {
-                                Ok(None)
-                            };
+                            let login = store.read_login_command_with_secrets(&conn);
                             SshOutcome::Connected(session, login)
                         }),
                     SshOperation::IdeFiles => {
@@ -1690,7 +1694,7 @@ impl KunTerminalApp {
                     info.ssh_port = u16::try_from(request.conn.port).unwrap_or_default();
                 }
                 if request.operation == SshOperation::IdeTerminal {
-                    self.set_ide_terminal(info, transport, rx, window, cx);
+                    self.set_ide_terminal(info, transport, rx, login, window, cx);
                 } else if let SshOrigin::Terminal(pane_id) = &request.origin {
                     let route = self
                         .config_store

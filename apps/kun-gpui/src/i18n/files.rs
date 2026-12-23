@@ -12,6 +12,24 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "输入目录路径" => "Enter folder path",
         "文件资源管理器" => "Explorer",
         "切换远端文件用户" => "Switch user for remote files",
+        "切换远端文件用户？" => "Switch user for remote files?",
+        "切换终端用户" => "Switch terminal user",
+        "同步文件树用户" => "Use file tree account",
+        "同步文件树目录到终端" => "Change terminal directory to file tree folder",
+        "此主机暂无切换用户命令" => "No saved user switches for this host",
+        "临时 sudo 用户…" => "Temporary sudo account…",
+        "登录账号" => "Login",
+        "登录时运行" => "On login",
+        "切换期间文件又被修改，已保留原用户和文件。" => {
+            "Files changed during the switch. Your account and open files are unchanged."
+        }
+        "远端无法以目标用户启动 sftp-server。" => {
+            "Could not start sftp-server as the requested user."
+        }
+        "远端用户身份验证失败。" => "Remote user authentication failed.",
+        "远端不支持所选切换方式。" => {
+            "The remote host does not support this switch method."
+        }
         "重新读取" => "Reload",
         "关闭其他" => "Close others",
         "关闭全部" => "Close all",
@@ -36,7 +54,7 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         }
         "切换主机？" => "Switch hosts?",
         "切换后会关闭当前文件，未保存的修改将丢弃。" => {
-            "Switching hosts will close open files and discard unsaved changes."
+            "Switching will close open files and discard unsaved changes."
         }
         "切换" => "Switch",
         "关闭所选标签？" => "Close selected tabs?",

@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use kun_core::ai::{SuggestedCommand, redact};
 
-use super::{Task, TerminalWorkspace, ai_error};
+use super::{AiPanel, ai_error};
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
 use crate::views::controls::{notice_notification, small_icon_button};
@@ -52,7 +52,7 @@ impl Snippet {
     }
 }
 
-pub(super) fn extensions(workspace: WeakEntity<TerminalWorkspace>) -> MarkdownExtensions {
+pub(super) fn extensions(workspace: WeakEntity<AiPanel>) -> MarkdownExtensions {
     MarkdownExtensions::default()
         .block_parser(|node, context| {
             let markdown_ast::Node::Code(block) = node else {
@@ -86,7 +86,7 @@ fn card(
     snippet: &Snippet,
     offset: usize,
     target: Option<String>,
-    workspace: WeakEntity<TerminalWorkspace>,
+    workspace: WeakEntity<AiPanel>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let copy = snippet.code.clone();
@@ -177,9 +177,9 @@ fn card(
         )
 }
 
-impl TerminalWorkspace {
+impl AiPanel {
     fn chat_target(&self, cx: &App) -> Option<String> {
-        if self.copilot.task.as_ref().is_some_and(Task::pending) {
+        if self.copilot.has_pending_plan() {
             return None;
         }
         let pane = self.focused_pane_entity()?;
@@ -187,7 +187,7 @@ impl TerminalWorkspace {
         (view.status == TerminalSessionStatus::Active).then(|| view.session_id.clone())
     }
 
-    fn confirm_chat_command(
+    pub(super) fn confirm_chat_command(
         &mut self,
         session: &str,
         code: SharedString,

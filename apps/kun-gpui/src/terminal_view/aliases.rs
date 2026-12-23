@@ -256,7 +256,7 @@ impl TerminalView {
             && self.prompt_at_cursor().is_some()
     }
 
-    fn prompt_at_cursor(&self) -> Option<String> {
+    pub(super) fn prompt_at_cursor(&self) -> Option<String> {
         let snap = self.engine.snapshot(&self.palette());
         if snap.mode_alt_screen || snap.cursor.row >= snap.rows || snap.cols == 0 {
             return None;
@@ -281,7 +281,8 @@ impl TerminalView {
                 line.push(cell.c);
             }
         }
-        super::history::looks_like_prompt(&line).then_some(line)
+        (super::history::looks_like_prompt(&line) && syntax::prompt_command(&line).is_none())
+            .then_some(line)
     }
 
     /// Called after history observation for every output chunk.

@@ -52,7 +52,9 @@
 - [x] 文件树、多标签编辑器与内嵌 SSH 终端布局，可收起与调整分割线。 [IDE 视图](../apps/kun-gpui/src/views/ide.rs)
 - [x] 远端文件树管理、文本文件打开 / 编辑 / 保存、保存时检查远端变化。 [IDE 操作](../apps/kun-gpui/src/app/ide.rs)
 - [x] 语法高亮：Rust、Go、JS / TS、Python、Shell、JSON、YAML、TOML、HTML、CSS、SQL、Markdown、C / C++、Java。 [语言映射](../apps/kun-gpui/src/app/ide.rs)
-- [x] 内嵌终端与远端文件操作用户切换（依赖服务器 `sudo` 与 `sftp-server`）。 [IDE 操作](../apps/kun-gpui/src/app/ide.rs)
+- [x] 文件树支持已保存的 `sudo`、直接和两跳 `su`、临时 `sudo` 与切回登录用户。 [身份切换](../apps/kun-gpui/src/app/ide/identity.rs) · [SFTP 通道](../crates/kun-core/src/sftp/switch.rs)
+- [x] 内嵌终端复用主机别名和登录命令，可同步文件树的已保存身份和当前目录。 [终端操作](../apps/kun-gpui/src/app/ide.rs)
+- [x] 右侧 AI 助手可收起、拖动调宽并记住布局，与终端按连接共享对话和工具审批。 [Copilot](../apps/kun-gpui/src/terminal_workspace/ai/host.rs)
 
 ## 命令历史与分块
 

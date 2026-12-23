@@ -21,7 +21,7 @@ use crate::views::controls::{
     Button, brand_icon, enter_popover_above, icon_button, small_icon_button,
 };
 
-use super::super::TerminalWorkspace;
+use super::AiPanel;
 
 const RAIL_WIDTH: f32 = 52.0;
 const BODY_HEIGHT: f32 = 280.0;
@@ -79,7 +79,7 @@ impl PickerProvider {
 pub(super) struct ModelPicker {
     search: Entity<InputState>,
     selected_provider: Option<String>,
-    workspace: WeakEntity<TerminalWorkspace>,
+    workspace: WeakEntity<AiPanel>,
 }
 
 fn picker_providers(catalog: &AiProviders) -> Vec<PickerProvider> {
@@ -355,9 +355,9 @@ fn select_model_handler(
 
 impl ModelPicker {
     pub(super) fn new(
-        workspace: WeakEntity<TerminalWorkspace>,
+        workspace: WeakEntity<AiPanel>,
         window: &mut Window,
-        cx: &mut Context<TerminalWorkspace>,
+        cx: &mut Context<AiPanel>,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx));
         crate::i18n::placeholder(&search, "搜索模型或提供商…", window, cx);
@@ -380,7 +380,7 @@ impl ModelPicker {
         theme: &KunTheme,
         working: bool,
         drawer_width: f32,
-        cx: &mut Context<TerminalWorkspace>,
+        cx: &mut Context<AiPanel>,
     ) -> AnyElement {
         let (label, effort_badge, brand, saving, tooltip) = {
             let catalog = cx.global::<AiProviders>();
@@ -414,7 +414,7 @@ impl ModelPicker {
                 .flex()
                 .items_center()
                 .min_w_0()
-                .max_w(px((drawer_width - 156.0).max(110.0)))
+                .max_w(px((drawer_width - 216.0).clamp(88.0, 210.0)))
                 .gap(px(5.0))
                 .when(!saving, |el| {
                     el.child(brand_icon(brand, px(14.0), theme).flex_shrink_0())
@@ -1114,7 +1114,7 @@ fn rail_group_label(text: &'static str, theme: &KunTheme) -> AnyElement {
 fn render_rail_item(
     provider: &PickerProvider,
     selected: bool,
-    workspace: &WeakEntity<TerminalWorkspace>,
+    workspace: &WeakEntity<AiPanel>,
     search: &Entity<InputState>,
     theme: &KunTheme,
 ) -> AnyElement {

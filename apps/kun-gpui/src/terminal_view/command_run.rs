@@ -293,6 +293,31 @@ impl CommandRun {
 }
 
 impl TerminalView {
+    fn switch_at_prompt(&self) -> bool {
+        if self.history_at_prompt() {
+            return true;
+        }
+        if self.status != TerminalSessionStatus::Active
+            || self.command_run.is_some()
+            || self.capture.is_some()
+            || !self.ime_marked_text.is_empty()
+            || self.engine.is_alt_screen()
+            || self.history_in_command()
+        {
+            return false;
+        }
+        let Some(line) = self.prompt_at_cursor() else {
+            return false;
+        };
+        if self.history_dirty()
+            && let Some(known) = self.history_known_prompt()
+            && line.trim_end() != known.trim_end()
+        {
+            return false;
+        }
+        true
+    }
+
     /// Recheck the live pane and the saved template before a status-bar
     /// action. The profile may have been edited while the menu was open.
     pub(crate) fn run_switch_command(
@@ -301,7 +326,7 @@ impl TerminalView {
         target: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.history_at_prompt() {
+        if !self.switch_at_prompt() {
             self.notice(tr("请等待终端空闲后再切换用户"), cx);
             return false;
         }

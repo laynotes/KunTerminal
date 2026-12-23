@@ -1,5 +1,6 @@
 mod ftp;
 mod operations;
+mod switch;
 mod text;
 mod transfer;
 

@@ -210,7 +210,25 @@ pub fn render_settings_view(
                                 ),
                         ),
                 )
-                .child(
+                .child(if active_tab == SettingsTab::Ai {
+                    div()
+                        .id("settings-ai-pane")
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .p(px(16.0))
+                        .flex()
+                        .flex_col()
+                        .child(crate::app::ai_settings::render_ai_settings(
+                            ai_settings,
+                            config_info,
+                            app,
+                            theme,
+                            cx,
+                        ))
+                        .into_any_element()
+                } else {
                     div()
                         .id("settings-scroll")
                         .flex_1()
@@ -279,13 +297,7 @@ pub fn render_settings_view(
                                         cx,
                                     ))
                                     .into_any_element(),
-                                SettingsTab::Ai => crate::app::ai_settings::render_ai_settings(
-                                    ai_settings,
-                                    config_info,
-                                    app,
-                                    theme,
-                                    cx,
-                                ),
+                                SettingsTab::Ai => unreachable!(),
                                 SettingsTab::Diagnostics => {
                                     preferences.diagnostics.render(theme, app, window)
                                 }
@@ -301,8 +313,9 @@ pub fn render_settings_view(
                                     .child(font_licenses(theme, preferences.font_license, app))
                                     .into_any_element(),
                             }),
-                        ),
-                ),
+                        )
+                        .into_any_element()
+                }),
         )
         .into_any_element()
 }

@@ -1,5 +1,7 @@
+mod identity;
+
 use gpui_kit::assets::IconName;
-use gpui_kit::base::FocusTrapElement;
+use gpui_kit::base::{FocusTrapElement, TestSupportExt};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Editor, Input, InputContentType};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
@@ -7,7 +9,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable, Icon, Sizable};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, CursorStyle, DragMoveEvent, FontWeight, KeyDownEvent,
     Role, SharedString, WeakEntity, Window, div, prelude::*, px, relative,
@@ -20,6 +22,7 @@ use crate::app::connections::is_ftp;
 use crate::app::ide::{IdeAction, IdeDocument, IdePrompt, IdePromptKind, IdeState};
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
+use crate::terminal_workspace::ai::{AiHost, AiPanel};
 use crate::theme::KunTheme;
 use crate::views::connections::marks;
 
@@ -34,6 +37,7 @@ const TERMINAL_MAX_SHARE: f32 = 0.60;
 enum Resize {
     Explorer,
     Terminal,
+    Ai,
 }
 
 struct DividerPreview;
@@ -44,11 +48,23 @@ impl Render for DividerPreview {
     }
 }
 
+// Keep the saved preference when temporarily resizing the window. If the
+// editor toolbar no longer fits, float over the editor until space returns.
+fn ai_sidebar_size(preferred: f32, available: f32, explorer: f32) -> (f32, bool) {
+    let docked_max = available - explorer - 4. - 370.;
+    let overlay = docked_max < 340.;
+    let max = if overlay { available - 4. } else { docked_max };
+    let width = preferred.round().clamp(340., 600.).min(max.max(1.));
+    (width, overlay)
+}
+
 pub fn render_ide_view(
     state: &IdeState,
     profiles: &[Connection],
+    panel: gpui_kit::Entity<AiPanel>,
     theme: &KunTheme,
-    cx: &Context<KunTerminalApp>,
+    window: &mut Window,
+    cx: &mut Context<KunTerminalApp>,
 ) -> AnyElement {
     let app = cx.weak_entity();
     let active = state
@@ -61,6 +77,33 @@ pub fn render_ide_view(
         .filter(|_| !state.layout.terminal_collapsed)
         .map(|terminal| terminal.read(cx).focus_handle.clone());
     let dialog = state.prompt.is_some();
+    let explorer_width = if state.layout.explorer_collapsed {
+        36.
+    } else {
+        state.layout.explorer_width + 4.
+    };
+    let ai_open = !state.layout.ai_collapsed;
+    let ai_focus = panel.read(cx).focus.clone();
+    let sidebar = ai_open.then(|| {
+        let available = f32::from(window.viewport_size().width) - crate::app::SIDEBAR_WIDTH;
+        let (width, overlay) = ai_sidebar_size(state.layout.ai_width, available, explorer_width);
+        let host = AiHost::ide(state.profile.as_ref(), state.terminal.as_ref(), cx);
+        panel.update(cx, |panel, cx| {
+            panel.mount(host, width, theme, true, window, cx)
+        });
+        div()
+            .id("ide-ai-sidebar")
+            .w(px(width + 4.))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .overflow_hidden()
+            .occlude()
+            .when(overlay, |el| el.absolute().right_0().top_0().shadow_lg())
+            .child(divider("ide-ai-divider", Resize::Ai, theme))
+            .child(div().flex_1().min_w_0().h_full().child(panel))
+            .test_support()
+    });
 
     div()
         .id("ide-workspace")
@@ -82,9 +125,10 @@ pub fn render_ide_view(
                     }
                     return;
                 }
-                if typing_in_terminal
-                    .as_ref()
-                    .is_some_and(|focus| focus.is_focused(window))
+                if (ai_open && ai_focus.contains_focused(window, cx))
+                    || typing_in_terminal
+                        .as_ref()
+                        .is_some_and(|focus| focus.is_focused(window))
                 {
                     return;
                 }
@@ -106,8 +150,13 @@ pub fn render_ide_view(
             }
         })
         .on_drag_move(
-            cx.listener(|app, event: &DragMoveEvent<Resize>, window, cx| {
-                if matches!(event.drag(cx), Resize::Explorer) {
+            cx.listener(move |app, event: &DragMoveEvent<Resize>, window, cx| {
+                if matches!(event.drag(cx), Resize::Ai) {
+                    let width = f32::from(event.bounds.right() - event.event.position.x);
+                    let (width, _) =
+                        ai_sidebar_size(width, event.bounds.size.width.into(), explorer_width);
+                    app.handle_ide_action(IdeAction::ResizeAi(width), window, cx);
+                } else if matches!(event.drag(cx), Resize::Explorer) {
                     let width: f32 = (event.event.position.x - event.bounds.left()).into();
                     let available: f32 = (event.bounds.size.width * 0.48).into();
                     app.handle_ide_action(
@@ -197,6 +246,7 @@ pub fn render_ide_view(
                 ))
                 .child(terminal_panel(state, theme, &app, cx)),
         )
+        .children(sidebar)
         .children(
             state
                 .prompt
@@ -469,23 +519,14 @@ fn explorer(
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(10.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme.secondary_text())
                             .child(tr("文件资源管理器")),
                     )
-                    .child(
-                        dispatch_button(
-                            micro_button("ide-user", state.user.clone())
-                                .ghost()
-                                .icon(IconName::User)
-                                .max_w(px(135.0))
-                                .tooltip(tr("切换远端文件用户")),
-                            IdeAction::Prompt(IdePromptKind::User),
-                            app,
-                        )
-                        .disabled(state.busy),
-                    )
+                    .child(identity::user_menu(state, None, theme, app))
                     .child(root_menu),
             )
             .child(
@@ -819,8 +860,8 @@ fn terminal_panel(
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .px(px(8.0))
+                .gap(px(3.0))
+                .px(px(6.0))
                 .bg(theme.canvas)
                 .border_t_1()
                 .border_color(theme.line)
@@ -861,6 +902,49 @@ fn terminal_panel(
                     )
                 })
                 .when(state.profile.is_none(), |el| el.child(div().flex_1()))
+                .when_some(terminal.as_ref().filter(|_| connected), |el, terminal| {
+                    let view = terminal.read(cx);
+                    el.child(identity::user_menu(state, Some(view), theme, app))
+                        .when_some(
+                            state.file_switch.as_ref().filter(|action| {
+                                view.reported_user() != Some(action.target_user.as_str())
+                                    && !matches!(view.shell_os.as_str(), "windows" | "macos")
+                            }),
+                            |el, action| {
+                                let tip = tr("同步文件树用户");
+                                el.child(
+                                    dispatch_button(
+                                        small_icon_button(
+                                            "ide-sync-user",
+                                            IconName::UserCheck,
+                                            tip,
+                                        )
+                                        .tooltip(format!("{tip}  ·  {}", action.target_user)),
+                                        IdeAction::SwitchTerminal(
+                                            view.session_id.clone(),
+                                            action.clone(),
+                                        ),
+                                        app,
+                                    )
+                                    .disabled(state.busy),
+                                )
+                            },
+                        )
+                        .child(
+                            dispatch_button(
+                                icon_button(
+                                    "ide-sync-directory",
+                                    IconName::FolderSync,
+                                    tr("同步文件树目录到终端"),
+                                ),
+                                IdeAction::SyncDirectory(view.session_id.clone()),
+                                app,
+                            )
+                            .disabled(
+                                state.busy || state.root.is_none() || view.shell_os == "windows",
+                            ),
+                        )
+                })
                 .child(
                     dispatch_button(
                         icon_button(
@@ -895,7 +979,21 @@ fn terminal_panel(
                         IdeAction::CloseTerminal,
                         app,
                     ))
-                }),
+                })
+                .child(dispatch_button(
+                    icon_button(
+                        "ide-toggle-ai",
+                        IconName::Bot,
+                        if state.layout.ai_collapsed {
+                            tr("AI 助手")
+                        } else {
+                            tr("收起 AI 助手")
+                        },
+                    )
+                    .selected(!state.layout.ai_collapsed),
+                    IdeAction::ToggleAi,
+                    app,
+                )),
         )
         .children(terminal.filter(|_| expanded).map(|terminal| {
             enter_feedback(
@@ -1243,13 +1341,14 @@ fn divider(id: &'static str, axis: Resize, theme: &KunTheme) -> impl IntoElement
         .flex_shrink_0()
         .bg(theme.line_soft)
         .hover(|el| el.bg(theme.primary))
-        .when(matches!(axis, Resize::Explorer), |el| {
+        .when(matches!(axis, Resize::Explorer | Resize::Ai), |el| {
             el.w(px(4.0)).h_full().cursor(CursorStyle::ResizeLeftRight)
         })
         .when(matches!(axis, Resize::Terminal), |el| {
             el.h(px(4.0)).w_full().cursor(CursorStyle::ResizeUpDown)
         })
         .on_drag(axis, |_, _, _, cx| cx.new(|_| DividerPreview))
+        .test_support()
 }
 
 fn file_icon(name: &str) -> IconName {

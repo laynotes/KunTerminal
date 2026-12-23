@@ -35,6 +35,7 @@ use self::sftp::SftpUi;
 use crate::i18n::{Message, tr};
 use crate::persistence::{AutoApplyAliases, DesktopRuntime, SavedBounds, SavedWindow};
 use crate::terminal_workspace::TerminalWorkspace;
+use crate::terminal_workspace::ai::PanelEvent;
 use crate::theme::{AppearanceMode, KunTheme, ThemeChoice, ThemeMode, ThemeSkin};
 use crate::views::connections::{render_connection_modal, render_connections_view};
 use crate::views::controls::{icon_button, micro_button, toolbar_icon};
@@ -323,6 +324,32 @@ impl KunTerminalApp {
             ws.set_port_forwards(port_forwards_state);
             ws
         });
+        let ai_panel = terminal_workspace.read(cx).ai_panel.clone();
+        cx.subscribe_in(
+            &ai_panel,
+            window,
+            |app, _, event: &PanelEvent, window, cx| {
+                if app.current_tab != MainTab::Ide {
+                    return;
+                }
+                match event {
+                    PanelEvent::CloseIde if !app.ide.layout.ai_collapsed => {
+                        app.handle_ide_action(ide::IdeAction::ToggleAi, window, cx);
+                    }
+                    PanelEvent::RevealIdeTerminal(session) => {
+                        if let Some(terminal) = &app.ide.terminal
+                            && terminal.read(cx).session_id == *session
+                        {
+                            app.ide.layout.terminal_collapsed = false;
+                            window.focus(&terminal.read(cx).focus_handle.clone(), cx);
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        )
+        .detach();
         cx.observe_in(&terminal_workspace, window, |app, _, window, cx| {
             app.record_layout(cx);
             app.present_ssh_confirmation(window, cx);
@@ -389,6 +416,10 @@ impl KunTerminalApp {
             });
         }
 
+        let panels = saved
+            .as_ref()
+            .map(|layout| layout.panels)
+            .unwrap_or_default();
         let ws_init = terminal_workspace.clone();
         window.defer(cx, move |window, cx| {
             if let Some(layout) = saved {
@@ -419,7 +450,7 @@ impl KunTerminalApp {
             connection_ui: ConnectionUi::new(window, cx),
             quick_open: quick_open::QuickOpen::new(window, cx),
             sftp: SftpUi::new(window, cx),
-            ide: ide::IdeState::new(window, cx),
+            ide: ide::IdeState::new(panels, window, cx),
             backend,
             terminal_workspace,
             console_expanded: false,
@@ -543,6 +574,8 @@ impl KunTerminalApp {
             .terminal_workspace
             .read(cx)
             .layout(self.layout_id.clone(), self.layout_bounds);
+        state.panels.ide_ai_collapsed = self.ide.layout.ai_collapsed;
+        state.panels.ide_ai_width = self.ide.layout.ai_width;
         if !self.backend.is_daemon() {
             state.tabs.clear();
             state.active = None;
@@ -738,6 +771,26 @@ impl KunTerminalApp {
         self.ai_settings.show_provider = true;
         self.reload_ai_provider_form(cx);
         self.switch_tab(MainTab::Settings, window, cx);
+    }
+
+    pub(crate) fn open_ai_memory_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_tab = SettingsTab::Ai;
+        self.ai_settings.select_memory_tab();
+        self.switch_tab(MainTab::Settings, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn terminal_workspace_entity(&self) -> Entity<TerminalWorkspace> {
+        self.terminal_workspace.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_tabs(&self) -> (MainTab, SettingsTab) {
+        (self.current_tab, self.settings_tab)
     }
 
     fn render_titlebar(&self, window: &Window, theme: &KunTheme) -> Option<AnyElement> {
@@ -1336,9 +1389,14 @@ impl Render for KunTerminalApp {
                 window.viewport_size().width,
                 cx,
             ),
-            MainTab::Ide => {
-                render_ide_view(&self.ide, &self.config_info.state.connections, &theme, cx)
-            }
+            MainTab::Ide => render_ide_view(
+                &self.ide,
+                &self.config_info.state.connections,
+                self.terminal_workspace.read(cx).ai_panel.clone(),
+                &theme,
+                window,
+                cx,
+            ),
             MainTab::Settings => {
                 let font_size = self.terminal_workspace.read(cx).font_size();
                 let app_for_tab = cx.entity().downgrade();

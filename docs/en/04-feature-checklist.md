@@ -52,7 +52,9 @@ The items below reflect capabilities already implemented in the workspace.
 - [x] File tree, multi-tab editor, and embedded SSH terminal; collapsible with adjustable dividers. [IDE view](../../apps/kun-gpui/src/views/ide.rs)
 - [x] Remote file tree management, open / edit / save text files, check for remote changes on save. [IDE actions](../../apps/kun-gpui/src/app/ide.rs)
 - [x] Syntax highlighting: Rust, Go, JS / TS, Python, Shell, JSON, YAML, TOML, HTML, CSS, SQL, Markdown, C / C++, Java. [Language mapping](../../apps/kun-gpui/src/app/ide.rs)
-- [x] User switching for embedded terminal and remote file operations (requires server `sudo` and `sftp-server`). [IDE actions](../../apps/kun-gpui/src/app/ide.rs)
+- [x] Choose saved `sudo`, direct or two-step `su`, temporary `sudo`, or the login user in the file tree. [Account switching](../../apps/kun-gpui/src/app/ide/identity.rs) · [SFTP channel](../../crates/kun-core/src/sftp/switch.rs)
+- [x] Apply host aliases and login commands in the embedded terminal and sync the file tree’s saved action and directory. [Terminal actions](../../apps/kun-gpui/src/app/ide.rs)
+- [x] Resize and collapse the AI panel, retain its layout, and share chats and tool approvals with Terminal by connection. [Copilot](../../apps/kun-gpui/src/terminal_workspace/ai/host.rs)
 
 ## Command History and Blocks
 
