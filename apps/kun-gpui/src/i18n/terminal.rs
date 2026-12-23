@@ -412,6 +412,31 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "重连" => "Reconnect",
         "已切换窗格服务器" => "Switched pane server",
         "已切换为本地终端" => "Switched pane to local terminal",
+        "分屏布局与快照" => "Split layouts & snapshots",
+        "预设布局" => "Layout presets",
+        "左右双栏" => "Two columns",
+        "上下双栏" => "Two rows",
+        "主从 1+2" => "Main + 2",
+        "四宫格" => "2×2 grid",
+        "同主机分屏继承当前目录" => "Inherit working directory on same-host split",
+        "基于 OSC 7 自动切换目录" => "Auto cd via OSC 7 directory tracking",
+        "命名工作区快照" => "Workspace snapshots",
+        "输入快照名称…" => "Snapshot name…",
+        "保存当前" => "Save",
+        "保存当前分屏组合，后续可一键恢复" => "Save current split layout to restore anytime",
+        "恢复" => "Restore",
+        "删除快照" => "Delete snapshot",
+        "移出到独立窗口" => "Move pane to new window",
+        "移入其他窗口分屏" => "Move into other window split",
+        "已套用预设布局" => "Applied split layout preset",
+        "已保存分屏快照" => "Saved split snapshot",
+        "已恢复分屏快照" => "Restored split snapshot",
+        "已删除分屏快照" => "Deleted split snapshot",
+        "已将窗格移出到独立窗口" => "Moved pane to new window",
+        "已将窗格并入其他窗口分屏" => "Merged pane into other window split",
+        "部分连接配置已移除，已改为本地终端打开。" => {
+            "Some saved connections were removed and opened as local terminals."
+        }
         _ => return None,
     })
 }

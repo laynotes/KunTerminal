@@ -12,6 +12,7 @@ mod splits;
 mod status;
 mod tabs;
 pub(crate) use reconnect::RetryDue;
+pub(crate) use splits::DetachedPane;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use async_channel::Receiver;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
@@ -129,6 +131,7 @@ enum TabAction {
     NewWindow,
     MergeSplitRight,
     MergeSplitBottom,
+    DockToOtherWindow,
     OpenSftp,
     OpenSftpDirectory,
     EnableDirectory,
@@ -217,6 +220,7 @@ pub struct TerminalWorkspace {
     history: history::HistoryPanel,
     pub(crate) ai_panel: Entity<AiPanel>,
     picker: TerminalPicker,
+    snapshot_name: Entity<InputState>,
     app: WeakEntity<KunTerminalApp>,
     on_log: Option<Box<dyn Fn(&str, crate::i18n::Message, &mut App) + 'static>>,
 }
@@ -249,6 +253,18 @@ impl TerminalWorkspace {
             }
         })
         .detach();
+        let snapshot_name = cx.new(|cx| InputState::new(window, cx));
+        crate::i18n::placeholder(&snapshot_name, "输入快照名称…", window, cx);
+        cx.subscribe_in(
+            &snapshot_name,
+            window,
+            |ws, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    ws.save_snapshot_from_input(window, cx);
+                }
+            },
+        )
+        .detach();
         Self {
             status: cx.new(|_| status::StatusBar::new(workspace)),
             recent_switch: HashMap::new(),
@@ -272,6 +288,7 @@ impl TerminalWorkspace {
             history: history::HistoryPanel::new(window, cx),
             ai_panel,
             picker: TerminalPicker::new(app.clone(), window, cx),
+            snapshot_name,
             app,
             on_log: None,
         }
@@ -716,6 +733,8 @@ impl TerminalWorkspace {
                         None
                     }
                 }
+            } else if view.pending_directory.is_some() {
+                Some(crate::terminal_view::AfterInject::Directory)
             } else {
                 None
             };
@@ -848,31 +867,71 @@ impl TerminalWorkspace {
             view
         });
         // Only the first unseen batch needs to invalidate the tab header.
-        cx.subscribe(&pane, |_, _, _: &BackgroundOutput, cx| cx.notify())
-            .detach();
-        cx.subscribe(
-            &pane,
-            |ws, _, _: &crate::terminal_view::history::HistoryActivity, cx| {
-                if ws.drawer == Some(Drawer::History) {
-                    cx.notify();
-                }
-            },
-        )
-        .detach();
-        cx.subscribe(
-            &pane,
-            |ws, _, _: &crate::terminal_view::AliasStateChanged, cx| {
-                if ws.drawer == Some(Drawer::Commands) {
-                    cx.notify();
-                }
-            },
-        )
-        .detach();
-        cx.subscribe(&pane, |ws, _, event: &DetectedPortEvent, cx| {
-            ws.record_detected_port(event, cx);
+        self.subscribe_pane_events(&pane, cx);
+        pane
+    }
+
+    fn subscribe_pane_events(&self, pane: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        cx.subscribe(pane, |ws, source, _: &BackgroundOutput, cx| {
+            if ws.panes.values().any(|p| *p == source) {
+                cx.notify();
+            }
         })
         .detach();
-        pane
+        cx.subscribe(
+            pane,
+            |ws, source, _: &crate::terminal_view::history::HistoryActivity, cx| {
+                if ws.panes.values().any(|p| *p == source) && ws.drawer == Some(Drawer::History) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            pane,
+            |ws, source, _: &crate::terminal_view::AliasStateChanged, cx| {
+                if ws.panes.values().any(|p| *p == source) && ws.drawer == Some(Drawer::Commands) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(pane, |ws, source, event: &DetectedPortEvent, cx| {
+            if ws.panes.values().any(|p| *p == source) {
+                ws.record_detected_port(event, cx);
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn bind_pane_to_workspace(
+        &mut self,
+        id: String,
+        pane: Entity<TerminalView>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace_entity = cx.entity().downgrade();
+        let closed_pane = id.clone();
+        pane.update(cx, |view, _| {
+            view.set_on_state_change(move |session_id, cx| {
+                if let Some(ws) = workspace_entity.upgrade() {
+                    ws.update(cx, |ws, cx| {
+                        let _ = ws.backend.close_session(session_id);
+                        ConnectedProfiles::refresh(cx);
+                        cx.notify();
+                    });
+                    let pane = closed_pane.clone();
+                    let session = session_id.to_owned();
+                    let weak = ws.downgrade();
+                    cx.defer(move |cx| {
+                        let _ = weak.update(cx, |ws, cx| ws.on_session_exit(&pane, &session, cx));
+                    });
+                }
+            });
+        });
+        self.subscribe_pane_events(&pane, cx);
+        self.register_pane(id, pane, window, cx);
     }
 
     pub(crate) fn layout(&self, id: String, bounds: SavedBounds) -> SavedWindow {
@@ -1078,6 +1137,9 @@ impl TerminalWorkspace {
             }
             TabAction::MergeSplitBottom => {
                 self.merge_tab_into_active_split(id, None, SplitEdge::Bottom, window, cx);
+            }
+            TabAction::DockToOtherWindow => {
+                self.dock_tab_to_other_window(id, window, cx);
             }
             TabAction::EnableDirectory => {
                 self.select_tab(Some(id.to_owned()), cx);
@@ -1301,6 +1363,7 @@ impl TerminalWorkspace {
                                 })),
                             )
                         })
+                        .child(self.render_layout_popover(theme, window, cx))
                         .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(theme.line))
                     })
                     .children(Drawer::ALL.map(|drawer| {

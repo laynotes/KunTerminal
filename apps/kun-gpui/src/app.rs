@@ -188,6 +188,24 @@ impl KunTerminalApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::init(initial_connection, saved, None, window, cx)
+    }
+
+    pub(crate) fn new_detached(
+        detached: crate::terminal_workspace::DetachedPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::init(None, None, Some(detached), window, cx)
+    }
+
+    fn init(
+        initial_connection: Option<String>,
+        saved: Option<SavedWindow>,
+        detached: Option<crate::terminal_workspace::DetachedPane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let config_store = cx.global::<DesktopRuntime>().config.clone();
         let mut config_info = config_store.load_readonly();
         mcp::register_window(&mut config_info.state.settings, cx);
@@ -325,6 +343,8 @@ impl KunTerminalApp {
             ws.set_port_forwards(port_forwards_state);
             ws
         });
+        cx.global_mut::<DesktopRuntime>()
+            .register_workspace(window.window_handle(), terminal_workspace.downgrade());
         let ai_panel = terminal_workspace.read(cx).ai_panel.clone();
         cx.subscribe_in(
             &ai_panel,
@@ -452,7 +472,9 @@ impl KunTerminalApp {
             .unwrap_or_default();
         let ws_init = terminal_workspace.clone();
         window.defer(cx, move |window, cx| {
-            if let Some(layout) = saved {
+            if let Some(detached) = detached {
+                ws_init.update(cx, |ws, cx| ws.adopt_detached_pane(detached, window, cx));
+            } else if let Some(layout) = saved {
                 ws_init.update(cx, |ws, cx| ws.restore(layout, window, cx));
             } else if let Some(id) = initial_connection {
                 let _ = init_app.update(cx, |app, cx| app.duplicate_terminal(&id, window, cx));

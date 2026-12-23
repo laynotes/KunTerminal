@@ -523,6 +523,150 @@ impl LayoutNode {
     }
 }
 
+/// Named split-screen layout presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitPreset {
+    /// Side-by-side two-column layout.
+    TwoColumns,
+    /// Stacked two-row layout.
+    TwoRows,
+    /// Main pane on the left with two stacked panes on the right.
+    MainAndTwo,
+    /// Balanced 2x2 grid.
+    Grid2x2,
+}
+
+impl SplitPreset {
+    pub fn pane_count(self) -> usize {
+        match self {
+            Self::TwoColumns | Self::TwoRows => 2,
+            Self::MainAndTwo => 3,
+            Self::Grid2x2 => 4,
+        }
+    }
+}
+
+fn new_split(
+    direction: SplitDirection,
+    ratio: f32,
+    first: LayoutNode,
+    second: LayoutNode,
+) -> LayoutNode {
+    LayoutNode::Split {
+        id: format!("split-{}", Uuid::new_v4()),
+        direction,
+        ratio: clamp_ratio(ratio),
+        first: Box::new(first),
+        second: Box::new(second),
+    }
+}
+
+fn stack_nodes(mut nodes: Vec<LayoutNode>, direction: SplitDirection) -> LayoutNode {
+    debug_assert!(!nodes.is_empty());
+    if nodes.len() == 1 {
+        return nodes.pop().unwrap();
+    }
+    let first = nodes.remove(0);
+    let rest_len = nodes.len();
+    let ratio = 1.0 / (rest_len + 1) as f32;
+    let second = stack_nodes(nodes, direction);
+    new_split(direction, ratio, first, second)
+}
+
+impl LayoutNode {
+    /// Arrange `panes` into `preset` without discarding extra panes.
+    pub fn from_preset(preset: SplitPreset, mut panes: Vec<LayoutNode>) -> Option<Self> {
+        if panes.is_empty() {
+            return None;
+        }
+        if panes.len() == 1 {
+            return panes.pop();
+        }
+        Some(match preset {
+            SplitPreset::TwoColumns => {
+                let first = panes.remove(0);
+                let right = stack_nodes(panes, SplitDirection::Vertical);
+                new_split(SplitDirection::Horizontal, 0.5, first, right)
+            }
+            SplitPreset::TwoRows => {
+                let first = panes.remove(0);
+                let bottom = stack_nodes(panes, SplitDirection::Horizontal);
+                new_split(SplitDirection::Vertical, 0.5, first, bottom)
+            }
+            SplitPreset::MainAndTwo => {
+                let first = panes.remove(0);
+                if panes.len() == 1 {
+                    let second = panes.pop().unwrap();
+                    new_split(SplitDirection::Horizontal, 0.55, first, second)
+                } else {
+                    let second = panes.remove(0);
+                    let rest = stack_nodes(panes, SplitDirection::Vertical);
+                    let right = new_split(SplitDirection::Vertical, 0.5, second, rest);
+                    new_split(SplitDirection::Horizontal, 0.55, first, right)
+                }
+            }
+            SplitPreset::Grid2x2 => {
+                let p0 = panes.remove(0);
+                let p1 = panes.remove(0);
+                let top = new_split(SplitDirection::Horizontal, 0.5, p0, p1);
+                if panes.is_empty() {
+                    top
+                } else {
+                    let p2 = panes.remove(0);
+                    let bottom = if panes.is_empty() {
+                        p2
+                    } else {
+                        let rest = stack_nodes(panes, SplitDirection::Horizontal);
+                        new_split(SplitDirection::Horizontal, 0.5, p2, rest)
+                    };
+                    new_split(SplitDirection::Vertical, 0.5, top, bottom)
+                }
+            }
+        })
+    }
+
+    /// Return a structural copy suitable for saved snapshots (no live session IDs).
+    pub fn without_sessions(&self) -> Self {
+        match self {
+            Self::Pane {
+                id,
+                kind,
+                connection_id,
+                title,
+                ..
+            } => Self::Pane {
+                id: id.clone(),
+                kind: *kind,
+                session_id: None,
+                connection_id: connection_id.clone(),
+                title: title.clone(),
+            },
+            Self::Split {
+                id,
+                direction,
+                ratio,
+                first,
+                second,
+            } => Self::Split {
+                id: id.clone(),
+                direction: *direction,
+                ratio: clamp_ratio(*ratio),
+                first: Box::new(first.without_sessions()),
+                second: Box::new(second.without_sessions()),
+            },
+            Self::Tabs {
+                id,
+                active,
+                children,
+            } => Self::Tabs {
+                id: id.clone(),
+                active: *active,
+                children: children.iter().map(Self::without_sessions).collect(),
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -711,5 +855,53 @@ mod tests {
             Some("tr")
         );
         assert_eq!(root.neighbor_pane("tl", PaneDirection::Left), None);
+    }
+
+    #[test]
+    fn from_preset_builds_topologies_and_preserves_extra_panes() {
+        let panes = |n: usize| {
+            (0..n)
+                .map(|i| LayoutNode::terminal_pane(format!("p{i}"), format!("s{i}"), format!("P{i}")))
+                .collect::<Vec<_>>()
+        };
+
+        let cols = LayoutNode::from_preset(SplitPreset::TwoColumns, panes(2)).unwrap();
+        assert!(matches!(cols, LayoutNode::Split { direction: SplitDirection::Horizontal, .. }));
+        assert_eq!(cols.pane_ids(), vec!["p0", "p1"]);
+
+        let rows = LayoutNode::from_preset(SplitPreset::TwoRows, panes(2)).unwrap();
+        assert!(matches!(rows, LayoutNode::Split { direction: SplitDirection::Vertical, .. }));
+        assert_eq!(rows.pane_ids(), vec!["p0", "p1"]);
+
+        let main2 = LayoutNode::from_preset(SplitPreset::MainAndTwo, panes(3)).unwrap();
+        assert!(matches!(
+            main2,
+            LayoutNode::Split {
+                direction: SplitDirection::Horizontal,
+                ratio,
+                ref second,
+                ..
+            } if (ratio - 0.55).abs() < 1e-4
+                && matches!(second.as_ref(), LayoutNode::Split { direction: SplitDirection::Vertical, .. })
+        ));
+        assert_eq!(main2.pane_ids(), vec!["p0", "p1", "p2"]);
+
+        let grid = LayoutNode::from_preset(SplitPreset::Grid2x2, panes(4)).unwrap();
+        assert_eq!(grid.pane_ids(), vec!["p0", "p1", "p2", "p3"]);
+        assert!(matches!(grid, LayoutNode::Split { direction: SplitDirection::Vertical, .. }));
+
+        // Extra panes beyond preset pane_count must never be dropped.
+        let extra = LayoutNode::from_preset(SplitPreset::TwoColumns, panes(5)).unwrap();
+        assert_eq!(extra.pane_ids(), vec!["p0", "p1", "p2", "p3", "p4"]);
+
+        let stripped = grid.without_sessions();
+        assert_eq!(stripped.pane_ids(), vec!["p0", "p1", "p2", "p3"]);
+        for id in stripped.pane_ids() {
+            let mut copy = stripped.clone();
+            assert!(matches!(
+                copy.pane_mut(&id),
+                Some(LayoutNode::Pane { session_id: None, .. })
+            ));
+        }
     }
 }

@@ -1,27 +1,79 @@
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{Button, Popover, TestSupportExt};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, WindowExt};
+use gpui_kit::component::{Icon, Sizable, WindowExt};
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, DragMoveEvent, FontWeight, Pixels,
-    Point, SharedString, WeakEntity, Window, div, prelude::*, px, relative,
+    Anchor, AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, DragMoveEvent, Entity,
+    Focusable, FontWeight, Pixels, Point, SharedString, WeakEntity, Window, div, prelude::*, px,
+    relative,
 };
-use kun_layout::{LayoutNode, SplitDirection, SplitEdge};
-use kun_proto::Connection;
+use kun_layout::{LayoutNode, SplitDirection, SplitEdge, SplitPreset};
+use kun_proto::{Connection, SessionInfo};
 use uuid::Uuid;
 
 use super::tabs::TabDrag;
 use super::{
-    SplitDrag, SplitDragPreview, TabIndicator, TerminalTab, TerminalWorkspace, pane_layout,
+    SplitDrag, SplitDragPreview, TabIndicator, TerminalTab, TerminalWorkspace, header_icon_btn,
+    pane_layout,
 };
+use crate::app::SIDEBAR_WIDTH;
 use crate::i18n::tr;
-use crate::persistence::TabOptions;
-use crate::terminal_view::{TerminalSessionStatus, terminal_title};
+use crate::persistence::{DesktopRuntime, SavedWorkspaceSnapshot, TabOptions};
+use crate::terminal_view::{
+    TerminalSessionStatus, TerminalView, directory_command, terminal_title,
+};
 use crate::theme::{KunTheme, hsla_from_terminal_rgb};
-use crate::views::controls::{small_icon_button, warning_notification};
+use crate::views::controls::{enter_popover, small_icon_button, warning_notification};
+
+pub(crate) struct DetachedPane {
+    pub(crate) pane_id: String,
+    pub(crate) title: String,
+    pub(crate) node: LayoutNode,
+    pub(crate) entity: Entity<TerminalView>,
+    pub(crate) recovery: Option<SessionInfo>,
+}
+
+fn collect_pane_nodes(node: &LayoutNode, out: &mut Vec<LayoutNode>) {
+    match node {
+        LayoutNode::Pane { .. } => out.push(node.clone()),
+        LayoutNode::Split { first, second, .. } => {
+            collect_pane_nodes(first, out);
+            collect_pane_nodes(second, out);
+        }
+        LayoutNode::Tabs { children, .. } => {
+            for child in children {
+                collect_pane_nodes(child, out);
+            }
+        }
+    }
+}
+
+fn refresh_snapshot_titles(
+    node: &mut LayoutNode,
+    panes: &HashMap<String, Entity<TerminalView>>,
+    cx: &App,
+) {
+    match node {
+        LayoutNode::Pane { id, title, .. } => {
+            if let Some(pane) = panes.get(id) {
+                *title = Some(pane.read(cx).title.to_string());
+            }
+        }
+        LayoutNode::Split { first, second, .. } => {
+            refresh_snapshot_titles(first, panes, cx);
+            refresh_snapshot_titles(second, panes, cx);
+        }
+        LayoutNode::Tabs { children, .. } => {
+            for child in children {
+                refresh_snapshot_titles(child, panes, cx);
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SplitDropTarget {
@@ -157,6 +209,37 @@ impl TerminalWorkspace {
         self.split_pane_with_connection(Some(&source_id), direction, connection, window, cx);
     }
 
+    pub(crate) fn split_inherit_cwd(&self, cx: &App) -> bool {
+        cx.try_global::<DesktopRuntime>()
+            .is_none_or(DesktopRuntime::split_inherit_cwd)
+    }
+
+    pub(crate) fn set_split_inherit_cwd(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if cx.has_global::<DesktopRuntime>() {
+            let rt = cx.global_mut::<DesktopRuntime>();
+            rt.set_split_inherit_cwd(enabled);
+            let _ = rt.flush();
+        }
+        cx.notify();
+    }
+
+    fn inherited_directory_for_pane(
+        &self,
+        source_pane_id: &str,
+        target_conn_id: Option<&str>,
+        cx: &App,
+    ) -> Option<String> {
+        if !self.split_inherit_cwd(cx) {
+            return None;
+        }
+        let view = self.panes.get(source_pane_id)?.read(cx);
+        if view.connection_id.as_deref() != target_conn_id {
+            return None;
+        }
+        let cwd = view.reported_directory()?.to_string();
+        directory_command(&cwd).map(|_| cwd)
+    }
+
     pub(crate) fn split_pane_with_connection(
         &mut self,
         target_pane_id: Option<&str>,
@@ -182,10 +265,15 @@ impl TerminalWorkspace {
             .filter(|id| self.tabs[index].layout.pane_ids().iter().any(|p| p == *id))
             .unwrap_or(&self.tabs[index].focused_pane_id)
             .to_owned();
+        let target_conn_id = connection.as_ref().map(|(conn, _)| conn.id.as_str());
+        let inherited_cwd = self.inherited_directory_for_pane(&target_id, target_conn_id, cx);
         let (pane_id, entity) = match connection {
             Some((conn, jump_notice)) => self.spawn_connecting_ssh(conn, jump_notice, cx),
             None => self.spawn_local_pane(cx),
         };
+        if let Some(cwd) = inherited_cwd {
+            entity.update(cx, |view, _| view.pending_directory = Some(cwd));
+        }
         let pane = entity.read(cx);
         let node = pane_layout(
             &pane_id,
@@ -644,19 +732,946 @@ impl TerminalWorkspace {
         (matches > 1 && ordinal > 0).then(|| format!("#{ordinal}"))
     }
 
+    pub(crate) fn apply_split_preset(
+        &mut self,
+        preset: SplitPreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| Some(&tab.id) == self.active_tab_id.as_ref())
+        else {
+            return false;
+        };
+        let tab_id = self.tabs[index].id.clone();
+        let focused_id = self.tabs[index].focused_pane_id.clone();
+        let mut nodes = Vec::new();
+        collect_pane_nodes(&self.tabs[index].layout, &mut nodes);
+        let source_conn = self
+            .panes
+            .get(&focused_id)
+            .and_then(|pane| pane.read(cx).connection_id.clone());
+        let connection = match source_conn.as_deref() {
+            Some(id) => self
+                .app
+                .read_with(cx, |app, _| {
+                    let conn = app.saved_ssh_connection(id)?;
+                    let jump_notice = app.resolved_jump_connecting_notice(&conn);
+                    Some((conn, jump_notice))
+                })
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        let target_conn_id = connection.as_ref().map(|(conn, _)| conn.id.as_str());
+        let inherited_cwd = self.inherited_directory_for_pane(&focused_id, target_conn_id, cx);
+
+        while nodes.len() < preset.pane_count() {
+            let (pane_id, entity) = match &connection {
+                Some((conn, jump_notice)) => {
+                    self.spawn_connecting_ssh(conn.clone(), jump_notice.clone(), cx)
+                }
+                None => self.spawn_local_pane(cx),
+            };
+            if let Some(cwd) = &inherited_cwd {
+                entity.update(cx, |view, _| view.pending_directory = Some(cwd.clone()));
+            }
+            let (session_id, conn_id, title) = {
+                let view = entity.read(cx);
+                (
+                    view.session_id.clone(),
+                    view.connection_id.clone(),
+                    view.title.to_string(),
+                )
+            };
+            nodes.push(pane_layout(
+                &pane_id,
+                &session_id,
+                conn_id.as_deref(),
+                &title,
+            ));
+            self.register_pane(pane_id, entity, window, cx);
+        }
+
+        let Some(new_layout) = LayoutNode::from_preset(preset, nodes) else {
+            return false;
+        };
+        self.tabs[index].layout = new_layout;
+        self.zoomed_panes.remove(&tab_id);
+        self.focus_active_terminal(window, cx);
+        self.emit_log("info", "已套用预设布局", cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn save_active_layout_snapshot(
+        &mut self,
+        raw_name: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(active_id) = self.active_tab_id.as_deref() else {
+            return false;
+        };
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == active_id) else {
+            return false;
+        };
+        let pane_count = tab.layout.pane_ids().len();
+        let mut layout = tab.layout.without_sessions();
+        refresh_snapshot_titles(&mut layout, &self.panes, cx);
+        let trimmed = raw_name.trim();
+        let name = if trimmed.is_empty() {
+            format!("{} ({pane_count})", tab.title)
+        } else {
+            trimmed.to_owned()
+        };
+        let saved = if cx.has_global::<DesktopRuntime>() {
+            let rt = cx.global_mut::<DesktopRuntime>();
+            let ok = rt.save_workspace_snapshot(SavedWorkspaceSnapshot {
+                id: format!("snap-{}", Uuid::new_v4()),
+                name,
+                layout,
+            });
+            let _ = rt.flush();
+            ok
+        } else {
+            false
+        };
+        if saved {
+            self.emit_log("info", "已保存分屏快照", cx);
+            cx.notify();
+        }
+        saved
+    }
+
+    pub(super) fn save_snapshot_from_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let raw = self.snapshot_name.read(cx).value().to_string();
+        let saved = self.save_active_layout_snapshot(&raw, cx);
+        if saved {
+            self.snapshot_name
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        saved
+    }
+
+    fn instantiate_snapshot_node(
+        &mut self,
+        node: &LayoutNode,
+        had_missing: &mut bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<LayoutNode> {
+        match node {
+            LayoutNode::Pane {
+                connection_id, ..
+            } => {
+                let ssh = match connection_id.as_deref() {
+                    Some(id) => {
+                        let found = self
+                            .app
+                            .read_with(cx, |app, _| {
+                                let conn = app.saved_ssh_connection(id)?;
+                                let jump_notice = app.resolved_jump_connecting_notice(&conn);
+                                Some((conn, jump_notice))
+                            })
+                            .ok()
+                            .flatten();
+                        if found.is_none() {
+                            *had_missing = true;
+                        }
+                        found
+                    }
+                    None => None,
+                };
+                let (pane_id, entity) = match ssh {
+                    Some((conn, jump_notice)) => self.spawn_connecting_ssh(conn, jump_notice, cx),
+                    None => self.spawn_local_pane(cx),
+                };
+                let (session_id, conn_id, title) = {
+                    let view = entity.read(cx);
+                    (
+                        view.session_id.clone(),
+                        view.connection_id.clone(),
+                        view.title.to_string(),
+                    )
+                };
+                let leaf = pane_layout(&pane_id, &session_id, conn_id.as_deref(), &title);
+                self.register_pane(pane_id, entity, window, cx);
+                Some(leaf)
+            }
+            LayoutNode::Split {
+                direction,
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                let first = self.instantiate_snapshot_node(first, had_missing, window, cx)?;
+                let second = self.instantiate_snapshot_node(second, had_missing, window, cx)?;
+                Some(LayoutNode::Split {
+                    id: format!("split-{}", Uuid::new_v4()),
+                    direction: *direction,
+                    ratio: *ratio,
+                    first: Box::new(first),
+                    second: Box::new(second),
+                })
+            }
+            LayoutNode::Tabs {
+                children, active, ..
+            } => {
+                let child = children.get(*active).or_else(|| children.first())?;
+                self.instantiate_snapshot_node(child, had_missing, window, cx)
+            }
+        }
+    }
+
+    pub(crate) fn restore_workspace_snapshot(
+        &mut self,
+        snapshot_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(snapshot) = cx.try_global::<DesktopRuntime>().and_then(|rt| {
+            rt.workspace_snapshots()
+                .iter()
+                .find(|s| s.id == snapshot_id)
+                .cloned()
+        }) else {
+            return false;
+        };
+        let mut had_missing = false;
+        let Some(layout) =
+            self.instantiate_snapshot_node(&snapshot.layout, &mut had_missing, window, cx)
+        else {
+            return false;
+        };
+        let Some(first_pane_id) = layout.pane_ids().into_iter().next() else {
+            return false;
+        };
+        let tab_id = format!("tab-{}", Uuid::new_v4());
+        let insert_idx = self.tabs.len();
+        self.tabs.push(TerminalTab {
+            id: tab_id.clone(),
+            title: snapshot.name,
+            options: TabOptions::default(),
+            layout,
+            focused_pane_id: first_pane_id,
+        });
+        self.select_tab(Some(tab_id), cx);
+        self.tab_scroll.scroll_to_item(insert_idx);
+        self.focus_active_terminal(window, cx);
+        if had_missing {
+            window.push_notification(
+                warning_notification(tr("部分连接配置已移除，已改为本地终端打开。"), cx),
+                cx,
+            );
+        }
+        self.emit_log("info", "已恢复分屏快照", cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn delete_workspace_snapshot(
+        &mut self,
+        snapshot_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let deleted = if cx.has_global::<DesktopRuntime>() {
+            let rt = cx.global_mut::<DesktopRuntime>();
+            let ok = rt.delete_workspace_snapshot(snapshot_id);
+            let _ = rt.flush();
+            ok
+        } else {
+            false
+        };
+        if deleted {
+            self.emit_log("info", "已删除分屏快照", cx);
+            cx.notify();
+        }
+        deleted
+    }
+
+    pub(super) fn extract_pane_for_window(
+        &mut self,
+        pane_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<DetachedPane> {
+        let source_idx = self
+            .tabs
+            .iter()
+            .position(|tab| tab.layout.pane_ids().iter().any(|id| id == pane_id))?;
+        let entity = self.panes.remove(pane_id)?;
+        let recovery = self.recovery.take(pane_id);
+        let source_tab_id = self.tabs[source_idx].id.clone();
+        let tab_title = self.tabs[source_idx].title.clone();
+        let single_pane = self.tabs[source_idx].layout.pane_ids().len() <= 1;
+
+        let node = if single_pane {
+            let removed_tab = self.tabs.remove(source_idx);
+            self.zoomed_panes.remove(&source_tab_id);
+            if self.active_tab_id.as_deref() == Some(removed_tab.id.as_str()) {
+                let next_idx = source_idx.min(self.tabs.len().saturating_sub(1));
+                let next_id = self.tabs.get(next_idx).map(|t| t.id.clone());
+                self.select_tab(next_id, cx);
+            }
+            removed_tab.layout
+        } else {
+            let sibling = self.tabs[source_idx].layout.sibling_pane(pane_id);
+            let (Some(taken), _) = self.tabs[source_idx].layout.take_pane(pane_id) else {
+                self.panes.insert(pane_id.to_owned(), entity);
+                if let Some(info) = recovery {
+                    self.recovery.attached(pane_id, &info);
+                }
+                return None;
+            };
+            let remaining = self.tabs[source_idx].layout.pane_ids();
+            if self.tabs[source_idx].focused_pane_id == pane_id
+                && let Some(next_id) = sibling.or_else(|| remaining.first().cloned())
+            {
+                self.tabs[source_idx].focused_pane_id = next_id;
+            }
+            if remaining.len() <= 1
+                || self.zoomed_panes.get(&source_tab_id).map(String::as_str) == Some(pane_id)
+            {
+                self.zoomed_panes.remove(&source_tab_id);
+            }
+            taken
+        };
+
+        let title = {
+            let raw = entity.read(cx).title.to_string();
+            if raw.trim().is_empty() {
+                tab_title
+            } else {
+                raw
+            }
+        };
+        self.split_drop_target = None;
+        cx.notify();
+        Some(DetachedPane {
+            pane_id: pane_id.to_owned(),
+            title,
+            node,
+            entity,
+            recovery,
+        })
+    }
+
+    pub(crate) fn adopt_detached_pane(
+        &mut self,
+        detached: DetachedPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = detached.pane_id.clone();
+        if let Some(info) = detached.recovery {
+            self.recovery.attached(&pane_id, &info);
+        }
+        let tab_id = format!("tab-{}", Uuid::new_v4());
+        let insert_idx = self.tabs.len();
+        self.tabs.push(TerminalTab {
+            id: tab_id.clone(),
+            title: detached.title,
+            options: TabOptions::default(),
+            layout: detached.node,
+            focused_pane_id: pane_id.clone(),
+        });
+        detached.entity.update(cx, |view, _| view.set_tab_visible(true));
+        self.bind_pane_to_workspace(pane_id, detached.entity, window, cx);
+        self.select_tab(Some(tab_id), cx);
+        self.tab_scroll.scroll_to_item(insert_idx);
+        self.focus_active_terminal(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn adopt_detached_pane_into_split(
+        &mut self,
+        detached: DetachedPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active_idx) = self
+            .tabs
+            .iter()
+            .position(|tab| Some(&tab.id) == self.active_tab_id.as_ref())
+        else {
+            self.adopt_detached_pane(detached, window, cx);
+            return;
+        };
+        let pane_id = detached.pane_id.clone();
+        let target_id = self.tabs[active_idx].focused_pane_id.clone();
+        let tab_id = self.tabs[active_idx].id.clone();
+        if !self.tabs[active_idx].layout.split_pane_edge(
+            &target_id,
+            SplitEdge::Right,
+            detached.node.clone(),
+        ) {
+            self.adopt_detached_pane(detached, window, cx);
+            return;
+        }
+        if let Some(info) = detached.recovery {
+            self.recovery.attached(&pane_id, &info);
+        }
+        self.tabs[active_idx].focused_pane_id = pane_id.clone();
+        self.zoomed_panes.remove(&tab_id);
+        detached.entity.update(cx, |view, _| view.set_tab_visible(true));
+        self.bind_pane_to_workspace(pane_id, detached.entity, window, cx);
+        self.split_drop_target = None;
+        self.focus_active_terminal(window, cx);
+        self.emit_log("info", "已将窗格并入其他窗口分屏", cx);
+        cx.notify();
+    }
+
+    pub(crate) fn detach_pane_to_window(
+        &mut self,
+        pane_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let tab_multi = self
+            .tabs
+            .iter()
+            .find(|tab| tab.layout.pane_ids().iter().any(|id| id == pane_id))
+            .is_some_and(|tab| tab.layout.pane_ids().len() > 1);
+        if !tab_multi && self.tabs.len() <= 1 {
+            return false;
+        }
+        let Some(detached) = self.extract_pane_for_window(pane_id, cx) else {
+            return false;
+        };
+        self.emit_log("info", "已将窗格移出到独立窗口", cx);
+        cx.defer(move |cx| crate::open_detached_pane_window(detached, None, cx));
+        if self.tabs.is_empty() {
+            window.remove_window();
+        } else {
+            self.focus_active_terminal(window, cx);
+        }
+        true
+    }
+
+    pub(crate) fn dock_pane_to_other_window(
+        &mut self,
+        pane_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((target_handle, target_ws)) = cx
+            .try_global::<DesktopRuntime>()
+            .and_then(|rt| rt.other_workspace(window.window_handle().window_id(), cx))
+        else {
+            return false;
+        };
+        if target_ws.upgrade().is_none() {
+            return false;
+        }
+        let Some(detached) = self.extract_pane_for_window(pane_id, cx) else {
+            return false;
+        };
+        let empty = self.tabs.is_empty();
+        if !empty {
+            self.focus_active_terminal(window, cx);
+        }
+        cx.defer(move |cx| {
+            let _ = target_handle.update(cx, |_, target_window, cx| {
+                let _ = target_ws.update(cx, |ws, cx| {
+                    ws.adopt_detached_pane_into_split(detached, target_window, cx);
+                });
+                target_window.activate_window();
+            });
+        });
+        if empty {
+            window.remove_window();
+        }
+        true
+    }
+
+    pub(crate) fn dock_tab_to_other_window(
+        &mut self,
+        tab_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pane_id) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| tab.focused_pane_id.clone())
+        else {
+            return false;
+        };
+        self.dock_pane_to_other_window(&pane_id, window, cx)
+    }
+
+    pub(super) fn render_layout_popover(
+        &self,
+        theme: &KunTheme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let left = px(SIDEBAR_WIDTH + 8.0);
+        let available = (viewport.width - left - px(8.0)).max(px(1.0));
+        let max_height = (viewport.height - px(92.0)).max(px(120.0));
+        let theme = theme.clone();
+        let trigger_theme = theme.clone();
+        let ws_weak = cx.weak_entity();
+        let snapshot_name = self.snapshot_name.clone();
+        let focus = snapshot_name.read(cx).focus_handle(cx);
+
+        Popover::new("split-layout-popover")
+            .anchor(Anchor::TopRight)
+            .offset(px(4.0))
+            .track_focus(&focus)
+            .trigger_with(move |open, _, _| {
+                header_icon_btn(
+                    "split-layout-btn",
+                    IconName::PanelsTopLeft,
+                    tr("分屏布局与快照"),
+                    open,
+                    &trigger_theme,
+                )
+                .into_any_element()
+            })
+            .content(move |_, _, cx| {
+                let pop = cx.weak_entity();
+                let (inherit_cwd, snapshots) = cx
+                    .try_global::<DesktopRuntime>()
+                    .map(|rt| (rt.split_inherit_cwd(), rt.workspace_snapshots().to_vec()))
+                    .unwrap_or((true, Vec::new()));
+
+                let preset_tile =
+                    |id: &'static str,
+                     label: &'static str,
+                     preset: SplitPreset,
+                     preview: AnyElement| {
+                        let pop = pop.clone();
+                        let ws = ws_weak.clone();
+                        Button::new(id)
+                            .accessibility_label(tr(label))
+                            .flex_1()
+                            .min_w_0()
+                            .p(px(6.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(theme.line)
+                            .bg(theme.canvas)
+                            .cursor_pointer()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.0))
+                            .hover(|style| {
+                                style
+                                    .border_color(theme.primary)
+                                    .bg(theme.primary_soft)
+                                    .text_color(theme.accent_text())
+                            })
+                            .child(preview)
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(tr(label)),
+                            )
+                            .on_click(move |_, window, cx| {
+                                let _ = pop.update(cx, |p, cx| p.dismiss(window, cx));
+                                let _ = ws.update(cx, |ws, cx| {
+                                    ws.apply_split_preset(preset, window, cx);
+                                });
+                            })
+                    };
+
+                let cell = |opacity: f32| {
+                    div()
+                        .flex_1()
+                        .size_full()
+                        .rounded(px(2.0))
+                        .bg(theme.primary.opacity(opacity))
+                };
+
+                let p_cols2 = div()
+                    .w(px(36.0))
+                    .h(px(22.0))
+                    .flex()
+                    .gap(px(2.0))
+                    .child(cell(0.28))
+                    .child(cell(0.45))
+                    .into_any_element();
+                let p_rows2 = div()
+                    .w(px(36.0))
+                    .h(px(22.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(cell(0.28))
+                    .child(cell(0.45))
+                    .into_any_element();
+                let p_main2 = div()
+                    .w(px(36.0))
+                    .h(px(22.0))
+                    .flex()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .flex_grow(1.2)
+                            .flex_basis(px(0.0))
+                            .h_full()
+                            .rounded(px(2.0))
+                            .bg(theme.primary.opacity(0.45)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex_basis(px(0.0))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(cell(0.28))
+                            .child(cell(0.28)),
+                    )
+                    .into_any_element();
+                let p_grid4 = div()
+                    .w(px(36.0))
+                    .h(px(22.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .gap(px(2.0))
+                            .child(cell(0.45))
+                            .child(cell(0.28)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .gap(px(2.0))
+                            .child(cell(0.28))
+                            .child(cell(0.45)),
+                    )
+                    .into_any_element();
+
+                let ws_toggle = ws_weak.clone();
+                let ws_save = ws_weak.clone();
+
+                enter_popover(
+                    div()
+                        .id("split-layout-panel")
+                        .test_support()
+                        .w(available.min(px(312.0)))
+                        .max_h(max_height)
+                        .p(px(10.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .overflow_y_scroll()
+                        .rounded(px(8.0))
+                        .bg(theme.surface)
+                        .text_color(theme.text)
+                        .border_1()
+                        .border_color(theme.line)
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.secondary_text())
+                                        .child(tr("预设布局")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(6.0))
+                                        .child(preset_tile(
+                                            "split-preset-cols2",
+                                            "左右双栏",
+                                            SplitPreset::TwoColumns,
+                                            p_cols2,
+                                        ))
+                                        .child(preset_tile(
+                                            "split-preset-rows2",
+                                            "上下双栏",
+                                            SplitPreset::TwoRows,
+                                            p_rows2,
+                                        ))
+                                        .child(preset_tile(
+                                            "split-preset-master2",
+                                            "主从 1+2",
+                                            SplitPreset::MainAndTwo,
+                                            p_main2,
+                                        ))
+                                        .child(preset_tile(
+                                            "split-preset-grid4",
+                                            "四宫格",
+                                            SplitPreset::Grid2x2,
+                                            p_grid4,
+                                        )),
+                                ),
+                        )
+                        .child(
+                            Button::new("split-inherit-cwd-toggle")
+                                .accessibility_label(tr("同主机分屏继承当前目录"))
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(7.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(theme.line_soft)
+                                .bg(theme.canvas)
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .hover(|style| style.bg(theme.surface_hover))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .child(tr("同主机分屏继承当前目录")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .text_color(theme.secondary_text())
+                                                .child(tr("基于 OSC 7 自动切换目录")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(30.0))
+                                        .h(px(17.0))
+                                        .flex_shrink_0()
+                                        .p(px(2.0))
+                                        .rounded_full()
+                                        .bg(if inherit_cwd {
+                                            theme.primary
+                                        } else {
+                                            theme.line
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .when(inherit_cwd, |el| el.justify_end())
+                                        .child(
+                                            div()
+                                                .size(px(13.0))
+                                                .rounded_full()
+                                                .bg(theme.surface),
+                                        ),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let _ = ws_toggle.update(cx, |ws, cx| {
+                                        ws.set_split_inherit_cwd(!inherit_cwd, cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.secondary_text())
+                                        .child(tr("命名工作区快照")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h(px(28.0))
+                                                .px(px(6.0))
+                                                .flex()
+                                                .items_center()
+                                                .rounded(px(6.0))
+                                                .border_1()
+                                                .border_color(theme.line)
+                                                .bg(theme.canvas)
+                                                .child(
+                                                    Input::new(&snapshot_name)
+                                                        .small()
+                                                        .appearance(false)
+                                                        .aria_label(tr("输入快照名称…"))
+                                                        .text_size(px(12.0))
+                                                        .text_color(theme.text),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new("split-snapshot-save-btn")
+                                                .accessibility_label(tr("保存当前"))
+                                                .h(px(28.0))
+                                                .px(px(10.0))
+                                                .flex_shrink_0()
+                                                .rounded(px(6.0))
+                                                .bg(theme.primary)
+                                                .text_color(theme.surface)
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .child(tr("保存当前"))
+                                                .on_click(move |_, window, cx| {
+                                                    let _ = ws_save.update(cx, |ws, cx| {
+                                                        ws.save_snapshot_from_input(window, cx);
+                                                    });
+                                                }),
+                                        ),
+                                )
+                                .when(snapshots.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .py(px(8.0))
+                                            .text_center()
+                                            .text_size(px(11.0))
+                                            .text_color(theme.secondary_text())
+                                            .child(tr("保存当前分屏组合，后续可一键恢复")),
+                                    )
+                                })
+                                .children(snapshots.into_iter().map(|snap| {
+                                    let restore_id = snap.id.clone();
+                                    let delete_id = snap.id.clone();
+                                    let count = snap.layout.pane_ids().len();
+                                    let pop = pop.clone();
+                                    let ws_restore = ws_weak.clone();
+                                    let ws_delete = ws_weak.clone();
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "split-snapshot-restore-{}",
+                                                snap.id
+                                            )))
+                                            .accessibility_label(snap.name.clone())
+                                            .flex_1()
+                                            .min_w_0()
+                                            .px(px(8.0))
+                                            .py(px(5.0))
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(6.0))
+                                            .hover(|style| style.bg(theme.surface_hover))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(theme.text)
+                                                            .child(snap.name),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .text_size(px(10.0))
+                                                            .text_color(theme.secondary_text())
+                                                            .child(format!("[{count}]")),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px(px(6.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(theme.primary_soft)
+                                                    .text_size(px(10.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.accent_text())
+                                                    .child(tr("恢复")),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                let _ =
+                                                    pop.update(cx, |p, cx| p.dismiss(window, cx));
+                                                let _ = ws_restore.update(cx, |ws, cx| {
+                                                    ws.restore_workspace_snapshot(
+                                                        &restore_id,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        )
+                                        .child(
+                                            small_icon_button(
+                                                SharedString::from(format!(
+                                                    "split-snapshot-delete-{}",
+                                                    snap.id
+                                                )),
+                                                IconName::Trash,
+                                                tr("删除快照"),
+                                            )
+                                            .text_color(theme.secondary_text())
+                                            .on_click(move |_, _, cx| {
+                                                let _ = ws_delete.update(cx, |ws, cx| {
+                                                    ws.delete_workspace_snapshot(&delete_id, cx);
+                                                });
+                                            }),
+                                        )
+                                })),
+                        ),
+                    "split-layout-enter",
+                    cx,
+                )
+            })
+    }
+
     fn pane_menu(
         pane_id: &str,
         zoomed: bool,
         is_closed_ssh: bool,
         multi_pane: bool,
         menu: PopupMenu,
+        window: &Window,
         cx: &mut Context<PopupMenu>,
         ws: WeakEntity<Self>,
     ) -> PopupMenu {
         let Some(workspace) = ws.upgrade() else {
             return menu;
         };
-        let _ = workspace.read(cx);
+        let can_detach_window = multi_pane || workspace.read(cx).tabs.len() > 1;
+        let has_other_window = cx
+            .try_global::<DesktopRuntime>()
+            .is_some_and(|rt| rt.has_other_workspace(window.window_handle().window_id(), cx));
         let pane = pane_id.to_owned();
         let make_item = |label: &'static str,
                          icon: IconName,
@@ -717,6 +1732,24 @@ impl TerminalWorkspace {
                 ws.detach_pane_to_tab(&id, window, cx);
             },
         ))
+        .item(make_item(
+            tr("移出到独立窗口"),
+            IconName::PanelsTopLeft,
+            can_detach_window,
+            |ws, id, window, cx| {
+                ws.detach_pane_to_window(&id, window, cx);
+            },
+        ))
+        .when(has_other_window, |menu| {
+            menu.item(make_item(
+                tr("移入其他窗口分屏"),
+                IconName::PanelLeft,
+                true,
+                |ws, id, window, cx| {
+                    ws.dock_pane_to_other_window(&id, window, cx);
+                },
+            ))
+        })
         .when(is_closed_ssh, |menu| {
             menu.separator().item(make_item(
                 tr("重新连接"),
@@ -934,13 +1967,14 @@ impl TerminalWorkspace {
                                         }
                                     },
                                 ))
-                                .context_menu(move |menu, _, cx| {
+                                .context_menu(move |menu, window, cx| {
                                     Self::pane_menu(
                                         &pane_id_menu,
                                         zoomed,
                                         is_closed_ssh,
                                         multi_pane,
                                         menu,
+                                        window,
                                         cx,
                                         ws_weak.clone(),
                                     )
@@ -1779,6 +2813,210 @@ mod tests {
             assert!(ws.panes[new_local_id].read(cx).connection_id.is_none());
             assert!(ws.panes[new_local_id].read(cx).session_id.is_empty());
             assert_eq!(ws.tabs[0].focused_pane_id, *new_local_id);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn same_host_split_inherits_osc7_directory_when_enabled_and_respects_toggle(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = kun_core::ConfigStore::at(dir.path().join("config.json"));
+        store
+            .save_connection(Connection {
+                id: "alpha".into(),
+                name: "Alpha Server".into(),
+                username: "ops".into(),
+                host: "alpha.invalid".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        cx.update(|cx| {
+            cx.set_global(DesktopRuntime::with_config(store));
+            cx.set_global(AiProviders::default());
+            gpui_kit::init(cx);
+        });
+        let (tx, rx) = async_channel::unbounded();
+        let mut ws_holder = None;
+        let mut app_holder = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| KunTerminalApp::new(None, None, window, cx));
+            let ws = app.read(cx).terminal_workspace_entity();
+            ws.update(cx, |ws, cx| {
+                let pane = cx.new(|cx| {
+                    let mut view = TerminalView::new(
+                        "sess-a".into(),
+                        "p-a".into(),
+                        "Alpha",
+                        Some("alpha".into()),
+                        Arc::new(DetachedTerminal),
+                        crate::theme::ThemeMode::Light,
+                        14.,
+                        cx,
+                    );
+                    view.start_output(rx, false, cx);
+                    view
+                });
+                ws.panes.insert("p-a".into(), pane);
+                ws.tabs.push(TerminalTab {
+                    id: "t-a".into(),
+                    title: "Alpha".into(),
+                    options: TabOptions::default(),
+                    layout: pane_layout("p-a", "sess-a", Some("alpha"), "Alpha"),
+                    focused_pane_id: "p-a".into(),
+                });
+                ws.select_tab(Some("t-a".into()), cx);
+            });
+            ws_holder = Some(ws);
+            app_holder = Some(app.clone());
+            Root::new(app, window, cx)
+        });
+        let _ = app_holder.unwrap();
+        let ws = ws_holder.unwrap();
+        tx.try_send(kun_terminal::PtyEvent::Data(
+            b"\x1b]7;file://alpha/opt/capaa/v3.20\x07".to_vec(),
+        ))
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                assert!(ws.split_inherit_cwd(cx));
+                ws.split_pane_like_source(Some("p-a"), SplitDirection::Horizontal, window, cx);
+                let new_id = ws.tabs[0].focused_pane_id.clone();
+                assert_ne!(new_id, "p-a");
+                assert_eq!(
+                    ws.panes[&new_id].read(cx).pending_directory.as_deref(),
+                    Some("/opt/capaa/v3.20")
+                );
+
+                ws.set_split_inherit_cwd(false, cx);
+                assert!(!ws.split_inherit_cwd(cx));
+                ws.split_pane_like_source(Some("p-a"), SplitDirection::Vertical, window, cx);
+                let third_id = ws.tabs[0].focused_pane_id.clone();
+                assert!(ws.panes[&third_id].read(cx).pending_directory.is_none());
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn apply_split_preset_rearranges_and_expands_without_dropping_panes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.observe_new::<TerminalView>(|view, _, _| {
+                view.status = TerminalSessionStatus::Active;
+            })
+            .detach();
+        });
+        let mut ws_holder = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let ws = split_fixture(window, cx, &["One"]);
+            ws_holder = Some(ws.clone());
+            Root::new(ws, window, cx)
+        });
+        let ws = ws_holder.unwrap();
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                assert!(ws.apply_split_preset(SplitPreset::Grid2x2, window, cx));
+                assert_eq!(ws.tabs[0].layout.pane_ids().len(), 4);
+                assert!(ws.apply_split_preset(SplitPreset::TwoColumns, window, cx));
+                assert_eq!(ws.tabs[0].layout.pane_ids().len(), 4);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn workspace_snapshots_save_restore_and_delete(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = kun_core::ConfigStore::at(dir.path().join("config.json"));
+        store
+            .save_connection(Connection {
+                id: "alpha".into(),
+                name: "Alpha Server".into(),
+                username: "ops".into(),
+                host: "alpha.invalid".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        cx.update(|cx| {
+            cx.set_global(DesktopRuntime::with_config(store));
+            cx.set_global(AiProviders::default());
+            gpui_kit::init(cx);
+            cx.observe_new::<TerminalView>(|view, _, _| {
+                view.status = TerminalSessionStatus::Active;
+            })
+            .detach();
+        });
+        let mut ws_holder = None;
+        let mut app_holder = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = KunTerminalApp::new(None, None, window, cx);
+                app.open_terminal_from_picker(Some("alpha"), window, cx);
+                app.split_terminal_from_picker(None, SplitDirection::Horizontal, window, cx);
+                app
+            });
+            ws_holder = Some(app.read(cx).terminal_workspace_entity());
+            app_holder = Some(app.clone());
+            Root::new(app, window, cx)
+        });
+        let _ = app_holder.unwrap();
+        let ws = ws_holder.unwrap();
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                assert!(ws.save_active_layout_snapshot("巡检双栏", cx));
+            });
+            let snap_id = cx.global::<DesktopRuntime>().workspace_snapshots()[0]
+                .id
+                .clone();
+            ws.update(cx, |ws, cx| {
+                assert!(ws.restore_workspace_snapshot(&snap_id, window, cx));
+                assert_eq!(ws.tabs.len(), 2);
+                assert_eq!(ws.tabs[1].title, "巡检双栏");
+                assert_eq!(ws.tabs[1].layout.pane_ids().len(), 2);
+                assert!(ws.delete_workspace_snapshot(&snap_id, cx));
+            });
+            assert!(cx.global::<DesktopRuntime>().workspace_snapshots().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn detach_and_adopt_pane_across_workspaces_preserves_live_session(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let mut ws_a_holder = None;
+        let (_, cx_a) = cx.add_window_view(|window, cx| {
+            let ws = split_fixture(window, cx, &["Alpha", "Bravo"]);
+            ws.update(cx, |ws, cx| {
+                assert!(ws.merge_tab_into_active_split("Bravo", Some("Alpha"), SplitEdge::Right, window, cx));
+            });
+            ws_a_holder = Some(ws.clone());
+            Root::new(ws, window, cx)
+        });
+        let ws_a = ws_a_holder.unwrap();
+        let detached = cx_a.update(|_, cx| {
+            ws_a.update(cx, |ws, cx| ws.extract_pane_for_window("Bravo", cx))
+                .expect("extract Bravo")
+        });
+        assert_eq!(detached.pane_id, "Bravo");
+
+        let mut ws_b_holder = None;
+        let (_, cx_b) = cx.add_window_view(|window, cx| {
+            let ws = split_fixture(window, cx, &["Charlie"]);
+            ws_b_holder = Some(ws.clone());
+            Root::new(ws, window, cx)
+        });
+        let ws_b = ws_b_holder.unwrap();
+        cx_b.update(|window, cx| {
+            assert_eq!(ws_a.read(cx).tabs[0].layout.pane_ids(), vec!["Alpha"]);
+            assert!(!ws_a.read(cx).panes.contains_key("Bravo"));
+            ws_b.update(cx, |ws, cx| ws.adopt_detached_pane_into_split(detached, window, cx));
+            let state = ws_b.read(cx);
+            assert_eq!(state.tabs[0].layout.pane_ids(), vec!["Charlie", "Bravo"]);
+            assert_eq!(state.panes["Bravo"].read(cx).session_id, "session-Bravo");
         });
     }
 }

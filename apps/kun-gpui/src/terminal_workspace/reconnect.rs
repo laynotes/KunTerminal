@@ -53,6 +53,11 @@ impl Recovery {
         self.pending.remove(pane);
     }
 
+    pub(super) fn take(&mut self, pane: &str) -> Option<SessionInfo> {
+        self.pending.remove(pane);
+        self.targets.remove(pane)
+    }
+
     fn profile(&self, pane: &str, cx: &App) -> Option<(Connection, ReconnectSettings)> {
         let session = self.targets.get(pane).filter(|s| s.mode == "ssh")?;
         let runtime = cx.try_global::<DesktopRuntime>()?;

@@ -116,6 +116,18 @@ pub(crate) struct SavedSftpRecent {
     pub scope_id: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SavedWorkspaceSnapshot {
+    pub id: String,
+    pub name: String,
+    pub layout: LayoutNode,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SavedLayout {
     version: u32,
@@ -128,6 +140,10 @@ struct SavedLayout {
     sftp_shortcuts: Vec<SavedSftpShortcut>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sftp_recent: Vec<SavedSftpRecent>,
+    #[serde(default = "default_true")]
+    split_inherit_cwd: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    workspace_snapshots: Vec<SavedWorkspaceSnapshot>,
 }
 
 // An unfamiliar column from a newer release should not discard saved sessions.
@@ -145,6 +161,13 @@ pub(crate) struct DesktopRuntime {
     path: PathBuf,
     layout: SavedLayout,
     window_ids: HashMap<WindowId, String>,
+    workspaces: HashMap<
+        WindowId,
+        (
+            gpui_kit::AnyWindowHandle,
+            gpui_kit::WeakEntity<crate::terminal_workspace::TerminalWorkspace>,
+        ),
+    >,
     dirty: bool,
 }
 
@@ -189,6 +212,8 @@ impl DesktopRuntime {
                 group_colors: HashMap::new(),
                 sftp_shortcuts: Vec::new(),
                 sftp_recent: Vec::new(),
+                split_inherit_cwd: true,
+                workspace_snapshots: Vec::new(),
             });
         Self {
             config,
@@ -198,6 +223,7 @@ impl DesktopRuntime {
             path,
             layout,
             window_ids: HashMap::new(),
+            workspaces: HashMap::new(),
             quitting: false,
             dirty: false,
         }
@@ -278,6 +304,74 @@ impl DesktopRuntime {
         true
     }
 
+    pub(crate) fn split_inherit_cwd(&self) -> bool {
+        self.layout.split_inherit_cwd
+    }
+
+    pub(crate) fn set_split_inherit_cwd(&mut self, enabled: bool) -> bool {
+        if self.layout.split_inherit_cwd == enabled {
+            return false;
+        }
+        self.layout.split_inherit_cwd = enabled;
+        self.dirty = true;
+        true
+    }
+
+    pub(crate) fn workspace_snapshots(&self) -> &[SavedWorkspaceSnapshot] {
+        &self.layout.workspace_snapshots
+    }
+
+    pub(crate) fn save_workspace_snapshot(&mut self, mut snapshot: SavedWorkspaceSnapshot) -> bool {
+        snapshot.name = snapshot.name.trim().to_owned();
+        if snapshot.name.is_empty() {
+            return false;
+        }
+        self.layout
+            .workspace_snapshots
+            .retain(|item| item.id != snapshot.id && item.name != snapshot.name);
+        self.layout.workspace_snapshots.insert(0, snapshot);
+        self.layout.workspace_snapshots.truncate(30);
+        self.dirty = true;
+        true
+    }
+
+    pub(crate) fn delete_workspace_snapshot(&mut self, id: &str) -> bool {
+        let before = self.layout.workspace_snapshots.len();
+        self.layout.workspace_snapshots.retain(|item| item.id != id);
+        if self.layout.workspace_snapshots.len() == before {
+            return false;
+        }
+        self.dirty = true;
+        true
+    }
+
+    pub(crate) fn register_workspace(
+        &mut self,
+        handle: gpui_kit::AnyWindowHandle,
+        workspace: gpui_kit::WeakEntity<crate::terminal_workspace::TerminalWorkspace>,
+    ) {
+        self.workspaces
+            .insert(handle.window_id(), (handle, workspace));
+    }
+
+    pub(crate) fn has_other_workspace(&self, current: WindowId, cx: &App) -> bool {
+        self.other_workspace(current, cx).is_some()
+    }
+
+    pub(crate) fn other_workspace(
+        &self,
+        current: WindowId,
+        _cx: &App,
+    ) -> Option<(
+        gpui_kit::AnyWindowHandle,
+        gpui_kit::WeakEntity<crate::terminal_workspace::TerminalWorkspace>,
+    )> {
+        self.workspaces
+            .iter()
+            .find(|(id, (_, ws))| **id != current && ws.upgrade().is_some())
+            .map(|(_, entry)| entry.clone())
+    }
+
     pub fn windows(&self) -> Vec<SavedWindow> {
         if self.backend.is_daemon() {
             self.layout.windows.clone()
@@ -317,6 +411,7 @@ impl DesktopRuntime {
     }
 
     pub fn closed(&mut self, window: WindowId, keep: bool) {
+        self.workspaces.remove(&window);
         if let Some(id) = self.window_ids.remove(&window)
             && !keep
             && !self.quitting
@@ -522,5 +617,38 @@ mod tests {
         let restored = DesktopRuntime::with_config(config);
         assert_eq!(restored.sftp_shortcuts(), shortcuts.as_slice());
         assert_eq!(restored.sftp_recent(), recent.as_slice());
+    }
+
+    #[test]
+    fn workspace_snapshots_and_split_inherit_cwd_persist_with_legacy_defaults() {
+        let legacy = r#"{"version":1,"windows":[],"columns":{}}"#;
+        let parsed: SavedLayout = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.split_inherit_cwd);
+        assert!(parsed.workspace_snapshots.is_empty());
+
+        let directory = tempfile::tempdir().unwrap();
+        let config = ConfigStore::at(directory.path().join("config.json"));
+        let mut runtime = DesktopRuntime::with_config(config.clone());
+        assert!(runtime.split_inherit_cwd());
+        assert!(runtime.set_split_inherit_cwd(false));
+        let mut layout = LayoutNode::terminal_pane("p1", "", "Alpha");
+        layout.split_pane(
+            "p1",
+            SplitDirection::Horizontal,
+            LayoutNode::terminal_pane("p2", "", "Beta"),
+        );
+        let snap = SavedWorkspaceSnapshot {
+            id: "snap-1".into(),
+            name: "发布巡检".into(),
+            layout: layout.without_sessions(),
+        };
+        assert!(runtime.save_workspace_snapshot(snap.clone()));
+        runtime.flush().unwrap();
+
+        let mut restored = DesktopRuntime::with_config(config);
+        assert!(!restored.split_inherit_cwd());
+        assert_eq!(restored.workspace_snapshots(), &[snap]);
+        assert!(restored.delete_workspace_snapshot("snap-1"));
+        assert!(restored.workspace_snapshots().is_empty());
     }
 }

@@ -231,13 +231,13 @@ pub(crate) fn open_terminal_window(connection: Option<String>, cx: &mut App) {
     open_window(connection, None, cx);
 }
 
-fn open_window(
-    connection: Option<String>,
-    restore: Option<persistence::SavedWindow>,
+pub(crate) fn open_detached_pane_window(
+    detached: terminal_workspace::DetachedPane,
+    bounds: Option<persistence::SavedBounds>,
     cx: &mut App,
 ) {
-    let bounds = restore.as_ref().and_then(|saved| saved.bounds).map_or_else(
-        || Bounds::centered(None, size(px(1280.0), px(820.0)), cx),
+    let bounds = bounds.map_or_else(
+        || Bounds::centered(None, size(px(980.0), px(680.0)), cx),
         |bounds| {
             Bounds::new(
                 point(px(bounds.x), px(bounds.y)),
@@ -245,7 +245,15 @@ fn open_window(
             )
         },
     );
-    let options = if cfg!(target_os = "macos") {
+    let options = window_options(bounds);
+    gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| KunTerminalApp::new_detached(detached, window, cx))
+    })
+    .detach_and_log_err(cx);
+}
+
+fn window_options(bounds: Bounds<gpui_kit::Pixels>) -> WindowOptions {
+    if cfg!(target_os = "macos") {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -263,7 +271,24 @@ fn open_window(
             titlebar.title = Some("KunTerminal".into());
         }
         options
-    };
+    }
+}
+
+fn open_window(
+    connection: Option<String>,
+    restore: Option<persistence::SavedWindow>,
+    cx: &mut App,
+) {
+    let bounds = restore.as_ref().and_then(|saved| saved.bounds).map_or_else(
+        || Bounds::centered(None, size(px(1280.0), px(820.0)), cx),
+        |bounds| {
+            Bounds::new(
+                point(px(bounds.x), px(bounds.y)),
+                size(px(bounds.width.max(620.0)), px(bounds.height.max(400.0))),
+            )
+        },
+    );
+    let options = window_options(bounds);
     gpui_kit::open_window(options, cx, |window, cx| {
         let app = cx.new(|cx| KunTerminalApp::new(connection, restore, window, cx));
         // A failed window initialization must not release the previous bundle.

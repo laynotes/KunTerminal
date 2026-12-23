@@ -383,6 +383,9 @@ impl TerminalWorkspace {
             .active_tab_id
             .as_deref()
             .is_some_and(|active| active != id);
+        let has_other_window = cx
+            .try_global::<crate::persistence::DesktopRuntime>()
+            .is_some_and(|rt| rt.has_other_workspace(window.window_handle().window_id(), cx));
         let color_target = id.to_owned();
         let color_ws = ws.clone();
         let can_close = |tabs: &[TerminalTab]| tabs.iter().any(|tab| !tab.options.pinned);
@@ -419,6 +422,14 @@ impl TerminalWorkspace {
                         TabAction::MergeSplitBottom,
                         true,
                     ))
+            })
+            .when(has_other_window, |menu| {
+                menu.item(item(
+                    tr("移入其他窗口分屏"),
+                    IconName::PanelLeft,
+                    TabAction::DockToOtherWindow,
+                    true,
+                ))
             })
             .when_some(files, |menu, (cwd, integrate)| {
                 menu.separator()

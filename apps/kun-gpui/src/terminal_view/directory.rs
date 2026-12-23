@@ -59,14 +59,17 @@ pub(crate) fn directory_command(path: &str) -> Option<String> {
 }
 
 impl TerminalView {
-    fn available_for_directory(&self) -> bool {
+    fn available_for_directory_command(&self) -> bool {
         self.status == TerminalSessionStatus::Active
-            && self.connection_id.is_some()
             && self.shell_os != "windows"
             && self.command_run.is_none()
             && self.capture.is_none()
             && !self.engine.is_alt_screen()
             && self.ime_marked_text.is_empty()
+    }
+
+    fn available_for_directory(&self) -> bool {
+        self.connection_id.is_some() && self.available_for_directory_command()
     }
 
     pub(crate) fn can_reuse_for_directory(&self) -> bool {
@@ -95,7 +98,7 @@ impl TerminalView {
             return;
         };
         if let Some(command) = directory_command(&path)
-            && self.available_for_directory()
+            && self.available_for_directory_command()
         {
             self.start_login_command(
                 CustomCommand {
@@ -142,9 +145,9 @@ impl TerminalView {
                 .child(div().min_w_0().truncate().child(path.clone()))
                 .child(
                     micro_button("sftp-enter-directory", tr("进入目录"))
-                        .disabled(!self.available_for_directory() || !self.history_at_prompt())
+                        .disabled(!self.available_for_directory_command() || !self.history_at_prompt())
                         .on_click(cx.listener(|view, _, window, cx| {
-                            if view.available_for_directory()
+                            if view.available_for_directory_command()
                                 && view.history_at_prompt()
                                 && let Some(path) = view.pending_directory.take()
                                 && let Some(command) = directory_command(&path)
