@@ -48,6 +48,7 @@ pub(super) struct RunInfo {
     pub account: Option<String>,
     pub path: Option<String>,
     pub pty: bool,
+    pub local_bg: bool,
     pub approved: bool,
     pub read_only: bool,
     pub live: String,
@@ -59,6 +60,8 @@ impl RunInfo {
         let mut fields = vec![
             if self.pty {
                 tr("当前终端")
+            } else if self.local_bg {
+                tr("后台本地")
             } else {
                 tr("后台 SSH")
             }
@@ -174,6 +177,7 @@ impl AiPanel {
             login: redact(&login),
             account,
             path: switch.map(|s| redact(&s.strategy_display)),
+            local_bg: !pty && exec.is_some_and(|e| e.connection_id.is_none()),
             pty,
             approved,
             read_only,

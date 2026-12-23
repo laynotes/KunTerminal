@@ -392,13 +392,16 @@ impl AiPanel {
         // Permission-only capsule (no channel suffix, per approved v3 prototype)
         let cur_policy = state.policy_mode;
         let cur_channel = state.channel;
+        let is_local = self.host.connection_id.is_none();
         let cur_priv = state.allow_privilege_escalation;
         let cur_prod_guard = state.production_guard;
         let mode_label = permission_capsule_label(cur_policy);
         let route_hint = if cur_policy == AiPolicyMode::ReadOnly {
             tr("只读问答不调用执行工具。")
-        } else if cur_channel == AiExecutionChannel::ForegroundPty || self.host.connection_id.is_none() {
+        } else if cur_channel == AiExecutionChannel::ForegroundPty {
             tr("内置工具在当前终端执行命令，沿用终端用户和工作目录。")
+        } else if is_local {
+            tr("内置命令在独立的后台本地进程中执行，不写入当前终端，仅支持执行命令。")
         } else {
             tr("内置工具通过独立的 SSH/SFTP 通道执行，无需开启 MCP 服务。")
         };
@@ -567,8 +570,16 @@ impl AiPanel {
                                 [
                                     (
                                         AiExecutionChannel::BackgroundSsh,
-                                        tr("后台 SSH / SFTP 通道（推荐）"),
-                                        tr("独立通道执行命令、读写文件与安全提权，不污染前台终端"),
+                                        if is_local {
+                                            tr("后台本地通道（推荐）")
+                                        } else {
+                                            tr("后台 SSH / SFTP 通道（推荐）")
+                                        },
+                                        if is_local {
+                                            tr("在隐藏的后台本地进程执行命令，不占用也不污染当前终端")
+                                        } else {
+                                            tr("独立通道执行命令、读写文件与安全提权，不污染前台终端")
+                                        },
                                     ),
                                     (
                                         AiExecutionChannel::ForegroundPty,

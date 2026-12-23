@@ -86,6 +86,17 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "当前通道或权限不支持切换用户，命令未执行。" => "The current channel or policy does not allow switching users. The command was not run.",
         "无法隔离 Codex 的本地工具，请检查 CLI 版本或切换模型。" => "Could not isolate Codex tools. Check your CLI version or choose another model.",
         "内置工具在当前终端执行命令，沿用终端用户和工作目录。" => "Built-in tools run commands in the current terminal with its user and working directory.",
+        "内置命令在独立的后台本地进程中执行，不写入当前终端，仅支持执行命令。" => {
+            "Built-in commands run in a separate local background process without writing to the current terminal; only shell commands are supported."
+        }
+        "此工具需要已保存的 SSH 连接；本地后台通道仅支持执行命令。" => {
+            "This tool requires a saved SSH connection; the local background channel only runs shell commands."
+        }
+        "后台本地" => "Background local",
+        "后台本地通道（推荐）" => "Background local (recommended)",
+        "在隐藏的后台本地进程执行命令，不占用也不污染当前终端" => {
+            "Run commands in a hidden background process without touching or polluting the current terminal"
+        }
         "内置工具通过独立的 SSH/SFTP 通道执行，无需开启 MCP 服务。" => "Built-in tools use a separate SSH/SFTP connection. The MCP service is optional.",
         "本地 CLI 生成回答和工具请求。KunTerminal 按 AI 面板的权限和通道执行，无需配置 MCP。" => "The local CLI writes replies and proposes tool calls. KunTerminal runs them under the policy and channel in the AI panel. No MCP setup is required.",
         "代码片段已附加，点击附件可预览。" => {

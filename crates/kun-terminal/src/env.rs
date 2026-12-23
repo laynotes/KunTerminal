@@ -89,6 +89,11 @@ pub fn default_shell_family() -> &'static str {
     shell_family(resolve_default_shell().as_str())
 }
 
+/// Absolute path (or bare command) of the default local shell program.
+pub fn default_shell_program() -> String {
+    resolve_default_shell()
+}
+
 fn shell_family(shell: &str) -> &'static str {
     // Split on both separators so Windows-style paths work on Unix runners too.
     let name = shell

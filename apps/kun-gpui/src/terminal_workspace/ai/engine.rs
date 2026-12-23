@@ -11,8 +11,9 @@ use kun_core::ConfigStore;
 use kun_core::ai::{
     AiExecutionChannel, AiFilePreview, AiPolicyMode, AiToolCall, AiToolResult, Attachment,
     BUILTIN_SKILLS, ChatRequest, Reply, StreamEvent, SwitchActionInfo, ToolApprovalDecision,
-    available_switch_actions, evaluate_tool_policy, match_knowledge_docs_relevant, redact,
-    start_chat_stream, start_execute_tool_with_progress,
+    available_switch_actions, evaluate_tool_policy, local_default_cwd, local_username,
+    match_knowledge_docs_relevant, redact, start_chat_stream, start_execute_local_command,
+    start_execute_tool_with_progress,
 };
 use kun_core::config::AiCollection;
 use serde_json::json;
@@ -384,10 +385,12 @@ impl AiPanel {
         if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
             // Snapshot on a new request or retry. A continuation keeps its
             // original host's settings and the increment granted by resume().
-            if connection_id.is_none() {
-                turn.channel = AiExecutionChannel::ForegroundPty;
-            }
-            turn.workflow.login = conn_info.map(|c| c.username.clone()).unwrap_or_default();
+            // Local terminals keep the selected channel too: the default
+            // `BackgroundSsh` channel runs local commands in a hidden local
+            // shell instead of polluting the visible terminal.
+            turn.workflow.login = conn_info
+                .map(|c| c.username.clone())
+                .unwrap_or_else(local_username);
             if allow_tools && turn.react_steps == 0 {
                 turn.investigation = config.state.settings.ai_investigation;
             }
@@ -512,17 +515,22 @@ impl AiPanel {
         let provider = store
             .load_ai_provider()
             .map(|p| super::route::effective_provider(p, cx));
+        let channel = self
+            .find_turn_mut(&scope, turn_id)
+            .map(|turn| turn.channel);
         let background = connection_id.is_some()
-            && self
-                .find_turn_mut(&scope, turn_id)
-                .is_some_and(|turn| turn.channel == AiExecutionChannel::BackgroundSsh);
+            && channel == Some(AiExecutionChannel::BackgroundSsh);
+        let local_background =
+            connection_id.is_none() && channel == Some(AiExecutionChannel::BackgroundSsh);
         let mut instructions = String::new();
         if agent_enabled {
             instructions.push_str(
                 "You assist with authorized troubleshooting. KunTerminal owns execution on the current target. Use only the supplied tools to request actions. Prefer read-only inspection. Give a concise reason in the user's language. Never request passwords. Never assume approval, denial or completion without an observed result. Avoid repeating completed operations. ",
             );
             instructions.push_str(" For multi-step work, supply remaining_steps on the last tool request with short task titles in the user's language for work still planned AFTER this batch. Revise as needed. Never include shell commands, file contents or secrets there. A plan is informational only. Only report completion supported by actual tool observations. ");
-            if !background {
+            if local_background {
+                instructions.push_str("Commands run in a fresh hidden local shell on this computer (the user's visible terminal is never touched and never receives the command or its output). Each command starts in the terminal's working directory; cd does not persist between commands, so chain with && when needed. Only exec_command is available: file tools, check_server and saved switch_user actions are not available. ");
+            } else if !background {
                 instructions.push_str("Only request commands for the current terminal. No background file access or saved privilege switches are available. ");
             }
             if background && policy.allow_privilege && !switches.is_empty() {
@@ -1015,7 +1023,11 @@ impl AiPanel {
         } else if !background
             && (call.is_file_tool() || matches!(call, AiToolCall::CheckServer { .. }))
         {
-            Some(tr("此工具需要已保存的 SSH 连接（请切换到后台 SSH 通道）。").to_owned())
+            if connection_id.is_none() {
+                Some(tr("此工具需要已保存的 SSH 连接；本地后台通道仅支持执行命令。").to_owned())
+            } else {
+                Some(tr("此工具需要已保存的 SSH 连接（请切换到后台 SSH 通道）。").to_owned())
+            }
         } else {
             access.err()
         };
@@ -1251,6 +1263,8 @@ impl AiPanel {
         };
         let use_background =
             turn.channel == AiExecutionChannel::BackgroundSsh && connection_id.is_some();
+        let use_local_background =
+            turn.channel == AiExecutionChannel::BackgroundSsh && connection_id.is_none();
         if let Some(exec) = self.copilot.execution_mut(&scope, turn_id)
             && grant_read_only
             && call.is_read_only()
@@ -1365,6 +1379,65 @@ impl AiPanel {
                                     &scope, turn_id, trace_id, host_name, outcome, window, cx,
                                 );
                             });
+                    })
+                    .detach();
+                }
+                Err(err) => {
+                    self.complete_agent_tool(
+                        &scope,
+                        turn_id,
+                        trace_id,
+                        host_name,
+                        Err(err.to_string()),
+                        window,
+                        cx,
+                    );
+                }
+            }
+        } else if use_local_background {
+            let AiToolCall::ExecCommand { command, .. } = call else {
+                self.complete_agent_tool(
+                    &scope,
+                    turn_id,
+                    trace_id,
+                    host_name,
+                    Err(tr("此工具需要已保存的 SSH 连接；本地后台通道仅支持执行命令。").to_owned()),
+                    window,
+                    cx,
+                );
+                return;
+            };
+            let cwd = target
+                .as_ref()
+                .and_then(|t| t.resolve(cx))
+                .map(|p| local_default_cwd(p.read(cx).reported_directory().map(|d| d.as_bytes())))
+                .or_else(|| Some(local_default_cwd(None)));
+            let job = start_execute_local_command(
+                command,
+                cwd,
+                cancel_flag.clone(),
+                Some(live),
+            );
+            match job {
+                Ok(job) => {
+                    if let Some(exec) = self.copilot.execution_mut(&scope, turn_id) {
+                        exec.tool_abort = Some(job.abort_handle());
+                    }
+                    cx.spawn_in(window, async move |this, cx| {
+                        let outcome = match job.await {
+                            Ok(Ok(res)) => Ok(res),
+                            Ok(Err(err)) => Err(err),
+                            Err(err) => Err(if cancel_flag.load(Ordering::Acquire) || err.is_cancelled() {
+                                "已取消执行。".into()
+                            } else {
+                                err.to_string()
+                            }),
+                        };
+                        let _ = this.update_in(cx, |ws, window, cx| {
+                            ws.complete_agent_tool(
+                                &scope, turn_id, trace_id, host_name, outcome, window, cx,
+                            );
+                        });
                     })
                     .detach();
                 }
@@ -1956,5 +2029,109 @@ mod tests {
                 assert_eq!(saved.turns[0].status, TurnStatus::Completed);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod local_background_tests {
+    use super::*;
+    use gpui_kit::WeakEntity;
+    use crate::app::ai_settings::AiProviders;
+
+    #[gpui_kit::test]
+    fn local_background_runs_exec_only_and_labels_as_local(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(AiProviders::default());
+        });
+        cx.add_empty_window().update(|window, app| {
+            let panel = app.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+            panel.update(app, |panel, cx| {
+                let scope = panel.copilot.active_scope.clone();
+
+                // Non-shell tools are refused locally even on the background channel.
+                for (call, expected) in [
+                    (
+                        AiToolCall::ReadFile {
+                            switch_action_id: None,
+                            remote_path: "/etc/hosts".into(),
+                            max_bytes: None,
+                            reason: String::new(),
+                        },
+                        "本地后台通道仅支持执行命令",
+                    ),
+                    (
+                        AiToolCall::CheckServer {
+                            services: vec![],
+                            mounts: vec![],
+                            top_processes: None,
+                            journal_unit: None,
+                            journal_lines: None,
+                            reason: String::new(),
+                        },
+                        "本地后台通道仅支持执行命令",
+                    ),
+                    (
+                        AiToolCall::ExecCommand {
+                            command: "whoami".into(),
+                            switch_action_id: Some("switch-root".into()),
+                            reason: String::new(),
+                        },
+                        "不支持切换用户",
+                    ),
+                ] {
+                    let turn = Turn::new_user_turn(
+                        "inspect".into(),
+                        None,
+                        vec![],
+                        None,
+                        None,
+                        vec![],
+                        AiExecutionChannel::BackgroundSsh,
+                    );
+                    let id = turn.id;
+                    panel.copilot.turns.push(turn);
+                    panel.copilot.executions.insert(
+                        scope.clone(),
+                        ActiveExecution::new(
+                            (&panel.copilot).into(),
+                            id,
+                            None,
+                            "local".into(),
+                            false,
+                            vec![],
+                            None,
+                        ),
+                    );
+                    panel.begin_tool_call(
+                        scope.clone(),
+                        id,
+                        call,
+                        None,
+                        "local".into(),
+                        false,
+                        vec![],
+                        window,
+                        cx,
+                    );
+                    let turn = panel.copilot.turns.iter().find(|t| t.id == id).unwrap();
+                    assert_eq!(turn.status, TurnStatus::Failed, "{:?}", turn.error);
+                    let error = turn.error.as_deref().unwrap_or_default();
+                    assert!(error.contains(expected), "unexpected error: {error}");
+                }
+
+            });
+        });
+    }
+
+    #[test]
+    fn run_info_caption_distinguishes_local_background() {
+        let info = super::super::activity::RunInfo {
+            local_bg: true,
+            ..Default::default()
+        };
+        assert!(info.caption().starts_with(&*crate::i18n::tr("后台本地")), "{}", info.caption());
     }
 }
