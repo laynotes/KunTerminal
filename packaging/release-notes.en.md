@@ -1,4 +1,11 @@
-### Terminal panes and connection sorting
+### Split layouts and snapshots
+
+- Open **Split layouts & snapshots** to choose two columns, two rows, a main pane with two side panes, or a 2×2 grid. Existing panes stay open and KunTerminal adds panes as needed.
+- Save the current tab’s layout and connections as a named snapshot. Keep up to 30 snapshots, or reuse a name to replace one. **Restoring a snapshot starts fresh sessions in a new tab.** It does not restore running processes or terminal output. A local terminal takes the place of any deleted connection.
+- Use the pane menu to move a pane into a new window or a split in another window. Moving a pane keeps its live session running.
+- New splits on the same connection inherit the working directory reported by the shell via OSC 7 by default. Turn off **Inherit working directory on same-host split** in the layout menu to opt out. Windows shells do not change directories automatically.
+
+### Pane controls and connection sorting
 
 - Drag a terminal tab to any edge of a pane to merge it into the split, or move a pane back to its own tab without disconnecting. Use keyboard shortcuts to switch, zoom or restore panes. Double-click a divider to equalize the two sides.
 - Open a connection in a right or bottom split from the picker. Use a pane title to switch servers or open a local terminal in place. This replaces that pane’s session, so finish any running work there first. Other panes stay in place.
