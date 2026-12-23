@@ -4,28 +4,26 @@ mod code;
 mod composer;
 mod context;
 mod engine;
+mod file_tools;
 mod header;
 mod host;
 mod ide;
-mod file_tools;
 mod model;
 mod model_picker;
 mod plan_card;
+mod queue;
+mod route;
 mod timeline;
 mod waiting;
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
 use std::sync::Arc;
 
-use base64::Engine;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, FontWeight, ImageSource, PathPromptOptions,
-    SharedString, Window, div, prelude::*, px,
+    AnyElement, AppContext, Context, Entity, FontWeight, ImageSource, SharedString, Window, div,
+    prelude::*, px,
 };
 use kun_core::ConfigStore;
 use kun_core::ai::{
@@ -45,8 +43,6 @@ use model::{
     ActiveExecution, ArchivedChat, AutocompleteKind, ContextChip, KnowledgeRef, PendingToolAction,
     SavedScopeState, Turn,
 };
-
-const IMAGE_LIMIT: usize = 5 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SubDrawer {
@@ -72,7 +68,10 @@ struct Copilot {
     manual_knowledge_refs: Vec<KnowledgeRef>,
     autocomplete: Option<AutocompleteKind>,
     autocomplete_index: usize,
+    autocomplete_scroll: gpui_kit::ScrollHandle,
+    image_jobs: HashMap<Uuid, (String, usize)>,
     turns: Vec<Turn>,
+    outbox: queue::Outbox,
     pending_action: Option<PendingToolAction>,
     pending_turn_id: Option<Uuid>,
     // One active turn per host or local pane. A pending approval on a hidden
@@ -162,18 +161,12 @@ impl Copilot {
             },
         )
         .detach();
-        let default_policy = AiPolicyMode::from_mcp(
-            ConfigStore::default_store()
-                .load_readonly()
-                .state
-                .settings
-                .mcp_policy,
-        );
         Self {
             input,
             scroll: PanelScroll::default(),
             model_picker: model_picker::ModelPicker::new(workspace, window, cx),
-            policy_mode: default_policy,
+            // MCP grants only apply to external clients.
+            policy_mode: AiPolicyMode::Standard,
             channel: AiExecutionChannel::BackgroundSsh,
             allow_privilege_escalation: true,
             production_guard: true,
@@ -187,7 +180,10 @@ impl Copilot {
             manual_knowledge_refs: Vec::new(),
             autocomplete: None,
             autocomplete_index: 0,
+            autocomplete_scroll: Default::default(),
+            image_jobs: HashMap::new(),
             turns: Vec::new(),
+            outbox: Default::default(),
             pending_action: None,
             pending_turn_id: None,
             executions: HashMap::new(),
@@ -246,7 +242,12 @@ impl AiPanel {
 
     fn start_new_ai_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.abort_active_turn(cx);
-        if !self.copilot.turns.is_empty() {
+        self.archive_active_chat();
+        self.reset_chat_draft(window, cx);
+    }
+
+    fn archive_active_chat(&mut self) {
+        if !self.copilot.turns.is_empty() || !self.copilot.outbox.is_empty() {
             let title = self
                 .copilot
                 .turns
@@ -265,12 +266,17 @@ impl AiPanel {
                 title,
                 meta,
                 turns: std::mem::take(&mut self.copilot.turns),
+                outbox: std::mem::take(&mut self.copilot.outbox),
             };
             let scope = self.copilot.active_scope.clone();
             let list = self.copilot.archives.entry(scope).or_default();
             list.insert(0, archive);
             list.truncate(20);
         }
+    }
+
+    fn reset_chat_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.copilot.reset_images();
         self.copilot.pending_action = None;
         self.copilot.pending_turn_id = None;
         self.copilot.session_allow_ro_priv = None;
@@ -287,17 +293,18 @@ impl AiPanel {
 
     fn restore_archived_chat(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let scope = self.copilot.active_scope.clone();
-        let Some(found) = self
-            .copilot
-            .archives
-            .get(&scope)
-            .and_then(|list| list.iter().find(|a| a.id == id))
-            .cloned()
-        else {
+        let Some(found) = self.copilot.archives.get_mut(&scope).and_then(|list| {
+            let index = list.iter().position(|a| a.id == id)?;
+            Some(list.remove(index))
+        }) else {
             return;
         };
         self.abort_active_turn(cx);
+        self.archive_active_chat();
         self.copilot.session_allow_ro_priv = None;
+        self.copilot.reset_images();
+        // A restored queue only runs after an explicit resume.
+        self.copilot.outbox = found.outbox;
         self.copilot.turns = found.turns;
         self.copilot.pending_action = None;
         self.copilot.pending_turn_id = None;
@@ -305,46 +312,6 @@ impl AiPanel {
         self.copilot.auto_follow_bottom = true;
         self.copilot.scroll.handle.scroll_to_bottom();
         cx.notify();
-    }
-
-    fn attach_ai_image(&mut self, cx: &mut Context<Self>) {
-        let scope = self.copilot.active_scope.clone();
-        let options = PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(tr("选择 PNG、JPEG、GIF 或 WebP 图片").into()),
-        };
-        let selection = cx.prompt_for_paths(options);
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = selection.await else {
-                return;
-            };
-            let images = cx
-                .background_executor()
-                .spawn(async move {
-                    paths
-                        .into_iter()
-                        .take(4)
-                        .map(|path| read_image(&path))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .await;
-            let _ = this.update(cx, |workspace, cx| {
-                if workspace.copilot.active_scope != scope {
-                    return;
-                }
-                match images {
-                    Ok(mut images) => {
-                        images.truncate(4usize.saturating_sub(workspace.copilot.attachments.len()));
-                        workspace.copilot.attachments.extend(images);
-                    }
-                    Err(err) => workspace.copilot.error = Some(ai_error(err, cx)),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     // Bind the originating pane before changing the draft. The other surface
@@ -651,37 +618,4 @@ pub(super) fn render_message(
             .child(content)
             .into_any_element()
     }
-}
-
-fn read_image(path: &Path) -> Result<Attachment, String> {
-    let input = File::open(path).map_err(|err| err.to_string())?;
-    let mut bytes = Vec::new();
-    input
-        .take(IMAGE_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|err| err.to_string())?;
-    if bytes.len() > IMAGE_LIMIT {
-        return Err("单张图片不能超过 5 MiB。".into());
-    }
-    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "image/png"
-    } else if bytes.starts_with(b"\xff\xd8\xff") {
-        "image/jpeg"
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        "image/gif"
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        "image/webp"
-    } else {
-        return Err("请选择 PNG、JPEG、GIF 或 WebP 图片。".into());
-    };
-    Ok(Attachment {
-        name: path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "image".into()),
-        data_url: format!(
-            "data:{mime};base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        ),
-    })
 }

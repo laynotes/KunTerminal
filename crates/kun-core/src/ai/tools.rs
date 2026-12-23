@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use kun_proto::McpPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -32,16 +31,6 @@ pub enum AiPolicyMode {
     Strict,
     Standard,
     Open,
-}
-
-impl AiPolicyMode {
-    pub fn from_mcp(policy: McpPolicy) -> Self {
-        match policy {
-            McpPolicy::Strict => Self::Strict,
-            McpPolicy::Standard => Self::Standard,
-            McpPolicy::Open => Self::Open,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,6 +589,13 @@ pub fn openai_tool_definitions(
                 }
             }),
         ]);
+    }
+    if !allow_privilege_escalation {
+        for tool in &mut tools {
+            if let Some(fields) = tool["function"]["parameters"]["properties"].as_object_mut() {
+                fields.remove("switch_action_id");
+            }
+        }
     }
     tools
 }
@@ -1193,24 +1189,30 @@ pub fn match_knowledge_docs_relevant<'a>(
         .collect()
 }
 
-pub fn local_mcp_config_json(executable: &Path) -> Option<String> {
-    let exe = executable.to_str()?;
-    #[cfg(windows)]
-    let exe = exe.strip_prefix(r"\\?\").unwrap_or(exe);
-    serde_json::to_string(&json!({
-        "mcpServers": {
-            "kunterminal": {
-                "command": exe,
-                "args": ["--mcp-stdio"]
-            }
-        }
-    }))
-    .ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_schemas_match_the_execution_channel_and_elevation_policy() {
+        let pty = openai_tool_definitions(false, false);
+        assert_eq!(pty.len(), 1);
+        assert_eq!(pty[0]["function"]["name"], "exec_command");
+        for tool in openai_tool_definitions(false, true) {
+            assert!(
+                tool["function"]["parameters"]["properties"]
+                    .get("switch_action_id")
+                    .is_none()
+            );
+        }
+        let ssh = openai_tool_definitions(true, true);
+        assert!(ssh.iter().any(|t| t["function"]["name"] == "write_file"));
+        assert!(
+            ssh[0]["function"]["parameters"]["properties"]
+                .get("switch_action_id")
+                .is_some()
+        );
+    }
 
     #[test]
     fn chinese_two_gram_matches_knowledge_without_spaces() {

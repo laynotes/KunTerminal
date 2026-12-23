@@ -118,11 +118,11 @@ impl TabColor {
     }
 }
 
-struct TabDrag {
-    owner: EntityId,
-    id: String,
-    pinned: bool,
-    title: String,
+pub(super) struct TabDrag {
+    pub(super) owner: EntityId,
+    pub(super) id: String,
+    pub(super) pinned: bool,
+    pub(super) title: String,
 }
 struct TabPreview {
     title: String,
@@ -379,6 +379,10 @@ impl TerminalWorkspace {
             .panes
             .get(&tab.focused_pane_id)
             .is_some_and(|p| p.read(cx).status == TerminalSessionStatus::Closed);
+        let can_merge = this
+            .active_tab_id
+            .as_deref()
+            .is_some_and(|active| active != id);
         let color_target = id.to_owned();
         let color_ws = ws.clone();
         let can_close = |tabs: &[TerminalTab]| tabs.iter().any(|tab| !tab.options.pinned);
@@ -401,6 +405,21 @@ impl TerminalWorkspace {
                 TabAction::NewWindow,
                 true,
             ))
+            .when(can_merge, |menu| {
+                menu.separator()
+                    .item(item(
+                        tr("并入当前分屏（右侧）"),
+                        IconName::Columns2,
+                        TabAction::MergeSplitRight,
+                        true,
+                    ))
+                    .item(item(
+                        tr("并入当前分屏（下方）"),
+                        IconName::Rows2,
+                        TabAction::MergeSplitBottom,
+                        true,
+                    ))
+            })
             .when_some(files, |menu, (cwd, integrate)| {
                 menu.separator()
                     .item(item(

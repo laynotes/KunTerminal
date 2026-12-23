@@ -262,7 +262,7 @@ fn context_menu_edits_only_the_target_tab(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|window, app| {
         window.render_frame(app);
-        for _ in 0..3 {
+        for _ in 0..5 {
             window.press("down", app);
         }
         window.press("enter", app);

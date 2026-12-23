@@ -8,6 +8,7 @@ mod panel_scroll;
 mod picker;
 mod port_forward;
 mod reconnect;
+mod splits;
 mod status;
 mod tabs;
 pub(crate) use reconnect::RetryDue;
@@ -29,7 +30,7 @@ use gpui_kit::{
 };
 use kun_core::session::AttachedTerminal;
 use kun_core::{CoreError, SessionBackend};
-use kun_layout::{LayoutNode, PaneKind, SplitDirection};
+use kun_layout::{LayoutNode, PaneKind, SplitDirection, SplitEdge};
 use kun_proto::{CommandState, Connection, CustomCommand, SessionInfo};
 use kun_terminal::{PtyError, PtyEvent, TerminalTransport};
 use uuid::Uuid;
@@ -40,7 +41,7 @@ use crate::persistence::{PanelWidths, SavedBounds, SavedTab, SavedWindow, TabCol
 use crate::terminal_view::{
     BackgroundOutput, DetectedPortEvent, TerminalSessionStatus, TerminalView, terminal_title,
 };
-use crate::theme::{KunTheme, ThemeSkin, hsla_from_terminal_rgb};
+use crate::theme::{KunTheme, ThemeSkin};
 use crate::views::connections::marks;
 use crate::views::controls::{
     Button, action_button, icon_button, small_icon_button, toolbar_icon, warning_notification,
@@ -126,6 +127,8 @@ enum TabAction {
     Close,
     Duplicate,
     NewWindow,
+    MergeSplitRight,
+    MergeSplitBottom,
     OpenSftp,
     OpenSftpDirectory,
     EnableDirectory,
@@ -198,6 +201,8 @@ pub struct TerminalWorkspace {
     tab_tools: tabs::TabTools,
     active_tab_id: Option<String>,
     panes: HashMap<String, Entity<TerminalView>>,
+    zoomed_panes: HashMap<String, String>,
+    split_drop_target: Option<splits::SplitDropTarget>,
     recovery: reconnect::Recovery,
     theme_skin: ThemeSkin,
     font_size: f32,
@@ -253,6 +258,8 @@ impl TerminalWorkspace {
             tab_tools: tabs::TabTools::new(window, cx),
             active_tab_id: None,
             panes: HashMap::new(),
+            zoomed_panes: HashMap::new(),
+            split_drop_target: None,
             recovery: reconnect::Recovery::default(),
             theme_skin: theme_skin.into(),
             font_size,
@@ -970,70 +977,7 @@ impl TerminalWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self
-            .tabs
-            .iter()
-            .position(|tab| Some(&tab.id) == self.active_tab_id.as_ref())
-        else {
-            return;
-        };
-        let Some(source) = self.panes.get(&self.tabs[index].focused_pane_id) else {
-            return;
-        };
-
-        // Older layouts may contain local and remote panes in the same tab.
-        let connection = match source.read(cx).connection_id.as_deref() {
-            Some(id) => {
-                let Ok(Some(connection)) = self.app.read_with(cx, |app, _| {
-                    let conn = app.saved_ssh_connection(id)?;
-                    let jump_notice = app.resolved_jump_connecting_notice(&conn);
-                    Some((conn, jump_notice))
-                }) else {
-                    window.push_notification(
-                        warning_notification(
-                            crate::i18n::tr("找不到当前窗格的 SSH 连接配置，无法分屏。"),
-                            cx,
-                        ),
-                        cx,
-                    );
-                    return;
-                };
-                Some(connection)
-            }
-            None => None,
-        };
-        let (pane_id, entity) = match connection {
-            Some((conn, jump_notice)) => self.spawn_connecting_ssh(conn, jump_notice, cx),
-            None => self.spawn_local_pane(cx),
-        };
-        let pane = entity.read(cx);
-        let node = pane_layout(
-            &pane_id,
-            &pane.session_id,
-            pane.connection_id.as_deref(),
-            &pane.title,
-        );
-        let tab = &mut self.tabs[index];
-        if !tab.layout.split_pane(&tab.focused_pane_id, direction, node) {
-            if !pane.session_id.is_empty() {
-                let _ = self.backend.close_session(&pane.session_id);
-            }
-            return;
-        }
-        tab.focused_pane_id = pane_id.clone();
-        let focus = pane.focus_handle.clone();
-        self.register_pane(pane_id, entity, window, cx);
-        window.focus(&focus, cx);
-
-        self.emit_log(
-            "info",
-            match direction {
-                SplitDirection::Horizontal => "已水平分屏终端",
-                SplitDirection::Vertical => "已垂直分屏终端",
-            },
-            cx,
-        );
-        cx.notify();
+        self.split_pane_like_source(None, direction, window, cx);
     }
 
     fn remove_pane(&mut self, pane_id: &str, cx: &mut App) {
@@ -1053,13 +997,25 @@ impl TerminalWorkspace {
         self.remove_pane(pane_id, cx);
         let mut tab_to_remove = None;
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
+            let sibling = (tab.focused_pane_id == pane_id)
+                .then(|| tab.layout.sibling_pane(pane_id))
+                .flatten();
             let (removed, empty) = tab.layout.close_pane(pane_id);
             if removed {
                 if empty {
+                    self.zoomed_panes.remove(&tab.id);
                     tab_to_remove = Some(idx);
-                } else if tab.focused_pane_id == pane_id {
-                    if let Some(next_id) = tab.layout.pane_ids().into_iter().next() {
-                        tab.focused_pane_id = next_id;
+                } else {
+                    let remaining = tab.layout.pane_ids();
+                    if tab.focused_pane_id == pane_id {
+                        if let Some(next_id) = sibling.or_else(|| remaining.first().cloned()) {
+                            tab.focused_pane_id = next_id;
+                        }
+                    }
+                    if remaining.len() <= 1
+                        || self.zoomed_panes.get(&tab.id).map(String::as_str) == Some(pane_id)
+                    {
+                        self.zoomed_panes.remove(&tab.id);
                     }
                 }
                 break;
@@ -1084,6 +1040,7 @@ impl TerminalWorkspace {
             return;
         };
         let tab = self.tabs.remove(pos);
+        self.zoomed_panes.remove(tab_id);
         for pane_id in tab.layout.pane_ids() {
             self.remove_pane(&pane_id, cx);
         }
@@ -1116,6 +1073,12 @@ impl TerminalWorkspace {
             TabAction::Reconnect => self.reconnect_tab(index, window, cx),
             TabAction::Reopen => self.reopen_tab(window, cx),
             TabAction::Close => self.close_tab(id, window, cx),
+            TabAction::MergeSplitRight => {
+                self.merge_tab_into_active_split(id, None, SplitEdge::Right, window, cx);
+            }
+            TabAction::MergeSplitBottom => {
+                self.merge_tab_into_active_split(id, None, SplitEdge::Bottom, window, cx);
+            }
             TabAction::EnableDirectory => {
                 self.select_tab(Some(id.to_owned()), cx);
                 self.focus_active_terminal(window, cx);
@@ -1223,6 +1186,8 @@ impl TerminalWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let active_split = self.has_split_panes();
+        let active_zoomed = self.is_active_pane_zoomed();
         div()
             .h(px(36.0))
             .w_full()
@@ -1258,7 +1223,7 @@ impl TerminalWorkspace {
                             .scrollbar_width(px(0.0))
                             .children(self.tabs.iter().map(|tab| self.render_tab(tab, theme, cx))),
                     )
-                    .child(self.picker.render(theme, window, cx)),
+                    .child(self.picker.render(!self.tabs.is_empty(), theme, window, cx)),
             )
             .when(!self.tabs.is_empty() || self.tab_tools.can_reopen(), |el| {
                 el.child(self.tab_list(theme, cx))
@@ -1300,6 +1265,42 @@ impl TerminalWorkspace {
                                 },
                             )),
                         )
+                        .when(active_split, |el| {
+                            el.child(
+                                header_icon_btn(
+                                    "zoom-active-pane-btn",
+                                    if active_zoomed {
+                                        IconName::Minimize2
+                                    } else {
+                                        IconName::Maximize2
+                                    },
+                                    if active_zoomed {
+                                        crate::i18n::tr("还原分屏")
+                                    } else {
+                                        crate::i18n::tr("放大当前窗格")
+                                    },
+                                    active_zoomed,
+                                    theme,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.toggle_zoom_focused_pane(window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                header_icon_btn(
+                                    "equalize-splits-btn",
+                                    IconName::LayoutGrid,
+                                    crate::i18n::tr("均分窗格"),
+                                    false,
+                                    theme,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.equalize_active_splits(cx);
+                                })),
+                            )
+                        })
                         .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(theme.line))
                     })
                     .children(Drawer::ALL.map(|drawer| {
@@ -1317,239 +1318,6 @@ impl TerminalWorkspace {
                         .aria_expanded(selected)
                     })),
             )
-    }
-
-    fn render_layout_node(
-        &self,
-        node: &LayoutNode,
-        focused_pane_id: &str,
-        multi_pane: bool,
-        theme: &KunTheme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        match node {
-            LayoutNode::Pane {
-                id,
-                title,
-                connection_id,
-                ..
-            } => {
-                let is_focused = id == focused_pane_id;
-                let Some(pane_entity) = self.panes.get(id).cloned() else {
-                    return div().flex_1().bg(theme.canvas).into_any_element();
-                };
-                let pane_id_focus = id.clone();
-                let pane_id_close = id.clone();
-                let pane_title = title
-                    .as_deref()
-                    .map(|title| terminal_title(title, connection_id.is_none()))
-                    .unwrap_or_else(|| crate::i18n::tr("终端").into());
-
-                div()
-                    .group("terminal-pane")
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .on_any_mouse_down(cx.listener(
-                        move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
-                            if matches!(
-                                event.button,
-                                gpui_kit::MouseButton::Left | gpui_kit::MouseButton::Right
-                            ) && let Some(active_id) = this.active_tab_id.as_deref()
-                                && let Some(tab) = this.tabs.iter_mut().find(|t| t.id == active_id)
-                            {
-                                tab.focused_pane_id = pane_id_focus.clone();
-                                if this.has_active_ssh_pane(cx) {
-                                    this.port_forwards.clear_selected_connection();
-                                }
-                                this.focus_active_terminal(window, cx);
-                                cx.notify();
-                            }
-                        },
-                    ))
-                    .when(multi_pane, |el| {
-                        let production = self.production_profile(connection_id.as_deref(), cx);
-                        el.child(
-                            div()
-                                .relative()
-                                .h(px(28.0))
-                                .flex_shrink_0()
-                                .px(px(8.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .bg(if is_focused {
-                                    theme.surface.blend(theme.primary.opacity(0.05))
-                                } else {
-                                    theme.surface
-                                })
-                                .border_b_1()
-                                .border_color(theme.line_soft)
-                                .when(is_focused, |el| {
-                                    el.child(
-                                        div()
-                                            .absolute()
-                                            .left(px(2.0))
-                                            .top(px(7.0))
-                                            .w(px(2.0))
-                                            .h(px(14.0))
-                                            .rounded_full()
-                                            .bg(theme.primary),
-                                    )
-                                })
-                                .when(production, |el| {
-                                    el.child(marks::production_badge(
-                                        format!("prod-pane-{id}"),
-                                        theme,
-                                    ))
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(if is_focused {
-                                            theme.accent_text()
-                                        } else {
-                                            theme.secondary_text()
-                                        })
-                                        .child(pane_title),
-                                )
-                                .child(
-                                    small_icon_button(
-                                        SharedString::from(format!("close-pane-{id}")),
-                                        IconName::X,
-                                        crate::i18n::tr("关闭窗格"),
-                                    )
-                                    .text_color(theme.secondary_text())
-                                    .opacity(if is_focused { 0.65 } else { 0.0 })
-                                    .group_hover("terminal-pane", |el| el.opacity(1.0))
-                                    .focus_visible(|el| el.opacity(1.0))
-                                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.close_pane(&pane_id_close, window, cx);
-                                        },
-                                    )),
-                                ),
-                        )
-                    })
-                    .child(div().flex_1().min_w_0().min_h_0().child(pane_entity))
-                    .children(self.retry_bar(id, theme, cx))
-                    .into_any_element()
-            }
-            LayoutNode::Split {
-                id,
-                direction,
-                ratio,
-                first,
-                second,
-            } => {
-                let first_el =
-                    self.render_layout_node(first, focused_pane_id, multi_pane, theme, cx);
-                let second_el =
-                    self.render_layout_node(second, focused_pane_id, multi_pane, theme, cx);
-
-                let axis = *direction;
-                let split_id = id.clone();
-                let handle_width = px(7.0);
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .when(axis == SplitDirection::Vertical, |el| el.flex_col())
-                    .on_drag_move(cx.listener(
-                        move |this, event: &DragMoveEvent<SplitDrag>, _, cx| {
-                            if event.drag(cx).0 != split_id {
-                                return;
-                            }
-                            let delta = event.event.position - event.bounds.origin;
-                            let (offset, extent) = if axis == SplitDirection::Horizontal {
-                                (delta.x, event.bounds.size.width)
-                            } else {
-                                (delta.y, event.bounds.size.height)
-                            };
-                            if extent > handle_width
-                                && let Some(tab) = this
-                                    .tabs
-                                    .iter_mut()
-                                    .find(|tab| Some(&tab.id) == this.active_tab_id.as_ref())
-                            {
-                                tab.layout.resize_split(
-                                    &split_id,
-                                    (offset - handle_width / 2.0) / (extent - handle_width),
-                                );
-                                cx.notify();
-                            }
-                        },
-                    ))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .min_h_0()
-                            .flex()
-                            .flex_basis(px(0.0))
-                            .flex_grow(*ratio)
-                            .child(first_el),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("divider-{id}")))
-                            .group("split-handle")
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(hsla_from_terminal_rgb(theme.terminal.background))
-                            .hover(|el| el.bg(theme.primary.opacity(0.10)))
-                            .when(axis == SplitDirection::Horizontal, |el| {
-                                el.w(handle_width).cursor(CursorStyle::ResizeLeftRight)
-                            })
-                            .when(axis == SplitDirection::Vertical, |el| {
-                                el.h(handle_width).cursor(CursorStyle::ResizeUpDown)
-                            })
-                            .child(
-                                div()
-                                    .bg(theme.line)
-                                    .group_hover("split-handle", |el| el.bg(theme.primary))
-                                    .when(axis == SplitDirection::Horizontal, |el| {
-                                        el.w(px(1.0)).h_full()
-                                    })
-                                    .when(axis == SplitDirection::Vertical, |el| {
-                                        el.h(px(1.0)).w_full()
-                                    }),
-                            )
-                            .on_drag(SplitDrag(id.clone()), |_, _, _, cx| {
-                                cx.new(|_| SplitDragPreview)
-                            }),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .min_h_0()
-                            .flex()
-                            .flex_basis(px(0.0))
-                            .flex_grow(1.0 - ratio)
-                            .child(second_el),
-                    )
-                    .into_any_element()
-            }
-            LayoutNode::Tabs {
-                children, active, ..
-            } => {
-                if let Some(child) = children.get(*active).or_else(|| children.first()) {
-                    self.render_layout_node(child, focused_pane_id, multi_pane, theme, cx)
-                } else {
-                    div().flex_1().bg(theme.canvas).into_any_element()
-                }
-            }
-        }
     }
 }
 
@@ -1592,15 +1360,40 @@ impl Render for TerminalWorkspace {
             .and_then(|id| self.tabs.iter().find(|t| t.id == id));
 
         let available = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
-        let content =
-            match active_tab {
-                Some(tab) => self.render_layout_node(
-                    &tab.layout,
-                    &tab.focused_pane_id,
-                    tab.layout.pane_ids().len() > 1,
-                    &theme,
-                    cx,
-                ),
+        let content = match active_tab {
+            Some(tab) => {
+                let tab_pane_ids = tab.layout.pane_ids();
+                let multi_pane = tab_pane_ids.len() > 1;
+                let mut title_map = HashMap::new();
+                self.pane_title_map(&tab.layout, &mut title_map);
+                let zoomed_node = self
+                    .active_zoomed_pane()
+                    .filter(|_| multi_pane)
+                    .and_then(|z| splits::find_pane_node(&tab.layout, z));
+                if let Some(node) = zoomed_node {
+                    self.render_layout_node(
+                        node,
+                        &tab.focused_pane_id,
+                        true,
+                        true,
+                        &tab_pane_ids,
+                        &title_map,
+                        &theme,
+                        cx,
+                    )
+                } else {
+                    self.render_layout_node(
+                        &tab.layout,
+                        &tab.focused_pane_id,
+                        multi_pane,
+                        false,
+                        &tab_pane_ids,
+                        &title_map,
+                        &theme,
+                        cx,
+                    )
+                }
+            }
                 None => div()
                     .flex_1()
                     .flex()

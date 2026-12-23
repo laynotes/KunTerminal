@@ -1,0 +1,321 @@
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use hyper::body::Frame;
+use serde_json::json;
+
+use super::*;
+
+// A local HTTP body with deterministic packet boundaries and read failures.
+struct Frames(std::vec::IntoIter<io::Result<Bytes>>);
+
+impl Body for Frames {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        Poll::Ready(self.0.next().map(|item| item.map(Frame::data)))
+    }
+}
+
+fn response(chunks: Vec<io::Result<Bytes>>) -> Response<Frames> {
+    Response::new(Frames(chunks.into_iter()))
+}
+
+fn delta(data: Value) -> String {
+    format!("data: {}\r\n\r\n", json!({"choices": [{"delta": data}]}))
+}
+
+fn dropped() -> io::Result<Bytes> {
+    Err(io::Error::other("untrusted transport detail"))
+}
+
+#[tokio::test]
+async fn accepts_expensive_sse_envelopes_but_stops_at_done() {
+    let event = delta(json!({"content":"你","reasoning_content":"a".repeat(2048)}));
+    let bytes = Bytes::from(format!(
+        "{}data: {{\"usage\":{{\"total_tokens\":42}}}}\n\ndata: [DONE]\n\n",
+        event.repeat(550)
+    ));
+    assert!(bytes.len() > RESPONSE_LIMIT);
+    let mut chunks = vec![Ok(Bytes::from_static(b": keep-alive\n\n"))];
+    let mid = bytes.iter().position(|b| *b >= 128).unwrap() + 1;
+    chunks.extend([Ok(bytes.slice(..mid)), Ok(bytes.slice(mid..)), dropped()]);
+    let (tx, rx) = async_channel::unbounded();
+    let reply = read(response(chunks), &AiApiProvider::default(), Some(&tx))
+        .await
+        .unwrap();
+    assert_eq!(reply.text, "你".repeat(550));
+    assert_eq!(reply.usage.unwrap().total_tokens, 42);
+    assert!(matches!(rx.try_recv(), Ok(StreamEvent::Delta(s)) if s == "你"));
+}
+
+#[tokio::test]
+async fn reads_json_without_a_content_type_beyond_the_old_fallback_cutoff() {
+    // An escaped JSON value is much larger on the wire than after decoding.
+    let text = "a\n".repeat(RESPONSE_LIMIT / 2);
+    let body = json!({"choices":[{"message":{"content":text}}]}).to_string();
+    assert!(body.len() > RESPONSE_LIMIT);
+    let bytes = Bytes::from(body);
+    let body = response(vec![
+        Ok(Bytes::from_static(b" \n")),
+        Ok(bytes.slice(..8)),
+        Ok(bytes.slice(8..)),
+    ]);
+    let (tx, _) = async_channel::unbounded();
+    let reply = read(body, &AiApiProvider::default(), Some(&tx))
+        .await
+        .unwrap();
+    assert_eq!(reply.text, text);
+}
+
+#[tokio::test]
+async fn content_tool_and_wire_limits_have_distinct_errors() {
+    let api = AiApiProvider::default();
+    let content = "x".repeat(RESPONSE_LIMIT);
+    let a = delta(json!({"content":content}));
+    let b = delta(
+        json!({"tool_calls":[{"index":0,"function":{"name":"exec_command","arguments":"{}"}}]}),
+    );
+    let err = read(response(vec![Ok(a.into()), Ok(b.into())]), &api, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().ends_with(CONTENT_TOO_LARGE));
+    let plain = json!({"choices":[{"message":{"content":format!("{content}x")}}]});
+    let err = read(response(vec![Ok(plain.to_string().into())]), &api, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().ends_with(CONTENT_TOO_LARGE));
+    let too_big = Bytes::from(format!("{{{}", " ".repeat(JSON_LIMIT)));
+    let err = read(response(vec![Ok(too_big)]), &api, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().ends_with(JSON_TOO_LARGE));
+    let heartbeat = Bytes::from(format!(":{}\n", " ".repeat(1024 * 1024)));
+    let err = read(
+        response((0..32).map(|_| Ok(heartbeat.clone())).collect()),
+        &api,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().ends_with(STREAM_TOO_LARGE));
+}
+
+#[tokio::test]
+async fn length_stop_preserves_redacted_text_but_returns_no_tool() {
+    let message = json!({"content":"partial password=secret", "tool_calls":[{"function":{"name":"list_files","arguments":"{\"path\":\"/\"}"}}]});
+    for body in [
+        json!({"choices":[{"message":message,"finish_reason":"length"}]}).to_string(),
+        format!(
+            "data: {}\n\ndata: [DONE]\n",
+            json!({"choices":[{"delta":message,"finish_reason":"length"}]})
+        ),
+    ] {
+        let (tx, rx) = async_channel::unbounded();
+        let err = read(
+            response(vec![Ok(body.into())]),
+            &AiApiProvider::default(),
+            Some(&tx),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().ends_with(LENGTH));
+        assert!(
+            matches!(rx.try_recv(),Ok(StreamEvent::Delta(s)) if s.contains("partial") && !s.contains("secret"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn interruptions_and_partial_tools_are_never_executed() {
+    let api = AiApiProvider::default();
+    let tool = delta(
+        json!({"tool_calls":[{"index":0,"function":{"name":"list_files","arguments":"{\"path\":\"/\"}"}}]}),
+    );
+    for (body, why) in [
+        (
+            response(vec![Ok(format!(
+                "{tool}data: {{\"error\":{{\"message\":\"untrusted\"}}}}\n\n"
+            )
+            .into())]),
+            PROVIDER_ERROR,
+        ),
+        (
+            response(vec![Ok(
+                json!({"choices":[{"finish_reason":"content_filter"}]})
+                    .to_string()
+                    .into(),
+            )]),
+            FILTERED,
+        ),
+        (
+            response(vec![Ok(tool.clone().into()), dropped()]),
+            INTERRUPTED,
+        ),
+        (response(vec![Ok(tool.clone().into())]), INCOMPLETE),
+        (
+            response(vec![Ok(
+                format!("{tool}data: malformed\ndata: [DONE]").into()
+            )]),
+            INVALID,
+        ),
+        (
+            response(vec![Ok(format!(
+                "{}data: [DONE]",
+                delta(json!({"tool_calls":[{"function":{"name":"read_file","arguments":"{"}}]}))
+            )
+            .into())]),
+            INCOMPLETE,
+        ),
+    ] {
+        let error = read(body, &api, None).await.unwrap_err().to_string();
+        assert!(error.ends_with(why), "{error}");
+        assert!(!error.contains("untrusted"));
+    }
+    let done = response(vec![Ok(format!("{tool}data: [DONE]").into())]);
+    let reply = read(done, &api, None).await.unwrap();
+    assert_eq!(reply.tool_calls.len(), 1);
+}
+
+#[tokio::test]
+async fn failed_http_status_remains_visible_even_if_the_error_body_is_unreadable() {
+    let api = AiApiProvider {
+        api_key: "sensitive".into(),
+        ..Default::default()
+    };
+    for mut reply in [
+        response(vec![dropped()]),
+        response(vec![Ok(Bytes::from("x".repeat(RESPONSE_LIMIT + 1)))]),
+        response(vec![Ok(json!({"error":{"message":"echo sensitive"}})
+            .to_string()
+            .into())]),
+    ] {
+        *reply.status_mut() = hyper::StatusCode::TOO_MANY_REQUESTS;
+        let error = read(reply, &api, None).await.unwrap_err().to_string();
+        assert!(error.contains("HTTP 429"));
+        assert!(!error.contains("sensitive") && !error.contains("untrusted"));
+    }
+}
+
+async fn decode(body: String) -> Result<Reply, CoreError> {
+    read(
+        response(vec![Ok(body.into())]),
+        &AiApiProvider::default(),
+        None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn json_in_api_content_is_always_display_text_even_next_to_native_calls() {
+    let example = json!({
+        "reply":"example",
+        "commands":[{"command":"pwd"}],
+        "tool_call":{"tool":"exec_command","command":"pwd"}
+    })
+    .to_string();
+    for text in [example.clone(), format!("示例 {example}\n")] {
+        let body = json!({"choices":[{"message":{"content":text}}]});
+        let answer = decode(body.to_string()).await.unwrap();
+        assert_eq!(answer.text, text);
+        assert!(answer.tool_calls.is_empty() && answer.commands.is_empty());
+    }
+    let both = json!({
+        "content":format!("{example}\npassword=secret"),
+        "tool_calls":[{"function":{"name":"exec_command","arguments":r#"{"command":"pwd"}"#}}]
+    });
+    let answer = decode(format!("{}data: [DONE]\n", delta(both)))
+        .await
+        .unwrap();
+    assert!(answer.text.contains(&example) && !answer.text.contains("secret"));
+    assert!(answer.commands.is_empty());
+    assert_eq!(answer.tool_calls.len(), 1);
+}
+
+#[tokio::test]
+async fn legacy_function_call_and_parallel_tool_fragments_are_reassembled() {
+    let call = json!({"name":"list_files","arguments":r#"{"path":"/tmp"}"#});
+    let legacy =
+        json!({"choices":[{"message":{"function_call":call},"finish_reason":"function_call"}]});
+    let answer = decode(legacy.to_string()).await.unwrap();
+    assert_eq!(answer.tool_calls[0].call.summary(), "list_files /tmp");
+    let legacy_stream = [
+        delta(json!({"function_call":{"name":"list_","arguments":"{\"path\":"}})),
+        delta(json!({"function_call":{"name":"files","arguments":"\"/tmp\"}"}})),
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"function_call\"}]}\n".into(),
+    ]
+    .concat();
+    assert_eq!(
+        decode(legacy_stream).await.unwrap().tool_calls,
+        answer.tool_calls
+    );
+
+    let stream=[
+        delta(json!({"tool_calls":[
+            {"index":1,"id":"B","type":"function","function":{"name":"exec_","arguments":"{\"command\":"}},
+            {"index":0,"id":"A","type":"function","function":call}
+        ]})),
+        delta(json!({"tool_calls":[{"index":1,"function":{"name":"command","arguments":"\"pwd\"}"}}]})),
+        "data: [DONE]\n".into()
+    ].concat();
+    let answer = decode(stream).await.unwrap();
+    assert_eq!(answer.tool_calls.len(), 2);
+    assert_eq!(answer.tool_calls[0].call.summary(), "list_files /tmp");
+    assert_eq!(answer.tool_calls[1].call.summary(), "pwd");
+    // Both results go back with their own IDs, including a rejected action.
+    let history = answer
+        .tool_calls
+        .into_iter()
+        .zip(["listed", "rejected"])
+        .map(|(request, output)| crate::ai::Message {
+            role: "tool".into(),
+            content: output.into(),
+            native_call: request.native,
+        })
+        .collect();
+    let messages = crate::ai::model_messages(
+        crate::ai::ChatRequest {
+            history,
+            enable_tools: true,
+            ..Default::default()
+        },
+        true,
+    );
+    for (n, id, name, result) in [
+        (1, "A", "list_files", "listed"),
+        (3, "B", "exec_command", "rejected"),
+    ] {
+        assert_eq!(messages[n]["role"], "assistant");
+        assert_eq!(messages[n]["tool_calls"][0]["id"], id);
+        assert_eq!(messages[n]["tool_calls"][0]["function"]["name"], name);
+        assert_eq!(messages[n + 1]["role"], "tool");
+        assert_eq!(messages[n + 1]["tool_call_id"], id);
+        assert_eq!(messages[n + 1]["content"], result);
+    }
+}
+
+#[tokio::test]
+async fn conflicting_or_malformed_fragments_reject_the_entire_batch() {
+    let call = json!({"name":"check_server","arguments":"{}"});
+    let first = delta(json!({"tool_calls":[{"index":0,"id":"A","function":call}]}));
+    for invalid in [
+        json!({"function_call":call}),
+        json!({"tool_calls":[{"index":1,"id":"A","function":call}]}),
+        json!({"tool_calls":[{"index":0,"id":"B","function":{"arguments":""}}]}),
+        json!({"tool_calls":[{"index":0,"function":{"arguments":false}}]}),
+        json!({"tool_calls":[{"index":1,"function":{"name":"check_server","arguments":"null"}}]}),
+        json!({"tool_calls":[{"index":1,"type":"custom","function":call}]}),
+        json!({"tool_calls":{}}),
+    ] {
+        let body = format!("{first}{}data: [DONE]\n", delta(invalid));
+        assert!(decode(body).await.is_err());
+    }
+    let missing =
+        json!({"choices":[{"message":{"content":"incomplete"},"finish_reason":"tool_calls"}]});
+    assert!(decode(missing.to_string()).await.is_err());
+}

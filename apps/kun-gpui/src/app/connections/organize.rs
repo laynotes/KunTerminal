@@ -8,7 +8,7 @@ use super::*;
 use crate::app::mcp::{policy_hint, policy_label};
 use crate::i18n::english;
 use crate::persistence::DesktopRuntime;
-use crate::views::connections::visible_connections;
+use crate::views::connections::{columns::Columns, visible_connections};
 use crate::views::controls::{notice_notification, warning_notification};
 use gpui_kit::component::WindowExt;
 use gpui_kit::{ClickEvent, ClipboardItem, KeyDownEvent, Modifiers, PromptLevel};
@@ -59,10 +59,21 @@ impl McpAccess {
     }
 }
 
+struct ColumnsChanged;
+impl gpui_kit::Global for ColumnsChanged {}
+
 struct ListChanged(gpui_kit::EntityId);
 impl gpui_kit::Global for ListChanged {}
 
 pub(super) fn observe_changes(cx: &mut Context<KunTerminalApp>) {
+    cx.observe_global::<ColumnsChanged>(|app, cx| {
+        let columns = cx.global::<DesktopRuntime>().columns();
+        if app.connection_ui.columns != columns {
+            app.connection_ui.apply_columns(columns);
+            cx.notify();
+        }
+    })
+    .detach();
     cx.observe_global::<ListChanged>(|app, cx| {
         if cx.global::<ListChanged>().0 != cx.entity_id() {
             app.refresh_list(cx);
@@ -72,6 +83,13 @@ pub(super) fn observe_changes(cx: &mut Context<KunTerminalApp>) {
 }
 
 impl ConnectionUi {
+    fn apply_columns(&mut self, columns: Columns) {
+        if self.columns.order_changed(&columns, &self.filter) {
+            self.drag.rows.set_offset(Default::default());
+        }
+        self.columns = columns;
+    }
+
     pub(crate) fn clear_selection(&mut self) {
         self.selected.clear();
         self.selection_anchor = None;
@@ -105,13 +123,21 @@ impl ConnectionUi {
 }
 
 impl KunTerminalApp {
-    pub(crate) fn save_columns(&mut self, cx: &mut Context<Self>) {
-        if !cx
-            .global_mut::<DesktopRuntime>()
-            .record_columns(self.connection_ui.columns.clone())
-        {
+    pub(crate) fn update_columns(
+        &mut self,
+        edit: impl FnOnce(&mut Columns, &ConnectionFilter),
+        cx: &mut Context<Self>,
+    ) {
+        // Always edit the latest shared layout, even before another window's
+        // change notification arrives. Keep the active filter window-local.
+        let mut columns = cx.global::<DesktopRuntime>().columns();
+        edit(&mut columns, &self.connection_ui.filter);
+        self.connection_ui.apply_columns(columns.clone());
+        cx.notify();
+        if !cx.global_mut::<DesktopRuntime>().record_columns(columns) {
             return;
         }
+        cx.set_global(ColumnsChanged);
         self.connection_ui.column_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(350))
@@ -348,7 +374,10 @@ impl KunTerminalApp {
         cx: &mut Context<Self>,
     ) {
         if !ids.is_empty()
-            && self.connection_ui.columns.is_manual()
+            && self
+                .connection_ui
+                .columns
+                .is_manual(&self.connection_ui.filter)
             && self.connection_ui.progress.is_none()
         {
             self.commit_current(ConnectionChange::Reorder { ids, anchor, after }, cx);

@@ -27,53 +27,59 @@ fn table_sort_uses_numeric_addresses_real_ports_stable_ties_and_pinned_sections(
     ];
     rows[3].marks.pinned = true;
     let sorted = |cols: &Columns, rows: &[Connection]| {
-        let mut result = marks::ordered(rows);
-        cols.sort(&mut result, &["alpha".into()], rows, &Default::default());
+        let mut result: Vec<_> = rows.iter().collect();
+        cols.sort(
+            &ConnectionFilter::All,
+            &mut result,
+            &["alpha".into()],
+            rows,
+            &Default::default(),
+        );
         result.into_iter().map(|c| c.id.clone()).collect::<Vec<_>>()
     };
     let mut cols = Columns::default();
     let default_order = sorted(&cols, &rows);
     assert_eq!(default_order, ["pinned", "alpha", "bravo", "charlie"]);
-    cols.cycle(Field::Name);
+    cols.cycle(&ConnectionFilter::All, Field::Name);
     assert_eq!(
         sorted(&cols, &rows),
         ["pinned", "alpha", "bravo", "charlie"]
     );
-    cols.cycle(Field::Host);
+    cols.cycle(&ConnectionFilter::All, Field::Host);
     assert_eq!(
         sorted(&cols, &rows),
         ["pinned", "bravo", "alpha", "charlie"]
     );
-    cols.cycle(Field::Host);
+    cols.cycle(&ConnectionFilter::All, Field::Host);
     assert_eq!(
         sorted(&cols, &rows),
         ["pinned", "charlie", "alpha", "bravo"]
     );
-    cols.cycle(Field::Host);
-    assert!(cols.is_manual());
+    cols.cycle(&ConnectionFilter::All, Field::Host);
+    assert!(cols.is_manual(&ConnectionFilter::All));
     assert_eq!(sorted(&cols, &rows), default_order);
-    cols.cycle(Field::Port);
+    cols.cycle(&ConnectionFilter::All, Field::Port);
     assert_eq!(
         sorted(&cols, &rows),
         ["pinned", "alpha", "bravo", "charlie"]
     );
-    cols.cycle(Field::Status);
+    cols.cycle(&ConnectionFilter::All, Field::Status);
     assert_eq!(
         sorted(&cols, &rows),
         ["pinned", "alpha", "bravo", "charlie"]
     );
-    cols.cycle(Field::Recent);
+    cols.cycle(&ConnectionFilter::All, Field::Recent);
     assert_eq!(
         sorted(&cols, &rows),
         ["pinned", "alpha", "bravo", "charlie"]
     );
-    cols.cycle(Field::Recent);
+    cols.cycle(&ConnectionFilter::All, Field::Recent);
     assert_eq!(
         sorted(&cols, &rows),
         ["pinned", "bravo", "alpha", "charlie"]
     );
-    cols.toggle(Field::Recent);
-    assert!(cols.is_manual());
+    cols.toggle(&ConnectionFilter::All, Field::Recent);
+    assert!(cols.is_manual(&ConnectionFilter::All));
     assert_eq!(sorted(&cols, &rows), default_order);
 
     let mut fav_rows = rows.to_vec();
@@ -93,7 +99,7 @@ fn table_sort_uses_numeric_addresses_real_ports_stable_ties_and_pinned_sections(
         ]
     );
     let mut recent_cols = Columns::default();
-    recent_cols.cycle(Field::Recent);
+    recent_cols.cycle(&ConnectionFilter::All, Field::Recent);
     assert_eq!(
         sorted(&recent_cols, &fav_rows),
         [
@@ -114,8 +120,8 @@ fn preferences_roundtrip_and_clamp_unsafe_widths() {
         ..Default::default()
     };
     let original = cols.min_width();
-    cols.toggle(Field::Jump);
-    cols.cycle(Field::Recent);
+    cols.toggle(&ConnectionFilter::All, Field::Jump);
+    cols.cycle(&ConnectionFilter::All, Field::Recent);
     assert_eq!(cols.min_width(), original - Field::Jump.default_width());
     cols.resize(Field::Name, 1000., 0.);
     assert_eq!(cols.width(Field::Name), 164.);
@@ -283,4 +289,92 @@ fn resized_headers_stay_aligned_and_sorting_preserves_selected_ids(cx: &mut Test
         assert!(window.find("connection-port-alpha").bounds().left() < x);
         aligned(window);
     });
+}
+
+#[test]
+fn original_column_preference_only_applies_to_all_and_each_view_roundtrips() {
+    use ConnectionFilter::*;
+    let mut cols: Columns = serde_json::from_str(
+        r#"{"order":{"field":"host","descending":false},"compact":true,"widths":{"port":187}}"#,
+    )
+    .unwrap();
+    let default_group = Group(String::new());
+    let prod = Group("Prod".into());
+    let named_like_filter = Group("favorites".into());
+    assert_eq!(cols.active_order(&All).unwrap().field, Field::Host);
+    for view in [
+        &default_group,
+        &prod,
+        &named_like_filter,
+        &Favorites,
+        &Connected,
+    ] {
+        assert!(cols.is_manual(view));
+    }
+    cols.cycle(&default_group, Field::Name);
+    cols.cycle(&prod, Field::Recent);
+    cols.cycle(&Favorites, Field::Port);
+    cols.cycle(&Connected, Field::Name);
+    cols.cycle(&Connected, Field::Name);
+    let mut restored: Columns =
+        serde_json::from_str(&serde_json::to_string(&cols).unwrap()).unwrap();
+    assert_eq!(restored, cols);
+    assert!(restored.compact);
+    assert_eq!(restored.width(Field::Port), 187.);
+    assert!(restored.is_manual(&named_like_filter));
+    assert!(restored.active_order(&Connected).unwrap().descending);
+    assert!(!restored.active_order(&default_group).unwrap().descending);
+    assert_eq!(restored.active_order(&prod).unwrap().field, Field::Recent);
+    assert_eq!(
+        restored.active_order(&Favorites).unwrap().field,
+        Field::Port
+    );
+    restored.reset_layout(&prod);
+    assert!(restored.is_manual(&prod));
+    assert_eq!(restored.active_order(&All), cols.active_order(&All));
+    assert_eq!(
+        restored.active_order(&Connected),
+        cols.active_order(&Connected)
+    );
+    assert!(!restored.compact);
+}
+
+#[test]
+fn pinned_and_recent_order_handle_old_timestamps_same_minute_and_connected_favorites() {
+    let mut rows = [
+        sample("favorite", "192.0.2.2", 22, "2026-12-02 08:00"),
+        sample("older", "192.0.2.3", 22, "2026-12-23 16:00:10.010"),
+        sample("latest", "192.0.2.4", 22, "2026-12-23 16:00:10.555"),
+        sample("minute", "192.0.2.5", 22, "2026-12-23 16:00"),
+        sample("never", "192.0.2.6", 22, "—"),
+        sample("pinned", "192.0.2.7", 22, "-"),
+    ];
+    rows[0].marks.favorite = true;
+    rows[5].marks.pinned = true;
+    let all = ConnectionFilter::All;
+    let group = ConnectionFilter::Group("Prod".into());
+    let connected = ConnectionFilter::Connected;
+    let mut cols = Columns::default();
+    let sorted = |cols: &Columns, view: &ConnectionFilter| {
+        let mut result: Vec<_> = rows.iter().collect();
+        cols.sort(view, &mut result, &[], &rows, &Default::default());
+        result
+            .into_iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>()
+    };
+    let normal = ["pinned", "favorite", "latest", "older", "minute", "never"];
+    let recent = ["pinned", "latest", "older", "minute", "favorite", "never"];
+    assert_eq!(sorted(&cols, &group), normal);
+    assert_eq!(sorted(&cols, &connected), recent);
+    cols.cycle(&group, Field::Recent);
+    assert_eq!(sorted(&cols, &group), recent);
+    assert_eq!(sorted(&cols, &all), normal);
+    cols.cycle(&group, Field::Recent);
+    assert_eq!(
+        sorted(&cols, &group),
+        ["pinned", "favorite", "minute", "older", "latest", "never"]
+    );
+    cols.cycle(&group, Field::Recent);
+    assert_eq!(sorted(&cols, &group), normal);
 }

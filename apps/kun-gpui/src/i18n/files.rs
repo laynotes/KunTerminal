@@ -40,8 +40,11 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "解释" => "Explain",
         "查错" => "Find problems",
         "生成修改" => "Suggest changes",
-        "附加选区" => "Selected text",
-        "附加文件片段" => "File excerpt",
+        "附加选区" => "Attach selection",
+        "附加文件片段" => "Attach file excerpt",
+        "文件内容已变化，请重新打开「问 AI」菜单。" => {
+            "File changed. Reopen the Ask AI menu."
+        }
         "最多 8 KiB" => "Up to 8 KiB",
         "请结合行号解释这段代码或配置的作用。" => {
             "Explain what this code or configuration does, referring to the line numbers."

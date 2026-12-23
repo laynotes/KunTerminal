@@ -71,6 +71,7 @@ fn reply<'a>(
         let panel = cx.new(|_| ReplyPanel {
             workspace,
             message: Message {
+                native_call: None,
                 role: "assistant".into(),
                 content: content.to_owned(),
             },

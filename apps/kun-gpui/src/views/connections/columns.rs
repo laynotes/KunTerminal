@@ -1,4 +1,6 @@
 //! Window table preferences. Sorting changes the view only, never the saved drag order.
+mod order_menu;
+
 use super::*;
 use crate::views::controls::styled_checkbox;
 use gpui_kit::base::{Checkbox, CheckboxState};
@@ -162,7 +164,16 @@ struct Sort {
 #[serde(default)]
 pub(crate) struct Columns {
     pub(super) compact: bool,
+    // Keep the legacy order key for All. A saved host sort from an
+    // older version must not override recency in every group.
     order: Option<Sort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    favorites_order: Option<Sort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connected_order: Option<Sort>,
+    // An empty name is the default group. User names never collide with filters.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    group_orders: BTreeMap<String, Sort>,
     widths: BTreeMap<Field, u16>,
     hidden: BTreeSet<Field>,
 }
@@ -202,17 +213,55 @@ pub(super) fn auth(conn: &Connection) -> &'static str {
 }
 
 impl Columns {
-    pub(crate) fn is_manual(&self) -> bool {
-        self.order
-            .is_none_or(|s| s.field == Field::Tags || !self.visible(s.field))
+    fn active_order(&self, filter: &ConnectionFilter) -> Option<Sort> {
+        match filter {
+            ConnectionFilter::All => self.order,
+            ConnectionFilter::Favorites => self.favorites_order,
+            ConnectionFilter::Connected => self.connected_order,
+            ConnectionFilter::Group(group) => self.group_orders.get(group).copied(),
+        }
+        .filter(|s| s.field != Field::Tags && self.visible(s.field))
     }
 
-    fn cycle(&mut self, field: Field) {
-        if field == Field::Tags {
+    pub(crate) fn order_changed(&self, next: &Self, filter: &ConnectionFilter) -> bool {
+        self.active_order(filter) != next.active_order(filter)
+    }
+
+    pub(crate) fn is_manual(&self, filter: &ConnectionFilter) -> bool {
+        self.active_order(filter).is_none()
+    }
+
+    fn set_order(&mut self, filter: &ConnectionFilter, order: Option<Sort>) {
+        match filter {
+            ConnectionFilter::All => self.order = order,
+            ConnectionFilter::Favorites => self.favorites_order = order,
+            ConnectionFilter::Connected => self.connected_order = order,
+            ConnectionFilter::Group(group) => {
+                if let Some(order) = order {
+                    self.group_orders.insert(group.clone(), order);
+                } else {
+                    self.group_orders.remove(group);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn rename_group(&mut self, from: &str, to: &str) {
+        if let Some(order) = self.group_orders.remove(from) {
+            self.group_orders.entry(to.to_owned()).or_insert(order);
+        }
+    }
+
+    pub(crate) fn remove_group(&mut self, group: &str) {
+        self.group_orders.remove(group);
+    }
+
+    fn cycle(&mut self, filter: &ConnectionFilter, field: Field) {
+        if field == Field::Tags || !self.visible(field) {
             return;
         }
         let initial = field.descending_first();
-        self.order = match self.order {
+        let next = match self.active_order(filter) {
             Some(s) if s.field == field && s.descending != initial => None,
             Some(s) if s.field == field => Some(Sort {
                 field,
@@ -223,19 +272,19 @@ impl Columns {
                 descending: initial,
             }),
         };
+        self.set_order(filter, next);
     }
 
     pub(crate) fn sort(
         &self,
+        filter: &ConnectionFilter,
         rows: &mut [&Connection],
         connected_ids: &[String],
         all: &[Connection],
         group_jump_hosts: &BTreeMap<String, String>,
     ) {
-        let Some(order) = self
-            .order
-            .filter(|s| s.field != Field::Tags && self.visible(s.field))
-        else {
+        marks::sort_by_priority(rows, !matches!(filter, ConnectionFilter::Connected));
+        let Some(order) = self.active_order(filter) else {
             return;
         };
         // Stable ties preserve manual ordering. Expensive route lookup happens once per row.
@@ -284,13 +333,20 @@ impl Columns {
         matches!(field, Field::Name | Field::Host) || !self.hidden.contains(&field)
     }
 
-    fn toggle(&mut self, field: Field) {
+    fn toggle(&mut self, filter: &ConnectionFilter, field: Field) {
         if !self.hidden.remove(&field) {
-            self.hidden.insert(field);
-            if self.order.is_some_and(|s| s.field == field) {
-                self.order = None;
+            if self.active_order(filter).is_some_and(|s| s.field == field) {
+                self.set_order(filter, None);
             }
+            self.hidden.insert(field);
         }
+    }
+
+    fn reset_layout(&mut self, filter: &ConnectionFilter) {
+        self.widths.clear();
+        self.hidden.clear();
+        self.compact = false;
+        self.set_order(filter, None);
     }
 
     fn width(&self, field: Field) -> f32 {
@@ -365,8 +421,13 @@ impl Columns {
         );
     }
 
-    pub(super) fn menu(&self, cx: &Context<KunTerminalApp>) -> impl IntoElement + use<> {
+    pub(super) fn menu(
+        &self,
+        filter: &ConnectionFilter,
+        cx: &Context<KunTerminalApp>,
+    ) -> impl IntoElement + use<> {
         let settings = self.clone();
+        let filter = filter.clone();
         let owner = cx.weak_entity();
         icon_button(
             "connections-columns",
@@ -376,19 +437,22 @@ impl Columns {
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let option = |label: &'static str, selected: bool, action: Setting| {
                 let owner = owner.clone();
+                let filter = filter.clone();
                 PopupMenuItem::new(label)
                     .checked(selected)
                     .on_click(move |_, _, cx| {
                         let _ = owner.update(cx, |app, cx| {
-                            let cols = &mut app.connection_ui.columns;
-                            match action {
-                                Setting::Manual => cols.order = None,
-                                Setting::Compact => cols.compact = !cols.compact,
-                                Setting::Toggle(field) => cols.toggle(field),
-                                Setting::Reset => *cols = Self::default(),
+                            if app.connection_ui.filter == filter {
+                                app.update_columns(
+                                    |cols, view| match action {
+                                        Setting::Manual => cols.set_order(view, None),
+                                        Setting::Compact => cols.compact = !cols.compact,
+                                        Setting::Toggle(field) => cols.toggle(view, field),
+                                        Setting::Reset => cols.reset_layout(view),
+                                    },
+                                    cx,
+                                );
                             }
-                            app.save_columns(cx);
-                            cx.notify();
                         });
                     })
             };
@@ -400,7 +464,7 @@ impl Columns {
                 ))
                 .item(option(
                     text("默认排序", "Default order"),
-                    settings.is_manual(),
+                    settings.is_manual(&filter),
                     Setting::Manual,
                 ))
                 .separator()
@@ -422,14 +486,12 @@ impl Columns {
 
     fn sort_button(
         &self,
+        order: Option<Sort>,
         field: Field,
         theme: &KunTheme,
         cx: &Context<KunTerminalApp>,
     ) -> AnyElement {
-        let direction = self
-            .order
-            .filter(|s| s.field == field)
-            .map(|s| s.descending);
+        let direction = order.filter(|s| s.field == field).map(|s| s.descending);
         let accent = theme.accent_text();
         let label = field.label();
         let tip = match direction {
@@ -462,9 +524,7 @@ impl Columns {
             .tooltip(move |window, cx| Tooltip::new(format!("{label} · {tip}")).build(window, cx))
             .on_click(cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
-                app.connection_ui.columns.cycle(field);
-                app.save_columns(cx);
-                cx.notify();
+                app.update_columns(|cols, filter| cols.cycle(filter, field), cx);
             }))
             .child(div().min_w_0().truncate().child(label))
             .when_some(direction, |el, desc| {
@@ -484,6 +544,7 @@ impl Columns {
 
     fn header_cell(
         &self,
+        order: Option<Sort>,
         field: Field,
         theme: &KunTheme,
         cx: &Context<KunTerminalApp>,
@@ -507,7 +568,7 @@ impl Columns {
                 .test_support()
                 .into_any_element()
         } else {
-            self.sort_button(field, theme, cx)
+            self.sort_button(order, field, theme, cx)
         };
         base.h_full()
             .flex()
@@ -523,7 +584,7 @@ impl Columns {
                     .child(label)
                     .when(is_name, |el| {
                         el.child("/")
-                            .child(self.sort_button(Field::Host, theme, cx))
+                            .child(self.sort_button(order, Field::Host, theme, cx))
                     }),
             )
             .child(
@@ -547,9 +608,12 @@ impl Columns {
                     .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         if e.click_count() == 2 {
-                            app.connection_ui.columns.widths.remove(&field);
-                            app.save_columns(cx);
-                            cx.notify();
+                            app.update_columns(
+                                |cols, _| {
+                                    cols.widths.remove(&field);
+                                },
+                                cx,
+                            );
                         }
                     }))
                     .on_drag(Resize(field), |_, _, _, cx| cx.new(|_| Grip))
@@ -569,12 +633,14 @@ impl Columns {
 
     pub(super) fn header(
         &self,
+        filter: &ConnectionFilter,
         selected: usize,
         visible: usize,
         theme: &KunTheme,
         cx: &Context<KunTerminalApp>,
     ) -> AnyElement {
         let owner = cx.weak_entity();
+        let order = self.active_order(filter);
         let state = if selected == 0 {
             CheckboxState::Unchecked
         } else if selected == visible {
@@ -603,22 +669,25 @@ impl Columns {
             .text_color(theme.muted_strong)
             .on_drag_move(cx.listener(|app, e: &DragMoveEvent<Resize>, _, cx| {
                 let field = e.drag(cx).0;
-                app.connection_ui.columns.resize(
-                    field,
-                    e.bounds.size.width.into(),
-                    (e.event.position.x - e.bounds.left()).into(),
+                app.update_columns(
+                    |cols, _| {
+                        cols.resize(
+                            field,
+                            e.bounds.size.width.into(),
+                            (e.event.position.x - e.bounds.left()).into(),
+                        )
+                    },
+                    cx,
                 );
-                app.save_columns(cx);
-                cx.notify();
             }))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(select_all)
-            .child(self.header_cell(Field::Name, theme, cx))
+            .child(self.header_cell(order, Field::Name, theme, cx))
             .children(
                 EXTRA
                     .into_iter()
                     .filter(|f| self.visible(*f))
-                    .map(|f| self.header_cell(f, theme, cx)),
+                    .map(|f| self.header_cell(order, f, theme, cx)),
             )
             .when(self.widths.contains_key(&Field::Name), |el| {
                 el.child(div().flex_1())
@@ -634,6 +703,19 @@ impl Columns {
                     .test_support(),
             )
             .into_any_element()
+    }
+}
+
+impl KunTerminalApp {
+    fn set_connection_sort(
+        &mut self,
+        filter: &ConnectionFilter,
+        order: Option<Sort>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connection_ui.filter == *filter {
+            self.update_columns(|cols, view| cols.set_order(view, order), cx);
+        }
     }
 }
 

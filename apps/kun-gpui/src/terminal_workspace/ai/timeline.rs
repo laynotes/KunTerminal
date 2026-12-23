@@ -1,9 +1,9 @@
 //! Chronological Turn timeline renderer with collapsible process groups,
 //! full-width borderless assistant replies, message action bars, and smart scrolling.
 use gpui_kit::assets::IconName;
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::Icon;
+use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::{Disableable, Icon};
 use gpui_kit::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*, px};
 use kun_core::ai::{AiExecutionChannel, Message};
 use uuid::Uuid;
@@ -14,7 +14,7 @@ use super::model::{
 use super::{AiPanel, ai_notice, render_message, waiting};
 use crate::i18n::tr;
 use crate::theme::KunTheme;
-use crate::views::controls::{icon_tile, micro_button};
+use crate::views::controls::{icon_tile, micro_button, small_icon_button};
 
 impl Turn {
     fn step_progress(&self) -> String {
@@ -53,6 +53,7 @@ impl AiPanel {
             scroll.max_offset().y + scroll.offset().y > px(80.0)
         };
         let running = state.is_active_turn_running();
+        let busy = self.queue_busy();
 
         let body = div()
             .w_full()
@@ -75,7 +76,7 @@ impl AiPanel {
                     .turns
                     .iter()
                     .enumerate()
-                    .map(|(idx, turn)| self.render_turn(idx, turn, theme, cx)),
+                    .map(|(idx, turn)| self.render_turn(idx, turn, busy, theme, cx)),
             );
 
         div()
@@ -228,6 +229,7 @@ impl AiPanel {
         &self,
         turn_idx: usize,
         turn: &Turn,
+        busy: bool,
         theme: &KunTheme,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -247,14 +249,18 @@ impl AiPanel {
                     .border_color(theme.line_soft)
             });
 
-        // 1. User message anchor bubble
+        // 1. Keep the controls close to the question, outside selectable text.
         col = col.child(
             div()
                 .w_full()
                 .flex()
-                .justify_end()
+                .flex_col()
+                .items_end()
+                .gap(px(3.0))
                 .child(
                     div()
+                        .id(("ai-user-bubble", turn_idx))
+                        .test_support()
                         .max_w_full()
                         .px(px(10.0))
                         .py(px(7.0))
@@ -290,7 +296,7 @@ impl AiPanel {
                                         .min_w_0()
                                         .text_size(px(12.5))
                                         .text_color(theme.text)
-                                        .child(turn.user_prompt.clone()),
+                                        .child(SelectableText::new("user-prompt", turn.user_prompt.clone())),
                                 ),
                         )
                         .when(
@@ -320,15 +326,12 @@ impl AiPanel {
                                 )
                             },
                         ),
-                ),
+                )
+                .child(self.user_message_actions(turn_idx, turn, busy, theme, cx)),
         );
 
-        // 2. Per-turn Knowledge & Memory references row
-        let active_refs: Vec<_> = turn
-            .knowledge_refs
-            .iter()
-            .filter(|r| !r.ignored)
-            .collect();
+        // 2. The reference toggle has its own hit target below the actions.
+        let active_refs: Vec<_> = turn.knowledge_refs.iter().filter(|r| !r.ignored).collect();
         if !active_refs.is_empty() {
             let mem_count = active_refs
                 .iter()
@@ -346,40 +349,40 @@ impl AiPanel {
                 summary_parts.push(format!("{doc_count} {}", tr("篇知识")));
             }
             let summary = format!("{}：{}", tr("已参考"), summary_parts.join(" · "));
+            let refs = div()
+                .id(("ai-refs-toggle", turn_idx))
+                .test_support()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .text_size(px(11.0))
+                .text_color(theme.secondary_text())
+                .hover(|s| s.text_color(theme.text))
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    if let Some(t) = ws.copilot.turns.iter_mut().find(|t| t.id == turn_id) {
+                        t.refs_expanded = !t.refs_expanded;
+                        cx.notify();
+                    }
+                }))
+                .child(Icon::new(IconName::FileText).size(px(11.5)).flex_shrink_0())
+                .child(div().min_w_0().truncate().child(summary))
+                .child(
+                    Icon::new(if turn.refs_expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(px(11.5))
+                    .flex_shrink_0(),
+                );
             col = col.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(
-                        div()
-                            .id(("ai-refs-toggle", turn_idx))
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .cursor_pointer()
-                            .text_size(px(11.0))
-                            .text_color(theme.secondary_text())
-                            .hover(|s| s.text_color(theme.text))
-                            .on_click(cx.listener(move |ws, _, _, cx| {
-                                if let Some(t) =
-                                    ws.copilot.turns.iter_mut().find(|t| t.id == turn_id)
-                                {
-                                    t.refs_expanded = !t.refs_expanded;
-                                    cx.notify();
-                                }
-                            }))
-                            .child(Icon::new(IconName::FileText).size(px(11.5)))
-                            .child(summary)
-                            .child(
-                                Icon::new(if turn.refs_expanded {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size(px(11.5)),
-                            ),
-                    )
+                    .child(refs)
                     .when(turn.refs_expanded, |el| {
                         el.child(
                             div()
@@ -483,20 +486,49 @@ impl AiPanel {
         }
 
         // 6. Full-width borderless final conclusion (or live streaming buffer)
-        if !turn.streaming_text.is_empty() {
+        if !turn.streaming_text.is_empty() && turn.error.is_some() {
+            // Unfinished fences and tool fragments must not offer execution.
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.warning_text())
+                            .child(tr("以下是已收到的部分回复，内容不完整。")),
+                    )
+                    .child(
+                        div()
+                            .id(("ai-partial-response", turn_idx))
+                            .min_w_0()
+                            .w_full()
+                            .max_h(px(240.))
+                            .overflow_y_scroll()
+                            .text_size(px(12.5))
+                            .text_color(theme.text)
+                            .child(SelectableText::new("partial", turn.streaming_text.clone()))
+                            .test_support(),
+                    ),
+            );
+        } else if !turn.streaming_text.is_empty() {
             col = col.child(render_message(
                 turn_idx * 100 + 99,
                 &Message {
+                    native_call: None,
                     role: "assistant".into(),
                     content: turn.streaming_text.clone(),
                 },
                 theme,
-                &self.copilot.extensions,
+                &Default::default(),
             ));
         } else if let Some(answer) = &turn.final_answer {
             col = col.child(render_message(
                 turn_idx * 100,
                 &Message {
+                    native_call: None,
                     role: "assistant".into(),
                     content: answer.clone(),
                 },
@@ -564,8 +596,15 @@ impl AiPanel {
                     .child(
                         micro_button(
                             SharedString::from(format!("ai-retry-err-{turn_idx}")),
-                            tr("重试"),
+                            if turn.retry_answer_only() {
+                                tr("重试回答")
+                            } else {
+                                tr("重试")
+                            },
                         )
+                        .when(turn.retry_answer_only(), |button| {
+                            button.tooltip(tr("仅使用已有结果生成回答，不再执行工具。"))
+                        })
                         .on_click(cx.listener(move |ws, _, window, cx| {
                             ws.retry_turn(turn_id, window, cx);
                         })),
@@ -668,6 +707,79 @@ impl AiPanel {
         }
 
         col.into_any_element()
+    }
+
+    fn user_message_actions(
+        &self,
+        turn_idx: usize,
+        turn: &Turn,
+        busy: bool,
+        theme: &KunTheme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let turn_id = turn.id;
+        let action = |id: &'static str, icon: IconName, label: &'static str| {
+            small_icon_button((id, turn_idx), icon, label)
+                .text_color(theme.secondary_text().opacity(0.78))
+                .tint(theme.surface_hover, theme.accent_text())
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                action("ai-copy-user", IconName::Copy, tr("复制消息")).on_click(cx.listener(
+                    move |ws, _, _, cx| {
+                        let Some(turn) = ws.copilot.turns.iter().find(|t| t.id == turn_id) else {
+                            return;
+                        };
+                        // Only the visible question, never snippets or hidden knowledge.
+                        cx.write_to_clipboard(ClipboardItem::new_string(turn.user_prompt.clone()));
+                        ws.copilot.notice = Some(ai_notice(tr("已复制消息"), cx));
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                action("ai-quote-user", IconName::Reply, tr("引用回复")).on_click(cx.listener(
+                    move |ws, _, window, cx| {
+                        ws.quote_user_turn(turn_id, window, cx);
+                    },
+                )),
+            )
+            .child(
+                action(
+                    "ai-branch-user",
+                    IconName::GitFork,
+                    tr("从这条消息创建分支"),
+                )
+                .disabled(busy)
+                .when(busy, |button| {
+                    button.tooltip(tr("请先结束当前任务，再创建分支"))
+                })
+                .on_click(cx.listener(move |ws, _, window, cx| {
+                    ws.branch_user_turn(turn_id, window, cx);
+                })),
+            )
+            .child(
+                action("ai-resend-user", IconName::ArrowUp, tr("重发"))
+                    .when(busy || !self.copilot.outbox.is_empty(), |button| {
+                        button.tooltip(tr("加入队列，待当前任务结束后发送"))
+                    })
+                    .on_click(cx.listener(move |ws, _, window, cx| {
+                        ws.resend_user_turn(turn_id, window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id(("ai-user-time", turn_idx))
+                    .text_size(px(11.5))
+                    .text_color(theme.secondary_text())
+                    .child(turn.sent_at.clone())
+                    .test_support(),
+            )
+            .into_any_element()
     }
 
     fn render_process_group(
@@ -1141,6 +1253,181 @@ mod tests {
         assert_eq!(turn.investigation.max_steps, None);
     }
 
+    fn successful_check() -> TurnStep {
+        TurnStep::Tool(ToolRun {
+            native_call: None,
+            id: Uuid::new_v4(),
+            tool_name: "check_server".into(),
+            title: "结构化体检".into(),
+            command_or_target: "check_server".into(),
+            switched_user: None,
+            state: ToolRunState::Succeeded,
+            started_at: None,
+            exit_code: Some(0),
+            duration_ms: Some(1200),
+            output: "ok".into(),
+            backup_path: None,
+            expanded: false,
+            compacted: false,
+        })
+    }
+
+    #[gpui_kit::test]
+    fn user_actions_sit_between_the_bubble_and_references(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::model::KnowledgeRef;
+        const QUESTION: &str = "请参考文档\n检查服务";
+        cx.update(|app| {
+            gpui_kit::init(app);
+            app.set_global(AiProviders::default());
+            app.set_reduce_motion(true);
+        });
+        let mut holder = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let panel = cx.new(|cx| {
+                let mut panel = AiPanel::new(WeakEntity::new_invalid(), window, cx);
+                panel.mount(
+                    super::super::AiHost::ide(None, None, cx),
+                    330.,
+                    &KunTheme::light(),
+                    false,
+                    window,
+                    cx,
+                );
+                let mut turn = Turn::new_user_turn(
+                    QUESTION.into(),
+                    Some("hidden output".into()),
+                    vec!["screen.png".into()],
+                    None,
+                    None,
+                    vec![],
+                    AiExecutionChannel::BackgroundSsh,
+                );
+                turn.knowledge_refs.push(KnowledgeRef {
+                    id: "doc".into(),
+                    kind: KnowledgeRefKind::Document,
+                    title: "guide".into(),
+                    preview: "preview".into(),
+                    content: "hidden document".into(),
+                    ignored: false,
+                });
+                panel.copilot.turns.push(turn);
+                panel
+            });
+            holder = Some(panel.clone());
+            Root::new(panel, window, cx)
+        });
+        let panel = holder.unwrap();
+        cx.simulate_resize(gpui_kit::size(px(330.), px(680.)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.render_frame(app);
+            let refs = window.find(("ai-refs-toggle", 0usize)).bounds();
+            let bubble = window.find(("ai-user-bubble", 0usize)).bounds();
+            let copy = window.find(("ai-copy-user", 0usize)).bounds();
+            let quote = window.find(("ai-quote-user", 0usize)).bounds();
+            let branch = window.find(("ai-branch-user", 0usize));
+            let resend = window.find(("ai-resend-user", 0usize));
+            let time = window.find(("ai-user-time", 0usize)).bounds();
+            assert!(bubble.bottom() <= copy.top() && copy.top() - bubble.bottom() <= px(5.));
+            assert!(copy.bottom() <= refs.top());
+            assert!((time.right() - bubble.right()).abs() <= px(1.));
+            assert!(time.right() <= window.viewport_size().width);
+            for pair in [copy, quote, branch.bounds(), resend.bounds(), time].windows(2) {
+                assert!(pair[0].right() <= pair[1].left());
+                assert!((pair[0].center().y - pair[1].center().y).abs() <= px(1.));
+            }
+            assert_eq!(branch.disabled(), Some(true));
+            assert_ne!(resend.disabled(), Some(true));
+            window.click(("ai-copy-user", 0usize), app);
+            assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), QUESTION);
+            assert_eq!(
+                panel
+                    .read(app)
+                    .copilot
+                    .notice
+                    .as_deref()
+                    .map(String::as_str),
+                Some(tr("已复制消息"))
+            );
+            assert!(!panel.read(app).copilot.turns[0].refs_expanded);
+            window.render_frame(app);
+            window.click(("ai-quote-user", 0usize), app);
+            assert_eq!(
+                panel.read(app).copilot.input.read(app).value().as_ref(),
+                "> 请参考文档\n> 检查服务\n\n"
+            );
+            let original = panel.read(app).copilot.turns[0].id;
+            panel.update(app, |panel, cx| {
+                panel.copilot.turns[0].status = TurnStatus::Completed;
+                cx.notify();
+            });
+            window.render_frame(app);
+            assert_ne!(
+                window.find(("ai-branch-user", 0usize)).disabled(),
+                Some(true)
+            );
+            window.click(("ai-branch-user", 0usize), app);
+            let state = &panel.read(app).copilot;
+            assert_ne!(state.turns[0].id, original);
+            assert_eq!(state.archives[&state.active_scope][0].turns[0].id, original);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn interrupted_reply_keeps_read_only_text_and_retries_only_the_answer(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            app.set_global(AiProviders::default());
+            app.set_reduce_motion(true);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut panel = AiPanel::new(WeakEntity::new_invalid(), window, cx);
+                let mut turn = Turn::new_user_turn(
+                    "inspect".into(),
+                    None,
+                    vec![],
+                    None,
+                    None,
+                    vec![],
+                    AiExecutionChannel::BackgroundSsh,
+                );
+                turn.streaming_text = "partial password=secret\n```sh\necho hi\n```".into();
+                turn.fail_request("interrupted".into());
+                assert!(turn.streaming_text.contains("partial"));
+                assert!(!turn.streaming_text.contains("secret"));
+                assert!(turn.final_answer.is_none());
+                assert!(!turn.retry_answer_only());
+                turn.steps.push(successful_check());
+                assert!(turn.retry_answer_only());
+                let history = super::super::model::build_llm_history(
+                    std::slice::from_ref(&turn),
+                    turn.id,
+                    true,
+                );
+                assert!(
+                    history
+                        .iter()
+                        .any(|m| m.role == "tool" && m.content.contains("ok"))
+                );
+                assert!(history.iter().all(|m| !m.content.contains("partial")));
+                panel.copilot.turns.push(turn);
+                panel
+            });
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.render_frame(app);
+            assert!(window.find(("ai-partial-response", 0usize)).visible());
+            assert!(window.find_all("ai-code-send").is_empty());
+            assert_eq!(window.find("ai-retry-err-0").label(), Some(tr("重试回答")));
+        });
+    }
+
     #[gpui_kit::test]
     fn round_one_process_group_renders_above_round_two_user_message(
         cx: &mut gpui_kit::TestAppContext,
@@ -1164,21 +1451,7 @@ mod tests {
                 );
                 turn1.status = TurnStatus::Completed;
                 turn1.process_expanded = false;
-                turn1.steps.push(TurnStep::Tool(ToolRun {
-                    id: Uuid::new_v4(),
-                    tool_name: "check_server".into(),
-                    title: "结构化体检".into(),
-                    command_or_target: "check_server".into(),
-                    switched_user: None,
-                    state: ToolRunState::Succeeded,
-                    started_at: None,
-                    exit_code: Some(0),
-                    duration_ms: Some(1200),
-                    output: "ok".into(),
-                    backup_path: None,
-                    expanded: false,
-                    compacted: false,
-                }));
+                turn1.steps.push(successful_check());
                 turn1.final_answer = Some("结论 1".into());
 
                 let mut turn2 = Turn::new_user_turn(

@@ -26,6 +26,7 @@ use super::model::{
     compact_turns_outputs,
 };
 use super::{AiPanel, ai_error, ai_notice};
+#[cfg(test)]
 use crate::app::ai_settings::AiProviders;
 use crate::i18n::tr;
 
@@ -78,23 +79,14 @@ impl AiPanel {
     }
 
     pub(super) fn send_ai_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = self.copilot.input.read(cx).value().trim().to_owned();
-        let providers = cx.global::<AiProviders>();
-        if prompt.is_empty()
-            || self.copilot.is_active_turn_running()
-            || providers.saving
-            || providers.local_unavailable()
-        {
+        if self.copilot.loading_images() {
             return;
         }
-        if !self.copilot.attachments.is_empty() && !providers.supports_images() {
-            self.copilot.error = Some(ai_error("请移除图片或选择支持图片的模型", cx));
-            cx.notify();
-            return;
+        let mut prompt = self.copilot.input.read(cx).value().trim().to_owned();
+        if prompt.is_empty() && !self.copilot.attachments.is_empty() {
+            prompt = tr("请分析附图。").to_owned();
         }
-        if self.copilot.pending_action.is_some() {
-            self.copilot.error = Some(ai_error("请先处理当前待确认的操作卡片。", cx));
-            cx.notify();
+        if prompt.is_empty() || !self.can_submit_message(!self.copilot.attachments.is_empty(), cx) {
             return;
         }
 
@@ -173,24 +165,10 @@ impl AiPanel {
             .or_else(|| self.host.files.clone());
         turn.file_context = file_context;
         turn.knowledge_refs = manual_refs;
-        let turn_id = turn.id;
-        let scope = self.copilot.active_scope.clone();
-        self.copilot.turns.push(turn);
-        self.copilot.scroll.handle.scroll_to_bottom();
-
-        self.start_turn_execution(
-            scope,
-            turn_id,
-            effective_prompt,
-            attachments,
-            snippet,
-            force_terminal_tail,
-            force_memory,
-            true,
-            None,
-            window,
-            cx,
-        );
+        turn.images = attachments.into();
+        turn.force_terminal_tail = force_terminal_tail;
+        turn.force_memory = force_memory;
+        self.submit_message(turn, window, cx);
     }
 
     pub(super) fn regenerate_turn(
@@ -212,23 +190,66 @@ impl AiPanel {
             return;
         }
         let scope = self.copilot.active_scope.clone();
-        let Some((prompt, snippet)) =
-            self.copilot
-                .turns
-                .iter_mut()
-                .find(|t| t.id == turn_id)
-                .map(|turn| {
-                    turn.steps.clear();
-                    turn.streaming_text.clear();
-                    turn.final_answer = None;
-                    turn.memory_proposal = None;
-                    turn.error = None;
-                    turn.react_steps = 0;
-                    turn.pause_reason = None;
-                    turn.process_expanded = true;
-                    turn.status = TurnStatus::Thinking;
-                    (turn.user_prompt.clone(), turn.attached_snippet.clone())
-                })
+        if let Some(turn) = self.copilot.turns.iter().find(|t| t.id == turn_id) {
+            if !turn.retry_answer_only() && !self.can_submit_message(!turn.images.is_empty(), cx) {
+                return;
+            }
+        }
+        // Retrying a failed answer must not repeat commands or writes that
+        // already completed. Keep the observations and request text only.
+        if let Some(turn) = self.find_turn_mut(&scope, turn_id)
+            && let Some(prompt) = turn.begin_answer_retry()
+        {
+            let file_target = turn.file_target.clone();
+            let mut execution = ActiveExecution::new(
+                (&self.copilot).into(),
+                turn_id,
+                self.host.connection_id.clone(),
+                self.host.title.clone(),
+                self.host.production,
+                Vec::new(),
+                None,
+            );
+            execution.file_target = file_target;
+            self.copilot.executions.insert(scope.clone(), execution);
+            self.copilot.auto_follow_bottom = true;
+            self.dispatch_turn_llm(
+                scope,
+                turn_id,
+                prompt,
+                Vec::new(),
+                None,
+                String::new(),
+                false,
+                None,
+                window,
+                cx,
+            );
+            return;
+        }
+        let Some((prompt, snippet, images, tail, memory)) = self
+            .copilot
+            .turns
+            .iter_mut()
+            .find(|t| t.id == turn_id)
+            .map(|turn| {
+                turn.steps.clear();
+                turn.streaming_text.clear();
+                turn.final_answer = None;
+                turn.memory_proposal = None;
+                turn.error = None;
+                turn.react_steps = 0;
+                turn.pause_reason = None;
+                turn.process_expanded = true;
+                turn.status = TurnStatus::Thinking;
+                (
+                    turn.user_prompt.clone(),
+                    turn.attached_snippet.clone(),
+                    turn.images.to_vec(),
+                    turn.force_terminal_tail,
+                    turn.force_memory,
+                )
+            })
         else {
             return;
         };
@@ -236,17 +257,7 @@ impl AiPanel {
         self.copilot.pending_turn_id = None;
         self.copilot.auto_follow_bottom = true;
         self.start_turn_execution(
-            scope,
-            turn_id,
-            prompt,
-            Vec::new(),
-            snippet,
-            false,
-            false,
-            true,
-            None,
-            window,
-            cx,
+            scope, turn_id, prompt, images, snippet, tail, memory, true, None, window, cx,
         );
     }
 
@@ -296,7 +307,7 @@ impl AiPanel {
             return;
         }
         let scope = self.copilot.active_scope.clone();
-        let Some(report) = self
+        let Some(prompt) = self
             .copilot
             .turns
             .iter_mut()
@@ -309,15 +320,11 @@ impl AiPanel {
                 plan.ai_summarized = true;
                 turn.status = TurnStatus::Summarizing;
                 turn.streaming_text.clear();
-                Some(plan.report())
+                Some(plan.summary_prompt())
             })
         else {
             return;
         };
-        let prompt = format!(
-            "Summarize the root cause, confirmed findings, and recommended next actions in the user's language based strictly on these executed step outputs:\n\n{}",
-            redact(&report)
-        );
         self.copilot.auto_follow_bottom = true;
         self.start_turn_execution(
             scope,
@@ -335,7 +342,7 @@ impl AiPanel {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn start_turn_execution(
+    pub(super) fn start_turn_execution(
         &mut self,
         scope: String,
         turn_id: Uuid,
@@ -497,12 +504,22 @@ impl AiPanel {
         let store = ConfigStore::default_store();
         let config = store.load_readonly();
         let agent_enabled = allow_tools && policy.mode != AiPolicyMode::ReadOnly;
+        let provider = store
+            .load_ai_provider()
+            .map(|p| super::route::effective_provider(p, cx));
+        let background = connection_id.is_some()
+            && self
+                .find_turn_mut(&scope, turn_id)
+                .is_some_and(|turn| turn.channel == AiExecutionChannel::BackgroundSsh);
         let mut instructions = String::new();
         if agent_enabled {
             instructions.push_str(
-                "You are an autonomous DevOps troubleshooting agent. Prefer read-only inspection first and avoid repeating commands whose observations are already in the conversation history. When you need to inspect or act on the server, invoke tools (always fill the concise `reason` field in the user's language, or return JSON {\"reply\":\"...\",\"tool_call\":{...}}). Never request or print passwords. ",
+                "You assist with authorized troubleshooting. KunTerminal owns execution on the current target. Use only the supplied tools to request actions. Prefer read-only inspection. Give a concise reason in the user's language. Never request passwords. Never assume approval, denial or completion without an observed result. Avoid repeating completed operations. ",
             );
-            if policy.allow_privilege && !switches.is_empty() {
+            if !background {
+                instructions.push_str("Only request commands for the current terminal. No background file access or saved privilege switches are available. ");
+            }
+            if background && policy.allow_privilege && !switches.is_empty() {
                 instructions.push_str("Available desktop-isolated switch_user actions (passwords are held securely by the desktop, never ask user for passwords): ");
                 for sw in &switches {
                     instructions.push_str(&format!(
@@ -563,8 +580,16 @@ impl AiPanel {
         if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
             if let Some(file) = &turn.file_context {
                 file.append_to(&mut context);
+                if file.has_excerpt() {
+                    instructions.push_str(
+                        "Focus on the attached editor excerpt and its line numbers. For explanation or diagnosis, use the provided lines first. Do not fetch the rest simply because an excerpt is truncated. If more context is essential, identify the specific gap. ",
+                    );
+                }
             }
-            if let Some(target) = &turn.file_target {
+            if agent_enabled
+                && background
+                && let Some(target) = &turn.file_target
+            {
                 instructions.push_str(if target.temporary() || (target.action.is_some() && !policy.allow_privilege) {
                     "File tools are unavailable for this IDE identity. Do not work around this with shell commands. "
                 } else {
@@ -604,13 +629,13 @@ impl AiPanel {
             instructions,
             attachments,
             enable_tools: agent_enabled,
-            allow_privilege_escalation: policy.allow_privilege && !switches.is_empty(),
-            has_ssh_connection: connection_id.is_some(),
+            allow_privilege_escalation: background
+                && policy.allow_privilege
+                && !switches.is_empty(),
+            has_ssh_connection: background,
         };
 
-        let result = store
-            .load_ai_provider()
-            .and_then(|provider| start_chat_stream(provider, request));
+        let result = provider.and_then(|provider| start_chat_stream(provider, request));
         match result {
             Ok((abort, rx)) => {
                 if let Some(exec) = self.copilot.execution_mut(&scope, turn_id) {
@@ -697,7 +722,7 @@ impl AiPanel {
         Reply {
             mut text,
             commands,
-            mut tool_calls,
+            tool_calls,
             usage,
         }: Reply,
         goal: String,
@@ -718,37 +743,24 @@ impl AiPanel {
             exec.llm_abort = None;
         }
 
-        // Convert plain command suggestions into inline tool call or InlinePlan.
+        // Suggestions are for manual review. Only explicit tool requests
+        // belong in the execution queue, never examples in an answer.
         let mut created_plan = None;
-        if agent_enabled && tool_calls.is_empty() && !commands.is_empty() {
-            if commands.len() == 1 {
-                if let Some(first) = commands.first() {
-                    tool_calls.push(AiToolCall::ExecCommand {
-                        command: first.command.clone(),
-                        switch_action_id: None,
-                        reason: first.description.clone(),
-                    });
-                }
-            } else {
-                if let Some(target) = self
-                    .copilot
-                    .execution(scope, turn_id)
-                    .and_then(|e| e.terminal.as_ref())
-                {
-                    created_plan = Some(InlinePlan::new(
-                        goal,
-                        Some(target.pane_id.clone()),
-                        Some(target.session_id.clone()),
-                        commands,
-                    ));
-                } else {
-                    // The IDE can use background tools without an open terminal.
-                    for command in &commands {
-                        super::code::append_suggestion(&mut text, command);
-                    }
-                }
-            }
-        } else if !agent_enabled && !commands.is_empty() {
+        if agent_enabled
+            && tool_calls.is_empty()
+            && commands.len() > 1
+            && let Some(target) = self
+                .copilot
+                .execution(scope, turn_id)
+                .and_then(|e| e.terminal.as_ref())
+        {
+            created_plan = Some(InlinePlan::new(
+                goal,
+                Some(target.pane_id.clone()),
+                Some(target.session_id.clone()),
+                commands,
+            ));
+        } else if tool_calls.is_empty() {
             for command in &commands {
                 super::code::append_suggestion(&mut text, command);
             }
@@ -811,8 +823,22 @@ impl AiPanel {
             }
             self.run_next_queued_tool(scope.to_owned(), turn_id, window, cx);
         } else {
-            self.copilot.executions.remove(scope);
+            let advance = self
+                .copilot
+                .executions
+                .remove(scope)
+                .is_some_and(|exec| exec.advance_queue);
             self.follow_if_near_bottom(scope);
+            if advance
+                && self.is_scope_visible(scope)
+                && self
+                    .copilot
+                    .turns
+                    .iter()
+                    .any(|t| t.id == turn_id && t.status == TurnStatus::Completed)
+            {
+                self.send_next_queued(false, window, cx);
+            }
             cx.notify();
         }
     }
@@ -872,7 +898,10 @@ impl AiPanel {
             let Some(exec) = self.copilot.execution_mut(&scope, turn_id) else {
                 return;
             };
-            let mut next = exec.tool_queue.pop_front();
+            let mut next = exec.tool_queue.pop_front().map(|request| {
+                exec.active_call = request.native;
+                request.call
+            });
             if let Some(call) = &mut next {
                 self.bind_file_identity(&scope, turn_id, call);
             }
@@ -945,7 +974,7 @@ impl AiPanel {
         &mut self,
         scope: String,
         turn_id: Uuid,
-        mut call: AiToolCall,
+        call: AiToolCall,
         connection_id: Option<String>,
         host_name: String,
         production: bool,
@@ -957,31 +986,32 @@ impl AiPanel {
             return;
         };
         let policy = exec.policy;
-        if !policy.allow_privilege
-            && let AiToolCall::ExecCommand {
-                switch_action_id, ..
-            } = &mut call
+        let access = self.check_file_access(exec, &call, cx);
+        let Some(turn) = self.find_turn_mut(&scope, turn_id) else {
+            return;
+        };
+        let background =
+            turn.channel == AiExecutionChannel::BackgroundSsh && connection_id.is_some();
+        let can_switch = background && policy.allow_privilege;
+        let failure = if matches!(call, AiToolCall::ExecCommand { .. })
+            && call.switch_action_id().is_some()
+            && !can_switch
         {
-            *switch_action_id = None;
-        }
-        if call.is_file_tool() {
-            let access = self.check_file_access(exec, &call, cx);
-            let Some(turn) = self.find_turn_mut(&scope, turn_id) else {
-                return;
-            };
-            if let Err(error) = access.and_then(|_| {
-                (turn.channel == AiExecutionChannel::BackgroundSsh)
-                    .then_some(())
-                    .ok_or_else(|| {
-                        tr("此工具需要已保存的 SSH 连接（请切换到后台 SSH 通道）。").to_owned()
-                    })
-            }) {
-                turn.status = TurnStatus::Failed;
-                turn.error = Some(error);
-                self.copilot.executions.remove(&scope);
-                cx.notify();
-                return;
-            }
+            // Never silently run a command under a different identity.
+            Some(tr("当前通道或权限不支持切换用户，命令未执行。").to_owned())
+        } else if !background
+            && (call.is_file_tool() || matches!(call, AiToolCall::CheckServer { .. }))
+        {
+            Some(tr("此工具需要已保存的 SSH 连接（请切换到后台 SSH 通道）。").to_owned())
+        } else {
+            access.err()
+        };
+        if let Some(error) = failure {
+            turn.status = TurnStatus::Failed;
+            turn.error = Some(error);
+            self.copilot.executions.remove(&scope);
+            cx.notify();
+            return;
         }
         let grant = if self.is_scope_visible(&scope) {
             self.copilot.session_allow_ro_priv.as_deref()
@@ -1041,7 +1071,7 @@ impl AiPanel {
                     call,
                     command_input,
                     selected_switch_id,
-                    available_switches: if policy.allow_privilege {
+                    available_switches: if can_switch {
                         available_switches
                     } else {
                         Vec::new()
@@ -1143,15 +1173,20 @@ impl AiPanel {
         if matches!(pending.preview, WritePreview::Loading) {
             self.cancel_file_preview(&scope, turn_id);
         }
-        if let Some(exec) = self.copilot.execution_mut(&scope, turn_id) {
-            exec.guard.remember(&pending.call);
-            exec.guard.finish(false);
-        }
+        let native_call = self
+            .copilot
+            .execution_mut(&scope, turn_id)
+            .and_then(|exec| {
+                exec.guard.remember(&pending.call);
+                exec.guard.finish(false);
+                exec.active_call.take()
+            });
         if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
             turn.react_steps += 1;
             turn.status = TurnStatus::Thinking;
             turn.steps.push(TurnStep::Tool(ToolRun {
                 id: Uuid::new_v4(),
+                native_call,
                 tool_name: pending.call.name().to_owned(),
                 title: format!("{}（{}）", pending.call.display_title(), tr("已拒绝")),
                 command_or_target: redact(&pending.call.summary()),
@@ -1205,6 +1240,10 @@ impl AiPanel {
             self.copilot.session_allow_ro_priv = call.switch_action_id().map(str::to_owned);
         }
         let trace_id = Uuid::new_v4();
+        let native_call = self
+            .copilot
+            .execution_mut(&scope, turn_id)
+            .and_then(|exec| exec.active_call.take());
         let command_or_target = redact(&call.summary());
         let title = redact(&call.display_title());
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -1216,6 +1255,7 @@ impl AiPanel {
             turn.process_expanded = true;
             turn.steps.push(TurnStep::Tool(ToolRun {
                 id: trace_id,
+                native_call,
                 tool_name: call.name().to_owned(),
                 title,
                 command_or_target: command_or_target.clone(),
@@ -1658,6 +1698,70 @@ impl AiPanel {
 mod tests {
     use super::*;
     use gpui_kit::{WeakEntity, base::Root};
+
+    #[gpui_kit::test]
+    fn built_in_tools_do_not_inherit_mcp_or_downgrade_identity(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(AiProviders::default());
+        });
+        cx.add_empty_window().update(|window, app| {
+            let panel = app.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+            panel.update(app, |panel, cx| {
+                assert_eq!(panel.copilot.policy_mode, AiPolicyMode::Standard);
+                let scope = panel.copilot.active_scope.clone();
+                for (channel, allow) in [
+                    (AiExecutionChannel::ForegroundPty, true),
+                    (AiExecutionChannel::BackgroundSsh, false),
+                ] {
+                    panel.copilot.allow_privilege_escalation = allow;
+                    let turn = Turn::new_user_turn(
+                        "inspect".into(),
+                        None,
+                        vec![],
+                        None,
+                        None,
+                        vec![],
+                        channel,
+                    );
+                    let id = turn.id;
+                    panel.copilot.turns.push(turn);
+                    let host = Some("fixture".to_owned());
+                    panel.copilot.executions.insert(
+                        scope.clone(),
+                        ActiveExecution::new(
+                            (&panel.copilot).into(),
+                            id,
+                            host.clone(),
+                            "fixture".into(),
+                            false,
+                            vec![],
+                            None,
+                        ),
+                    );
+                    panel.begin_tool_call(
+                        scope.clone(),
+                        id,
+                        AiToolCall::ExecCommand {
+                            command: "whoami".into(),
+                            switch_action_id: Some("action".into()),
+                            reason: String::new(),
+                        },
+                        host,
+                        "fixture".into(),
+                        false,
+                        vec![],
+                        window,
+                        cx,
+                    );
+                    let turn = panel.copilot.turns.last().unwrap();
+                    assert_eq!(turn.status, TurnStatus::Failed);
+                    assert!(turn.steps.is_empty());
+                    assert!(panel.copilot.pending_action.is_none());
+                }
+            });
+        });
+    }
 
     #[gpui_kit::test]
     fn ide_approval_is_bound_to_the_original_turn_host_and_policy(

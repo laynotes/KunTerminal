@@ -558,6 +558,8 @@ impl KunTerminalApp {
         actions::MenuState {
             terminal_page,
             has_terminal_tab: ws.tab_count() > 0,
+            has_split_panes: ws.has_split_panes(),
+            pane_zoomed: ws.is_active_pane_zoomed(),
             last_closed_tab: ws.last_closed_tab_title(),
             terminal_font: self.terminal_font_visible(),
             font_size: ws.font_size().round() as i32,
@@ -1534,6 +1536,12 @@ impl Render for KunTerminalApp {
                     .on_action(cx.listener(Self::on_split_vertical))
                     .on_action(cx.listener(Self::on_find_in_terminal))
                     .on_action(cx.listener(Self::on_clear_terminal))
+            })
+            .when(terminal_ready && menu_state.has_split_panes, |el| {
+                el.on_action(cx.listener(Self::on_focus_prev_pane))
+                    .on_action(cx.listener(Self::on_focus_next_pane))
+                    .on_action(cx.listener(Self::on_toggle_zoom_pane))
+                    .on_action(cx.listener(Self::on_equalize_splits))
             })
             .when(can_reopen, |el| {
                 el.on_action(cx.listener(Self::on_reopen_closed_tab))

@@ -118,25 +118,22 @@ pub(crate) fn recent_sort_key(last_connected: &str) -> &str {
     }
 }
 
-/// Shared priority ordering for server lists and pickers:
-/// pinned -> favorite -> most recently connected -> saved order.
-pub(crate) fn ordered(connections: &[Connection]) -> Vec<&Connection> {
-    let mut indexed: Vec<(usize, &Connection)> = connections.iter().enumerate().collect();
-    indexed.sort_by(|(idx_a, a), (idx_b, b)| {
+/// Stable ties keep the saved drag order. The Connected view sorts all
+/// unpinned sessions together regardless of their favorite status.
+pub(super) fn sort_by_priority(rows: &mut [&Connection], favorites_first: bool) {
+    rows.sort_by_key(|row| {
         (
-            !a.marks.pinned,
-            !a.marks.favorite,
-            Reverse(recent_sort_key(&a.last_connected)),
-            idx_a,
+            !row.marks.pinned,
+            favorites_first && !row.marks.favorite,
+            Reverse(recent_sort_key(&row.last_connected)),
         )
-            .cmp(&(
-                !b.marks.pinned,
-                !b.marks.favorite,
-                Reverse(recent_sort_key(&b.last_connected)),
-                idx_b,
-            ))
     });
-    indexed.into_iter().map(|(_, conn)| conn).collect()
+}
+
+pub(crate) fn ordered(connections: &[Connection]) -> Vec<&Connection> {
+    let mut rows: Vec<_> = connections.iter().collect();
+    sort_by_priority(&mut rows, true);
+    rows
 }
 
 pub(crate) fn production_label() -> &'static str {

@@ -1,4 +1,5 @@
 mod images;
+mod tools;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -1094,7 +1095,6 @@ async fn call_cli_inner(
         cli,
         &provider.local_model,
         &provider.reasoning_effort,
-        provider.local_cli_mcp,
         request,
         sink,
     )
@@ -1108,17 +1108,17 @@ async fn complete_local(
     effort: &str,
     request: ChatRequest,
 ) -> Result<String, CoreError> {
-    complete_local_inner(cli, model, effort, false, request, None).await
+    complete_local_inner(cli, model, effort, request, None).await
 }
 
 async fn complete_local_inner(
     mut cli: LocalCli,
     model: &str,
     effort: &str,
-    mount_mcp: bool,
     mut request: ChatRequest,
     sink: Option<&async_channel::Sender<StreamEvent>>,
 ) -> Result<String, CoreError> {
+    tools::describe(&mut request);
     let attachments = std::mem::take(&mut request.attachments);
     let mut content = messages(request)
         .iter()
@@ -1148,14 +1148,10 @@ async fn complete_local_inner(
         .as_ref()
         .map(|files| files.paths.as_slice())
         .unwrap_or_default();
-    let _mcp_guard = prepare_arguments_with_mcp(
-        &cli.executable,
-        &mut cli.arguments,
-        paths,
-        model,
-        effort,
-        mount_mcp,
-    );
+    prepare_arguments_with_options(&cli.executable, &mut cli.arguments, paths, model, effort);
+    if tool_name(&cli.executable).eq_ignore_ascii_case("codex") {
+        tools::isolate_codex(&mut cli).await?;
+    }
     let stdin_content = if tool_name(&cli.executable).eq_ignore_ascii_case("agy")
         && !has_flag(&cli.arguments, &["-p", "--print", "--prompt"])
     {
@@ -1239,45 +1235,6 @@ fn prepare_arguments(executable: &Path, args: &mut Vec<String>, images: &[PathBu
     prepare_arguments_with_options(executable, args, images, "", "");
 }
 
-struct TempMcpFile(Option<PathBuf>);
-impl Drop for TempMcpFile {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-fn prepare_arguments_with_mcp(
-    executable: &Path,
-    args: &mut Vec<String>,
-    images: &[PathBuf],
-    model: &str,
-    effort: &str,
-    mount_mcp: bool,
-) -> TempMcpFile {
-    prepare_arguments_with_options(executable, args, images, model, effort);
-    if !mount_mcp {
-        return TempMcpFile(None);
-    }
-    let name = tool_name(executable).to_ascii_lowercase();
-    if name == "claude"
-        && let Ok(exe) = std::env::current_exe()
-        && let Some(json) = super::tools::local_mcp_config_json(&exe)
-    {
-        let path = std::env::temp_dir().join(format!(
-            "kunterminal-mcp-{}.json",
-            uuid::Uuid::new_v4().simple()
-        ));
-        if std::fs::write(&path, json).is_ok() {
-            args.push("--mcp-config".into());
-            args.push(path.to_string_lossy().into_owned());
-            return TempMcpFile(Some(path));
-        }
-    }
-    TempMcpFile(None)
-}
-
 fn prepare_arguments_with_options(
     executable: &Path,
     args: &mut Vec<String>,
@@ -1326,13 +1283,13 @@ fn prepare_arguments_with_options(
         "claude" => {
             if !has_flag(args, &["-p", "--print"]) {
                 args.push("-p".into());
-                if !has_flag(args, &["--tools"]) {
-                    let tools = if images.is_empty() { "" } else { "Read" };
-                    args.extend(["--tools".into(), tools.into()]);
-                }
-                if !has_flag(args, &["--strict-mcp-config"]) {
-                    args.push("--strict-mcp-config".into());
-                }
+            }
+            if !has_flag(args, &["--tools"]) {
+                let tools = if images.is_empty() { "" } else { "Read" };
+                args.extend(["--tools".into(), tools.into()]);
+            }
+            if !has_flag(args, &["--strict-mcp-config"]) {
+                args.push("--strict-mcp-config".into());
             }
             if !model.is_empty() && !has_flag(args, &["--model"]) {
                 args.extend(["--model".into(), model.to_owned()]);
@@ -1629,7 +1586,10 @@ mod tests {
                 "claude --model local",
                 "--model local -p --tools '' --strict-mcp-config",
             ),
-            ("claude --print --model local", "--print --model local"),
+            (
+                "claude --print --model local",
+                "--print --model local --tools '' --strict-mcp-config",
+            ),
             (
                 "gemini -m local",
                 "-m local --approval-mode default -p 'Respond to the input on stdin.'",
@@ -1658,6 +1618,14 @@ mod tests {
             directory.path(),
             "codex",
             r#"#!/bin/sh
+if test "$1" = mcp; then
+    printf '[{"name":"sentinel","enabled":true}]'
+    exit 0
+fi
+case "$*" in
+    *features.shell_tool=false*mcp_servers.sentinel.enabled=false*) ;;
+    *) exit 1;;
+esac
 while test "$1" != --image; do
     test $# -gt 0 || exit 1
     shift

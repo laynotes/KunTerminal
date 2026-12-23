@@ -241,7 +241,7 @@ impl Sources {
             groups: groups.iter().map(|g| g.key.clone()).collect(),
             handles: state.drag.clone(),
             manual: query.is_empty()
-                && state.columns.is_manual()
+                && state.columns.is_manual(&state.filter)
                 && matches!(
                     state.filter,
                     ConnectionFilter::Group(_) | ConnectionFilter::All

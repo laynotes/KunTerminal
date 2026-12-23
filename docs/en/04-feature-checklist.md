@@ -26,6 +26,7 @@ The items below reflect capabilities already implemented in the workspace.
 - [x] SSH auto-reconnect on disconnect: global switch and per-connection override, retry count and backoff interval, countdown, retry now / cancel, preserve panes and output. [Reconnect policy](../../apps/kun-gpui/src/terminal_workspace/reconnect.rs)
 - [x] Quick connect: search by name, host, IP, user, group, pinyin initials, and full pinyin; filter recent / favorites; keyboard navigation. [Quick connect](../../apps/kun-gpui/src/app/quick_open.rs)
 - [x] Connection manager: groups, drag organization, multi-select bulk actions, favorite / pin / production tag, undo move, sorting, column settings, copy address / SSH command, connection test, and OS detection. [Connection manager](../../apps/kun-gpui/src/app/connections.rs)
+- [x] Each filter and group saves its sort order across windows. Sort by recent connections or restore the current list’s defaults. [Connection sorting](../../apps/kun-gpui/src/views/connections/columns.rs)
 - [x] Status bar: copy host, jump to SFTP, forward count, round-trip latency, current user and directory. [Status bar](../../apps/kun-gpui/src/terminal_workspace/status.rs)
 
 ## SFTP / FTP File Management

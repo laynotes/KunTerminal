@@ -26,6 +26,10 @@ gpui_kit::actions!(
         ReopenClosedTab,
         SplitHorizontal,
         SplitVertical,
+        FocusPrevPane,
+        FocusNextPane,
+        ToggleZoomPane,
+        EqualizeSplits,
         FindInTerminal,
         ClearTerminal,
         ToggleForwards,
@@ -61,6 +65,10 @@ mod keys {
     pub const REOPEN_TAB: &str = "cmd-shift-t";
     pub const SPLIT_HORIZONTAL: &str = "cmd-d";
     pub const SPLIT_VERTICAL: &str = "cmd-shift-d";
+    pub const FOCUS_PREV_PANE: &str = "cmd-[";
+    pub const FOCUS_NEXT_PANE: &str = "cmd-]";
+    pub const TOGGLE_ZOOM_PANE: &str = "cmd-shift-enter";
+    pub const EQUALIZE_SPLITS: &str = "cmd-shift-=";
     pub const FIND: &str = "cmd-f";
     pub const CLEAR: &str = "cmd-k";
     pub const TOGGLE_FORWARDS: &str = "cmd-alt-1";
@@ -86,6 +94,10 @@ mod keys {
     pub const REOPEN_TAB: &str = "ctrl-shift-t";
     pub const SPLIT_HORIZONTAL: &str = "ctrl-shift-d";
     pub const SPLIT_VERTICAL: &str = "ctrl-shift-e";
+    pub const FOCUS_PREV_PANE: &str = "ctrl-alt-left";
+    pub const FOCUS_NEXT_PANE: &str = "ctrl-alt-right";
+    pub const TOGGLE_ZOOM_PANE: &str = "ctrl-shift-z";
+    pub const EQUALIZE_SPLITS: &str = "ctrl-shift-=";
     pub const FIND: &str = "ctrl-f";
     pub const CLEAR: &str = "ctrl-shift-k";
     pub const TOGGLE_FORWARDS: &str = "ctrl-alt-1";
@@ -252,6 +264,42 @@ pub(crate) const SHORTCUTS: &[ShortcutDef] = &[
         default_chord: keys::SPLIT_VERTICAL,
         context: Some(TERMINAL_CONTEXT),
         command: MenuCommand::SplitVertical,
+    },
+    ShortcutDef {
+        id: "focusPrevPane",
+        group: ShortcutGroup::Terminal,
+        zh: "切换到上一窗格",
+        en: "Focus Previous Pane",
+        default_chord: keys::FOCUS_PREV_PANE,
+        context: Some(TERMINAL_CONTEXT),
+        command: MenuCommand::FocusPrevPane,
+    },
+    ShortcutDef {
+        id: "focusNextPane",
+        group: ShortcutGroup::Terminal,
+        zh: "切换到下一窗格",
+        en: "Focus Next Pane",
+        default_chord: keys::FOCUS_NEXT_PANE,
+        context: Some(TERMINAL_CONTEXT),
+        command: MenuCommand::FocusNextPane,
+    },
+    ShortcutDef {
+        id: "toggleZoomPane",
+        group: ShortcutGroup::Terminal,
+        zh: "放大或还原当前窗格",
+        en: "Zoom or Restore Pane",
+        default_chord: keys::TOGGLE_ZOOM_PANE,
+        context: Some(TERMINAL_CONTEXT),
+        command: MenuCommand::ToggleZoomPane,
+    },
+    ShortcutDef {
+        id: "equalizeSplits",
+        group: ShortcutGroup::Terminal,
+        zh: "均分窗格",
+        en: "Equalize Split Panes",
+        default_chord: keys::EQUALIZE_SPLITS,
+        context: Some(TERMINAL_CONTEXT),
+        command: MenuCommand::EqualizeSplits,
     },
     ShortcutDef {
         id: "findInTerminal",
@@ -556,6 +604,8 @@ pub(crate) fn apply_shortcut_overrides(cx: &mut App, overrides: &BTreeMap<String
 pub(crate) struct MenuState {
     pub(crate) terminal_page: bool,
     pub(crate) has_terminal_tab: bool,
+    pub(crate) has_split_panes: bool,
+    pub(crate) pane_zoomed: bool,
     pub(crate) last_closed_tab: Option<String>,
     pub(crate) terminal_font: bool,
     pub(crate) font_size: i32,
@@ -580,6 +630,10 @@ pub(crate) enum MenuCommand {
     ReopenClosedTab,
     SplitHorizontal,
     SplitVertical,
+    FocusPrevPane,
+    FocusNextPane,
+    ToggleZoomPane,
+    EqualizeSplits,
     FindInTerminal,
     ClearTerminal,
     ToggleForwards,
@@ -613,6 +667,10 @@ impl MenuCommand {
             Self::ReopenClosedTab => Box::new(ReopenClosedTab),
             Self::SplitHorizontal => Box::new(SplitHorizontal),
             Self::SplitVertical => Box::new(SplitVertical),
+            Self::FocusPrevPane => Box::new(FocusPrevPane),
+            Self::FocusNextPane => Box::new(FocusNextPane),
+            Self::ToggleZoomPane => Box::new(ToggleZoomPane),
+            Self::EqualizeSplits => Box::new(EqualizeSplits),
             Self::FindInTerminal => Box::new(FindInTerminal),
             Self::ClearTerminal => Box::new(ClearTerminal),
             Self::ToggleForwards => Box::new(ToggleForwards),
@@ -646,6 +704,10 @@ impl MenuCommand {
             Self::ReopenClosedTab => MenuItem::action(label, ReopenClosedTab),
             Self::SplitHorizontal => MenuItem::action(label, SplitHorizontal),
             Self::SplitVertical => MenuItem::action(label, SplitVertical),
+            Self::FocusPrevPane => MenuItem::action(label, FocusPrevPane),
+            Self::FocusNextPane => MenuItem::action(label, FocusNextPane),
+            Self::ToggleZoomPane => MenuItem::action(label, ToggleZoomPane),
+            Self::EqualizeSplits => MenuItem::action(label, EqualizeSplits),
             Self::FindInTerminal => MenuItem::action(label, FindInTerminal),
             Self::ClearTerminal => MenuItem::action(label, ClearTerminal),
             Self::ToggleForwards => MenuItem::action(label, ToggleForwards),
@@ -868,6 +930,7 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
             .disabled(!terminal_page || state.last_closed_tab.is_none()),
     ];
 
+    let split_ready = terminal_ready && state.has_split_panes;
     let terminal_entries = [
         MenuEntry::action(
             t("左右分屏", "Split Left/Right"),
@@ -876,6 +939,29 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
         .disabled(!terminal_ready),
         MenuEntry::action(t("上下分屏", "Split Up/Down"), MenuCommand::SplitVertical)
             .disabled(!terminal_ready),
+        MenuEntry::Separator,
+        MenuEntry::action(
+            t("切换到上一窗格", "Focus Previous Pane"),
+            MenuCommand::FocusPrevPane,
+        )
+        .disabled(!split_ready),
+        MenuEntry::action(
+            t("切换到下一窗格", "Focus Next Pane"),
+            MenuCommand::FocusNextPane,
+        )
+        .disabled(!split_ready),
+        MenuEntry::action(
+            if state.pane_zoomed {
+                t("还原分屏", "Restore Split Layout")
+            } else {
+                t("放大当前窗格", "Zoom Active Pane")
+            },
+            MenuCommand::ToggleZoomPane,
+        )
+        .disabled(!split_ready)
+        .checked(state.pane_zoomed),
+        MenuEntry::action(t("均分窗格", "Equalize Split Panes"), MenuCommand::EqualizeSplits)
+            .disabled(!split_ready),
         MenuEntry::Separator,
         MenuEntry::action(
             t("终端搜索", "Find in Terminal"),
@@ -1219,6 +1305,58 @@ impl KunTerminalApp {
         self.split_terminal(SplitDirection::Vertical, window, cx);
     }
 
+    pub(super) fn on_focus_prev_pane(
+        &mut self,
+        _: &FocusPrevPane,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.current_tab != MainTab::Terminal {
+            return;
+        }
+        self.terminal_workspace
+            .update(cx, |ws, cx| ws.focus_cycle_pane(-1, window, cx));
+    }
+
+    pub(super) fn on_focus_next_pane(
+        &mut self,
+        _: &FocusNextPane,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.current_tab != MainTab::Terminal {
+            return;
+        }
+        self.terminal_workspace
+            .update(cx, |ws, cx| ws.focus_cycle_pane(1, window, cx));
+    }
+
+    pub(super) fn on_toggle_zoom_pane(
+        &mut self,
+        _: &ToggleZoomPane,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.current_tab != MainTab::Terminal {
+            return;
+        }
+        self.terminal_workspace
+            .update(cx, |ws, cx| ws.toggle_zoom_focused_pane(window, cx));
+    }
+
+    pub(super) fn on_equalize_splits(
+        &mut self,
+        _: &EqualizeSplits,
+        _window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.current_tab != MainTab::Terminal {
+            return;
+        }
+        self.terminal_workspace
+            .update(cx, |ws, cx| ws.equalize_active_splits(cx));
+    }
+
     pub(super) fn on_find_in_terminal(
         &mut self,
         _: &FindInTerminal,
@@ -1454,7 +1592,7 @@ mod tests {
                 assert_eq!(menus[4].name, t("视图", "View"));
                 assert_eq!(menus[5].name, t("窗口", "Window"));
                 assert_eq!(menus[6].name, t("帮助", "Help"));
-                assert_eq!(counts, vec![8, 6, 7, 5, 8, 4, 1]);
+                assert_eq!(counts, vec![8, 6, 7, 10, 8, 4, 1]);
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -1463,7 +1601,7 @@ mod tests {
                 assert_eq!(menus[1].name, t("终端", "Terminal"));
                 assert_eq!(menus[2].name, t("视图", "View"));
                 assert_eq!(menus[3].name, t("帮助", "Help"));
-                assert_eq!(counts, vec![10, 5, 8, 4]);
+                assert_eq!(counts, vec![10, 10, 8, 4]);
                 assert!(!window.find_all("title-bar").is_empty());
             }
         });
@@ -1616,8 +1754,8 @@ mod tests {
                 (session_ix, 4),
                 (term_ix, 0),
                 (term_ix, 1),
-                (term_ix, 3),
-                (term_ix, 4),
+                (term_ix, 8),
+                (term_ix, 9),
                 (view_ix, 0),
                 (view_ix, 1),
                 (view_ix, 2),
@@ -1628,6 +1766,12 @@ mod tests {
                 assert!(
                     !item_flags(&menus[menu], item).0,
                     "menu {menu} item {item} should be enabled on the terminal page"
+                );
+            }
+            for item in [3, 4, 5, 6] {
+                assert!(
+                    item_flags(&menus[term_ix], item).0,
+                    "split-only terminal menu item {item} should be disabled for a single pane"
                 );
             }
             assert!(
@@ -1657,7 +1801,7 @@ mod tests {
             assert!(window.is_action_available(&ToggleAi, cx));
             assert!(!window.is_action_available(&IncreaseFontSize, cx));
             let menus = GlobalState::global(cx).app_menus();
-            for item in [0, 1, 3, 4] {
+            for item in [0, 1, 3, 4, 5, 6, 8, 9] {
                 assert!(
                     item_flags(&menus[term_ix], item).0,
                     "terminal menu item {item} should be disabled on SFTP"
@@ -1799,7 +1943,7 @@ mod tests {
                 "reopen label names the closed tab: {}",
                 item_name(&menus[session_ix], 5)
             );
-            for item in [0, 1, 3, 4] {
+            for item in [0, 1, 3, 4, 5, 6, 8, 9] {
                 assert!(item_flags(&menus[term_ix], item).0, "terminal item {item}");
             }
             assert!(!item_flags(&menus[view_ix], 0).0, "drawers stay enabled");

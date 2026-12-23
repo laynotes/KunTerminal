@@ -3,7 +3,7 @@ mod ai;
 mod ai_tests;
 mod identity;
 
-pub(crate) use ai::IdeQuestion;
+pub(crate) use ai::{IdeAiSource, IdeQuestion};
 
 use crate::feedback::Timed;
 use std::sync::Arc;
@@ -46,7 +46,7 @@ pub(crate) enum IdeAction {
     ToggleExplorer,
     ResizeExplorer(f32),
     ToggleAi,
-    AskAi(gpui_kit::EntityId, IdeQuestion),
+    AskAi(IdeAiSource, IdeQuestion),
     ResizeAi(f32),
     ResizeTerminal(f32),
     Prompt(IdePromptKind),
@@ -284,8 +284,8 @@ impl KunTerminalApp {
                 self.ide.layout.explorer_collapsed = !self.ide.layout.explorer_collapsed;
                 self.ide.reveal_active_tab();
             }
-            IdeAction::AskAi(editor, question) if !self.ide.busy && self.ide.prompt.is_none() => {
-                self.ask_ide_ai(editor, question, window, cx);
+            IdeAction::AskAi(source, question) if !self.ide.busy && self.ide.prompt.is_none() => {
+                self.ask_ide_ai(source, question, window, cx);
             }
             IdeAction::ToggleAi => {
                 self.ide.layout.ai_collapsed = !self.ide.layout.ai_collapsed;

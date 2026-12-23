@@ -26,6 +26,7 @@
 - [x] SSH 断线自动重连：全局开关与按连接覆盖、重试次数与退避间隔、倒计时、立即重试 / 取消、保留窗格与输出。 [重连策略](../apps/kun-gpui/src/terminal_workspace/reconnect.rs)
 - [x] 快速连接：按名称、主机、IP、用户、分组、拼音首字母与全拼搜索，筛选最近 / 收藏，键盘操作。 [快速连接](../apps/kun-gpui/src/app/quick_open.rs)
 - [x] 连接管理：分组、拖拽整理、多选批量操作、收藏 / 置顶 / 生产标记、撤销移动、排序、列设置、复制地址 / SSH 命令、连接测试与系统探测。 [连接管理](../apps/kun-gpui/src/app/connections.rs)
+- [x] 各筛选视图和分组独立保存排序，支持按最近连接排序、恢复当前列表默认顺序及多窗口同步。[连接排序](../apps/kun-gpui/src/views/connections/columns.rs)
 - [x] 状态栏：主机复制、SFTP 跳转、转发数量、往返延迟、当前用户与目录。 [状态栏](../apps/kun-gpui/src/terminal_workspace/status.rs)
 
 ## SFTP / FTP 文件管理

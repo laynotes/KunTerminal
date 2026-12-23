@@ -7,13 +7,14 @@ use gpui_kit::{
     Anchor, AnyElement, Bounds, Context, ElementId, Entity, Focusable, FontWeight, SharedString,
     WeakEntity, Window, div, point, prelude::*, px, size,
 };
+use kun_layout::SplitDirection;
 use kun_proto::Connection;
 
 use crate::app::connections::is_ftp;
 use crate::app::{KunTerminalApp, SIDEBAR_WIDTH};
 use crate::theme::KunTheme;
 use crate::views::connections::marks;
-use crate::views::controls::{enter_popover, icon_button};
+use crate::views::controls::{enter_popover, icon_button, small_icon_button};
 
 use super::TerminalWorkspace;
 
@@ -56,6 +57,7 @@ impl TerminalPicker {
 
     pub fn render(
         &self,
+        has_active_tab: bool,
         theme: &KunTheme,
         window: &Window,
         cx: &Context<TerminalWorkspace>,
@@ -155,6 +157,10 @@ impl TerminalPicker {
                 let popover = cx.weak_entity();
                 let local_picker = popover.clone();
                 let local_app = app.clone();
+                let local_split_h_picker = popover.clone();
+                let local_split_h_app = app.clone();
+                let local_split_v_picker = popover.clone();
+                let local_split_v_app = app.clone();
                 enter_popover(
                     div()
                         .id("terminal-picker-panel")
@@ -207,28 +213,108 @@ impl TerminalPicker {
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .child(
-                                    row(
-                                        "terminal-picker-local",
-                                        crate::i18n::tr("本地终端").into(),
-                                        "localhost".into(),
-                                        crate::i18n::tr("本地"),
-                                        Default::default(),
-                                        &theme,
-                                        Icon::new(IconName::Terminal)
-                                            .size(px(16.0))
-                                            .text_color(theme.accent_text())
-                                            .into_any_element(),
-                                    )
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            let _ = local_picker.update(cx, |picker, cx| {
-                                                picker.dismiss(window, cx)
-                                            });
-                                            let _ = local_app.update(cx, |app, cx| {
-                                                app.open_terminal_from_picker(None, window, cx)
-                                            });
-                                        },
-                                    ),
+                                    div()
+                                        .group("picker-row")
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.0))
+                                        .rounded(px(6.0))
+                                        .hover(|style| style.bg(theme.surface_hover))
+                                        .child(
+                                            row(
+                                                "terminal-picker-local",
+                                                crate::i18n::tr("本地终端").into(),
+                                                "localhost".into(),
+                                                crate::i18n::tr("本地"),
+                                                Default::default(),
+                                                &theme,
+                                                Icon::new(IconName::Terminal)
+                                                    .size(px(16.0))
+                                                    .text_color(theme.accent_text())
+                                                    .into_any_element(),
+                                            )
+                                            .flex_1()
+                                            .min_w_0()
+                                            .on_click(move |_, window, cx| {
+                                                let _ = local_picker.update(cx, |picker, cx| {
+                                                    picker.dismiss(window, cx)
+                                                });
+                                                let _ = local_app.update(cx, |app, cx| {
+                                                    app.open_terminal_from_picker(None, window, cx)
+                                                });
+                                            }),
+                                        )
+                                        .when(has_active_tab, |el| {
+                                            el.child(
+                                                div()
+                                                    .pr(px(6.0))
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(2.0))
+                                                    .opacity(0.0)
+                                                    .group_hover("picker-row", |el| {
+                                                        el.opacity(1.0)
+                                                    })
+                                                    .focus_visible(|el| el.opacity(1.0))
+                                                    .child(
+                                                        small_icon_button(
+                                                            "terminal-picker-split-h-local",
+                                                            IconName::Columns2,
+                                                            crate::i18n::tr("在右侧分屏打开"),
+                                                        )
+                                                        .text_color(theme.secondary_text())
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ = local_split_h_picker.update(
+                                                                cx,
+                                                                |picker, cx| {
+                                                                    picker.dismiss(window, cx)
+                                                                },
+                                                            );
+                                                            let _ = local_split_h_app.update(
+                                                                cx,
+                                                                |app, cx| {
+                                                                    app.split_terminal_from_picker(
+                                                                        None,
+                                                                        SplitDirection::Horizontal,
+                                                                        window,
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            );
+                                                        }),
+                                                    )
+                                                    .child(
+                                                        small_icon_button(
+                                                            "terminal-picker-split-v-local",
+                                                            IconName::Rows2,
+                                                            crate::i18n::tr("在下方分屏打开"),
+                                                        )
+                                                        .text_color(theme.secondary_text())
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ = local_split_v_picker.update(
+                                                                cx,
+                                                                |picker, cx| {
+                                                                    picker.dismiss(window, cx)
+                                                                },
+                                                            );
+                                                            let _ = local_split_v_app.update(
+                                                                cx,
+                                                                |app, cx| {
+                                                                    app.split_terminal_from_picker(
+                                                                        None,
+                                                                        SplitDirection::Vertical,
+                                                                        window,
+                                                                        cx,
+                                                                    )
+                                                                },
+                                                            );
+                                                        }),
+                                                    ),
+                                            )
+                                        }),
                                 )
                                 .child(div().my(px(4.0)).h(px(1.0)).flex_shrink_0().bg(theme.line))
                                 .when(choices.is_empty(), |list| {
@@ -246,6 +332,12 @@ impl TerminalPicker {
                                     |(id, title, subtitle, connected, connecting, flags)| {
                                         let picker = popover.clone();
                                         let app = app.clone();
+                                        let split_h_picker = popover.clone();
+                                        let split_h_app = app.clone();
+                                        let split_h_id = id.clone();
+                                        let split_v_picker = popover.clone();
+                                        let split_v_app = app.clone();
+                                        let split_v_id = id.clone();
                                         let (badge, status) = if connecting {
                                             (
                                                 crate::i18n::tr("连接中..."),
@@ -273,31 +365,119 @@ impl TerminalPicker {
                                                     .into_any_element(),
                                             )
                                         };
-                                        row(
+                                        let split_h_btn_id =
                                             SharedString::from(format!(
-                                                "terminal-picker-profile-{id}"
-                                            )),
-                                            title,
-                                            subtitle,
-                                            badge,
-                                            flags,
-                                            &theme,
-                                            status,
-                                        )
-                                        .on_click(
-                                            move |_, window, cx| {
-                                                let _ = picker.update(cx, |picker, cx| {
-                                                    picker.dismiss(window, cx)
-                                                });
-                                                let _ = app.update(cx, |app, cx| {
-                                                    app.open_terminal_from_picker(
-                                                        Some(&id),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                            },
-                                        )
+                                                "terminal-picker-split-h-{id}"
+                                            ));
+                                        let split_v_btn_id =
+                                            SharedString::from(format!(
+                                                "terminal-picker-split-v-{id}"
+                                            ));
+                                        let row_id = SharedString::from(format!(
+                                            "terminal-picker-profile-{id}"
+                                        ));
+                                        div()
+                                            .group("picker-row")
+                                            .w_full()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(2.0))
+                                            .rounded(px(6.0))
+                                            .hover(|style| style.bg(theme.surface_hover))
+                                            .child(
+                                                row(
+                                                    row_id, title, subtitle, badge, flags, &theme,
+                                                    status,
+                                                )
+                                                .flex_1()
+                                                .min_w_0()
+                                                .on_click(move |_, window, cx| {
+                                                    let _ = picker.update(cx, |picker, cx| {
+                                                        picker.dismiss(window, cx)
+                                                    });
+                                                    let _ = app.update(cx, |app, cx| {
+                                                        app.open_terminal_from_picker(
+                                                            Some(&id),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    });
+                                                }),
+                                            )
+                                            .when(has_active_tab, |el| {
+                                                el.child(
+                                                    div()
+                                                        .pr(px(6.0))
+                                                        .flex_shrink_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(2.0))
+                                                        .opacity(0.0)
+                                                        .group_hover("picker-row", |el| {
+                                                            el.opacity(1.0)
+                                                        })
+                                                        .focus_visible(|el| el.opacity(1.0))
+                                                        .child(
+                                                            small_icon_button(
+                                                                split_h_btn_id,
+                                                                IconName::Columns2,
+                                                                crate::i18n::tr(
+                                                                    "在右侧分屏打开",
+                                                                ),
+                                                            )
+                                                            .text_color(theme.secondary_text())
+                                                            .on_click(move |_, window, cx| {
+                                                                let _ = split_h_picker.update(
+                                                                    cx,
+                                                                    |picker, cx| {
+                                                                        picker.dismiss(window, cx)
+                                                                    },
+                                                                );
+                                                                let _ = split_h_app.update(
+                                                                    cx,
+                                                                    |app, cx| {
+                                                                        app.split_terminal_from_picker(
+                                                                            Some(&split_h_id),
+                                                                            SplitDirection::Horizontal,
+                                                                            window,
+                                                                            cx,
+                                                                        )
+                                                                    },
+                                                                );
+                                                            }),
+                                                        )
+                                                        .child(
+                                                            small_icon_button(
+                                                                split_v_btn_id,
+                                                                IconName::Rows2,
+                                                                crate::i18n::tr(
+                                                                    "在下方分屏打开",
+                                                                ),
+                                                            )
+                                                            .text_color(theme.secondary_text())
+                                                            .on_click(move |_, window, cx| {
+                                                                let _ = split_v_picker.update(
+                                                                    cx,
+                                                                    |picker, cx| {
+                                                                        picker.dismiss(window, cx)
+                                                                    },
+                                                                );
+                                                                let _ = split_v_app.update(
+                                                                    cx,
+                                                                    |app, cx| {
+                                                                        app.split_terminal_from_picker(
+                                                                            Some(&split_v_id),
+                                                                            SplitDirection::Vertical,
+                                                                            window,
+                                                                            cx,
+                                                                        )
+                                                                    },
+                                                                );
+                                                            }),
+                                                        ),
+                                                )
+                                            })
                                     },
                                 )),
                         ),
@@ -331,15 +511,12 @@ fn row(
             title.clone()
         })
         .cursor_pointer()
-        .w_full()
-        .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(12.0))
         .px(px(12.0))
         .py(px(10.0))
         .rounded(px(6.0))
-        .hover(|style| style.bg(theme.surface_hover))
         .active(|style| style.bg(theme.primary_soft))
         .focus_visible(|style| style.bg(theme.primary_soft))
         .child(div().flex_shrink_0().child(icon))

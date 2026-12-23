@@ -1,15 +1,19 @@
 //! Airy composer dock with live `/` skill & `@` context autocomplete,
 //! permission-only mode capsule, model picker, circular context progress ring,
 //! and full-lifecycle Send / Stop button.
+mod images;
+#[cfg(test)]
+mod tests;
+
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button as NativeButton, ButtonVariants};
-use gpui_kit::component::input::Textarea;
+use gpui_kit::component::input::{self, Textarea};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
-    Anchor, AnyElement, Context, FontWeight, KeyDownEvent, SharedString, Window, div, prelude::*,
-    px,
+    Anchor, AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 use kun_core::ai::{AiExecutionChannel, AiPolicyMode, BUILTIN_SKILLS, SwitchActionInfo};
 
@@ -30,27 +34,94 @@ use crate::views::controls::{
 impl AiPanel {
     pub(super) fn sync_ai_autocomplete(&mut self, cx: &Context<Self>) {
         let raw = self.copilot.input.read(cx).value().to_string();
-        if raw.starts_with('/') && !raw.contains(char::is_whitespace) {
-            if self.copilot.autocomplete != Some(AutocompleteKind::Slash) {
-                self.copilot.autocomplete = Some(AutocompleteKind::Slash);
-                self.copilot.autocomplete_index = 0;
-            }
-        } else if let Some(at_pos) = raw.rfind('@')
-            && (at_pos == 0
-                || raw[..at_pos]
-                    .chars()
-                    .last()
-                    .is_some_and(char::is_whitespace))
-            && !raw[at_pos + 1..].contains(char::is_whitespace)
+        self.copilot.autocomplete = if raw.starts_with('/') && !raw.contains(char::is_whitespace) {
+            Some(AutocompleteKind::Slash)
+        } else if let Some((prefix, query)) = raw.rsplit_once('@')
+            && (prefix.is_empty() || prefix.ends_with(char::is_whitespace))
+            && !query.contains(char::is_whitespace)
         {
-            if self.copilot.autocomplete != Some(AutocompleteKind::At) {
-                self.copilot.autocomplete = Some(AutocompleteKind::At);
-                self.copilot.autocomplete_index = 0;
-            }
+            Some(AutocompleteKind::At)
         } else {
-            self.copilot.autocomplete = None;
-            self.copilot.autocomplete_index = 0;
+            None
+        };
+        self.copilot.autocomplete_index = 0;
+        self.copilot.autocomplete_scroll.scroll_to_item(0);
+    }
+
+    fn menu_active(&self, cx: &Context<Self>) -> bool {
+        self.copilot.autocomplete.is_some() && !self.copilot.input.read(cx).is_composing()
+    }
+
+    fn move_completion(&mut self, up: bool, count: usize, cx: &mut Context<Self>) {
+        if !self.menu_active(cx) || count == 0 {
+            return;
         }
+        let current = self.copilot.autocomplete_index.min(count - 1);
+        let next = (current + if up { count - 1 } else { 1 }) % count;
+        self.copilot.autocomplete_index = next;
+        self.copilot.autocomplete_scroll.scroll_to_item(next);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn confirm_completion(
+        &mut self,
+        entries: &[AutocompleteEntry],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.menu_active(cx) && !entries.is_empty() {
+            let i = self.copilot.autocomplete_index.min(entries.len() - 1);
+            self.apply_autocomplete(entries[i].action.clone(), window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    // Textarea consumes the bound actions before raw key-down. Capture only
+    // those actions inside the input, leaving IME composition and Shift+Enter alone.
+    fn composer_input(
+        &self,
+        entries: Vec<AutocompleteEntry>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let count = entries.len();
+        let entries = std::rc::Rc::new(entries);
+        let tab_entries = entries.clone();
+        let panel = cx.weak_entity();
+        div()
+            .w_full()
+            .min_w_0()
+            .capture_action(cx.listener(move |ws, _: &input::MoveDown, _, cx| {
+                ws.move_completion(false, count, cx);
+            }))
+            .capture_action(cx.listener(move |ws, _: &input::MoveUp, _, cx| {
+                ws.move_completion(true, count, cx);
+            }))
+            .capture_action(cx.listener(move |ws, action: &input::Enter, window, cx| {
+                if !action.shift && !action.secondary {
+                    ws.confirm_completion(&entries, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(move |ws, _: &input::IndentInline, window, cx| {
+                ws.confirm_completion(&tab_entries, window, cx);
+            }))
+            .capture_action(cx.listener(|ws, _: &input::Escape, _, cx| {
+                if ws.menu_active(cx) {
+                    ws.handle_ai_escape(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                Textarea::new(&self.copilot.input)
+                    .appearance(false)
+                    .aria_label(tr("AI 消息"))
+                    .on_paste(move |item, _, cx| {
+                        panel
+                            .update(cx, |ws, cx| ws.paste_ai_images(item, cx))
+                            .unwrap_or(false)
+                    })
+                    .text_size(px(13.0)),
+            )
     }
 
     fn autocomplete_entries(
@@ -72,7 +143,6 @@ impl AiPanel {
                             || s.name.to_lowercase().contains(&q)
                             || tr(s.name).to_lowercase().contains(&q)
                     })
-                    .take(6)
                     .map(|s| AutocompleteEntry {
                         label: format!("{} · {}", s.slash, tr(s.name)),
                         subtitle: tr(s.permission_hint).to_owned(),
@@ -89,7 +159,7 @@ impl AiPanel {
                             action: AutocompleteAction::Skill { id: id.clone() },
                         });
                     }
-                    if entries.len() >= 8 {
+                    if entries.len() >= 40 {
                         break;
                     }
                 }
@@ -135,10 +205,20 @@ impl AiPanel {
                         },
                     },
                 ];
-                for doc in knowledge_docs.iter().take(20) {
+                for doc in knowledge_docs {
                     let Some(title) = doc["title"].as_str().filter(|s| !s.trim().is_empty()) else {
                         continue;
                     };
+                    if !q.is_empty()
+                        && !title.to_lowercase().contains(&q)
+                        && !tr("知识库").to_lowercase().contains(&q)
+                        && !tr("知识文档").to_lowercase().contains(&q)
+                    {
+                        continue;
+                    }
+                    if entries.len() >= 40 {
+                        break;
+                    }
                     let Some(content) = doc["content"].as_str() else {
                         continue;
                     };
@@ -170,7 +250,6 @@ impl AiPanel {
                             || e.label.to_lowercase().contains(&q)
                             || e.subtitle.to_lowercase().contains(&q)
                     })
-                    .take(7)
                     .collect()
             }
         }
@@ -183,24 +262,21 @@ impl AiPanel {
         cx: &mut Context<Self>,
     ) {
         let current = self.copilot.input.read(cx).value().to_string();
-        match action {
-            AutocompleteAction::Skill { id } => {
-                self.copilot.skill = Some(id);
-                if current.starts_with('/') && !current.contains(char::is_whitespace) {
-                    self.copilot
-                        .input
-                        .update(cx, |inp, cx| inp.set_value("", window, cx));
-                }
+        let start = match self.copilot.autocomplete {
+            Some(AutocompleteKind::Slash) if current.starts_with('/') => 0,
+            Some(AutocompleteKind::At) => {
+                let Some((prefix, _)) = current.rsplit_once('@') else {
+                    return;
+                };
+                prefix.trim_end().len()
             }
+            _ => return,
+        };
+        match action {
+            AutocompleteAction::Skill { id } => self.copilot.skill = Some(id),
             AutocompleteAction::Context { chip } => {
                 if !self.copilot.context_chips.iter().any(|c| c.id == chip.id) {
                     self.copilot.context_chips.push(chip);
-                }
-                if let Some(idx) = current.rfind('@') {
-                    let trimmed = current[..idx].trim_end().to_owned();
-                    self.copilot
-                        .input
-                        .update(cx, |inp, cx| inp.set_value(trimmed, window, cx));
                 }
             }
             AutocompleteAction::Knowledge { ref_item } => {
@@ -212,14 +288,14 @@ impl AiPanel {
                 {
                     self.copilot.manual_knowledge_refs.push(ref_item);
                 }
-                if let Some(idx) = current.rfind('@') {
-                    let trimmed = current[..idx].trim_end().to_owned();
-                    self.copilot
-                        .input
-                        .update(cx, |inp, cx| inp.set_value(trimmed, window, cx));
-                }
             }
         }
+        // Replacing a whole textarea resets its caret to byte zero. Remove
+        // only the trigger/query so normal typing resumes after the draft.
+        self.copilot.input.update(cx, |input, cx| {
+            input.set_selected_range(start..current.len(), cx);
+            input.replace("", window, cx);
+        });
         self.copilot.autocomplete = None;
         self.copilot.autocomplete_index = 0;
         cx.focus_view(&self.copilot.input, window);
@@ -257,15 +333,15 @@ impl AiPanel {
         let input_value = state.input.read(cx).value().to_string();
         let can_send = !saving
             && provider_hint.is_none()
-            && !input_value.trim().is_empty()
-            && state.pending_action.is_none();
+            && !state.loading_images()
+            && (!input_value.trim().is_empty() || !state.attachments.is_empty());
+        let enqueue = self.queue_busy() || !state.outbox.is_empty();
 
         let provider_menu = state
             .model_picker
             .render(&self.app, theme, running, width, cx);
 
         let plus_menu = icon_button("ai-plus", IconName::Plus, tr("添加附件或技能"))
-            .disabled(running)
             .dropdown_menu_with_anchor(Anchor::BottomLeft, {
                 let ws = cx.weak_entity();
                 let custom_skills = custom_skills.clone();
@@ -319,8 +395,15 @@ impl AiPanel {
         let cur_priv = state.allow_privilege_escalation;
         let cur_prod_guard = state.production_guard;
         let mode_label = permission_capsule_label(cur_policy);
+        let route_hint = if cur_policy == AiPolicyMode::ReadOnly {
+            tr("只读问答不调用执行工具。")
+        } else if cur_channel == AiExecutionChannel::ForegroundPty || self.host.connection_id.is_none() {
+            tr("内置工具在当前终端执行命令，沿用终端用户和工作目录。")
+        } else {
+            tr("内置工具通过独立的 SSH/SFTP 通道执行，无需开启 MCP 服务。")
+        };
         let mode_tooltip = format!(
-            "{} · {}（{}）",
+            "{} · {}（{}）\n{route_hint}",
             policy_short_label(cur_policy),
             channel_short_label(cur_channel),
             tr("点击调整")
@@ -408,7 +491,13 @@ impl AiPanel {
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
                             .text_color(t.secondary_text())
-                            .child(tr("执行模式与通道（复用 MCP 内核）")),
+                            .child(tr("内置工具与执行通道")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.secondary_text())
+                            .child(route_hint),
                     )
                     .child(
                         div()
@@ -601,51 +690,15 @@ impl AiPanel {
             .border_t_1()
             .border_color(theme.line_soft)
             .bg(theme.surface)
-            .capture_key_down(cx.listener(move |ws, e: &KeyDownEvent, window, cx| {
-                let Some(_kind) = ws.copilot.autocomplete else {
-                    return;
-                };
-                if auto_entries_for_keys.is_empty() {
-                    if e.keystroke.key == "escape" {
-                        ws.copilot.autocomplete = None;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                    return;
-                }
-                match e.keystroke.key.as_str() {
-                    "down" => {
-                        ws.copilot.autocomplete_index =
-                            (ws.copilot.autocomplete_index + 1) % auto_entries_for_keys.len();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                    "up" => {
-                        ws.copilot.autocomplete_index = (ws.copilot.autocomplete_index
-                            + auto_entries_for_keys.len()
-                            - 1)
-                            % auto_entries_for_keys.len();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                    "tab" | "enter" if !e.keystroke.modifiers.shift => {
-                        let idx = ws
-                            .copilot
-                            .autocomplete_index
-                            .min(auto_entries_for_keys.len() - 1);
-                        let action = auto_entries_for_keys[idx].action.clone();
-                        ws.apply_autocomplete(action, window, cx);
-                        cx.stop_propagation();
-                    }
-                    "escape" => {
-                        ws.copilot.autocomplete = None;
-                        ws.copilot.autocomplete_index = 0;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                    _ => {}
-                }
-            }))
+            .children(self.render_outbox(theme, cx))
+            .when(state.loading_images(), |el| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(tr("正在处理图片…")),
+                )
+            })
             .when_some(autocomplete_kind, |el, kind| {
                 let heading = match kind {
                     AutocompleteKind::Slash => tr("选择运维技能（/）"),
@@ -685,46 +738,59 @@ impl AiPanel {
                                     .child(tr("无匹配项")),
                             )
                         })
-                        .children(auto_entries.into_iter().enumerate().map(|(i, entry)| {
-                            let action = entry.action;
-                            let sel = i == selected_idx;
+                        .child(
                             div()
-                                .id(("ai-auto-item", i))
-                                .px(px(7.0))
-                                .py(px(5.0))
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .when(sel, |s| s.bg(theme.primary_soft))
-                                .hover(|s| s.bg(theme.primary_soft))
-                                .on_click(cx.listener(move |ws, _, window, cx| {
-                                    ws.apply_autocomplete(action.clone(), window, cx);
-                                }))
+                                .id("ai-completion-list")
+                                .max_h(px(164.0))
+                                .overflow_y_scroll()
+                                .track_scroll(&state.autocomplete_scroll)
+                                .test_support()
                                 .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(
+                                .flex_col()
+                                .gap(px(2.0))
+                                .children(auto_entries.into_iter().enumerate().map(|(i, entry)| {
+                                    let action = entry.action;
+                                    let sel = i == selected_idx;
                                     div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(if sel {
-                                            theme.accent_text()
-                                        } else {
-                                            theme.text
-                                        })
-                                        .truncate()
-                                        .child(entry.label),
-                                )
-                                .child(
-                                    div()
+                                        .id(("ai-auto-item", i))
                                         .flex_shrink_0()
-                                        .text_size(px(10.0))
-                                        .text_color(theme.secondary_text())
-                                        .child(entry.subtitle),
-                                )
-                        })),
+                                        .test_support()
+                                        .px(px(7.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .cursor_pointer()
+                                        .when(sel, |s| s.bg(theme.primary_soft))
+                                        .when(!sel, |s| s.hover(|s| s.bg(theme.surface_hover)))
+                                        .on_click(cx.listener(move |ws, _, window, cx| {
+                                            ws.apply_autocomplete(action.clone(), window, cx);
+                                        }))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(if sel {
+                                                    theme.accent_text()
+                                                } else {
+                                                    theme.text
+                                                })
+                                                .truncate()
+                                                .child(entry.label),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(10.0))
+                                                .text_color(theme.secondary_text())
+                                                .child(entry.subtitle),
+                                        )
+                                })),
+                        ),
                 )
             })
             .when_some(provider_hint, |el, hint| {
@@ -975,12 +1041,7 @@ impl AiPanel {
                                 )),
                         )
                     })
-                    .child(
-                        Textarea::new(&state.input)
-                            .appearance(false)
-                            .aria_label(tr("AI 消息"))
-                            .text_size(px(13.0)),
-                    )
+                    .child(self.composer_input(auto_entries_for_keys, cx))
                     .child(
                         div()
                             .flex()
@@ -991,22 +1052,34 @@ impl AiPanel {
                             .child(div().flex_1().min_w(px(4.0)))
                             .child(provider_menu)
                             .child(context_popover)
-                            .child(if running {
-                                icon_button("ai-stop", IconName::Square, tr("停止当前任务"))
-                                    .rounded_full()
-                                    .danger()
-                                    .on_click(cx.listener(|workspace, _, _, cx| {
-                                        workspace.abort_active_turn(cx);
-                                    }))
-                            } else {
-                                icon_button("ai-send", IconName::ArrowUp, tr("发送 · Enter"))
-                                    .rounded_full()
-                                    .primary()
-                                    .disabled(!can_send)
-                                    .when_some(provider_hint, |button, hint| button.tooltip(hint))
-                                    .on_click(cx.listener(|workspace, _, window, cx| {
-                                        workspace.send_ai_message(window, cx)
-                                    }))
+                            .when(running, |el| {
+                                el.child(
+                                    icon_button("ai-stop", IconName::Square, tr("停止当前任务"))
+                                        .rounded_full()
+                                        .danger()
+                                        .on_click(cx.listener(|workspace, _, _, cx| {
+                                            workspace.abort_active_turn(cx);
+                                        })),
+                                )
+                            })
+                            .when(!running || can_send, |el| {
+                                let (icon, tip) = if enqueue {
+                                    (IconName::ListChecks, tr("加入队列 · Enter"))
+                                } else {
+                                    (IconName::ArrowUp, tr("发送 · Enter"))
+                                };
+                                el.child(
+                                    icon_button("ai-send", icon, tip)
+                                        .rounded_full()
+                                        .primary()
+                                        .disabled(!can_send)
+                                        .when_some(provider_hint, |button, hint| {
+                                            button.tooltip(hint)
+                                        })
+                                        .on_click(cx.listener(|workspace, _, window, cx| {
+                                            workspace.send_ai_message(window, cx)
+                                        })),
+                                )
                             }),
                     ),
             )

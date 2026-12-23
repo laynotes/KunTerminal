@@ -28,19 +28,19 @@ fn excerpts_capture_utf8_selections_and_scrub_secrets_before_slicing(cx: &mut Te
         doc.editor.update(cx, |editor, cx| {
             editor.set_selections(vec![selection("unsafe"), selection("好 world\n"), selection("fragile")], cx);
         });
-        let (label, excerpt) = doc.ai_snippet(cx).unwrap();
+        let (label, excerpt) = doc.ai_snippet(&IdeAiSource::capture(&doc.editor, cx), cx).unwrap();
         assert_eq!(label, "site.conf · L2–6");
         assert_eq!(excerpt, "/etc/site.conf\n2 | 好 world\n3 | [REDACTED]\n6 | [REDACTED]\n");
         doc.editor.update(cx, |editor, cx| {
             editor.set_value(format!("{{\"api_key\":\"unsafe\"}}\n{}", "好".repeat(5000)), window, cx);
         });
-        let (label, excerpt) = doc.ai_snippet(cx).unwrap();
+        let (label, excerpt) = doc.ai_snippet(&IdeAiSource::capture(&doc.editor, cx), cx).unwrap();
         assert!(!excerpt.contains("unsafe"));
         assert!(label.contains(tr("已截断")));
         assert!(excerpt.contains("2 | 好"));
         assert!(excerpt.len() <= 8192);
         doc.path = RemotePath::from("/home/login/.ssh/id_ed25519");
-        assert!(doc.ai_snippet(cx).is_err());
+        assert!(doc.ai_snippet(&IdeAiSource::capture(&doc.editor, cx), cx).is_err());
     });
 }
 
@@ -101,8 +101,13 @@ fn assert_attachment_menu(window: &Window, source: &'static str) {
     assert!((label.center().y - limit.center().y).abs() <= px(1.));
 }
 
-#[gpui_kit::test]
-fn ask_ai_targets_the_originating_editor_and_checks_write_conflicts(cx: &mut TestAppContext) {
+fn ai_editor(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    Entity<KunTerminalApp>,
+    &mut gpui_kit::VisualTestContext,
+) {
     let dir = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         cx.set_global(DesktopRuntime::with_config(ConfigStore::at(
@@ -132,7 +137,104 @@ fn ask_ai_targets_the_originating_editor_and_checks_write_conflicts(cx: &mut Tes
         holder = Some(app.clone());
         Root::new(app, window, cx)
     });
-    let app = holder.unwrap();
+    (dir, holder.unwrap(), cx)
+}
+
+#[gpui_kit::test]
+fn popup_keeps_the_advertised_selection_and_rejects_edits(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.add_empty_window().update(|window, cx| {
+        let doc = document("line one\nselected\nline three", window, cx);
+        doc.editor
+            .update(cx, |editor, cx| editor.set_selected_range(9..17, cx));
+        let snapshot = IdeAiSource::capture(&doc.editor, cx);
+        doc.editor
+            .update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
+        let (label, excerpt) = doc.ai_snippet(&snapshot, cx).unwrap();
+        assert_eq!(label, "site.conf · L2");
+        assert_eq!(excerpt, "/etc/site.conf\n2 | selected\n");
+        doc.editor
+            .update(cx, |editor, cx| editor.set_value("changed", window, cx));
+        assert!(doc.ai_snippet(&snapshot, cx).is_err());
+    });
+}
+
+#[gpui_kit::test]
+fn attach_row_accepts_mouse_and_keyboard_without_inserting_a_prompt(cx: &mut TestAppContext) {
+    let (_dir, app, cx) = ai_editor(cx);
+    cx.simulate_resize(size(px(1360.), px(800.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let editor = app.read(cx).ide.documents[0].editor.clone();
+        editor.update(cx, |editor, cx| {
+            editor.set_value("skip\nsecond\nthird", window, cx);
+            editor.focus(window, cx);
+            editor.set_selected_range(5..11, cx);
+        });
+        window.render_frame(cx);
+        window.click("ide-ask-ai", cx);
+        window.render_frame(cx);
+        assert_attachment_menu(window, "ide-attach-selection");
+        window.click("ide-attach-selection", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_all("popup-menu").is_empty());
+        assert!(window.find("ai-clear-file").visible());
+        let panel = app.read(cx).terminal_workspace.read(cx).ai_panel.clone();
+        assert!(panel.read(cx).focus.contains_focused(window, cx));
+        assert_eq!(
+            panel.read(cx).ide_draft_for_test(cx),
+            (String::new(), Some("/etc/site.conf\n2 | second\n".into()))
+        );
+        window.input("keep my draft", cx);
+        window.click("ai-preview-file", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("ai-file-preview").visible());
+        window.click("ai-preview-file", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_all("ai-file-preview").is_empty());
+        window.click("ai-clear-file", cx);
+        let editor = app.read(cx).ide.documents[0].editor.clone();
+        editor.update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
+        window.render_frame(cx);
+        assert!(window.find_all("ai-clear-file").is_empty());
+        let panel = app.read(cx).terminal_workspace.read(cx).ai_panel.clone();
+        assert_eq!(
+            panel.read(cx).ide_draft_for_test(cx),
+            ("keep my draft".into(), None)
+        );
+        window.click("ide-ask-ai", cx);
+        window.render_frame(cx);
+        assert_attachment_menu(window, "ide-attach-file");
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("ai-clear-file").visible());
+        let panel = app.read(cx).terminal_workspace.read(cx).ai_panel.clone();
+        assert_eq!(
+            panel.read(cx).ide_draft_for_test(cx),
+            (
+                "keep my draft".into(),
+                Some("/etc/site.conf\n1 | skip\n2 | second\n3 | third\n".into())
+            )
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn ask_ai_targets_the_originating_editor_and_checks_write_conflicts(cx: &mut TestAppContext) {
+    let (_dir, app, cx) = ai_editor(cx);
     cx.simulate_resize(size(px(750.), px(560.)));
     cx.run_until_parked();
     for language in ["zh", "en"] {
@@ -153,7 +255,7 @@ fn ask_ai_targets_the_originating_editor_and_checks_write_conflicts(cx: &mut Tes
         window.render_frame(cx);
         assert!(window.find("ide-ask-ai").visible());
         app.update(cx, |app, cx| {
-            let stale = document("old", window, cx).editor.entity_id();
+            let stale = IdeAiSource::capture(&document("old", window, cx).editor, cx);
             app.handle_ide_action(IdeAction::AskAi(stale, IdeQuestion::Explain), window, cx);
             assert!(app.ide.layout.ai_collapsed);
             assert!(!app.ide_ai_write_conflict("demo", "/etc/site.conf", cx));

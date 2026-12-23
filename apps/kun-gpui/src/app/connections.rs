@@ -31,6 +31,12 @@ struct MarksChanged {
 
 impl gpui_kit::Global for MarksChanged {}
 
+struct LastConnected {
+    id: String,
+    stamp: String,
+}
+impl gpui_kit::Global for LastConnected {}
+
 struct DisconnectedProfile(String);
 impl gpui_kit::Global for DisconnectedProfile {}
 
@@ -210,6 +216,21 @@ impl ConnectionUi {
                 .update(cx, |ws, cx| ws.recheck_retries(cx));
         })
         .detach();
+        cx.observe_global::<LastConnected>(|app, cx| {
+            let change = cx.global::<LastConnected>();
+            if let Some(conn) = app
+                .config_info
+                .state
+                .connections
+                .iter_mut()
+                .find(|c| c.id == change.id)
+                && conn.last_connected != change.stamp
+            {
+                conn.last_connected.clone_from(&change.stamp);
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_global::<MarksChanged>(|app, cx| {
             let change = cx.global::<MarksChanged>();
             if let Some(conn) = app
@@ -310,6 +331,7 @@ impl KunTerminalApp {
             ConnectionAction::Filter(filter) => {
                 self.connection_ui.clear_selection();
                 self.connection_ui.filter = filter;
+                self.connection_ui.drag.rows.set_offset(Default::default());
                 if !self.connection_ui.search.read(cx).is_composing() {
                     window.focus(&self.connection_ui.table_focus, cx);
                 }
@@ -831,6 +853,29 @@ impl KunTerminalApp {
         }
     }
 
+    pub(crate) fn split_terminal_from_picker(
+        &mut self,
+        connection_id: Option<&str>,
+        direction: kun_layout::SplitDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.current_tab = MainTab::Terminal;
+        let connection = match connection_id {
+            Some(id) => {
+                let Some(conn) = self.saved_ssh_connection(id) else {
+                    return;
+                };
+                let jump_notice = self.resolved_jump_connecting_notice(&conn);
+                Some((conn, jump_notice))
+            }
+            None => None,
+        };
+        self.terminal_workspace.update(cx, |ws, cx| {
+            ws.split_pane_with_connection(None, direction, connection, window, cx);
+        });
+    }
+
     fn connect_in_new_tab(
         &mut self,
         conn: Connection,
@@ -1103,6 +1148,10 @@ impl KunTerminalApp {
                     .rename_connection_group(&old_name, &raw_name)
                 {
                     Ok(result) => {
+                        self.update_columns(
+                            |columns, _| columns.rename_group(&old_name, &raw_name),
+                            cx,
+                        );
                         group_color::save(Some(&old_name), &raw_name, color, window, cx);
                         self.connection_ui.clear_selection();
                         self.connection_ui.undo_move = None;
@@ -1323,6 +1372,7 @@ impl KunTerminalApp {
                     .collect();
                 match self.config_store.delete_connection_group(&name) {
                     Ok(result) => {
+                        self.update_columns(|columns, _| columns.remove_group(&name), cx);
                         group_color::save(None, &name, Some(Default::default()), window, cx);
                         self.connection_ui.clear_selection();
                         self.connection_ui.undo_move = None;
@@ -1694,7 +1744,16 @@ impl KunTerminalApp {
                     info.ssh_port = u16::try_from(request.conn.port).unwrap_or_default();
                 }
                 if request.operation == SshOperation::IdeTerminal {
+                    let session = info.id.clone();
                     self.set_ide_terminal(info, transport, rx, login, window, cx);
+                    if self
+                        .ide
+                        .terminal
+                        .as_ref()
+                        .is_some_and(|pane| pane.read(cx).session_id == session)
+                    {
+                        self.record_connection_time(&request.conn.id, cx);
+                    }
                 } else if let SshOrigin::Terminal(pane_id) = &request.origin {
                     let route = self
                         .config_store
@@ -1787,7 +1846,7 @@ impl KunTerminalApp {
 
     fn record_connection_time(&mut self, id: &str, cx: &mut Context<Self>) {
         let time = jiff::ZonedDateTime::now()
-            .strftime("%Y-%m-%d %H:%M")
+            .strftime("%Y-%m-%d %H:%M:%S%.3f")
             .to_string();
         if let Err(err) = self.config_store.touch_connection(id, &time) {
             self.push_log(
@@ -1803,7 +1862,11 @@ impl KunTerminalApp {
             .iter_mut()
             .find(|conn| conn.id == id)
         {
-            conn.last_connected = time;
+            conn.last_connected.clone_from(&time);
+            cx.set_global(LastConnected {
+                id: id.to_owned(),
+                stamp: time,
+            });
         }
     }
 

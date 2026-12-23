@@ -22,6 +22,37 @@ pub enum SplitDirection {
     Vertical,
 }
 
+/// Which edge of a target pane a new or moved pane should attach to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl SplitEdge {
+    pub fn direction(self) -> SplitDirection {
+        match self {
+            Self::Left | Self::Right => SplitDirection::Horizontal,
+            Self::Top | Self::Bottom => SplitDirection::Vertical,
+        }
+    }
+
+    pub fn insert_first(self) -> bool {
+        matches!(self, Self::Left | Self::Top)
+    }
+}
+
+/// Spatial navigation direction between panes in a split layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LayoutNode {
@@ -150,6 +181,21 @@ impl LayoutNode {
         direction: SplitDirection,
         new_pane: LayoutNode,
     ) -> bool {
+        let edge = match direction {
+            SplitDirection::Horizontal => SplitEdge::Right,
+            SplitDirection::Vertical => SplitEdge::Bottom,
+        };
+        self.split_pane_edge(target_pane_id, edge, new_pane)
+    }
+
+    /// Split `target_pane_id` by inserting `new_node` on the specified `edge`.
+    /// `Left` / `Top` place `new_node` as `first`; `Right` / `Bottom` place it as `second`.
+    pub fn split_pane_edge(
+        &mut self,
+        target_pane_id: &str,
+        edge: SplitEdge,
+        new_node: LayoutNode,
+    ) -> bool {
         match self {
             Self::Pane { id, .. } if id == target_pane_id => {
                 let existing = std::mem::replace(
@@ -160,25 +206,30 @@ impl LayoutNode {
                         children: Vec::new(),
                     },
                 );
+                let (first, second) = if edge.insert_first() {
+                    (new_node, existing)
+                } else {
+                    (existing, new_node)
+                };
                 *self = Self::Split {
                     id: format!("split-{}", Uuid::new_v4()),
-                    direction,
+                    direction: edge.direction(),
                     ratio: 0.5,
-                    first: Box::new(existing),
-                    second: Box::new(new_pane),
+                    first: Box::new(first),
+                    second: Box::new(second),
                 };
                 true
             }
             Self::Pane { .. } => false,
             Self::Split { first, second, .. } => {
-                if first.split_pane(target_pane_id, direction, new_pane.clone()) {
+                if first.split_pane_edge(target_pane_id, edge, new_node.clone()) {
                     return true;
                 }
-                second.split_pane(target_pane_id, direction, new_pane)
+                second.split_pane_edge(target_pane_id, edge, new_node)
             }
             Self::Tabs { children, .. } => {
                 for child in children {
-                    if child.split_pane(target_pane_id, direction, new_pane.clone()) {
+                    if child.split_pane_edge(target_pane_id, edge, new_node.clone()) {
                         return true;
                     }
                 }
@@ -187,56 +238,104 @@ impl LayoutNode {
         }
     }
 
-    /// Close `target_pane_id`. Automatically collapses parent `Split` nodes by lifting the sibling.
-    /// Returns `(removed, is_self_now_empty)`.
-    pub fn close_pane(&mut self, target_pane_id: &str) -> (bool, bool) {
+    /// Find the nearest surviving sibling pane to focus when `target_pane_id` is removed.
+    pub fn sibling_pane(&self, target_pane_id: &str) -> Option<PaneId> {
+        match self {
+            Self::Pane { .. } => None,
+            Self::Split { first, second, .. } => {
+                if let Some(found) = first.sibling_pane(target_pane_id) {
+                    return Some(found);
+                }
+                if let Some(found) = second.sibling_pane(target_pane_id) {
+                    return Some(found);
+                }
+                if first.contains_pane(target_pane_id) {
+                    return second.pane_ids().into_iter().next();
+                }
+                if second.contains_pane(target_pane_id) {
+                    return first.pane_ids().into_iter().last();
+                }
+                None
+            }
+            Self::Tabs { children, .. } => {
+                for child in children {
+                    if let Some(found) = child.sibling_pane(target_pane_id) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    fn contains_pane(&self, target_pane_id: &str) -> bool {
+        match self {
+            Self::Pane { id, .. } => id == target_pane_id,
+            Self::Split { first, second, .. } => {
+                first.contains_pane(target_pane_id) || second.contains_pane(target_pane_id)
+            }
+            Self::Tabs { children, .. } => children.iter().any(|c| c.contains_pane(target_pane_id)),
+        }
+    }
+
+    /// Remove and return `target_pane_id` while collapsing its parent `Split` node.
+    /// Returns `(taken_node, is_self_now_empty)`.
+    pub fn take_pane(&mut self, target_pane_id: &str) -> (Option<LayoutNode>, bool) {
         match self {
             Self::Pane { id, .. } => {
                 if id == target_pane_id {
-                    (true, true)
+                    let taken = self.clone();
+                    (Some(taken), true)
                 } else {
-                    (false, false)
+                    (None, false)
                 }
             }
             Self::Split { first, second, .. } => {
-                let (removed_first, empty_first) = first.close_pane(target_pane_id);
-                if removed_first {
+                let (taken_first, empty_first) = first.take_pane(target_pane_id);
+                if taken_first.is_some() {
                     if empty_first {
                         let survivor = (**second).clone();
                         *self = survivor;
                     }
-                    return (true, false);
+                    return (taken_first, false);
                 }
 
-                let (removed_second, empty_second) = second.close_pane(target_pane_id);
-                if removed_second {
+                let (taken_second, empty_second) = second.take_pane(target_pane_id);
+                if taken_second.is_some() {
                     if empty_second {
                         let survivor = (**first).clone();
                         *self = survivor;
                     }
-                    return (true, false);
+                    return (taken_second, false);
                 }
 
-                (false, false)
+                (None, false)
             }
             Self::Tabs {
                 active, children, ..
             } => {
                 for idx in 0..children.len() {
-                    let (removed, empty) = children[idx].close_pane(target_pane_id);
-                    if removed {
+                    let (taken, empty) = children[idx].take_pane(target_pane_id);
+                    if taken.is_some() {
                         if empty {
                             children.remove(idx);
                             if !children.is_empty() && *active >= children.len() {
                                 *active = children.len() - 1;
                             }
                         }
-                        return (true, children.is_empty());
+                        return (taken, children.is_empty());
                     }
                 }
-                (false, false)
+                (None, false)
             }
         }
+    }
+
+    /// Close `target_pane_id`. Automatically collapses parent `Split` nodes by lifting the sibling.
+    /// Returns `(removed, is_self_now_empty)`.
+    pub fn close_pane(&mut self, target_pane_id: &str) -> (bool, bool) {
+        let (taken, empty) = self.take_pane(target_pane_id);
+        (taken.is_some(), empty)
     }
 
     /// Resize a `Split` node by id, clamping ratio to `MIN_SPLIT_RATIO..=MAX_SPLIT_RATIO`.
@@ -263,6 +362,162 @@ impl LayoutNode {
                     }
                 }
                 false
+            }
+        }
+    }
+
+    /// Reset a single `Split` node back to 50/50.
+    pub fn reset_split(&mut self, split_id: &str) -> bool {
+        self.resize_split(split_id, 0.5)
+    }
+
+    /// Rebalance all splits so sibling panes along the same axis share equal space.
+    pub fn equalize_splits(&mut self) {
+        match self {
+            Self::Pane { .. } => {}
+            Self::Split {
+                direction,
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                first.equalize_splits();
+                second.equalize_splits();
+                let w1 = first.axis_weight(*direction) as f32;
+                let w2 = second.axis_weight(*direction) as f32;
+                *ratio = clamp_ratio(w1 / (w1 + w2));
+            }
+            Self::Tabs { children, .. } => {
+                for child in children {
+                    child.equalize_splits();
+                }
+            }
+        }
+    }
+
+    fn axis_weight(&self, axis: SplitDirection) -> usize {
+        match self {
+            Self::Pane { .. } => 1,
+            Self::Split {
+                direction,
+                first,
+                second,
+                ..
+            } => {
+                if *direction == axis {
+                    first.axis_weight(axis) + second.axis_weight(axis)
+                } else {
+                    1
+                }
+            }
+            Self::Tabs {
+                children, active, ..
+            } => children
+                .get(*active)
+                .or_else(|| children.first())
+                .map_or(1, |c| c.axis_weight(axis)),
+        }
+    }
+
+    /// Cycle through panes in tree order (`step` may be positive or negative).
+    pub fn cycle_pane(&self, current_pane_id: &str, step: isize) -> Option<PaneId> {
+        let ids = self.pane_ids();
+        if ids.len() <= 1 {
+            return None;
+        }
+        let pos = ids.iter().position(|id| id == current_pane_id)?;
+        let next = (pos as isize + step).rem_euclid(ids.len() as isize) as usize;
+        Some(ids[next].clone())
+    }
+
+    /// Find the closest pane spatially in `dir` from `current_pane_id`.
+    pub fn neighbor_pane(&self, current_pane_id: &str, dir: PaneDirection) -> Option<PaneId> {
+        let mut rects = Vec::new();
+        self.collect_pane_rects(0.0, 0.0, 1.0, 1.0, &mut rects);
+        let (_, cur) = rects.iter().find(|(id, _)| id == current_pane_id)?;
+        let eps = 1e-4_f32;
+        let cur_cx = cur[0] + cur[2] * 0.5;
+        let cur_cy = cur[1] + cur[3] * 0.5;
+
+        let mut best: Option<(&str, f32, f32)> = None;
+        for (id, r) in &rects {
+            if id == current_pane_id {
+                continue;
+            }
+            let (primary_gap, overlap, secondary_dist) = match dir {
+                PaneDirection::Right => {
+                    let gap = r[0] - (cur[0] + cur[2]);
+                    let ov = (cur[1] + cur[3]).min(r[1] + r[3]) - cur[1].max(r[1]);
+                    let dist = ((r[1] + r[3] * 0.5) - cur_cy).abs();
+                    (gap, ov, dist)
+                }
+                PaneDirection::Left => {
+                    let gap = cur[0] - (r[0] + r[2]);
+                    let ov = (cur[1] + cur[3]).min(r[1] + r[3]) - cur[1].max(r[1]);
+                    let dist = ((r[1] + r[3] * 0.5) - cur_cy).abs();
+                    (gap, ov, dist)
+                }
+                PaneDirection::Down => {
+                    let gap = r[1] - (cur[1] + cur[3]);
+                    let ov = (cur[0] + cur[2]).min(r[0] + r[2]) - cur[0].max(r[0]);
+                    let dist = ((r[0] + r[2] * 0.5) - cur_cx).abs();
+                    (gap, ov, dist)
+                }
+                PaneDirection::Up => {
+                    let gap = cur[1] - (r[1] + r[3]);
+                    let ov = (cur[0] + cur[2]).min(r[0] + r[2]) - cur[0].max(r[0]);
+                    let dist = ((r[0] + r[2] * 0.5) - cur_cx).abs();
+                    (gap, ov, dist)
+                }
+            };
+            if primary_gap < -eps || overlap <= eps {
+                continue;
+            }
+            let gap = primary_gap.max(0.0);
+            let better = match best {
+                None => true,
+                Some((_, best_gap, best_dist)) => {
+                    gap < best_gap - eps || ((gap - best_gap).abs() <= eps && secondary_dist < best_dist)
+                }
+            };
+            if better {
+                best = Some((id.as_str(), gap, secondary_dist));
+            }
+        }
+        best.map(|(id, _, _)| id.to_owned())
+    }
+
+    fn collect_pane_rects(&self, x: f32, y: f32, w: f32, h: f32, out: &mut Vec<(PaneId, [f32; 4])>) {
+        match self {
+            Self::Pane { id, .. } => out.push((id.clone(), [x, y, w, h])),
+            Self::Split {
+                direction,
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                let r = clamp_ratio(*ratio);
+                match direction {
+                    SplitDirection::Horizontal => {
+                        let w1 = w * r;
+                        first.collect_pane_rects(x, y, w1, h, out);
+                        second.collect_pane_rects(x + w1, y, w - w1, h, out);
+                    }
+                    SplitDirection::Vertical => {
+                        let h1 = h * r;
+                        first.collect_pane_rects(x, y, w, h1, out);
+                        second.collect_pane_rects(x, y + h1, w, h - h1, out);
+                    }
+                }
+            }
+            Self::Tabs {
+                children, active, ..
+            } => {
+                if let Some(child) = children.get(*active).or_else(|| children.first()) {
+                    child.collect_pane_rects(x, y, w, h, out);
+                }
             }
         }
     }
@@ -347,5 +602,114 @@ mod tests {
         let json = serde_json::to_string(&workspace).unwrap();
         let decoded: WorkspaceLayout = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, workspace);
+    }
+
+    #[test]
+    fn split_pane_edge_places_node_on_requested_side() {
+        let mut root = LayoutNode::terminal_pane("p1", "s1", "One");
+        assert!(root.split_pane_edge(
+            "p1",
+            SplitEdge::Left,
+            LayoutNode::terminal_pane("p0", "s0", "Zero"),
+        ));
+        assert_eq!(root.pane_ids(), vec!["p0", "p1"]);
+
+        assert!(root.split_pane_edge(
+            "p1",
+            SplitEdge::Top,
+            LayoutNode::terminal_pane("p2", "s2", "Top"),
+        ));
+        assert_eq!(root.pane_ids(), vec!["p0", "p2", "p1"]);
+    }
+
+    #[test]
+    fn sibling_pane_and_take_pane_preserve_neighbor_focus() {
+        let mut root = LayoutNode::terminal_pane("p1", "s1", "One");
+        assert!(root.split_pane(
+            "p1",
+            SplitDirection::Horizontal,
+            LayoutNode::terminal_pane("p2", "s2", "Two"),
+        ));
+        assert!(root.split_pane(
+            "p2",
+            SplitDirection::Vertical,
+            LayoutNode::terminal_pane("p3", "s3", "Three"),
+        ));
+
+        // Closing p3 should prefer its immediate sibling p2, not root-first p1.
+        assert_eq!(root.sibling_pane("p3").as_deref(), Some("p2"));
+        assert_eq!(root.sibling_pane("p2").as_deref(), Some("p3"));
+        assert_eq!(root.sibling_pane("p1").as_deref(), Some("p2"));
+
+        let (taken, empty) = root.take_pane("p3");
+        assert!(!empty);
+        assert!(matches!(taken, Some(LayoutNode::Pane { ref id, .. }) if id == "p3"));
+        assert_eq!(root.pane_ids(), vec!["p1", "p2"]);
+    }
+
+    #[test]
+    fn equalize_splits_balances_three_horizontal_panes() {
+        let mut root = LayoutNode::terminal_pane("p1", "s1", "One");
+        assert!(root.split_pane(
+            "p1",
+            SplitDirection::Horizontal,
+            LayoutNode::terminal_pane("p2", "s2", "Two"),
+        ));
+        assert!(root.split_pane(
+            "p2",
+            SplitDirection::Horizontal,
+            LayoutNode::terminal_pane("p3", "s3", "Three"),
+        ));
+        root.equalize_splits();
+        if let LayoutNode::Split { ratio, second, .. } = &root {
+            assert!((*ratio - (1.0 / 3.0)).abs() < 1e-4, "outer ratio: {ratio}");
+            if let LayoutNode::Split { ratio: inner, .. } = second.as_ref() {
+                assert!((*inner - 0.5).abs() < 1e-4, "inner ratio: {inner}");
+            } else {
+                panic!("expected inner split");
+            }
+        } else {
+            panic!("expected outer split");
+        }
+    }
+
+    #[test]
+    fn cycle_and_neighbor_pane_navigate_grid() {
+        let mut root = LayoutNode::terminal_pane("tl", "s1", "TL");
+        assert!(root.split_pane(
+            "tl",
+            SplitDirection::Horizontal,
+            LayoutNode::terminal_pane("tr", "s2", "TR"),
+        ));
+        assert!(root.split_pane(
+            "tl",
+            SplitDirection::Vertical,
+            LayoutNode::terminal_pane("bl", "s3", "BL"),
+        ));
+        assert!(root.split_pane(
+            "tr",
+            SplitDirection::Vertical,
+            LayoutNode::terminal_pane("br", "s4", "BR"),
+        ));
+
+        assert_eq!(root.cycle_pane("tl", 1).as_deref(), Some("bl"));
+        assert_eq!(root.cycle_pane("tl", -1).as_deref(), Some("br"));
+        assert_eq!(
+            root.neighbor_pane("tl", PaneDirection::Right).as_deref(),
+            Some("tr")
+        );
+        assert_eq!(
+            root.neighbor_pane("tl", PaneDirection::Down).as_deref(),
+            Some("bl")
+        );
+        assert_eq!(
+            root.neighbor_pane("br", PaneDirection::Left).as_deref(),
+            Some("bl")
+        );
+        assert_eq!(
+            root.neighbor_pane("br", PaneDirection::Up).as_deref(),
+            Some("tr")
+        );
+        assert_eq!(root.neighbor_pane("tl", PaneDirection::Left), None);
     }
 }

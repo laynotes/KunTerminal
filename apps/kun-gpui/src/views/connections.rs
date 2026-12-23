@@ -383,9 +383,7 @@ impl LoginCommandPicker {
         let mut eligible: Vec<&kun_proto::CustomCommand> = commands
             .commands
             .iter()
-            .filter(|command| {
-                command.id == id || command.matches_context(conn_id, server_group)
-            })
+            .filter(|command| command.id == id || command.matches_context(conn_id, server_group))
             .collect();
         eligible.sort_by_key(|command| command.scope.priority());
         let choices = eligible
@@ -408,9 +406,7 @@ impl LoginCommandPicker {
                     kun_proto::ResourceScope::Private => {
                         format!("{} / {title}", tr("私有"))
                     }
-                    kun_proto::ResourceScope::Group
-                        if !command.server_group.trim().is_empty() =>
-                    {
+                    kun_proto::ResourceScope::Group if !command.server_group.trim().is_empty() => {
                         format!("{} / {title}", command.server_group.trim())
                     }
                     _ => title.to_owned(),
@@ -655,8 +651,8 @@ pub(crate) fn visible_connections<'a>(
     state: &ConnectionUi,
     query: &str,
 ) -> Vec<&'a Connection> {
-    let mut filtered: Vec<_> = marks::ordered(connections)
-        .into_iter()
+    let mut filtered: Vec<_> = connections
+        .iter()
         .filter(|conn| {
             let matches_filter = match &state.filter {
                 ConnectionFilter::All => true,
@@ -667,9 +663,13 @@ pub(crate) fn visible_connections<'a>(
             matches_filter && matches_connection_query(conn, query, connections, group_jump_hosts)
         })
         .collect();
-    state
-        .columns
-        .sort(&mut filtered, connected_ids, connections, group_jump_hosts);
+    state.columns.sort(
+        &state.filter,
+        &mut filtered,
+        connected_ids,
+        connections,
+        group_jump_hosts,
+    );
     filtered
 }
 
@@ -924,20 +924,29 @@ pub(crate) fn render_connections_view(
                 )
                 .child(
                     div()
+                        .max_w_full()
+                        .min_w_0()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(px(8.0))
                         .child(
-                            div().w(px(230.0)).child(
-                                Input::new(&state.search)
-                                    .small()
-                                    .h(px(28.0))
-                                    .cleanable(true)
-                                    .aria_label(crate::i18n::tr("搜索连接"))
-                                    .prefix(Icon::new(IconName::Search).size(px(14.0))),
-                            ),
+                            div()
+                                .id("connection-search-area")
+                                .w(px(230.0))
+                                .max_w_full()
+                                .child(
+                                    Input::new(&state.search)
+                                        .small()
+                                        .h(px(28.0))
+                                        .cleanable(true)
+                                        .aria_label(crate::i18n::tr("搜索连接"))
+                                        .prefix(Icon::new(IconName::Search).size(px(14.0))),
+                                )
+                                .test_support(),
                         )
-                        .child(state.columns.menu(cx))
+                        .child(state.columns.order_menu(&state.filter, theme, cx))
+                        .child(state.columns.menu(&state.filter, cx))
                         .child(
                             dispatch_button(
                                 compact_button("connection-add", tr("新建连接"))
@@ -987,11 +996,13 @@ pub(crate) fn render_connections_view(
                         .min_w(px(state.columns.min_width()))
                         .flex()
                         .flex_col()
-                        .child(
-                            state
-                                .columns
-                                .header(selected.len(), filtered.len(), theme, cx),
-                        )
+                        .child(state.columns.header(
+                            &state.filter,
+                            selected.len(),
+                            filtered.len(),
+                            theme,
+                            cx,
+                        ))
                         .child(if filtered.is_empty() {
                             let empty_all = connections.is_empty();
                             let empty_connected =
@@ -2378,13 +2389,22 @@ fn render_connection_row(
                     cell.truncate().text_color(theme.muted_strong).child(auth)
                 }))
                 .children(cols.cell(Field::Recent, |cell| {
-                    cell.truncate().text_color(theme.secondary_text()).child(
-                        if conn.last_connected.is_empty() || conn.last_connected == "-" {
-                            "—".to_owned()
-                        } else {
-                            conn.last_connected.clone()
-                        },
-                    )
+                    let stamp = marks::recent_sort_key(&conn.last_connected);
+                    let display = if stamp.is_empty() {
+                        "—"
+                    } else {
+                        stamp.get(..16).unwrap_or(stamp)
+                    };
+                    cell.id(SharedString::from(format!("connection-recent-{}", conn.id)))
+                        .truncate()
+                        .text_color(theme.secondary_text())
+                        .when(stamp.len() > display.len(), |el| {
+                            let exact = stamp.to_owned();
+                            el.tooltip(move |window, cx| {
+                                Tooltip::new(exact.clone()).build(window, cx)
+                            })
+                        })
+                        .child(display.to_owned())
                 }))
                 .children(cols.cell(Field::Status, |cell| {
                     cell.flex()

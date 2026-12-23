@@ -19,7 +19,9 @@ use kun_proto::Connection;
 
 use crate::app::KunTerminalApp;
 use crate::app::connections::is_ftp;
-use crate::app::ide::{IdeAction, IdeDocument, IdePrompt, IdePromptKind, IdeQuestion, IdeState};
+use crate::app::ide::{
+    IdeAction, IdeAiSource, IdeDocument, IdePrompt, IdePromptKind, IdeQuestion, IdeState,
+};
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
 use crate::terminal_workspace::ai::{AiHost, AiPanel};
@@ -736,8 +738,12 @@ fn tabs(
         }))
 }
 
-fn ai_attachment_header(selected: bool, theme: &KunTheme) -> PopupMenuItem {
-    let (id, label) = if selected {
+fn ai_attachment_item(
+    source: IdeAiSource,
+    theme: &KunTheme,
+    app: WeakEntity<KunTerminalApp>,
+) -> PopupMenuItem {
+    let (id, label) = if source.has_selection() {
         ("ide-attach-selection", tr("附加选区"))
     } else {
         ("ide-attach-file", tr("附加文件片段"))
@@ -745,8 +751,7 @@ fn ai_attachment_header(selected: bool, theme: &KunTheme) -> PopupMenuItem {
     let limit = tr("最多 8 KiB");
     let muted = theme.secondary_text();
     let background = theme.canvas;
-    // Keep the limit independent of the translated label and out of the
-    // keyboard navigation order. The menu supplies the same gutter as its actions.
+    // The limit belongs to the same clickable item as the label.
     PopupMenuItem::element(move |_, _| {
         div()
             .flex_1()
@@ -754,18 +759,11 @@ fn ai_attachment_header(selected: bool, theme: &KunTheme) -> PopupMenuItem {
             .items_center()
             .justify_between()
             .gap(px(8.0))
-            .text_color(muted)
-            .child(
-                div()
-                    .id(id)
-                    .flex_shrink_0()
-                    .text_xs()
-                    .child(label)
-                    .test_support(),
-            )
+            .child(div().id(id).flex_shrink_0().child(label).test_support())
             .child(
                 div()
                     .id("ide-attach-limit")
+                    .text_color(muted)
                     .flex_shrink_0()
                     .rounded(px(4.0))
                     .px(px(5.0))
@@ -778,7 +776,14 @@ fn ai_attachment_header(selected: bool, theme: &KunTheme) -> PopupMenuItem {
     })
     .icon(Icon::new(IconName::FileCode))
     .accessibility_label(format!("{label} · {limit}"))
-    .disabled(true)
+    .on_click(move |_, window, cx| {
+        dispatch(
+            &app,
+            IdeAction::AskAi(source.clone(), IdeQuestion::Attach),
+            window,
+            cx,
+        )
+    })
 }
 
 fn editor_toolbar(
@@ -833,15 +838,11 @@ fn editor_toolbar(
                 .dropdown_caret(true)
                 .disabled(busy || doc.saving)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                    let has_selection = editor
-                        .read(cx)
-                        .selections()
-                        .iter()
-                        .any(|(r, _)| !r.is_empty());
+                    let source = IdeAiSource::capture(&editor, cx);
                     let mut menu = menu
                         .accessibility_label(tr("问 AI"))
-                        .min_w(window.rem_size() * 12.5)
-                        .item(ai_attachment_header(has_selection, &theme))
+                        .min_w(window.rem_size() * 14.5)
+                        .item(ai_attachment_item(source.clone(), &theme, app.clone()))
                         .separator();
                     for (intent, label, icon) in [
                         (IdeQuestion::Explain, tr("解释"), IconName::FileText),
@@ -851,7 +852,7 @@ fn editor_toolbar(
                         menu = menu.item(menu_item(
                             label,
                             icon,
-                            IdeAction::AskAi(editor.entity_id(), intent),
+                            IdeAction::AskAi(source.clone(), intent),
                             &app,
                         ));
                     }

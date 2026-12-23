@@ -543,6 +543,7 @@ mod tests {
             AiExecutionChannel::BackgroundSsh,
         );
         turn.steps.push(TurnStep::Tool(ToolRun {
+            native_call: None,
             id: Uuid::new_v4(),
             tool_name: "exec_command".into(),
             title: "日志".into(),

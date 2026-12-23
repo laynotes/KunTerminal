@@ -49,6 +49,18 @@ impl Fixture {
             gpui_kit::init(app);
             app.set_reduce_motion(true);
         });
+        let (app, cx) = Self::open_window(cx);
+        (
+            Self {
+                _dir: dir,
+                store,
+                app,
+            },
+            cx,
+        )
+    }
+
+    fn open_window(cx: &mut TestAppContext) -> (Entity<KunTerminalApp>, &mut VisualTestContext) {
         let mut entity = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| {
@@ -60,14 +72,7 @@ impl Fixture {
             Root::new(view, window, cx)
         });
         cx.simulate_resize(size(px(1480.), px(820.)));
-        (
-            Self {
-                _dir: dir,
-                store,
-                app: entity.unwrap(),
-            },
-            cx,
-        )
+        (entity.unwrap(), cx)
     }
 
     fn groups(&self) -> Vec<String> {
@@ -79,6 +84,138 @@ impl Fixture {
             .map(|conn| conn.group)
             .collect()
     }
+}
+
+fn show_group(app: &Entity<KunTerminalApp>, name: &str, window: &mut Window, cx: &mut App) {
+    app.update(cx, |app, cx| {
+        app.handle_connection_action(
+            ConnectionAction::Filter(ConnectionFilter::Group(name.to_owned())),
+            window,
+            cx,
+        );
+    });
+    window.render_frame(cx);
+}
+
+fn rename_group(
+    app: &Entity<KunTerminalApp>,
+    from: &str,
+    to: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    app.update(cx, |app, cx| {
+        app.handle_connection_action(ConnectionAction::OpenRenameGroup(from.into()), window, cx);
+        let editor = app.connection_ui.group_editor.as_ref().unwrap();
+        editor
+            .name
+            .update(cx, |input, cx| input.set_value(to.to_owned(), window, cx));
+        app.handle_connection_action(ConnectionAction::SaveGroupDialog, window, cx);
+        assert!(app.connection_ui.group_editor.is_none());
+    });
+    window.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn group_sort_follows_rename_and_is_removed_on_delete(cx: &mut TestAppContext) {
+    let (f, cx) = Fixture::setup(cx);
+    cx.update(|window, cx| {
+        show_group(&f.app, "Prod", window, cx);
+        window.click("connection-sort-host", cx);
+        window.render_frame(cx);
+        window.click("connection-sort-host", cx);
+        assert_eq!(f.app.read(cx).visible_connection_ids(cx), ["c", "a"]);
+        rename_group(&f.app, "Prod", "Live", window, cx);
+        let ui = &f.app.read(cx).connection_ui;
+        assert_eq!(ui.selected_group(), Some("Live"));
+        assert!(!ui.columns.is_manual(&ui.filter));
+        assert!(
+            ui.columns
+                .is_manual(&ConnectionFilter::Group("Prod".into()))
+        );
+        assert_eq!(f.app.read(cx).visible_connection_ids(cx), ["c", "a"]);
+
+        f.app.update(cx, |app, cx| {
+            app.handle_connection_action(ConnectionAction::DeleteGroup("Live".into()), window, cx);
+            app.handle_connection_action(ConnectionAction::Confirm, window, cx);
+        });
+        let ui = &f.app.read(cx).connection_ui;
+        assert_eq!(ui.filter, ConnectionFilter::All);
+        assert!(ui.columns.is_manual(&ui.filter));
+        cx.global_mut::<DesktopRuntime>().flush().unwrap();
+        let saved = DesktopRuntime::with_config(f.store.clone()).columns();
+        for group in ["Prod", "Live", ""] {
+            assert!(saved.is_manual(&ConnectionFilter::Group(group.into())));
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn group_merge_keeps_destination_sort_or_inherits_source_when_unset(cx: &mut TestAppContext) {
+    let (f, cx) = Fixture::setup(cx);
+    cx.update(|window, cx| {
+        show_group(&f.app, "Lab", window, cx);
+        window.click("connection-sort-host", cx);
+        window.render_frame(cx);
+        window.click("connection-sort-host", cx);
+        show_group(&f.app, "Prod", window, cx);
+        window.click("connection-sort-host", cx);
+        assert_eq!(f.app.read(cx).visible_connection_ids(cx), ["a", "c"]);
+        rename_group(&f.app, "Prod", "Lab", window, cx);
+        assert_eq!(f.app.read(cx).visible_connection_ids(cx), ["c", "b", "a"]);
+        rename_group(&f.app, "Lab", "Ops", window, cx);
+        assert_eq!(
+            f.app.read(cx).visible_connection_ids(cx),
+            ["gateway", "c", "b", "a"]
+        );
+        let ui = &f.app.read(cx).connection_ui;
+        assert!(
+            ui.columns
+                .is_manual(&ConnectionFilter::Group("Prod".into()))
+        );
+        assert!(ui.columns.is_manual(&ConnectionFilter::Group("Lab".into())));
+        assert!(!ui.columns.is_manual(&ConnectionFilter::Group("Ops".into())));
+    });
+}
+
+#[gpui_kit::test]
+fn sibling_windows_update_group_sorts_without_overwriting_each_other(cx: &mut TestAppContext) {
+    let (f, first) = Fixture::setup(cx);
+    let mut sibling_cx = first.cx.clone();
+    let (other, second) = Fixture::open_window(&mut sibling_cx);
+    second.update(|window, cx| show_group(&other, "Lab", window, cx));
+    first.update(|window, cx| {
+        show_group(&f.app, "Prod", window, cx);
+        window.click("connection-sort-host", cx);
+        window.render_frame(cx);
+        window.click("connection-sort-host", cx);
+    });
+    first.run_until_parked();
+    second.update(|window, cx| {
+        let ui = &other.read(cx).connection_ui;
+        assert_eq!(ui.selected_group(), Some("Lab"));
+        assert!(ui.columns.is_manual(&ui.filter));
+        assert!(
+            !ui.columns
+                .is_manual(&ConnectionFilter::Group("Prod".into()))
+        );
+        window.render_frame(cx);
+        window.click("connection-sort-recent", cx);
+        show_group(&other, "Prod", window, cx);
+        assert_eq!(other.read(cx).visible_connection_ids(cx), ["c", "a"]);
+    });
+    second.run_until_parked();
+    first.update(|_, cx| {
+        let ui = &f.app.read(cx).connection_ui;
+        assert_eq!(ui.selected_group(), Some("Prod"));
+        assert!(!ui.columns.is_manual(&ConnectionFilter::Group("Lab".into())));
+        assert_eq!(f.app.read(cx).visible_connection_ids(cx), ["c", "a"]);
+        cx.global_mut::<DesktopRuntime>().flush().unwrap();
+        let saved = DesktopRuntime::with_config(f.store.clone()).columns();
+        assert!(!saved.is_manual(&ConnectionFilter::Group("Lab".into())));
+        assert!(!saved.is_manual(&ConnectionFilter::Group("Prod".into())));
+        assert!(saved.is_manual(&ConnectionFilter::All));
+    });
 }
 
 #[gpui_kit::test]
@@ -756,4 +893,132 @@ fn group_context_menu_goes_from_shared_forward_to_rename(cx: &mut TestAppContext
     cx.update(|_, cx| {
         assert!(f.app.read(cx).connection_ui.group_editor.is_some());
     });
+}
+
+#[gpui_kit::test]
+fn sorting_menu_changes_only_current_view_and_can_restore_its_priority(cx: &mut TestAppContext) {
+    let (f, cx) = Fixture::setup(cx);
+    cx.update(|window, cx| {
+        show_group(&f.app, "Prod", window, cx);
+        f.app
+            .update(cx, |app, cx| app.record_connection_time("c", cx));
+        window.render_frame(cx);
+        assert_eq!(f.app.read(cx).visible_connection_ids(cx), ["c", "a"]);
+        window.click("connection-sort-host", cx);
+        window.render_frame(cx);
+        assert_eq!(f.app.read(cx).visible_connection_ids(cx), ["a", "c"]);
+        assert!(window.find("connections-sort-menu").visible());
+        window.click("connections-sort-menu", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(f.app.read(cx).visible_connection_ids(cx), ["c", "a"]);
+        show_group(&f.app, "Lab", window, cx);
+        let ui = &f.app.read(cx).connection_ui;
+        assert!(ui.columns.is_manual(&ui.filter));
+        window.click("connection-sort-host", cx);
+        show_group(&f.app, "Prod", window, cx);
+        assert_eq!(f.app.read(cx).visible_connection_ids(cx), ["c", "a"]);
+        window.click("connections-sort-menu", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let ui = &f.app.read(cx).connection_ui;
+        assert!(ui.columns.is_manual(&ui.filter));
+        assert!(!ui.columns.is_manual(&ConnectionFilter::Group("Lab".into())));
+    });
+}
+
+#[gpui_kit::test]
+fn latest_connection_moves_up_in_sibling_group_without_resetting_other_orders(
+    cx: &mut TestAppContext,
+) {
+    let (f, first) = Fixture::setup(cx);
+    let mut sibling_cx = first.cx.clone();
+    let (other, second) = Fixture::open_window(&mut sibling_cx);
+    second.update(|window, cx| {
+        show_group(&other, "Prod", window, cx);
+        assert_eq!(other.read(cx).visible_connection_ids(cx), ["a", "c"]);
+    });
+    first.update(|window, cx| {
+        show_group(&f.app, "Lab", window, cx);
+        window.click("connection-sort-host", cx);
+        f.app
+            .update(cx, |app, cx| app.record_connection_time("c", cx));
+    });
+    first.run_until_parked();
+    second.update(|_, cx| {
+        let app = other.read(cx);
+        assert_eq!(app.visible_connection_ids(cx), ["c", "a"]);
+        let stamp = &app.saved_connection("c").unwrap().last_connected;
+        assert_eq!(stamp.len(), 23);
+        assert_eq!(
+            f.store
+                .load_readonly()
+                .state
+                .connections
+                .iter()
+                .find(|c| c.id == "c")
+                .unwrap()
+                .last_connected,
+            *stamp
+        );
+        assert!(
+            !app.connection_ui
+                .columns
+                .is_manual(&ConnectionFilter::Group("Lab".into()))
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn sort_menu_and_search_remain_accessible_in_both_languages(cx: &mut TestAppContext) {
+    let (f, cx) = Fixture::setup(cx);
+    let original = if crate::i18n::english() { "en" } else { "zh" };
+    for lang in ["zh", "en"] {
+        for width in [620., 750., 900., 1200., 1512.] {
+            cx.simulate_resize(size(px(width), px(650.)));
+            cx.update(|window, cx| {
+                crate::i18n::set_language(lang, cx);
+                show_group(&f.app, "Prod", window, cx);
+                let controls = [
+                    "connection-search-area",
+                    "connections-sort-menu",
+                    "connections-columns",
+                    "connection-add",
+                ];
+                let mut bounds = Vec::<gpui_kit::Bounds<gpui_kit::Pixels>>::new();
+                for id in controls {
+                    let el = window.find(id);
+                    let rect = el.bounds();
+                    assert!(
+                        el.visible() && rect.left() >= px(0.) && rect.right() <= px(width + 1.),
+                        "clipped {id} {lang} {width}: {rect:?}"
+                    );
+                    for prior in &bounds {
+                        assert!(
+                            prior.right() <= rect.left() || prior.bottom() <= rect.top(),
+                            "overlap {id} {lang} {width}: {rect:?} vs {prior:?}"
+                        );
+                    }
+                    bounds.push(rect);
+                }
+                window.click("connections-sort-menu", cx);
+                window.render_frame(cx);
+                let menu = window.find("popup-menu").bounds();
+                assert!(menu.left() >= px(0.) && menu.right() <= px(width + 1.));
+                window.press("escape", cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+    cx.update(|_, cx| crate::i18n::set_language(original, cx));
 }

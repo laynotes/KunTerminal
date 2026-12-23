@@ -1,5 +1,78 @@
 pub(super) fn translate(label: &str) -> Option<&'static str> {
     Some(match label {
+        "复制消息" => "Copy message",
+        "已复制消息" => "Message copied",
+        "引用回复" => "Quote in reply",
+        "从这条消息创建分支" => "Branch from this message",
+        "请先结束当前任务，再创建分支" => "Finish the current task before branching",
+        "重发" => "Resend",
+        "加入队列，待当前任务结束后发送" => {
+            "Queue this message to send after the current task"
+        }
+        "加入队列 · Enter" => "Add to queue · Enter",
+        "排队中" => "Queued",
+        "等待继续" => "Paused",
+        "继续发送" => "Resume sending",
+        "移除排队消息" => "Remove queued message",
+        "已创建分支，原对话保留在历史会话中。" => {
+            "Branch created. Find the original conversation in history."
+        }
+        "请先选择可用的 AI 模型。" => "Select an available model first.",
+        "连接或文件身份已变化，请切回原会话后继续。" => {
+            "The session or file account changed. Switch back before continuing."
+        }
+        "模型或执行设置已更改，请确认后继续发送。" => {
+            "Model or execution settings changed. Review them before resuming."
+        }
+        "请分析附图。" => "Please analyze the attached image.",
+        "请移除图片或选择支持图片的模型" => {
+            "Remove the images or choose a model with image support."
+        }
+        "每条消息最多附加 4 张图片。" => "Attach up to 4 images per message.",
+        "当前模型未开启图片输入，请启用多模态或切换模型。" => {
+            "Enable image input for this model or switch models."
+        }
+        "剪贴板图片" => "Clipboard image",
+        "无法读取剪贴板图片，请换用 PNG 或 JPEG。" => {
+            "Could not read the clipboard image. Try PNG or JPEG."
+        }
+        "正在处理图片…" => "Processing images…",
+        "只读问答不调用执行工具。" => "Read-only Q&A does not run tools.",
+        "当前通道或权限不支持切换用户，命令未执行。" => "The current channel or policy does not allow switching users. The command was not run.",
+        "无法隔离 Codex 的本地工具，请检查 CLI 版本或切换模型。" => "Could not isolate Codex tools. Check your CLI version or choose another model.",
+        "内置工具在当前终端执行命令，沿用终端用户和工作目录。" => "Built-in tools run commands in the current terminal with its user and working directory.",
+        "内置工具通过独立的 SSH/SFTP 通道执行，无需开启 MCP 服务。" => "Built-in tools use a separate SSH/SFTP connection. The MCP service is optional.",
+        "本地 CLI 生成回答和工具请求。KunTerminal 按 AI 面板的权限和通道执行，无需配置 MCP。" => "The local CLI writes replies and proposes tool calls. KunTerminal runs them under the policy and channel in the AI panel. No MCP setup is required.",
+        "代码片段已附加，点击附件可预览。" => {
+            "Code attached. Click the attachment to preview it."
+        }
+        "预览附件" => "Preview attachment",
+        "以下是已收到的部分回复，内容不完整。" => {
+            "The response below is incomplete."
+        }
+        "重试回答" => "Retry answer",
+        "仅使用已有结果生成回答，不再执行工具。" => {
+            "Use existing results to answer without running tools again."
+        }
+        "AI 回复正文和工具参数合计超过 1 MiB，请缩小问题范围或分段提问。" => {
+            "The reply and tool arguments exceed 1 MiB. Try a narrower question or ask in parts."
+        }
+        "AI 流式传输超过 32 MiB，请分段提问。" => {
+            "The AI response stream exceeds 32 MiB. Ask in smaller parts."
+        }
+        "AI 响应数据超过 8 MiB，请分段提问。" => {
+            "The AI response data exceeds 8 MiB. Ask in smaller parts."
+        }
+        "读取 AI 回复时连接中断，请检查网络后重试。" => {
+            "The connection broke while reading the AI response. Check the network and try again."
+        }
+        "AI 回复不完整，请重试。" => "The AI response was incomplete. Try again.",
+        "AI 服务返回了无效的回复格式。" => {
+            "The AI service returned an invalid response format."
+        }
+        "AI 服务已达到输出上限，请分段提问。" => {
+            "The AI service reached its output limit. Ask in smaller parts."
+        }
         "不限模式下，手动续跑也不设步数上限。" => "Continuing also has no step limit in unlimited mode.",
         "重复成功的调用可能一直运行，建议开启检测。" => "Successful calls could repeat indefinitely. Consider enabling detection.",
         "仅在达到步数或连续失败上限时暂停。" => "Pauses at the step limit or after consecutive failures.",
@@ -212,8 +285,11 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "请使用 HTTP 或 HTTPS 的 OpenAI 地址。" => "Use an HTTP or HTTPS URL for OpenAI.",
         "API Key 格式无效。" => "Invalid API key format.",
         "无法创建 AI 请求。" => "Could not create the AI request.",
-        "读取 AI 回复失败或回复超限。" => {
-            "The AI response was unreadable or too large."
+        "AI 服务在生成回复时返回错误，请稍后重试。" => {
+            "The AI service returned an error while generating the response. Try again later."
+        }
+        "AI 服务已过滤本次回复，请调整提问内容。" => {
+            "The AI service filtered this response. Try rephrasing your question."
         }
         "AI 服务未返回消息。" => "The AI service returned no message.",
         "随心输入，@ 引用终端/主机，/ 使用技能" => {
@@ -237,7 +313,7 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "复用当前终端目录与环境变量，命令直接在终端可见" => {
             "Reuse current directory and environment directly in the live terminal"
         }
-        "执行模式与通道（复用 MCP 内核）" => "Execution mode & channel (shared MCP engine)",
+        "内置工具与执行通道" => "Built-in tools and execution channel",
         "允许请求已保存的自主提权动作" => "Allow saved switch-user escalation",
         "生产主机变更 / 提权强制确认" => "Always confirm production changes & escalation",
         "已开启" => "On",
@@ -284,12 +360,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "导入 .md" => "Import .md",
         "内置模板（可复制为自定义）" => "Built-in templates (copy to customize)",
         "复制为自定义技能" => "Copy as custom skill",
-        "本地 CLI 自动挂载 KunTerminal MCP" => "Auto-mount KunTerminal MCP for Local CLI",
-        "执行通道与自主提权策略（与 MCP 统一治理）" => {
-            "Execution channel & escalation policy (unified with MCP)"
-        }
-        "AI 与 MCP 共用后台 SSH/SFTP 通道，提权口令仅在桌面端注入。启用生产保护后，生产主机的变更和提权均需确认。" => {
-            "AI and MCP share the background SSH/SFTP channel. Only the desktop supplies escalation passwords. Production protection requires confirmation for changes and escalation."
+        "内置工具的执行通道与提权策略" => "Built-in tool execution and elevation policy",
+        "内置 AI 独立审批和审计，不继承外部 MCP 权限。提权口令仅在桌面端注入。启用生产保护后，生产主机的变更和提权均需确认。" => {
+            "Built-in AI has its own approvals and audit log, independent of external MCP grants. Only the desktop supplies elevation passwords. Production protection requires confirmation for changes and elevation."
         }
         "常规只读探测（df / ps / read_file）" => "Read-only checks (df, ps, read_file)",
         "自主提权只读（sudo / su 查日志）" => "Elevated reads (sudo, su)",

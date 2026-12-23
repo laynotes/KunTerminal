@@ -52,6 +52,7 @@ pub(super) enum ToolRunState {
 #[derive(Clone, Debug)]
 pub(super) struct ToolRun {
     pub id: Uuid,
+    pub native_call: Option<kun_core::ai::NativeCall>,
     pub tool_name: String,
     pub title: String,
     pub command_or_target: String,
@@ -204,6 +205,13 @@ impl InlinePlan {
         self.pause_after_command = false;
     }
 
+    pub(super) fn summary_prompt(&self) -> String {
+        format!(
+            "Summarize the root cause, confirmed findings, and recommended next actions in the user's language based strictly on these executed step outputs:\n\n{}",
+            redact(&self.report())
+        )
+    }
+
     pub(super) fn report(&self) -> String {
         let mut report = format!(
             "# {}\n\n{}\n\n{}\n",
@@ -279,8 +287,12 @@ pub(super) struct PendingToolAction {
 pub(super) struct Turn {
     pub id: Uuid,
     pub user_prompt: String,
+    pub sent_at: String,
     pub attached_snippet: Option<String>,
     pub attached_images: Vec<String>,
+    pub images: Arc<[kun_core::ai::Attachment]>,
+    pub force_terminal_tail: bool,
+    pub force_memory: bool,
     pub file_context: Option<super::ide::FileContext>,
     pub file_target: Option<super::ide::FileTarget>,
     pub skill_id: Option<String>,
@@ -317,8 +329,12 @@ impl Turn {
         Self {
             id: Uuid::new_v4(),
             user_prompt: prompt,
+            sent_at: jiff::ZonedDateTime::now().strftime("%H:%M").to_string(),
             attached_snippet,
             attached_images,
+            images: Arc::default(),
+            force_terminal_tail: false,
+            force_memory: false,
             file_context: None,
             file_target: None,
             skill_id,
@@ -364,8 +380,29 @@ impl Turn {
         Some((self.user_prompt.clone(), self.attached_snippet.clone()))
     }
 
-    pub(super) fn fail_request(&mut self, error: String) {
+    pub(super) fn retry_answer_only(&self) -> bool {
+        self.status == TurnStatus::Failed
+            && (self.tool_count() > 0 || self.inline_plan.as_ref().is_some_and(|p| p.ai_summarized))
+    }
+
+    pub(super) fn begin_answer_retry(&mut self) -> Option<String> {
+        if !self.retry_answer_only() {
+            return None;
+        }
+        self.error = None;
         self.streaming_text.clear();
+        self.status = TurnStatus::Summarizing;
+        // PTY plan step outputs live in the plan rather than TurnStep::Tool.
+        Some(match &self.inline_plan {
+            Some(plan) if plan.ai_summarized => plan.summary_prompt(),
+            _ => "Answer the original question in the user's language using the existing observations. Keep the answer concise and state any limitations. No further tools.".into(),
+        })
+    }
+
+    pub(super) fn fail_request(&mut self, error: String) {
+        // Keep interrupted text outside final_answer, so it is never treated
+        // as an authoritative answer in later turns. Redact across chunk boundaries.
+        self.streaming_text = redact(&self.streaming_text);
         // A summary failure must not invite a retry that replays the entire turn.
         self.status = if self.pause_reason.is_some() {
             TurnStatus::Paused
@@ -429,17 +466,19 @@ impl Turn {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct ArchivedChat {
     pub id: Uuid,
     pub title: String,
     pub meta: String,
     pub turns: Vec<Turn>,
+    pub outbox: super::queue::Outbox,
 }
 
 #[derive(Default)]
 pub(super) struct SavedScopeState {
     pub turns: Vec<Turn>,
+    pub outbox: super::queue::Outbox,
     pub pending_action: Option<PendingToolAction>,
     pub pending_turn_id: Option<Uuid>,
     pub session_allow_ro_priv: Option<String>,
@@ -454,7 +493,7 @@ pub(super) struct SavedScopeState {
 
 // Capture the initiating host's policy before switching views. Changing
 // another host's controls must never authorize a tool already in flight.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct TurnPolicy {
     pub mode: kun_core::ai::AiPolicyMode,
     pub allow_privilege: bool,
@@ -483,12 +522,14 @@ pub(super) struct ActiveExecution {
     pub llm_abort: Option<tokio::task::AbortHandle>,
     pub tool_cancel: Option<Arc<AtomicBool>>,
     pub tool_abort: Option<tokio::task::AbortHandle>,
-    pub tool_queue: VecDeque<AiToolCall>,
+    pub tool_queue: VecDeque<kun_core::ai::ToolRequest>,
+    pub active_call: Option<kun_core::ai::NativeCall>,
     pub guard: guard::LoopGuard,
     pub active_trace_id: Option<Uuid>,
     pub terminal: Option<TerminalTarget>,
     pub file_target: Option<super::ide::FileTarget>,
     pub pty_running: bool,
+    pub advance_queue: bool,
 }
 
 impl ActiveExecution {
@@ -512,11 +553,13 @@ impl ActiveExecution {
             tool_cancel: None,
             tool_abort: None,
             tool_queue: VecDeque::new(),
+            active_call: None,
             guard: guard::LoopGuard::default(),
             active_trace_id: None,
             terminal,
             file_target: None,
             pty_running: false,
+            advance_queue: false,
         }
     }
 }
@@ -645,11 +688,13 @@ pub(super) fn build_llm_history(
             user_content.push_str(&format!("\n\n```\n{}\n```", redact(snippet)));
         }
         messages.push(Message {
+            native_call: None,
             role: "user".into(),
             content: user_content,
         });
         if let Some(tool_summary) = summarize_completed_turn_tools(turn) {
             messages.push(Message {
+                native_call: None,
                 role: "tool".into(),
                 content: format!("Prior turn tool summary:\n{tool_summary}"),
             });
@@ -658,6 +703,7 @@ pub(super) fn build_llm_history(
             && !answer.trim().is_empty()
         {
             messages.push(Message {
+                native_call: None,
                 role: "assistant".into(),
                 content: truncate_middle(&redact(answer), 2_000),
             });
@@ -672,6 +718,7 @@ pub(super) fn build_llm_history(
             active_user.push_str(&format!("\n\n```\n{}\n```", redact(snippet)));
         }
         messages.push(Message {
+            native_call: None,
             role: "user".into(),
             content: active_user,
         });
@@ -683,6 +730,7 @@ pub(super) fn build_llm_history(
             let message = match step {
                 TurnStep::Thought { text } if text.trim().is_empty() => continue,
                 TurnStep::Thought { text } => Message {
+                    native_call: None,
                     role: "assistant".into(),
                     content: truncate_middle(
                         &redact(text),
@@ -702,6 +750,7 @@ pub(super) fn build_llm_history(
                         650
                     };
                     Message {
+                        native_call: run.native_call.clone(),
                         role: "tool".into(),
                         content: format!(
                             "Tool `{}` ({}) [state={:?}, exit_code={:?}, switched_user={:?}]:\n{}",
@@ -775,6 +824,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retrying_an_interrupted_plan_summary_reuses_the_redacted_report() {
+        let mut turn = Turn::new_user_turn(
+            "inspect logs".into(),
+            None,
+            vec![],
+            None,
+            None,
+            vec![],
+            AiExecutionChannel::BackgroundSsh,
+        );
+        let mut plan = InlinePlan::new(
+            turn.user_prompt.clone(),
+            None,
+            None,
+            vec![SuggestedCommand {
+                command: "uptime".into(),
+                description: "load".into(),
+            }],
+        );
+        plan.steps[0].result = Some("Exit 0\nload 2.1 token=private".into());
+        plan.advance();
+        plan.ai_summarized = true;
+        let prompt = plan.summary_prompt();
+        turn.inline_plan = Some(plan);
+        turn.streaming_text = "unfinished".into();
+        turn.fail_request("interrupted".into());
+        assert_eq!(turn.tool_count(), 0);
+        assert_eq!(turn.begin_answer_retry().as_deref(), Some(prompt.as_str()));
+        assert!(prompt.contains("load 2.1") && !prompt.contains("private"));
+        assert!(turn.error.is_none() && turn.streaming_text.is_empty());
+        assert_eq!(turn.status, TurnStatus::Summarizing);
+        assert_eq!(turn.inline_plan.unwrap().phase, PlanPhase::Completed);
+    }
+
+    #[test]
     fn build_llm_history_keeps_active_tool_outputs_without_dropping_context() {
         let mut turn = Turn::new_user_turn(
             "check host".into(),
@@ -789,6 +873,7 @@ mod tests {
             text: "Running structured check first.".into(),
         });
         turn.steps.push(TurnStep::Tool(ToolRun {
+            native_call: None,
             id: Uuid::new_v4(),
             tool_name: "check_server".into(),
             title: "结构化体检".into(),
@@ -827,6 +912,7 @@ mod tests {
                 text: "排查".repeat(400),
             });
             turn.steps.push(TurnStep::Tool(ToolRun {
+                native_call: None,
                 id: Uuid::new_v4(),
                 tool_name: "read_file".into(),
                 title: "Inspect logs".into(),
@@ -879,6 +965,7 @@ mod tests {
             AiExecutionChannel::BackgroundSsh,
         );
         turn.steps.push(TurnStep::Tool(ToolRun {
+            native_call: None,
             id: Uuid::new_v4(),
             tool_name: "exec_command".into(),
             title: "logs".into(),

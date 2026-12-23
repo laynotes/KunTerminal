@@ -1,16 +1,20 @@
 //! The editor owns the text. Copilot receives only the path and account until
 //! the user explicitly attaches an excerpt. The file identity is fixed per turn.
+use gpui_kit::Anchor;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{SelectableText, TestSupportExt};
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Icon, tooltip::Tooltip};
 use gpui_kit::{AnyElement, App, Context, Window, div, prelude::*, px};
 use kun_core::ai::{SwitchActionInfo, redact, validate_ai_file_path};
 use kun_proto::Connection;
 
-use super::{AiHost, AiPanel, ai_error};
+use super::{AiHost, AiPanel, ai_error, ai_notice};
 use crate::app::ide::IdeState;
 use crate::i18n::tr;
 use crate::theme::KunTheme;
-use crate::views::controls::small_icon_button;
+use crate::views::controls::{micro_button, small_icon_button};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FileTarget {
@@ -63,11 +67,21 @@ pub(super) struct FileContext {
 impl FileContext {
     pub(super) fn chip_label(&self) -> String {
         let name = if self.label.chars().count() > 44 {
-            format!("{}…", self.label.chars().take(43).collect::<String>())
+            // Keep both the filename and the line range/truncation indicator.
+            let tail = self.label.char_indices().rev().nth(21).unwrap().0;
+            format!(
+                "{}…{}",
+                self.label.chars().take(21).collect::<String>(),
+                &self.label[tail..]
+            )
         } else {
             self.label.clone()
         };
         format!("{} · {}", name, self.target.user)
+    }
+
+    pub(super) fn has_excerpt(&self) -> bool {
+        self.excerpt.is_some()
     }
 
     pub(super) fn append_to(&self, context: &mut String) {
@@ -123,20 +137,34 @@ impl AiPanel {
         file.excerpt = Some(redact(&snippet));
         self.copilot.ide_attachment = Some(file);
         self.file_dismissed = false;
-        self.copilot.input.update(cx, |input, cx| {
-            let draft = input.value();
-            let next = if draft.trim().is_empty() {
-                prompt.to_owned()
-            } else if draft.trim_end().ends_with(prompt) {
-                draft.to_string()
-            } else {
-                format!("{draft}\n{prompt}")
-            };
-            input.set_value(next, window, cx);
-        });
+        if !prompt.is_empty() {
+            self.copilot.input.update(cx, |input, cx| {
+                let draft = input.value();
+                if draft.trim().is_empty() {
+                    input.set_value(prompt.to_owned(), window, cx);
+                } else if !draft.trim_end().ends_with(prompt) {
+                    input.set_value(format!("{draft}\n{prompt}"), window, cx);
+                }
+            });
+        }
+        self.copilot.sub_drawer = None;
         self.copilot.autocomplete = None;
+        self.copilot.autocomplete_index = 0;
+        self.copilot.error = None;
+        self.copilot.notice = Some(ai_notice(tr("代码片段已附加，点击附件可预览。"), cx));
         self.focus_ai_input(window, cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ide_draft_for_test(&self, cx: &App) -> (String, Option<String>) {
+        (
+            self.copilot.input.read(cx).value().to_string(),
+            self.copilot
+                .ide_attachment
+                .as_ref()
+                .and_then(|f| f.excerpt.clone()),
+        )
     }
 
     pub(super) fn current_file_context(&self) -> Option<&FileContext> {
@@ -155,37 +183,105 @@ impl AiPanel {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let file = self.current_file_context()?;
-        let tip = if file.excerpt.is_some() {
-            tr("已附加代码片段")
+        let chip_width = (width - 56.).max(130.);
+        let contents = if let Some(excerpt) = &file.excerpt {
+            let text = excerpt.clone();
+            let caption = file.label.clone();
+            let theme = theme.clone();
+            let trigger = micro_button("ai-preview-file", file.chip_label())
+                .ghost()
+                .icon(IconName::FileCode)
+                .px(px(5.))
+                .max_w(px(chip_width - 26.))
+                .text_color(theme.accent_text())
+                .tooltip(format!(
+                    "{} · {}\n{}",
+                    tr("预览附件"),
+                    file.target.user,
+                    file.path
+                ));
+            Popover::new("ai-file-popover")
+                .appearance(false)
+                .anchor(Anchor::BottomLeft)
+                .offset(px(6.))
+                .trigger(trigger)
+                .content(move |_, window, _| {
+                    let limit = (f32::from(window.viewport_size().height) * 0.42).min(320.);
+                    div()
+                        .id("ai-file-preview")
+                        .w(px((width - 26.).clamp(260., 490.)))
+                        .flex()
+                        .flex_col()
+                        .gap(px(7.))
+                        .p(px(10.))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.line)
+                        .rounded(px(9.))
+                        .shadow_lg()
+                        .text_xs()
+                        .text_color(theme.text)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(div().min_w_0().flex_1().truncate().child(caption.clone()))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(theme.secondary_text())
+                                        .child(format!("{} B / 8 KiB", text.len())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("ai-file-preview-text")
+                                .max_h(px(limit))
+                                .overflow_y_scroll()
+                                .bg(theme.canvas)
+                                .rounded(px(5.))
+                                .p(px(8.))
+                                .font_family("monospace")
+                                .text_size(px(11.5))
+                                .child(SelectableText::new("excerpt", text.clone())),
+                        )
+                        .test_support()
+                })
+                .into_any_element()
         } else {
-            tr("仅引用路径和文件用户")
+            let details = format!(
+                "{} · {}\n{}",
+                tr("仅引用路径和文件用户"),
+                file.target.user,
+                file.path
+            );
+            div()
+                .id("ai-file-path")
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap(px(4.))
+                .pl(px(5.))
+                .tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx))
+                .child(Icon::new(IconName::File).size(px(12.)).flex_shrink_0())
+                .child(div().min_w_0().truncate().child(file.chip_label()))
+                .into_any_element()
         };
-        let details = format!("{} · {}\n{}", tip, file.target.user, file.path);
         Some(
             div()
                 .id("ai-file-reference")
-                .tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx))
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .pl(px(7.))
-                .pr(px(3.))
+                .gap(px(2.))
+                .px(px(3.))
                 .py(px(1.))
-                .max_w(px((width - 56.).max(130.)))
+                .max_w(px(chip_width))
                 .rounded_full()
                 .bg(theme.primary_soft)
                 .text_color(theme.accent_text())
                 .text_size(px(10.5))
-                .child(
-                    Icon::new(if file.excerpt.is_some() {
-                        IconName::FileCode
-                    } else {
-                        IconName::File
-                    })
-                    .size(px(12.))
-                    .flex_shrink_0(),
-                )
-                .child(div().min_w_0().truncate().child(file.chip_label()))
+                .child(contents)
                 .child(
                     small_icon_button("ai-clear-file", IconName::X, tr("移除文件引用")).on_click(
                         cx.listener(|panel, _, _, cx| {
@@ -245,6 +341,18 @@ mod tests {
                     .copilot
                     .input
                     .update(cx, |v, cx| v.set_value("draft", window, cx));
+                panel.attach_ide_snippet(
+                    host("first", cx),
+                    "",
+                    "first · L1".into(),
+                    "1 | text".into(),
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    panel.ide_draft_for_test(cx),
+                    ("draft".to_owned(), Some("1 | text".into()))
+                );
                 panel.attach_ide_snippet(
                     host("first", cx),
                     "explain",

@@ -330,12 +330,6 @@ impl KunTerminalApp {
         self.persist_provider(next, None, window, cx);
     }
 
-    fn toggle_local_cli_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut next = cx.global::<AiProviders>().current.clone();
-        next.local_cli_mcp = !next.local_cli_mcp;
-        self.persist_provider(next, None, window, cx);
-    }
-
     fn import_knowledge_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -870,60 +864,10 @@ fn render_local_provider(
         theme,
     ));
     body = body.child(local_presets(command.trim(), catalog, app, theme));
-    // Local CLI MCP auto-mount switch
-    let mcp_mounted = catalog.current.local_cli_mcp;
     body = body.child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .p(px(10.0))
-            .rounded(px(7.0))
-            .border_1()
-            .border_color(if mcp_mounted {
-                theme.primary
-            } else {
-                theme.line_soft
-            })
-            .bg(if mcp_mounted {
-                theme.primary_soft
-            } else {
-                theme.canvas
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("本地 CLI 自动挂载 KunTerminal MCP")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.secondary_text())
-                            .child(tr(
-                                "使用 Claude Code 等本地 CLI 时自动注入内置 MCP 服务，复用提权动作与审批策略。",
-                            )),
-                    ),
-            )
-            .child(action_button(
-                toggle_button(
-                    "toggle-local-cli-mcp",
-                    if mcp_mounted { tr("已开启") } else { tr("已关闭") },
-                    mcp_mounted,
-                    theme,
-                )
-                .disabled(catalog.saving),
-                app,
-                |app, window, cx| app.toggle_local_cli_mcp(window, cx),
-            )),
+        div().text_xs().text_color(theme.secondary_text()).child(tr(
+            "本地 CLI 生成回答和工具请求。KunTerminal 按 AI 面板的权限和通道执行，无需配置 MCP。",
+        )),
     );
     if let Some(option) = selected_local.cloned() {
         if !option.models.is_empty() {
@@ -1984,7 +1928,7 @@ fn render_channel_and_audit(
         .p(px(14.0))
         .gap(px(8.0))
         .child(section_header(
-            tr("执行通道与自主提权策略（与 MCP 统一治理）"),
+            tr("内置工具的执行通道与提权策略"),
             IconName::ShieldAlert,
             theme,
         ).child(investigation::switch_view(app, false)))
@@ -1993,7 +1937,7 @@ fn render_channel_and_audit(
                 .text_xs()
                 .text_color(theme.secondary_text())
                 .child(tr(
-                    "AI 与 MCP 共用后台 SSH/SFTP 通道，提权口令仅在桌面端注入。启用生产保护后，生产主机的变更和提权均需确认。",
+                    "内置 AI 独立审批和审计，不继承外部 MCP 权限。提权口令仅在桌面端注入。启用生产保护后，生产主机的变更和提权均需确认。",
                 )),
         )
         .child(

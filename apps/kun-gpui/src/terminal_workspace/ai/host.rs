@@ -209,6 +209,9 @@ impl AiPanel {
         if self.host.scope == state.active_scope {
             return;
         }
+        if let Some(active) = state.executions.get_mut(&state.active_scope) {
+            active.advance_queue = false;
+        }
         let previous = std::mem::replace(&mut state.active_scope, self.host.scope.clone());
         if previous.is_empty() {
             return;
@@ -217,6 +220,7 @@ impl AiPanel {
             previous,
             SavedScopeState {
                 turns: std::mem::take(&mut state.turns),
+                outbox: std::mem::take(&mut state.outbox),
                 pending_action: state.pending_action.take(),
                 pending_turn_id: state.pending_turn_id.take(),
                 session_allow_ro_priv: state.session_allow_ro_priv.take(),
@@ -234,6 +238,7 @@ impl AiPanel {
             .remove(&state.active_scope)
             .unwrap_or_default();
         state.turns = restored.turns;
+        state.outbox = restored.outbox;
         state.pending_action = restored.pending_action;
         state.pending_turn_id = restored.pending_turn_id;
         state.session_allow_ro_priv = restored.session_allow_ro_priv;
