@@ -508,6 +508,7 @@ impl TerminalWorkspace {
         if self.has_active_ssh_pane(cx) {
             self.port_forwards.clear_selected_connection();
         }
+        self.sync_ai_scope(cx);
     }
 
     pub fn focus_active_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {

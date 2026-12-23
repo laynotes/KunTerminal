@@ -1,6 +1,8 @@
 mod local_cli;
+pub mod tools;
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -14,12 +16,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::CoreError;
-use local_cli::call_cli;
+use local_cli::{call_cli, call_cli_stream};
 
 pub use local_cli::{
     LOCAL_CLI_PRESETS, LocalCliModel, LocalCliOption, local_cli_supports_images,
     preferred_local_cli, start_cli_detection, start_cli_discovery, start_cli_model_enrichment,
     start_fast_cli_discovery,
+};
+pub use tools::{
+    AiExecutionChannel, AiPolicyMode, AiToolCall, AiToolResult, BUILTIN_SKILLS, BuiltinSkill,
+    KnowledgeHit, SwitchActionInfo, ToolApprovalDecision, available_switch_actions,
+    compute_unified_diff, dangerous_command, evaluate_tool_policy, extract_search_terms,
+    match_knowledge_docs, start_execute_tool, start_probe_host_profile, start_read_file_preview,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -77,17 +85,30 @@ pub struct SuggestedCommand {
     pub description: String,
 }
 
+#[derive(Clone, Debug, Default)]
 pub struct Reply {
     pub text: String,
     pub commands: Vec<SuggestedCommand>,
+    pub tool_calls: Vec<AiToolCall>,
 }
 
+#[derive(Clone, Debug)]
+pub enum StreamEvent {
+    Delta(String),
+    Done(Reply),
+    Error(String),
+}
+
+#[derive(Default)]
 pub struct ChatRequest {
     pub history: Vec<Message>,
     pub prompt: String,
     pub context: String,
     pub instructions: String,
     pub attachments: Vec<Attachment>,
+    pub enable_tools: bool,
+    pub allow_privilege_escalation: bool,
+    pub has_ssh_connection: bool,
 }
 
 pub async fn chat(provider: AIProviderSettings, request: ChatRequest) -> Result<Reply, CoreError> {
@@ -112,6 +133,53 @@ pub fn start_chat(
     request: ChatRequest,
 ) -> Result<tokio::task::JoinHandle<Result<Reply, CoreError>>, CoreError> {
     Ok(crate::ssh::ssh_runtime()?.spawn(chat(provider, request)))
+}
+
+/// Start a streaming chat / ReAct turn, emitting live `StreamEvent::Delta` chunks
+/// followed by a final `StreamEvent::Done(Reply)` or `StreamEvent::Error(String)`.
+pub fn start_chat_stream(
+    provider: AIProviderSettings,
+    request: ChatRequest,
+) -> Result<(tokio::task::AbortHandle, async_channel::Receiver<StreamEvent>), CoreError> {
+    let (tx, rx) = async_channel::unbounded();
+    let handle = crate::ssh::ssh_runtime()?.spawn(async move {
+        let res = if provider.mode.trim().eq_ignore_ascii_case("openai") {
+            let api = active_api(&provider).into_owned();
+            match request_timeout(&api, TIMEOUT) {
+                Ok(timeout) => {
+                    match tokio::time::timeout(
+                        timeout,
+                        call_api_stream(&provider, &api, request, &tx),
+                    )
+                    .await
+                    {
+                        Ok(inner) => inner,
+                        Err(_) => Err(ai_error("AI 请求超时。")),
+                    }
+                }
+                Err(err) => Err(err),
+            }
+        } else {
+            match tokio::time::timeout(TIMEOUT, call_cli_stream(provider, request, &tx)).await {
+                Ok(Ok(body)) => {
+                    let mut reply = parse_reply(&body);
+                    reply.text = redact(&reply.text);
+                    Ok(reply)
+                }
+                Ok(Err(err)) => Err(err),
+                Err(_) => Err(ai_error("AI 请求超过 90 秒。")),
+            }
+        };
+        match res {
+            Ok(reply) => {
+                let _ = tx.send(StreamEvent::Done(reply)).await;
+            }
+            Err(err) => {
+                let _ = tx.send(StreamEvent::Error(err.to_string())).await;
+            }
+        }
+    });
+    Ok((handle.abort_handle(), rx))
 }
 
 fn messages(request: ChatRequest) -> Vec<Value> {
@@ -438,6 +506,214 @@ async fn call_api(
         .join("\n"))
 }
 
+async fn call_api_stream(
+    provider: &AIProviderSettings,
+    api: &AiApiProvider,
+    request: ChatRequest,
+    sink: &async_channel::Sender<StreamEvent>,
+) -> Result<Reply, CoreError> {
+    if !request.attachments.is_empty() && !api.multi_modal {
+        return Err(ai_error("请先在当前提供商设置中开启「多模态」再发送图片。"));
+    }
+    if provider.openai_model.trim().is_empty() {
+        return Err(ai_error("请在 AI 设置填写模型和 API Key。"));
+    }
+    let url = chat_completions_url(&api.base_url);
+    let uri = parse_http_uri(&url)?;
+    let mut headers = request_headers(&uri, api)?;
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
+    headers.insert(
+        header::ACCEPT,
+        header::HeaderValue::from_static("text/event-stream, application/json"),
+    );
+    let client = build_http_client()?;
+    let enable_tools = request.enable_tools;
+    let allow_priv = request.allow_privilege_escalation;
+    let has_ssh = request.has_ssh_connection;
+    let mut payload = serde_json::Map::new();
+    payload.insert("model".into(), json!(provider.openai_model.trim()));
+    payload.insert("messages".into(), json!(messages(request)));
+    payload.insert("stream".into(), json!(true));
+    if enable_tools {
+        payload.insert(
+            "tools".into(),
+            json!(tools::openai_tool_definitions(allow_priv, has_ssh)),
+        );
+    }
+    if let Some(effort) = normalize_reasoning_effort(&provider.reasoning_effort) {
+        let api_effort = match effort {
+            "xhigh" | "max" => "high",
+            other => other,
+        };
+        payload.insert("reasoning_effort".into(), json!(api_effort));
+    }
+    let body = Value::Object(payload).to_string();
+    let mut http_req = Request::post(uri)
+        .body(Full::new(Bytes::from(body)))
+        .map_err(|_| ai_error("无法创建 AI 请求。"))?;
+    *http_req.headers_mut() = headers;
+    let response = client
+        .request(http_req)
+        .await
+        .map_err(|err| ai_error(format!("连接 AI 服务失败：{err}")))?;
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    if !status.is_success() {
+        let raw = Limited::new(response.into_body(), RESPONSE_LIMIT)
+            .collect()
+            .await
+            .map_err(|_| ai_error("读取 AI 回复失败或回复超限。"))?
+            .to_bytes();
+        let error = serde_json::from_slice::<Value>(&raw)
+            .ok()
+            .map(|parsed| provider_error_detail(api, &parsed))
+            .unwrap_or_default();
+        return Err(ai_error(format!("AI 请求失败（HTTP {status}）。{error}")));
+    }
+
+    // Fallback: some OpenAI-compatible gateways ignore stream=true and return application/json.
+    if content_type.contains("application/json") {
+        let raw = Limited::new(response.into_body(), RESPONSE_LIMIT)
+            .collect()
+            .await
+            .map_err(|_| ai_error("读取 AI 回复失败或回复超限。"))?
+            .to_bytes();
+        let parsed: Value = serde_json::from_slice(&raw)
+            .map_err(|_| ai_error(format!("AI 服务返回无效数据（HTTP {status}）。")))?;
+        return Ok(extract_non_stream_reply(&parsed));
+    }
+
+    let mut body = response.into_body();
+    let mut line_buf = String::new();
+    let mut total_bytes = 0usize;
+    let mut accumulated_text = String::new();
+    let mut tool_acc: BTreeMap<usize, (String, String)> = BTreeMap::new();
+    let mut saw_sse_data = false;
+    let mut raw_fallback = String::new();
+
+    while let Some(frame_res) = body.frame().await {
+        let frame = frame_res.map_err(|_| ai_error("读取 AI 流式回复失败。"))?;
+        let Ok(chunk) = frame.into_data() else {
+            continue;
+        };
+        total_bytes += chunk.len();
+        if total_bytes > RESPONSE_LIMIT {
+            return Err(ai_error("读取 AI 回复失败或回复超限。"));
+        }
+        let piece = String::from_utf8_lossy(&chunk);
+        if !saw_sse_data && raw_fallback.len() < 64 * 1024 {
+            raw_fallback.push_str(&piece);
+        }
+        line_buf.push_str(&piece);
+        while let Some(nl) = line_buf.find('\n') {
+            let line = line_buf[..nl].trim().to_owned();
+            line_buf.drain(..=nl);
+            if line.is_empty() || line.starts_with(':') {
+                continue;
+            }
+            let Some(data) = line
+                .strip_prefix("data:")
+                .map(str::trim)
+            else {
+                continue;
+            };
+            saw_sse_data = true;
+            if data == "[DONE]" {
+                break;
+            }
+            let Ok(chunk_json) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            if let Some(delta) = chunk_json.pointer("/choices/0/delta") {
+                if let Some(text) = delta.get("content").and_then(Value::as_str)
+                    && !text.is_empty()
+                {
+                    accumulated_text.push_str(text);
+                    let _ = sink.try_send(StreamEvent::Delta(redact(text)));
+                }
+                if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                    for tc in calls {
+                        let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let entry = tool_acc.entry(idx).or_default();
+                        if let Some(name) = tc.pointer("/function/name").and_then(Value::as_str) {
+                            entry.0.push_str(name);
+                        }
+                        if let Some(args) =
+                            tc.pointer("/function/arguments").and_then(Value::as_str)
+                        {
+                            entry.1.push_str(args);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !saw_sse_data && !raw_fallback.trim().is_empty() {
+        if let Ok(parsed) = serde_json::from_str::<Value>(&raw_fallback) {
+            return Ok(extract_non_stream_reply(&parsed));
+        }
+    }
+
+    let mut reply = parse_reply(&accumulated_text);
+    reply.text = redact(&reply.text);
+    for (_, (name, args)) in tool_acc {
+        if let Some(call) = tools::parse_openai_tool_call(name.trim(), args.trim()) {
+            reply.tool_calls.push(call);
+        }
+    }
+    Ok(reply)
+}
+
+fn extract_non_stream_reply(parsed: &Value) -> Reply {
+    let text_raw = parsed
+        .pointer("/choices/0/message/content")
+        .map(|content| {
+            if let Some(s) = content.as_str() {
+                s.to_owned()
+            } else {
+                content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.get("text")?.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        })
+        .unwrap_or_default();
+    let mut reply = parse_reply(&text_raw);
+    reply.text = redact(&reply.text);
+    if let Some(calls) = parsed
+        .pointer("/choices/0/message/tool_calls")
+        .and_then(Value::as_array)
+    {
+        for tc in calls {
+            let name = tc
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let args = tc
+                .pointer("/function/arguments")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if let Some(call) = tools::parse_openai_tool_call(name.trim(), args.trim()) {
+                reply.tool_calls.push(call);
+            }
+        }
+    }
+    reply
+}
+
 pub fn parse_models_response(body: &[u8]) -> Result<Vec<String>, CoreError> {
     let parsed: Value =
         serde_json::from_slice(body).map_err(|_| ai_error("模型列表返回无效 JSON。"))?;
@@ -571,11 +847,28 @@ fn parse_reply(body: &str) -> Reply {
                 })
             })
             .collect();
-        Reply { text, commands }
+        let mut tool_calls = Vec::new();
+        if let Some(arr) = parsed.get("tool_calls").and_then(Value::as_array) {
+            for item in arr.iter().take(8) {
+                if let Ok(call) = serde_json::from_value::<AiToolCall>(item.clone()) {
+                    tool_calls.push(call);
+                }
+            }
+        } else if let Some(single) = parsed.get("tool_call")
+            && let Ok(call) = serde_json::from_value::<AiToolCall>(single.clone())
+        {
+            tool_calls.push(call);
+        }
+        Reply {
+            text,
+            commands,
+            tool_calls,
+        }
     } else {
         Reply {
             text: body.trim().to_owned(),
             commands: Vec::new(),
+            tool_calls: Vec::new(),
         }
     }
 }
@@ -812,6 +1105,7 @@ mod tests {
             context: String::new(),
             instructions: String::new(),
             attachments: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(chat(settings, request).await.unwrap().text, "ok");
         server.await.unwrap();

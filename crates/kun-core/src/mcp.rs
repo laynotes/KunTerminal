@@ -1,9 +1,9 @@
 //! The stdio child speaks MCP. Only the running desktop can authorize requests,
 //! read saved profiles, ask for approval, or start an SSH connection.
-mod files;
+pub(crate) mod files;
 mod ipc;
 mod live;
-mod policy;
+pub(crate) mod policy;
 mod prepare;
 mod protocol;
 mod upload;

@@ -85,7 +85,7 @@ fn bounded_text(data: &[u8], limit: usize, size: u64) -> Result<(&str, bool)> {
     Ok((&valid[..valid.floor_char_boundary(limit)], truncated))
 }
 
-pub(super) async fn read(
+pub(crate) async fn read(
     route: SavedSshRoute,
     known_hosts: &Path,
     remote: &str,
@@ -136,7 +136,7 @@ pub(super) async fn read(
     result
 }
 
-pub(super) async fn write(
+pub(crate) async fn write(
     route: SavedSshRoute,
     known_hosts: &Path,
     remote: &str,
@@ -170,7 +170,7 @@ pub(super) async fn write(
     }))
 }
 
-pub(super) async fn list(
+pub(crate) async fn list(
     route: SavedSshRoute,
     known_hosts: &Path,
     path: &str,

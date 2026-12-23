@@ -24,7 +24,6 @@ use crate::views::controls::{
 use super::super::TerminalWorkspace;
 
 const RAIL_WIDTH: f32 = 52.0;
-const PANEL_MAX_WIDTH: f32 = 400.0;
 const BODY_HEIGHT: f32 = 280.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -380,12 +379,17 @@ impl ModelPicker {
         app: &WeakEntity<KunTerminalApp>,
         theme: &KunTheme,
         working: bool,
+        drawer_width: f32,
         cx: &mut Context<TerminalWorkspace>,
     ) -> AnyElement {
-        let (label, brand, saving, tooltip) = {
+        let (label, effort_badge, brand, saving, tooltip) = {
             let catalog = cx.global::<AiProviders>();
+            let effort = normalize_reasoning_effort(&catalog.current.reasoning_effort)
+                .filter(|_| catalog.supports_effort())
+                .map(effort_short_label);
             (
                 catalog.label(),
+                effort,
                 catalog.active_brand(),
                 catalog.saving,
                 trigger_tooltip(catalog),
@@ -394,13 +398,13 @@ impl ModelPicker {
         let trigger = Button::new(
             NativeButton::new("ai-provider")
                 .xsmall()
-                .w_full()
                 .h(px(28.0))
-                .px(px(8.0))
-                .rounded(px(6.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .px(px(7.0))
+                .rounded(px(8.0))
+                .font_weight(FontWeight::MEDIUM)
                 .accessibility_label(label.clone()),
         )
+        .ghost()
         .dropdown_caret(true)
         .tooltip(tooltip)
         .disabled(working || saving)
@@ -410,17 +414,24 @@ impl ModelPicker {
                 .flex()
                 .items_center()
                 .min_w_0()
-                .flex_1()
+                .max_w(px((drawer_width - 156.0).max(110.0)))
                 .gap(px(5.0))
                 .when(!saving, |el| {
                     el.child(brand_icon(brand, px(14.0), theme).flex_shrink_0())
                 })
-                .child(div().min_w_0().truncate().child(label)),
+                .child(div().min_w_0().truncate().child(label))
+                .when_some(effort_badge, |el, eff| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .text_color(theme.secondary_text())
+                            .child(eff),
+                    )
+                }),
         );
         if working {
             return div()
-                .w_full()
-                .max_w(px(236.0))
                 .min_w_0()
                 .child(trigger)
                 .into_any_element();
@@ -434,13 +445,13 @@ impl ModelPicker {
         let theme = theme.clone();
         let locked = working;
         let trigger_style = {
-            let mut s = div().w_full().min_w_0();
+            let mut s = div().min_w_0();
             s.style().clone()
         };
 
         let popover = Popover::new("ai-model-picker")
             .appearance(false)
-            .anchor(Anchor::BottomLeft)
+            .anchor(Anchor::BottomRight)
             .offset(px(6.0))
             .trigger_style(trigger_style)
             .track_focus(&focus)
@@ -482,7 +493,8 @@ impl ModelPicker {
                 let popover = cx.weak_entity();
                 let theme = &theme;
                 let viewport = window.viewport_size();
-                let panel_width = px(PANEL_MAX_WIDTH).min(viewport.width - px(24.0));
+                let panel_width = px((drawer_width - 24.0).clamp(276.0, 560.0))
+                    .min(viewport.width - px(24.0));
                 let selected_key = workspace
                     .read_with(cx, |workspace, _| {
                         workspace.copilot.model_picker.selected_provider.clone()

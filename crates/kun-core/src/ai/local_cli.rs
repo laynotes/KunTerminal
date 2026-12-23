@@ -13,7 +13,7 @@ use tokio::process::{ChildStderr, Command};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-use super::{ChatRequest, RESPONSE_LIMIT, ai_error, messages, redact};
+use super::{ChatRequest, RESPONSE_LIMIT, StreamEvent, ai_error, messages, redact};
 use crate::CoreError;
 
 const STDERR_LIMIT: usize = 16 * 1024;
@@ -1070,24 +1070,54 @@ pub(super) async fn call_cli(
     provider: AIProviderSettings,
     request: ChatRequest,
 ) -> Result<String, CoreError> {
+    call_cli_inner(provider, request, None).await
+}
+
+pub(super) async fn call_cli_stream(
+    provider: AIProviderSettings,
+    request: ChatRequest,
+    sink: &async_channel::Sender<StreamEvent>,
+) -> Result<String, CoreError> {
+    call_cli_inner(provider, request, Some(sink)).await
+}
+
+async fn call_cli_inner(
+    provider: AIProviderSettings,
+    request: ChatRequest,
+    sink: Option<&async_channel::Sender<StreamEvent>>,
+) -> Result<String, CoreError> {
     if !request.attachments.is_empty() && !local_cli_supports_images(&provider.local_command) {
         return Err(ai_error("当前本地 CLI 不支持图片输入。"));
     }
     let cli = resolve_cli(&provider.local_command, false).await?;
-    complete_local(
+    complete_local_inner(
         cli,
         &provider.local_model,
         &provider.reasoning_effort,
+        provider.local_cli_mcp,
         request,
+        sink,
     )
     .await
 }
 
+#[cfg(test)]
 async fn complete_local(
+    cli: LocalCli,
+    model: &str,
+    effort: &str,
+    request: ChatRequest,
+) -> Result<String, CoreError> {
+    complete_local_inner(cli, model, effort, false, request, None).await
+}
+
+async fn complete_local_inner(
     mut cli: LocalCli,
     model: &str,
     effort: &str,
+    mount_mcp: bool,
     mut request: ChatRequest,
+    sink: Option<&async_channel::Sender<StreamEvent>>,
 ) -> Result<String, CoreError> {
     let attachments = std::mem::take(&mut request.attachments);
     let mut content = messages(request)
@@ -1118,7 +1148,14 @@ async fn complete_local(
         .as_ref()
         .map(|files| files.paths.as_slice())
         .unwrap_or_default();
-    prepare_arguments_with_options(&cli.executable, &mut cli.arguments, paths, model, effort);
+    let _mcp_guard = prepare_arguments_with_mcp(
+        &cli.executable,
+        &mut cli.arguments,
+        paths,
+        model,
+        effort,
+        mount_mcp,
+    );
     let stdin_content = if tool_name(&cli.executable).eq_ignore_ascii_case("agy")
         && !has_flag(&cli.arguments, &["-p", "--print", "--prompt"])
     {
@@ -1127,7 +1164,7 @@ async fn complete_local(
     } else {
         content
     };
-    run_cli(cli, stdin_content).await
+    run_cli_with_sink(cli, stdin_content, sink).await
 }
 
 fn has_flag(args: &[String], names: &[&str]) -> bool {
@@ -1200,6 +1237,45 @@ fn agy_allowed_efforts(base_model: &str) -> Vec<String> {
 #[cfg(test)]
 fn prepare_arguments(executable: &Path, args: &mut Vec<String>, images: &[PathBuf]) {
     prepare_arguments_with_options(executable, args, images, "", "");
+}
+
+struct TempMcpFile(Option<PathBuf>);
+impl Drop for TempMcpFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn prepare_arguments_with_mcp(
+    executable: &Path,
+    args: &mut Vec<String>,
+    images: &[PathBuf],
+    model: &str,
+    effort: &str,
+    mount_mcp: bool,
+) -> TempMcpFile {
+    prepare_arguments_with_options(executable, args, images, model, effort);
+    if !mount_mcp {
+        return TempMcpFile(None);
+    }
+    let name = tool_name(executable).to_ascii_lowercase();
+    if name == "claude"
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(json) = super::tools::local_mcp_config_json(&exe)
+    {
+        let path = std::env::temp_dir().join(format!(
+            "kunterminal-mcp-{}.json",
+            uuid::Uuid::new_v4().simple()
+        ));
+        if std::fs::write(&path, json).is_ok() {
+            args.push("--mcp-config".into());
+            args.push(path.to_string_lossy().into_owned());
+            return TempMcpFile(Some(path));
+        }
+    }
+    TempMcpFile(None)
 }
 
 fn prepare_arguments_with_options(
@@ -1340,11 +1416,20 @@ enum CliRunError {
     Other(CoreError),
 }
 
+#[cfg(test)]
 async fn run_cli(cli: LocalCli, content: String) -> Result<String, CoreError> {
+    run_cli_with_sink(cli, content, None).await
+}
+
+async fn run_cli_with_sink(
+    cli: LocalCli,
+    content: String,
+    sink: Option<&async_channel::Sender<StreamEvent>>,
+) -> Result<String, CoreError> {
     let is_agy = tool_name(&cli.executable).eq_ignore_ascii_case("agy");
     let max_attempts: usize = if is_agy { 4 } else { 1 };
     for attempt in 1..=max_attempts {
-        match run_cli_once(&cli, &content).await {
+        match run_cli_once(&cli, &content, sink).await {
             Ok(reply) => return Ok(reply),
             Err(CliRunError::ExitFailure {
                 stderr,
@@ -1369,7 +1454,11 @@ async fn run_cli(cli: LocalCli, content: String) -> Result<String, CoreError> {
     Err(ai_error("本地 CLI 执行失败。"))
 }
 
-async fn run_cli_once(cli: &LocalCli, content: &str) -> Result<String, CliRunError> {
+async fn run_cli_once(
+    cli: &LocalCli,
+    content: &str,
+    sink: Option<&async_channel::Sender<StreamEvent>>,
+) -> Result<String, CliRunError> {
     let mut command = Command::new(&cli.executable);
     configure_local_cli_command(&mut command, &cli.executable);
     command
@@ -1393,11 +1482,7 @@ async fn run_cli_once(cli: &LocalCli, content: &str) -> Result<String, CliRunErr
         )))
     })?;
     let stdin = child.stdin.take();
-    let mut output = child
-        .stdout
-        .take()
-        .expect("piped stdout")
-        .take(RESPONSE_LIMIT as u64 + 1);
+    let mut output = child.stdout.take().expect("piped stdout");
     let errors = child.stderr.take().expect("piped stderr");
     let mut stdout = Vec::new();
     let (write, (), stderr) = tokio::try_join!(
@@ -1410,12 +1495,36 @@ async fn run_cli_once(cli: &LocalCli, content: &str) -> Result<String, CliRunErr
             Ok::<std::io::Result<()>, CliRunError>(result)
         },
         async {
-            output
-                .read_to_end(&mut stdout)
-                .await
-                .map_err(|err| CliRunError::Other(ai_error(err.to_string())))?;
-            if stdout.len() > RESPONSE_LIMIT {
-                return Err(CliRunError::Other(ai_error("本地 CLI 的回复超限。")));
+            let mut buf = [0u8; 2048];
+            let mut emitted_len = 0usize;
+            loop {
+                let n = output
+                    .read(&mut buf)
+                    .await
+                    .map_err(|err| CliRunError::Other(ai_error(err.to_string())))?;
+                if n == 0 {
+                    break;
+                }
+                stdout.extend_from_slice(&buf[..n]);
+                if stdout.len() > RESPONSE_LIMIT {
+                    return Err(CliRunError::Other(ai_error("本地 CLI 的回复超限。")));
+                }
+                if let Some(tx) = sink {
+                    let slice = &stdout[emitted_len..];
+                    match std::str::from_utf8(slice) {
+                        Ok(valid) if !valid.is_empty() => {
+                            let _ = tx.try_send(StreamEvent::Delta(redact(valid)));
+                            emitted_len = stdout.len();
+                        }
+                        Err(err) if err.valid_up_to() > 0 => {
+                            if let Ok(valid) = std::str::from_utf8(&slice[..err.valid_up_to()]) {
+                                let _ = tx.try_send(StreamEvent::Delta(redact(valid)));
+                            }
+                            emitted_len += err.valid_up_to();
+                        }
+                        _ => {}
+                    }
+                }
             }
             Ok(())
         },
@@ -1574,6 +1683,7 @@ printf '%s\n' "$2"
             history: Vec::new(),
             instructions: String::new(),
             attachments: vec![attachment],
+            ..Default::default()
         };
         let reply = complete_local(cli, "", "", request).await.unwrap();
         let (path, content) = reply.split_once('\n').unwrap();

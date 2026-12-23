@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Direction, Point};
+use alacritty_terminal::index::{Column, Direction, Line, Point};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, TermMode, point_to_viewport, viewport_to_point};
@@ -169,6 +169,34 @@ impl AlacrittyEngine {
     pub fn scroll_position(&self) -> (usize, usize) {
         let grid = self.term.grid();
         (grid.display_offset(), grid.history_size())
+    }
+
+    /// Extract the most recent lines from scrollback + visible viewport,
+    /// bounded by both `max_lines` and `max_bytes`.
+    pub fn recent_text(&self, max_lines: usize, max_bytes: usize) -> String {
+        if self.cols == 0 || self.rows == 0 || max_lines == 0 || max_bytes == 0 {
+            return String::new();
+        }
+        let grid = self.term.grid();
+        let history = grid.history_size();
+        let total_available = history + self.rows;
+        let take = max_lines.min(total_available);
+        // Alacritty Grid indexes visible screen as Line(0)..Line(rows-1) and
+        // scrollback as Line(-1)..Line(-(history as i32)).
+        let end_line = (self.rows as i32) - 1;
+        let start_line = end_line - (take as i32) + 1;
+        let start_pt = Point::new(Line(start_line), Column(0));
+        let end_pt = Point::new(Line(end_line), Column(self.cols - 1));
+        let text = self.term.bounds_to_string(start_pt, end_pt);
+        let trimmed = text.trim_end();
+        if trimmed.len() <= max_bytes {
+            return trimmed.to_owned();
+        }
+        let mut start = trimmed.len().saturating_sub(max_bytes);
+        while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+            start += 1;
+        }
+        trimmed[start..].to_owned()
     }
 
     pub fn search_text(&self, text: &str) -> Vec<TerminalMatch> {

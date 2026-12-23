@@ -11,11 +11,14 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, PromptLevel, Role, SharedString,
-    WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, PathPromptOptions, PromptLevel, Role,
+    SharedString, WeakEntity, Window, div, prelude::*, px,
 };
 use kun_core::ConfigLoadResult;
-use kun_core::ai::{LOCAL_CLI_PRESETS, preferred_local_cli};
+use kun_core::ai::{
+    BUILTIN_SKILLS, LOCAL_CLI_PRESETS, match_knowledge_docs, preferred_local_cli,
+    start_probe_host_profile,
+};
 use kun_core::config::AiCollection;
 use kun_proto::{AIProviderSettings, AiApiProvider};
 use serde_json::{Value, json};
@@ -110,9 +113,13 @@ pub(crate) struct AiSettingsUi {
     command: Entity<InputState>,
     detecting_cli: bool,
     asset: Asset,
+    show_audit: bool,
     entry_id: Option<String>,
+    selected_builtin_skill: Option<String>,
+    search: Entity<InputState>,
     name: Entity<InputState>,
     text: Entity<EditorState>,
+    probing_host: Option<String>,
     message: Option<Timed<AiFeedback>>,
     pub(super) show_provider: bool,
     editing_asset: bool,
@@ -189,9 +196,16 @@ impl AiSettingsUi {
             settings.local_command.clone(),
             "留空自动检测，也可填写工具名或命令",
         );
-        let name = create(String::new(), "名称或连接 ID");
+        let name = create(String::new(), "名称");
+        let search = create(String::new(), "搜索或测试中文检索…");
         let text = cx.new(|cx| EditorState::new(window, cx));
         cx.subscribe(&name, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
@@ -212,9 +226,13 @@ impl AiSettingsUi {
             command,
             detecting_cli: false,
             asset: Asset::Skill,
+            show_audit: false,
             entry_id: None,
+            selected_builtin_skill: None,
+            search,
             name,
             text,
+            probing_host: None,
             message: None,
             show_provider: true,
             editing_asset: false,
@@ -290,6 +308,123 @@ impl KunTerminalApp {
         self.persist_provider(next, None, window, cx);
     }
 
+    fn toggle_local_cli_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut next = cx.global::<AiProviders>().current.clone();
+        next.local_cli_mcp = !next.local_cli_mcp;
+        self.persist_provider(next, None, window, cx);
+    }
+
+    fn import_knowledge_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("选择要导入的 Markdown 或文本知识文档").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = selection.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let read_res = cx
+                .background_executor()
+                .spawn(async move {
+                    let title = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "Imported Doc".into());
+                    let body = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                    Ok::<(String, String), String>((title, body))
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| match read_res {
+                Ok((title, body)) => {
+                    app.ai_settings.asset = Asset::Knowledge;
+                    app.ai_settings.entry_id = None;
+                    app.ai_settings.editing_asset = true;
+                    app.ai_settings
+                        .name
+                        .update(cx, |inp, cx| inp.set_value(title, window, cx));
+                    app.ai_settings
+                        .text
+                        .update(cx, |ed, cx| ed.set_value(body, window, cx));
+                    app.save_asset(false, window, cx);
+                }
+                Err(err) => {
+                    app.ai_settings.show_result(AiFeedback::Error(err), cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn probe_host_memory(&mut self, conn_id: String, host_name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ai_settings.probing_host.is_some() {
+            return;
+        }
+        let Ok(job) = start_probe_host_profile(conn_id.clone()) else {
+            return;
+        };
+        self.ai_settings.probing_host = Some(conn_id.clone());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = match job.await {
+                Ok(inner) => inner,
+                Err(err) => Err(err.to_string()),
+            };
+            let _ = this.update_in(cx, |app, _window, cx| {
+                app.ai_settings.probing_host = None;
+                match res {
+                    Ok(profile) => {
+                        let stamp = jiff::Timestamp::now().to_string();
+                        let save_res = app.config_store.update_ai_records(
+                            AiCollection::ServerMemory,
+                            |records| {
+                                if let Some(existing) = records
+                                    .iter_mut()
+                                    .find(|v| v["connectionId"].as_str() == Some(conn_id.as_str()))
+                                {
+                                    if let Some(facts) = existing["facts"].as_object_mut()
+                                        && let Some(probed) = profile.as_object()
+                                    {
+                                        for (k, v) in probed {
+                                            facts.insert(k.clone(), v.clone());
+                                        }
+                                    }
+                                    existing["updatedAt"] = json!(stamp);
+                                } else {
+                                    records.push(json!({
+                                        "connectionId": conn_id,
+                                        "host": host_name,
+                                        "facts": profile,
+                                        "updatedAt": stamp,
+                                    }));
+                                }
+                            },
+                        );
+                        match save_res {
+                            Ok(()) => {
+                                app.config_info = app.config_store.load_readonly();
+                                app.ai_settings
+                                    .show_result(AiFeedback::Success("已采集并保存主机系统画像"), cx);
+                            }
+                            Err(err) => {
+                                app.ai_settings
+                                    .show_result(AiFeedback::Error(err.to_string()), cx);
+                            }
+                        }
+                    }
+                    Err(err) => app.ai_settings.show_result(AiFeedback::Error(err), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn select_asset(
         &mut self,
         asset: Asset,
@@ -298,6 +433,7 @@ impl KunTerminalApp {
         cx: &mut Context<Self>,
     ) {
         self.ai_settings.asset = asset;
+        self.ai_settings.selected_builtin_skill = None;
         self.ai_settings.editing_asset = true;
         self.ai_settings.entry_id = record
             .as_ref()
@@ -440,59 +576,86 @@ pub(crate) fn render_ai_settings(
     theme: &KunTheme,
     cx: &App,
 ) -> AnyElement {
+    let skills_count = BUILTIN_SKILLS.len() + info.state.custom_ai_skills.len();
+    let kb_count = info.state.ai_knowledge_documents.len();
+    let mem_count = info.state.ai_server_memories.len();
+
     div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(14.0))
         .min_w_0()
+        // Unified underline tab bar (matches Settings | Activity MCP tab style)
         .child(
             div()
                 .flex()
                 .items_center()
-                .flex_wrap()
-                .gap(px(5.0))
-                .child(tab(
+                .gap(px(22.0))
+                .h(px(34.0))
+                .border_b_1()
+                .border_color(theme.line)
+                .child(underline_tab(
                     "ai-settings-provider",
-                    tr("模型服务"),
-                    IconName::Bot,
-                    form.show_provider,
+                    tr("模型服务").to_owned(),
+                    form.show_provider && !form.show_audit,
                     &app,
                     theme,
                     |app, _, cx| {
                         app.ai_settings.show_provider = true;
+                        app.ai_settings.show_audit = false;
                         app.ai_settings.message = None;
                         cx.notify();
                     },
                 ))
                 .children(
-                    [Asset::Skill, Asset::Knowledge, Asset::Memory].map(|asset| {
-                        let icon = match asset {
-                            Asset::Skill => IconName::Zap,
-                            Asset::Knowledge => IconName::BookOpen,
-                            Asset::Memory => IconName::Server,
-                        };
-                        tab(
+                    [
+                        (Asset::Skill, format!("{} ({skills_count})", tr("技能与模板"))),
+                        (Asset::Knowledge, format!("{} ({kb_count})", tr("知识文档"))),
+                        (Asset::Memory, format!("{} ({mem_count})", tr("主机记忆"))),
+                    ]
+                    .into_iter()
+                    .map(|(asset, label)| {
+                        underline_tab(
                             asset.label(),
-                            asset.label(),
-                            icon,
-                            !form.show_provider && form.asset == asset,
+                            label,
+                            !form.show_provider && !form.show_audit && form.asset == asset,
                             &app,
                             theme,
-                            move |app, _, cx| {
+                            move |app, window, cx| {
                                 if app.ai_settings.asset != asset {
                                     app.ai_settings.editing_asset = false;
                                     app.ai_settings.entry_id = None;
+                                    app.ai_settings.selected_builtin_skill = None;
                                     app.ai_settings.asset = asset;
+                                    app.ai_settings
+                                        .search
+                                        .update(cx, |inp, cx| inp.set_value("", window, cx));
                                 }
                                 app.ai_settings.show_provider = false;
+                                app.ai_settings.show_audit = false;
                                 app.ai_settings.message = None;
                                 cx.notify();
                             },
                         )
                     }),
-                ),
+                )
+                .child(underline_tab(
+                    "ai-settings-audit",
+                    tr("通道与审计").to_owned(),
+                    form.show_audit,
+                    &app,
+                    theme,
+                    |app, _, cx| {
+                        app.ai_settings.show_provider = false;
+                        app.ai_settings.show_audit = true;
+                        app.ai_settings.message = None;
+                        cx.notify();
+                    },
+                )),
         )
-        .child(if form.show_provider {
+        .child(if form.show_audit {
+            render_channel_and_audit(info, &app, theme)
+        } else if form.show_provider {
             render_provider(form, &app, theme, cx)
         } else {
             render_assets(form, info, &app, theme, cx)
@@ -575,28 +738,29 @@ fn render_provider(
         ),
     );
     let card = card.child(
-        div().flex().items_center().gap(px(6.0)).children(
-            [
-                (tr("本地 CLI"), false, IconName::Terminal),
-                (tr("API 提供商"), true, IconName::Cloud),
-            ]
-            .map(|(label, openai, icon)| {
-                tab(
-                    label,
-                    label,
-                    icon,
-                    form.mode_openai == openai,
-                    app,
-                    theme,
-                    move |app, _, cx| {
-                        app.ai_settings.mode_openai = openai;
-                        app.ai_settings.message = None;
-                        cx.notify();
-                    },
-                )
-                .disabled(catalog.saving)
-            }),
-        ),
+        div()
+            .flex()
+            .items_center()
+            .gap(px(18.0))
+            .h(px(30.0))
+            .border_b_1()
+            .border_color(theme.line_soft)
+            .children([(tr("本地 CLI"), false), (tr("API 提供商"), true)].map(
+                |(label, openai)| {
+                    underline_tab(
+                        label,
+                        label.to_owned(),
+                        form.mode_openai == openai,
+                        app,
+                        theme,
+                        move |app, _, cx| {
+                            app.ai_settings.mode_openai = openai;
+                            app.ai_settings.message = None;
+                            cx.notify();
+                        },
+                    )
+                },
+            )),
     );
     card.child(if form.mode_openai {
         provider_list::render(form, app, theme, cx)
@@ -652,6 +816,61 @@ fn render_local_provider(
         theme,
     ));
     body = body.child(local_presets(command.trim(), catalog, app, theme));
+    // Local CLI MCP auto-mount switch
+    let mcp_mounted = catalog.current.local_cli_mcp;
+    body = body.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .p(px(10.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(if mcp_mounted {
+                theme.primary
+            } else {
+                theme.line_soft
+            })
+            .bg(if mcp_mounted {
+                theme.primary_soft
+            } else {
+                theme.canvas
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("本地 CLI 自动挂载 KunTerminal MCP")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.secondary_text())
+                            .child(tr(
+                                "使用 Claude Code 等本地 CLI 时自动注入内置 MCP 服务，复用提权动作与审批策略。",
+                            )),
+                    ),
+            )
+            .child(action_button(
+                toggle_button(
+                    "toggle-local-cli-mcp",
+                    if mcp_mounted { tr("已开启") } else { tr("已关闭") },
+                    mcp_mounted,
+                    theme,
+                )
+                .disabled(catalog.saving),
+                app,
+                |app, window, cx| app.toggle_local_cli_mcp(window, cx),
+            )),
+    );
     if let Some(option) = selected_local.cloned() {
         if !option.models.is_empty() {
             let option_command = option.command.to_owned();
@@ -938,124 +1157,635 @@ fn render_assets(
 ) -> AnyElement {
     let records = form.asset.records(info);
     let kind = form.asset;
+    let query = form.search.read(cx).value().trim().to_owned();
+    let query_lower = query.to_lowercase();
     let can_save = !form.name.read(cx).value().trim().is_empty()
         && !form.text.read(cx).value().trim().is_empty();
-    card(theme)
-        .child(
-            section_header(form.asset.label(), IconName::Layers, theme).child(action_button(
-                compact_button("ai-add-asset", tr("新建")).icon(IconName::Plus),
-                app,
-                move |app, window, cx| {
-                    app.select_asset(kind, None, window, cx);
-                    cx.focus_view(&app.ai_settings.name, window);
-                },
-            )),
-        )
-        .when(records.is_empty(), |el| {
-            el.child(
+
+    // Left column (Master list)
+    let mut left = card(theme)
+        .w(px(264.0))
+        .flex_shrink_0()
+        .min_h(px(420.0));
+    let mut header = section_header(
+        match kind {
+            Asset::Skill => tr("技能与模板"),
+            Asset::Knowledge => tr("知识文档"),
+            Asset::Memory => tr("主机记忆"),
+        },
+        match kind {
+            Asset::Skill => IconName::Zap,
+            Asset::Knowledge => IconName::BookOpen,
+            Asset::Memory => IconName::Server,
+        },
+        theme,
+    );
+    if kind == Asset::Knowledge {
+        header = header.child(action_button(
+            compact_button("ai-import-md", tr("导入 .md")).icon(IconName::Download),
+            app,
+            |app, window, cx| app.import_knowledge_markdown(window, cx),
+        ));
+    }
+    if kind != Asset::Memory {
+        header = header.child(action_button(
+            compact_button("ai-add-asset", tr("新建")).icon(IconName::Plus),
+            app,
+            move |app, window, cx| {
+                app.select_asset(kind, None, window, cx);
+                cx.focus_view(&app.ai_settings.name, window);
+            },
+        ));
+    }
+    left = left.child(header).child(
+        Input::new(&form.search)
+            .small()
+            .aria_label(tr("搜索")),
+    );
+
+    match kind {
+        Asset::Skill => {
+            left = left.child(
+                div()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.secondary_text())
+                    .child(tr("内置模板（可复制为自定义）")),
+            );
+            for skill in BUILTIN_SKILLS.iter().filter(|s| {
+                query_lower.is_empty()
+                    || s.name.to_lowercase().contains(&query_lower)
+                    || s.slash.to_lowercase().contains(&query_lower)
+            }) {
+                let selected = form.selected_builtin_skill.as_deref() == Some(skill.id);
+                let sid = skill.id.to_owned();
+                left = left.child(action_button(
+                    list_button(
+                        SharedString::from(format!("ai-builtin-skill-{}", skill.id)),
+                        format!("{}  ·  {}", tr(skill.name), skill.slash),
+                        Some(IconName::Zap),
+                    )
+                    .w_full()
+                    .selected(selected)
+                    .when(selected, |el| {
+                        el.bg(theme.primary_soft).text_color(theme.accent_text())
+                    }),
+                    app,
+                    move |app, _, cx| {
+                        app.ai_settings.selected_builtin_skill = Some(sid.clone());
+                        app.ai_settings.editing_asset = false;
+                        app.ai_settings.entry_id = None;
+                        cx.notify();
+                    },
+                ));
+            }
+            left = left.child(
+                div()
+                    .pt(px(4.0))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.secondary_text())
+                    .child(tr("自定义技能")),
+            );
+            if records.is_empty() {
+                left = left.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(tr("暂无自定义技能")),
+                );
+            }
+            for item in records.iter().filter(|item| {
+                query_lower.is_empty()
+                    || item["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains(&query_lower)
+            }) {
+                let record = item.clone();
+                let label = item["name"].as_str().unwrap_or_default().to_owned();
+                let id = item["id"].as_str().unwrap_or_default();
+                let selected = form.entry_id.as_deref() == Some(id) && form.editing_asset;
+                left = left.child(action_button(
+                    list_button(
+                        SharedString::from(format!("ai-entry-{id}")),
+                        label,
+                        Some(IconName::FileText),
+                    )
+                    .w_full()
+                    .selected(selected)
+                    .when(selected, |el| {
+                        el.bg(theme.primary_soft).text_color(theme.accent_text())
+                    }),
+                    app,
+                    move |app, window, cx| {
+                        app.select_asset(kind, Some(record.clone()), window, cx)
+                    },
+                ));
+            }
+        }
+        Asset::Knowledge => {
+            let scored_hits = if query.is_empty() {
+                Vec::new()
+            } else {
+                match_knowledge_docs(&query, None, None, records)
+            };
+            if !query.is_empty() {
+                left = left.child(
+                    div()
+                        .px(px(7.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(theme.primary_soft)
+                        .text_color(theme.accent_text())
+                        .text_size(px(10.5))
+                        .child(format!(
+                            "{}：{} {}",
+                            tr("中英文检索测试命中"),
+                            scored_hits.len(),
+                            tr("篇文档")
+                        )),
+                );
+            }
+            if records.is_empty() {
+                left = left.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(tr("暂无知识文档，可新建或直接导入 .md")),
+                );
+            }
+            for item in records {
+                let record = item.clone();
+                let title = item["title"].as_str().unwrap_or_default().to_owned();
+                let id = item["id"].as_str().unwrap_or_default();
+                let hit_score = scored_hits
+                    .iter()
+                    .find(|h| h.title == title.as_str())
+                    .map(|h| h.score);
+                let label = match hit_score {
+                    Some(score) => format!("{title}  [命中 {score}]"),
+                    None => title,
+                };
+                let selected = form.entry_id.as_deref() == Some(id) && form.editing_asset;
+                left = left.child(action_button(
+                    list_button(
+                        SharedString::from(format!("ai-entry-{id}")),
+                        label,
+                        Some(IconName::BookOpen),
+                    )
+                    .w_full()
+                    .selected(selected)
+                    .when(selected, |el| {
+                        el.bg(theme.primary_soft).text_color(theme.accent_text())
+                    }),
+                    app,
+                    move |app, window, cx| {
+                        app.select_asset(kind, Some(record.clone()), window, cx)
+                    },
+                ));
+            }
+        }
+        Asset::Memory => {
+            let ssh_conns: Vec<_> = info
+                .state
+                .connections
+                .iter()
+                .filter(|c| !c.demo)
+                .filter(|c| {
+                    query_lower.is_empty()
+                        || c.name.to_lowercase().contains(&query_lower)
+                        || c.host.to_lowercase().contains(&query_lower)
+                })
+                .collect();
+            if ssh_conns.is_empty() {
+                left = left.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(tr("暂无已保存的 SSH 连接")),
+                );
+            }
+            for conn in ssh_conns {
+                let conn_id = conn.id.clone();
+                let conn_name = if conn.name.trim().is_empty() {
+                    conn.host.clone()
+                } else {
+                    conn.name.clone()
+                };
+                let existing = records
+                    .iter()
+                    .find(|v| v["connectionId"].as_str() == Some(conn_id.as_str()))
+                    .cloned();
+                let has_mem = existing.is_some();
+                let label = if conn.marks.production {
+                    format!("{conn_name}  [{}]", tr("生产"))
+                } else if has_mem {
+                    format!("{conn_name}  ●")
+                } else {
+                    conn_name.clone()
+                };
+                let selected =
+                    form.entry_id.as_deref() == Some(conn_id.as_str()) && form.editing_asset;
+                left = left.child(action_button(
+                    list_button(
+                        SharedString::from(format!("ai-mem-host-{conn_id}")),
+                        label,
+                        Some(IconName::Server),
+                    )
+                    .w_full()
+                    .selected(selected)
+                    .when(selected, |el| {
+                        el.bg(theme.primary_soft).text_color(theme.accent_text())
+                    }),
+                    app,
+                    move |app, window, cx| {
+                        let rec = existing.clone().unwrap_or_else(|| {
+                            json!({
+                                "connectionId": conn_id,
+                                "host": conn_name,
+                                "facts": { "notes": "" }
+                            })
+                        });
+                        app.select_asset(Asset::Memory, Some(rec), window, cx);
+                    },
+                ));
+            }
+        }
+    }
+
+    // Right column (Detail / Editor)
+    let mut right = card(theme).flex_1().min_w_0().min_h(px(420.0));
+    if kind == Asset::Skill
+        && let Some(builtin_id) = form.selected_builtin_skill.as_deref()
+        && let Some(skill) = BUILTIN_SKILLS.iter().find(|s| s.id == builtin_id)
+    {
+        let copy_name = format!("{} (自定义)", tr(skill.name));
+        let copy_body = skill.instructions.to_owned();
+        right = right
+            .child(
+                section_header(tr(skill.name), IconName::Zap, theme).child(action_button(
+                    compact_button("ai-copy-builtin", tr("复制为自定义技能"))
+                        .primary()
+                        .icon(IconName::CopyPlus),
+                    app,
+                    move |app, window, cx| {
+                        app.select_asset(Asset::Skill, None, window, cx);
+                        app.ai_settings
+                            .name
+                            .update(cx, |inp, cx| inp.set_value(copy_name.clone(), window, cx));
+                        app.ai_settings
+                            .text
+                            .update(cx, |ed, cx| ed.set_value(copy_body.clone(), window, cx));
+                        cx.focus_view(&app.ai_settings.name, window);
+                    },
+                )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(theme.primary_soft)
+                            .text_color(theme.accent_text())
+                            .font_family("monospace")
+                            .text_xs()
+                            .child(skill.slash),
+                    )
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(theme.canvas)
+                            .border_1()
+                            .border_color(theme.line)
+                            .text_xs()
+                            .text_color(theme.secondary_text())
+                            .child(tr(skill.permission_hint)),
+                    ),
+            )
+            .child(
                 div()
                     .text_xs()
                     .text_color(theme.secondary_text())
-                    .child(tr("暂无条目")),
+                    .child(tr(skill.description)),
             )
-        })
-        .children(records.iter().map(|item| {
-            let record = item.clone();
-            let label = item[form.asset.title()]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            let id = item[form.asset.key()].as_str().unwrap_or_default();
-            let selected = form.entry_id.as_deref() == Some(id) && form.editing_asset;
-            action_button(
-                list_button(
-                    SharedString::from(format!("ai-entry-{id}")),
-                    label,
-                    Some(IconName::FileText),
-                )
-                .w_full()
-                .selected(selected)
-                .when(selected, |el| {
-                    el.bg(theme.primary_soft).text_color(theme.accent_text())
-                }),
-                app,
-                move |app, window, cx| app.select_asset(kind, Some(record.clone()), window, cx),
-            )
-        }))
-        .when(form.editing_asset, |el| {
-            el.child(
+            .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
                     .p(px(10.0))
-                    .rounded(px(6.0))
+                    .rounded(px(7.0))
+                    .bg(theme.canvas)
                     .border_1()
                     .border_color(theme.line_soft)
-                    .bg(theme.canvas)
-                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child(
-                        if form.entry_id.is_some() {
-                            tr("编辑条目")
-                        } else {
-                            tr("新建条目")
+                    .font_family("monospace")
+                    .text_xs()
+                    .child(skill.instructions),
+            );
+    } else if form.editing_asset {
+        let mut header = section_header(
+            if form.entry_id.is_some() {
+                tr("编辑条目")
+            } else {
+                tr("新建条目")
+            },
+            IconName::Pencil,
+            theme,
+        );
+        if kind == Asset::Memory
+            && let Some(conn_id) = form.entry_id.clone()
+        {
+            let host_name = info
+                .state
+                .connections
+                .iter()
+                .find(|c| c.id == conn_id)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| conn_id.clone());
+            let probing = form.probing_host.as_deref() == Some(conn_id.as_str());
+            header = header.child(action_button(
+                compact_button("ai-probe-host", tr("自动采集画像"))
+                    .icon(IconName::RefreshCw)
+                    .loading(probing)
+                    .disabled(form.probing_host.is_some()),
+                app,
+                move |app, window, cx| {
+                    app.probe_host_memory(conn_id.clone(), host_name.clone(), window, cx);
+                },
+            ));
+        }
+        right = right.child(header);
+
+        // Show auto-probed system profile tiles for Host Memory
+        if kind == Asset::Memory
+            && let Some(conn_id) = form.entry_id.as_deref()
+            && let Some(rec) = records
+                .iter()
+                .find(|v| v["connectionId"].as_str() == Some(conn_id))
+        {
+            let os = rec["facts"]["os"].as_str().unwrap_or("-");
+            let kernel = rec["facts"]["kernel"].as_str().unwrap_or("-");
+            let runtime = rec["facts"]["runtime"].as_str().unwrap_or("-");
+            right = right.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .children([
+                        (tr("操作系统"), os),
+                        (tr("内核"), kernel),
+                        (tr("运行时"), runtime),
+                    ].into_iter().map(|(k, v)| {
+                        div()
+                            .flex_1()
+                            .min_w(px(120.0))
+                            .p(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(theme.canvas)
+                            .border_1()
+                            .border_color(theme.line_soft)
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(theme.secondary_text())
+                                    .child(k),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family("monospace")
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(v.to_owned()),
+                            )
+                    })),
+            );
+        }
+
+        if kind != Asset::Memory {
+            right = right.child(field(
+                tr("名称"),
+                Input::new(&form.name).aria_label(tr("名称")),
+                theme,
+            ));
+        }
+
+        right = right
+            .child(field(
+                if kind == Asset::Memory {
+                    tr("运维备注与禁忌（自动注入该主机的每次 AI 对话）")
+                } else {
+                    tr("内容（Markdown）")
+                },
+                Editor::new(&form.text).h(px(210.0)),
+                theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .when(form.entry_id.is_some(), |el| {
+                        el.child(action_button(
+                            icon_button("delete-asset", IconName::Trash, tr("删除条目"))
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .tint(theme.danger_soft, theme.error_text())
+                                .text_color(theme.error_text()),
+                            app,
+                            |app, window, cx| app.confirm_delete_ai_asset(window, cx),
+                        ))
+                    })
+                    .child(action_button(
+                        controls::action_button("cancel-asset", tr("取消")),
+                        app,
+                        |app, _, cx| {
+                            app.ai_settings.editing_asset = false;
+                            app.ai_settings.entry_id = None;
+                            app.ai_settings.message = None;
+                            cx.notify();
                         },
                     ))
-                    .child(field(
-                        if kind == Asset::Memory {
-                            tr("连接名称或 ID")
-                        } else {
-                            tr("名称")
-                        },
-                        Input::new(&form.name).aria_label(if kind == Asset::Memory {
-                            tr("连接名称或 ID")
-                        } else {
-                            tr("名称")
+                    .child(action_button(
+                        controls::action_button("save-asset", tr("保存条目"))
+                            .primary()
+                            .disabled(!can_save),
+                        app,
+                        |app, window, cx| app.save_asset(false, window, cx),
+                    )),
+            );
+    } else {
+        right = right.child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .child(icon_tile(theme, IconName::Layers))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(match kind {
+                            Asset::Skill => tr("从左侧选择内置模板或自定义技能，或点击「新建」"),
+                            Asset::Knowledge => tr("从左侧选择知识文档，或导入本地 Markdown 手册"),
+                            Asset::Memory => tr("从左侧选择一个已保存的 SSH 连接，查看或自动采集主机记忆"),
                         }),
-                        theme,
-                    ))
-                    .child(field(
-                        tr("内容"),
-                        Editor::new(&form.text).h(px(124.0)),
-                        theme,
-                    ))
+                ),
+        );
+    }
+
+    div()
+        .flex()
+        .items_start()
+        .gap(px(12.0))
+        .min_w_0()
+        .child(left)
+        .child(right)
+        .into_any_element()
+}
+
+fn render_channel_and_audit(
+    info: &ConfigLoadResult,
+    _app: &WeakEntity<KunTerminalApp>,
+    theme: &KunTheme,
+) -> AnyElement {
+    let audits = &info.state.ai_audit_records;
+    let matrix = [
+        (tr("常规只读探测（df / ps / read_file）"), tr("逐次确认"), tr("自动执行"), tr("自动执行")),
+        (tr("自主提权只读（sudo / su 查日志）"), tr("逐次确认"), tr("首轮确认 / 本轮免扰"), tr("自动执行")),
+        (tr("配置写入 / Diff / 服务变更"), tr("逐次确认"), tr("内联 Diff + 确认"), tr("自动执行")),
+        (tr("高危破坏命令（rm -rf / mkfs）"), tr("强制确认"), tr("红框警告 + 强确认"), tr("保留风险提示")),
+    ];
+    let mut view = div().flex().flex_col().gap(px(12.0));
+    view = view.child(
+        card(theme)
+            .child(section_header(
+                tr("执行通道与自主提权策略（与 MCP 统一治理）"),
+                IconName::ShieldAlert,
+                theme,
+            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.secondary_text())
+                    .child(tr(
+                        "内置 AI Copilot 与外部 MCP 客户端共用同一后台 SSH/SFTP 通道与加密提权凭据库，密码仅在桌面端安全注入，绝不发送给任何模型。",
+                    )),
+            )
+            .children(matrix.into_iter().map(|(op, strict, standard, open)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .py(px(6.0))
+                    .border_b_1()
+                    .border_color(theme.line_soft)
+                    .text_xs()
+                    .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(op))
+                    .child(div().w(px(88.0)).text_color(theme.secondary_text()).child(strict))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .when(form.entry_id.is_some(), |el| {
-                                el.child(action_button(
-                                    icon_button("delete-asset", IconName::Trash, tr("删除条目"))
-                                        .w(px(32.0))
-                                        .h(px(32.0))
-                                        .tint(theme.danger_soft, theme.error_text())
-                                        .text_color(theme.error_text()),
-                                    app,
-                                    |app, window, cx| app.confirm_delete_ai_asset(window, cx),
-                                ))
-                            })
-                            .child(action_button(
-                                controls::action_button("cancel-asset", tr("取消")),
-                                app,
-                                |app, _, cx| {
-                                    app.ai_settings.editing_asset = false;
-                                    app.ai_settings.entry_id = None;
-                                    app.ai_settings.message = None;
-                                    cx.notify();
-                                },
-                            ))
-                            .child(action_button(
-                                controls::action_button("save-asset", tr("保存条目"))
-                                    .primary()
-                                    .disabled(!can_save),
-                                app,
-                                |app, window, cx| app.save_asset(false, window, cx),
-                            )),
-                    ),
-            )
-        })
-        .into_any_element()
+                            .w(px(126.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.accent_text())
+                            .child(standard),
+                    )
+                    .child(div().w(px(96.0)).text_color(theme.secondary_text()).child(open))
+            })),
+    );
+
+    let mut audit_card = card(theme).child(section_header(
+        tr("最近 AI 运维审计记录"),
+        IconName::Activity,
+        theme,
+    ));
+    if audits.is_empty() {
+        audit_card = audit_card.child(
+            div()
+                .text_xs()
+                .text_color(theme.secondary_text())
+                .child(tr("暂无审计记录。AI 通过后台通道或终端执行的操作将自动汇总于此。")),
+        );
+    } else {
+        for rec in audits.iter().rev().take(20) {
+            let cmd = rec["command"].as_str().unwrap_or_default().to_owned();
+            let host = rec["host"].as_str().unwrap_or("-").to_owned();
+            let switched = rec["switchedUser"].as_str().map(str::to_owned);
+            let ts = rec["createdAt"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(19)
+                .collect::<String>();
+            let ms = rec["durationMs"].as_u64();
+            audit_card = audit_card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .py(px(5.0))
+                    .border_b_1()
+                    .border_color(theme.line_soft)
+                    .text_xs()
+                    .child(
+                        div()
+                            .w(px(124.0))
+                            .flex_shrink_0()
+                            .font_family("monospace")
+                            .text_size(px(10.5))
+                            .text_color(theme.secondary_text())
+                            .child(ts),
+                    )
+                    .child(
+                        div()
+                            .w(px(96.0))
+                            .flex_shrink_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(host),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family("monospace")
+                            .truncate()
+                            .child(cmd),
+                    )
+                    .when_some(switched, |el, user| {
+                        el.child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(theme.warning_soft)
+                                .text_color(theme.warning_text())
+                                .text_size(px(10.0))
+                                .child(format!("→ {user}")),
+                        )
+                    })
+                    .when_some(ms, |el, ms| {
+                        el.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(theme.secondary_text())
+                                .child(format!("{ms} ms")),
+                        )
+                    }),
+            );
+        }
+    }
+    view.child(audit_card).into_any_element()
 }
 
 fn card(theme: &KunTheme) -> gpui_kit::Div {
@@ -1101,20 +1831,48 @@ fn field(label: &'static str, input: impl IntoElement, theme: &KunTheme) -> impl
         .child(input)
 }
 
-fn tab(
+fn underline_tab(
     id: &'static str,
-    label: &'static str,
-    icon: impl Into<crate::views::controls::UiIcon>,
+    label: String,
     selected: bool,
     app: &WeakEntity<KunTerminalApp>,
     theme: &KunTheme,
     act: impl Fn(&mut KunTerminalApp, &mut Window, &mut Context<KunTerminalApp>) + 'static,
-) -> Button {
-    action_button(
-        toggle_button(id, label, selected, theme).icon(icon),
-        app,
-        act,
-    )
+) -> impl IntoElement {
+    let hover_text = theme.text;
+    let app = app.clone();
+    gpui_kit::base::Button::new(id)
+        .role(Role::Tab)
+        .selected(selected)
+        .accessibility_label(label.clone())
+        .h_full()
+        .px(px(2.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_b_2()
+        .border_color(if selected {
+            theme.primary
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .text_xs()
+        .font_weight(if selected {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(if selected {
+            theme.accent_text()
+        } else {
+            theme.secondary_text()
+        })
+        .cursor_pointer()
+        .hover(move |style| style.text_color(hover_text))
+        .child(label)
+        .on_click(move |_, window, cx| {
+            let _ = app.update(cx, |app, cx| act(app, window, cx));
+        })
 }
 
 fn action_button(

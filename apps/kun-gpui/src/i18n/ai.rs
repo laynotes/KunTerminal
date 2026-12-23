@@ -184,6 +184,88 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
             "The AI response was unreadable or too large."
         }
         "AI 服务未返回消息。" => "The AI service returned no message.",
+        "随心输入，@ 引用终端/主机，/ 使用技能" => {
+            "Ask anything, @ terminal/host, / skills"
+        }
+        "技能与模板" => "Skills & templates",
+        "通道与审计" => "Channel & audit",
+        "只读问答" => "Read-only Q&A",
+        "严格代理" => "Strict agent",
+        "标准代理" => "Standard agent",
+        "放开代理" => "Open agent",
+        "后台 SSH 通道" => "Background SSH",
+        "后台 SSH" => "Background SSH",
+        "当前终端通道" => "Current terminal",
+        "当前终端" => "Current terminal",
+        "后台 SSH / SFTP 通道（推荐）" => "Background SSH / SFTP channel (recommended)",
+        "独立通道执行命令、读写文件与安全提权，不污染前台终端" => {
+            "Run commands, read/write files, and escalate privileges without polluting your terminal"
+        }
+        "当前前台终端通道（PTY）" => "Current foreground terminal (PTY)",
+        "复用当前终端目录与环境变量，命令直接在终端可见" => {
+            "Reuse current directory and environment directly in the live terminal"
+        }
+        "执行模式与通道（复用 MCP 内核）" => "Execution mode & channel (shared MCP engine)",
+        "允许请求已保存的自主提权动作" => "Allow saved switch-user escalation",
+        "生产主机变更 / 提权强制确认" => "Always confirm production changes & escalation",
+        "已开启" => "On",
+        "已关闭" => "Off",
+        "开启" => "On",
+        "关闭" => "Off",
+        "上下文" => "Context",
+        "条消息" => "messages",
+        "当前附带上下文" => "Attached context",
+        "附带终端最近 120 行输出" => "Attach last 120 terminal lines",
+        "自动注入当前主机记忆" => "Inject current host memory",
+        "默认提权动作" => "Default switch-user",
+        "压缩历史对话" => "Compact history",
+        "新建对话" => "New chat",
+        "历史会话" => "Session history",
+        "记忆" => "Memory",
+        "去设置" => "Settings",
+        "生产" => "Prod",
+        "生产主机" => "Production",
+        "添加附件或技能" => "Add attachment or skill",
+        "附带终端选中文本" => "Attach terminal selection",
+        "选择运维技能（/）" => "Choose skill (/)",
+        "移除技能" => "Remove skill",
+        "移除片段" => "Remove snippet",
+        "终端选中片段" => "Terminal selection",
+        "引用知识" => "Knowledge",
+        "请求自主提权执行" => "Privilege escalation request",
+        "请求写入配置（Diff 确认）" => "Write file (Diff confirmation)",
+        "高风险命令确认" => "High-risk command confirmation",
+        "等待确认执行" => "Awaiting confirmation",
+        "提权动作（凭据隔离）" => "Switch-user action (credentials isolated)",
+        "密码由桌面端安全注入，模型不可见" => "Password injected locally; never sent to AI",
+        "普通权限（不提权）" => "Standard user (no escalation)",
+        "待执行命令" => "Command to run",
+        "自动备份 .bak" => "Auto backup .bak",
+        "拒绝" => "Reject",
+        "批准执行" => "Approve & run",
+        "批准备份并应用" => "Backup & apply",
+        "本轮允许只读提权" => "Allow read-only escalation for session",
+        "建议沉淀到主机记忆" => "Save to host memory",
+        "忽略" => "Dismiss",
+        "记住" => "Save",
+        "自动采集画像" => "Probe host profile",
+        "导入 .md" => "Import .md",
+        "内置模板（可复制为自定义）" => "Built-in templates (copy to customize)",
+        "复制为自定义技能" => "Copy as custom skill",
+        "本地 CLI 自动挂载 KunTerminal MCP" => "Auto-mount KunTerminal MCP for Local CLI",
+        "执行通道与自主提权策略（与 MCP 统一治理）" => {
+            "Execution channel & escalation policy (unified with MCP)"
+        }
+        "最近 AI 运维审计记录" => "Recent AI audit log",
+        "一键主机体检" => "System health check",
+        "允许只读提权" => "Read-only escalation",
+        "纯只读" => "Read-only",
+        "已拒绝" => "Rejected",
+        "已停止" => "Stopped",
+        "步" => "steps",
+        "操作系统" => "OS",
+        "内核" => "Kernel",
+        "运行时" => "Runtime",
         _ => return None,
     })
 }

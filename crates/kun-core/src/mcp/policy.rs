@@ -34,7 +34,7 @@ impl ApprovalKind {
 // Recognize a narrow, explicit set of inspection commands. Unknown programs,
 // wrappers, shell expansions and option combinations require a decision. Do
 // not try to approximate general shell semantics with a list of dangerous verbs.
-fn routine_command(line: &str) -> bool {
+pub(crate) fn routine_command(line: &str) -> bool {
     if !valid_command(line)
         || crate::sensitive_command(line)
         || !line

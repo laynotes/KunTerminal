@@ -69,14 +69,38 @@ fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
 
 impl TerminalView {
     pub(crate) fn ai_context(&self) -> String {
+        let mut header = String::new();
+        if !self.shell_os.is_empty() || !self.shell.is_empty() {
+            header.push_str(&format!(
+                "[Host: {} | OS: {} | Shell: {}]\n",
+                self.display_title(),
+                if self.shell_os.is_empty() {
+                    "unknown"
+                } else {
+                    self.shell_os.as_str()
+                },
+                if self.shell.is_empty() {
+                    "unknown"
+                } else {
+                    self.shell.as_str()
+                }
+            ));
+        }
+        let body = self.engine.recent_text(120, 8000);
+        if header.is_empty() {
+            body
+        } else {
+            format!("{header}{body}")
+        }
+    }
+
+    pub(crate) fn selected_ai_snippet(&self) -> Option<String> {
+        let (start, end) = self.selection?.ordered();
         let text = self
             .engine
-            .text_in_selection((0, 0), (self.engine.cols() - 1, self.engine.rows() - 1));
-        let mut start = text.len().saturating_sub(8000);
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
-        text[start..].to_owned()
+            .text_in_selection((start.col, start.row), (end.col, end.row));
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.chars().take(4000).collect())
     }
 
     pub(crate) fn run_confirmed_command(

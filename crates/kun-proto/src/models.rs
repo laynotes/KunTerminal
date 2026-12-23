@@ -414,6 +414,8 @@ pub struct AIProviderSettings {
     pub providers: Vec<AiApiProvider>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active_provider_id: String,
+    #[serde(default)]
+    pub local_cli_mcp: bool,
 }
 
 impl std::fmt::Debug for AIProviderSettings {
