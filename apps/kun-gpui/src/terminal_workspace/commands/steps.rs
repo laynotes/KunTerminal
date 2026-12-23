@@ -566,7 +566,6 @@ impl TerminalWorkspace {
             return body
                 .child(
                     Textarea::new(&draft.body)
-                        .h(px(66.0))
                         .small()
                         .font_family("monospace")
                         .aria_label(tr("命令内容")),
