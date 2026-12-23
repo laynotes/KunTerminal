@@ -87,6 +87,7 @@ impl TerminalView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_selection_offer(cx);
         let height = self.line_height.max(px(1.0));
         let delta = event.delta.pixel_delta(height).y / height;
         let lines = self.scrollbar.take_lines(delta, event.touch_phase);

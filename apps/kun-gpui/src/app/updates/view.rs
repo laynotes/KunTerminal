@@ -508,16 +508,16 @@ pub(crate) fn render(theme: &KunTheme, window: &mut Window, cx: &mut App) -> Any
                 .child(t("更新设置", "Update settings")),
         )
         .child(preference(
-            t("自动检查更新", "Check automatically"),
+            t("每 2 小时检查更新", "Check for updates every 2 hours"),
             t(
-                "启动 1 分钟后首次检查，之后每 2 小时检查一次。",
-                "First check one minute after launch, then every two hours.",
+                "开启时，启动 1 分钟后首次检查。关闭时，使用期间每 24 小时检查一次。",
+                "When on, the first check runs one minute after launch. When off, the app checks every 24 hours while in use.",
             ),
             Switch::new("update-auto-check")
                 .small()
                 .checked(state.prefs.auto_check)
                 .on_change(|v, _, cx| {
-                    cx.global_mut::<Center>().configure(|p| p.auto_check = *v);
+                    Center::set_auto_check(*v, cx);
                 }),
             theme,
         ))

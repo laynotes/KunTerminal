@@ -64,10 +64,15 @@ The items below reflect capabilities already implemented in the workspace.
 
 ## AI Copilot
 
+- [x] Ask AI about line-numbered selections and refresh clean editor tabs after writes. [`ai.rs`](../../apps/kun-gpui/src/app/ide/ai.rs)
+- [x] Run file tools with the selected account, approve a diff and back up the original. [`files.rs`](../../crates/kun-core/src/ai/tools/files.rs)
+- [x] Configure step limits, continuations, repetition checks and failure limits. [`investigation.rs`](../../apps/kun-gpui/src/app/ai_settings/investigation.rs)
+- [x] Ask AI about terminal selections using a button or a custom shortcut while preserving right-click paste. [`selection_ai.rs`](../../apps/kun-gpui/src/terminal_view/selection_ai.rs)
+
 - [x] Multi-provider OpenAI-compatible API, model fetching, reasoning effort, and image references. [AI settings](../../apps/kun-gpui/src/app/ai_settings/providers.rs)
 - [x] Local CLI presets (Codex, Claude, Antigravity, Gemini, Ollama), auto-discovery, and custom commands. [Local CLI](../../crates/kun-core/src/ai/local_cli.rs)
 - [x] Agent, Skill, Playbook, custom skills, knowledge docs, and per-connection host memory. [AI sidebar](../../apps/kun-gpui/src/terminal_workspace/ai.rs)
-- [x] Command-by-command confirmation and execution, task pause / resume / cancel, context redaction, and Markdown report export. [Task execution](../../apps/kun-gpui/src/terminal_workspace/ai/tasks.rs) · [Redaction](../../crates/kun-core/src/ai.rs)
+- [x] Command-by-command confirmation and execution, task pause / resume / cancel, context redaction, and Markdown report export. [Task execution](../../apps/kun-gpui/src/terminal_workspace/ai/plan_card.rs) · [Redaction](../../crates/kun-core/src/ai.rs)
 
 ## Sessions, Appearance, and Release
 

@@ -89,6 +89,17 @@ fn card(
     workspace: WeakEntity<AiPanel>,
     cx: &App,
 ) -> impl IntoElement + use<> {
+    let open_ide = workspace
+        .read_with(cx, |panel, cx| {
+            (panel.host.ide
+                && panel
+                    .focused_pane_entity()
+                    .is_none_or(|pane| pane.read(cx).status == TerminalSessionStatus::Closed))
+            .then(|| panel.host.connection_id.clone())
+            .flatten()
+        })
+        .ok()
+        .flatten();
     let copy = snippet.code.clone();
     let theme = cx.theme();
     div()
@@ -147,31 +158,54 @@ fn card(
                 .when(snippet.shell(), |bar| {
                     let code = snippet.code.clone();
                     let allowed = snippet.can_send();
-                    let enabled = allowed && target.is_some();
+                    let open_ide = open_ide.filter(|_| allowed);
+                    let enabled = allowed && (target.is_some() || open_ide.is_some());
                     let hint = if !allowed {
                         tr("此代码仅支持复制")
+                    } else if open_ide.is_some() {
+                        tr("先打开 IDE 终端，连接后再确认发送")
                     } else if target.is_none() {
                         tr("终端未连接或仍在等待上一条命令。")
                     } else {
                         tr("确认后在当前终端执行")
                     };
                     bar.child(
-                        small_icon_button("ai-code-send", IconName::Play, tr("发送"))
-                            .tooltip(hint)
-                            .text_color(if enabled {
-                                theme.primary
+                        small_icon_button(
+                            "ai-code-send",
+                            IconName::Play,
+                            if open_ide.is_some() {
+                                tr("打开终端")
                             } else {
-                                theme.muted_foreground
-                            })
-                            .tint(theme.primary.opacity(0.12), theme.primary)
-                            .disabled(!enabled)
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                let Some(session) = &target else { return };
-                                let _ = workspace.update(cx, |ws, cx| {
-                                    ws.confirm_chat_command(session, code.clone(), window, cx);
+                                tr("发送")
+                            },
+                        )
+                        .tooltip(hint)
+                        .text_color(if enabled {
+                            theme.primary
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .tint(theme.primary.opacity(0.12), theme.primary)
+                        .disabled(!enabled)
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(connection) = &open_ide {
+                                let _ = workspace.update(cx, |panel, cx| {
+                                    if panel.host.ide
+                                        && panel.host.connection_id.as_ref() == Some(connection)
+                                    {
+                                        cx.emit(super::PanelEvent::OpenIdeTerminal(
+                                            connection.clone(),
+                                        ));
+                                    }
                                 });
-                            }),
+                                return;
+                            }
+                            let Some(session) = &target else { return };
+                            let _ = workspace.update(cx, |ws, cx| {
+                                ws.confirm_chat_command(session, code.clone(), window, cx);
+                            });
+                        }),
                     )
                 }),
         )
@@ -219,6 +253,11 @@ impl AiPanel {
                     // split or reconnected SSH session.
                     if ws.chat_target(cx).as_ref() != Some(&session) {
                         ws.copilot.error = Some(ai_error("原终端会话已关闭或更换。", cx));
+                        cx.notify();
+                        return;
+                    }
+                    if ws.host.ide && !pane.read(cx).ready_for_ide_command() {
+                        ws.copilot.error = Some(ai_error(tr("请先回到空闲的命令提示符"), cx));
                         cx.notify();
                         return;
                     }

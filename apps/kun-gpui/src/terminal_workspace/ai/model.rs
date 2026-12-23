@@ -9,13 +9,15 @@ use gpui_kit::component::input::InputState;
 use kun_core::ai::{
     AiExecutionChannel, AiToolCall, Message, SuggestedCommand, SwitchActionInfo, TokenUsage, redact,
 };
+use kun_proto::AiInvestigationSettings;
 use uuid::Uuid;
 
 use super::host::TerminalTarget;
 use crate::i18n::tr;
 
-pub(super) const DEFAULT_STEP_BUDGET: usize = 8;
-pub(super) const STEP_BUDGET_INCREMENT: usize = 4;
+mod guard;
+pub(super) use guard::PauseReason;
+
 pub(super) const MAX_SINGLE_TOOL_OBS_CHARS: usize = 4_000;
 pub(super) const MAX_TURN_OBS_BUDGET_CHARS: usize = 24_000;
 pub(super) const MAX_HISTORY_TURN_SUMMARY_CHARS: usize = 1_500;
@@ -27,7 +29,7 @@ pub(super) enum TurnStatus {
     WaitingApproval,
     Summarizing,
     Completed,
-    StepLimitReached,
+    Paused,
     Cancelled,
     Failed,
 }
@@ -264,8 +266,7 @@ pub(super) struct PendingToolAction {
     pub command_input: Option<Entity<InputState>>,
     pub selected_switch_id: Option<String>,
     pub available_switches: Vec<SwitchActionInfo>,
-    pub diff_preview: Option<String>,
-    pub loading_diff: bool,
+    pub preview: super::file_tools::WritePreview,
     pub risky: bool,
     pub elevated: bool,
     pub production: bool,
@@ -280,6 +281,8 @@ pub(super) struct Turn {
     pub user_prompt: String,
     pub attached_snippet: Option<String>,
     pub attached_images: Vec<String>,
+    pub file_context: Option<super::ide::FileContext>,
+    pub file_target: Option<super::ide::FileTarget>,
     pub skill_id: Option<String>,
     pub skill_badge: Option<String>,
     pub context_chips: Vec<String>,
@@ -294,7 +297,8 @@ pub(super) struct Turn {
     pub inline_plan: Option<InlinePlan>,
     pub status: TurnStatus,
     pub react_steps: usize,
-    pub step_budget: usize,
+    pub investigation: AiInvestigationSettings,
+    pub pause_reason: Option<PauseReason>,
     pub last_usage: Option<TokenUsage>,
     pub error: Option<String>,
     pub compacted: bool,
@@ -315,6 +319,8 @@ impl Turn {
             user_prompt: prompt,
             attached_snippet,
             attached_images,
+            file_context: None,
+            file_target: None,
             skill_id,
             skill_badge,
             context_chips,
@@ -329,11 +335,44 @@ impl Turn {
             inline_plan: None,
             status: TurnStatus::Thinking,
             react_steps: 0,
-            step_budget: DEFAULT_STEP_BUDGET,
+            investigation: AiInvestigationSettings::default(),
+            pause_reason: None,
             last_usage: None,
             error: None,
             compacted: false,
         }
+    }
+
+    pub(super) fn resume(&mut self) -> Option<(String, Option<String>)> {
+        if self.status != TurnStatus::Paused || self.pause_reason.is_none() {
+            return None;
+        }
+        // Each explicit continuation grants exactly one increment, even after
+        // an early pause. An unlimited investigation remains unlimited.
+        if self.investigation.max_steps.is_some() {
+            self.investigation.max_steps = Some(
+                self.react_steps
+                    .saturating_add(self.investigation.continuation_steps),
+            );
+        }
+        self.pause_reason = None;
+        self.status = TurnStatus::Thinking;
+        self.process_expanded = true;
+        self.streaming_text.clear();
+        self.final_answer = None;
+        self.error = None;
+        Some((self.user_prompt.clone(), self.attached_snippet.clone()))
+    }
+
+    pub(super) fn fail_request(&mut self, error: String) {
+        self.streaming_text.clear();
+        // A summary failure must not invite a retry that replays the entire turn.
+        self.status = if self.pause_reason.is_some() {
+            TurnStatus::Paused
+        } else {
+            TurnStatus::Failed
+        };
+        self.error = Some(error);
     }
 
     pub(super) fn tool_count(&self) -> usize {
@@ -403,7 +442,8 @@ pub(super) struct SavedScopeState {
     pub turns: Vec<Turn>,
     pub pending_action: Option<PendingToolAction>,
     pub pending_turn_id: Option<Uuid>,
-    pub session_allow_ro_priv: bool,
+    pub session_allow_ro_priv: Option<String>,
+    pub ide_attachment: Option<super::ide::FileContext>,
     pub draft: String,
     pub skill: Option<String>,
     pub attached_snippet: Option<String>,
@@ -444,8 +484,10 @@ pub(super) struct ActiveExecution {
     pub tool_cancel: Option<Arc<AtomicBool>>,
     pub tool_abort: Option<tokio::task::AbortHandle>,
     pub tool_queue: VecDeque<AiToolCall>,
+    pub guard: guard::LoopGuard,
     pub active_trace_id: Option<Uuid>,
     pub terminal: Option<TerminalTarget>,
+    pub file_target: Option<super::ide::FileTarget>,
     pub pty_running: bool,
 }
 
@@ -470,8 +512,10 @@ impl ActiveExecution {
             tool_cancel: None,
             tool_abort: None,
             tool_queue: VecDeque::new(),
+            guard: guard::LoopGuard::default(),
             active_trace_id: None,
             terminal,
+            file_target: None,
             pty_running: false,
         }
     }
@@ -544,7 +588,7 @@ fn summarize_completed_turn_tools(turn: &Turn) -> Option<String> {
         return None;
     }
     let mut lines = Vec::new();
-    for run in tools.iter().take(10) {
+    for run in &tools[tools.len().saturating_sub(10)..] {
         let status = match run.state {
             ToolRunState::Succeeded => "ok",
             ToolRunState::Failed => "failed",
@@ -577,8 +621,8 @@ fn summarize_completed_turn_tools(turn: &Turn) -> Option<String> {
 }
 
 /// Build token-budgeted LLM history from the unified Turn timeline.
-/// Keeps recent prior turns compact while retaining the active turn's exact
-/// tool calls and observations so the agent never forgets earlier steps.
+/// Reserve room for recent observations even after multiple continuations.
+/// Only the projected messages are shortened, leaving the timeline intact.
 pub(super) fn build_llm_history(
     turns: &[Turn],
     active_turn_id: Uuid,
@@ -593,6 +637,10 @@ pub(super) fn build_llm_history(
 
     for turn in &prior_turns[start..] {
         let mut user_content = redact(&turn.user_prompt);
+        if let Some(file) = &turn.file_context {
+            // Keep the reference, without re-sending the excerpt on every later turn.
+            user_content.push_str(&format!("\nCloud IDE: {}", redact(&file.chip_label())));
+        }
         if let Some(snippet) = &turn.attached_snippet {
             user_content.push_str(&format!("\n\n```\n{}\n```", redact(snippet)));
         }
@@ -628,59 +676,53 @@ pub(super) fn build_llm_history(
             content: active_user,
         });
 
-        let tool_indices: Vec<usize> = active
-            .steps
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, step)| matches!(step, TurnStep::Tool(_)).then_some(idx))
-            .collect();
-        let full_from = tool_indices.len().saturating_sub(2);
-        let mut used_budget = 0usize;
-
-        for (step_idx, step) in active.steps.iter().enumerate() {
-            match step {
-                TurnStep::Thought { text, .. } => {
-                    if !text.trim().is_empty() {
-                        messages.push(Message {
-                            role: "assistant".into(),
-                            content: truncate_middle(&redact(text), 600),
-                        });
-                    }
-                }
+        let start = messages.len();
+        let mut recent_tools = 0;
+        let mut remaining = MAX_TURN_OBS_BUDGET_CHARS;
+        for step in active.steps.iter().rev() {
+            let message = match step {
+                TurnStep::Thought { text } if text.trim().is_empty() => continue,
+                TurnStep::Thought { text } => Message {
+                    role: "assistant".into(),
+                    content: truncate_middle(
+                        &redact(text),
+                        if recent_tools <= 2 { 600 } else { 100 },
+                    ),
+                },
                 TurnStep::Tool(run) => {
                     if run.state == ToolRunState::Running {
                         continue;
                     }
-                    let tool_pos = tool_indices
-                        .iter()
-                        .position(|&idx| idx == step_idx)
-                        .unwrap_or(0);
-                    let remaining = MAX_TURN_OBS_BUDGET_CHARS.saturating_sub(used_budget);
-                    let cap = if run.compacted {
+                    recent_tools += 1;
+                    let cap = if run.compacted || recent_tools > 10 {
                         220
-                    } else if tool_pos >= full_from {
-                        MAX_SINGLE_TOOL_OBS_CHARS.min(remaining.max(220))
+                    } else if recent_tools <= 2 {
+                        MAX_SINGLE_TOOL_OBS_CHARS
                     } else {
-                        650.min(remaining.max(220))
+                        650
                     };
-                    let body = truncate_middle(&redact(&run.output), cap);
-                    used_budget = used_budget.saturating_add(body.chars().count());
-                    let obs = format!(
-                        "Tool `{}` ({}) [state={:?}, exit_code={:?}, switched_user={:?}]:\n{}",
-                        run.tool_name,
-                        run.command_or_target,
-                        run.state,
-                        run.exit_code,
-                        run.switched_user,
-                        body
-                    );
-                    messages.push(Message {
+                    Message {
                         role: "tool".into(),
-                        content: obs,
-                    });
+                        content: format!(
+                            "Tool `{}` ({}) [state={:?}, exit_code={:?}, switched_user={:?}]:\n{}",
+                            run.tool_name,
+                            truncate_middle(&run.command_or_target, 512),
+                            run.state,
+                            run.exit_code,
+                            run.switched_user,
+                            truncate_middle(&redact(&run.output), cap)
+                        ),
+                    }
                 }
+            };
+            let size = message.content.chars().count();
+            if size > remaining {
+                break;
             }
+            remaining -= size;
+            messages.push(message);
         }
+        messages[start..].reverse();
     }
     messages
 }
@@ -705,7 +747,12 @@ pub(super) fn compact_turns_outputs(turns: &mut [Turn]) -> usize {
                 changed = true;
             }
         }
-        if turn.inline_plan.as_ref().is_some_and(|plan| !plan.pending()) && !turn.compacted {
+        if turn
+            .inline_plan
+            .as_ref()
+            .is_some_and(|plan| !plan.pending())
+            && !turn.compacted
+        {
             changed = true;
         }
         if changed {
@@ -762,6 +809,49 @@ mod tests {
         assert_eq!(history[1].role, "assistant");
         assert_eq!(history[2].role, "tool");
         assert!(history[2].content.contains("load 3.41, mclcm failed"));
+    }
+
+    #[test]
+    fn history_prioritizes_latest_observations_without_growing_after_continuations() {
+        let mut turn = Turn::new_user_turn(
+            "check host".into(),
+            None,
+            vec![],
+            None,
+            None,
+            vec![],
+            AiExecutionChannel::BackgroundSsh,
+        );
+        for index in 0..80 {
+            turn.steps.push(TurnStep::Thought {
+                text: "排查".repeat(400),
+            });
+            turn.steps.push(TurnStep::Tool(ToolRun {
+                id: Uuid::new_v4(),
+                tool_name: "read_file".into(),
+                title: "Inspect logs".into(),
+                command_or_target: format!("/logs/{index}"),
+                switched_user: None,
+                state: ToolRunState::Succeeded,
+                started_at: None,
+                exit_code: Some(0),
+                duration_ms: Some(10),
+                output: "日志行\n".repeat(1_100),
+                backup_path: None,
+                expanded: false,
+                compacted: false,
+            }));
+        }
+        let history = build_llm_history(std::slice::from_ref(&turn), turn.id, true);
+        let used: usize = history[1..].iter().map(|m| m.content.chars().count()).sum();
+        assert!(used <= MAX_TURN_OBS_BUDGET_CHARS);
+        assert_eq!(history[0].content, "check host");
+        let tools: Vec<_> = history.iter().filter(|m| m.role == "tool").collect();
+        assert!(tools.len() >= 20);
+        assert!(tools[tools.len() - 2].content.contains("/logs/78"));
+        let last = &tools.last().unwrap().content;
+        assert!(last.contains("/logs/79") && last.chars().count() > 3500);
+        assert_eq!(turn.tool_count(), 80);
     }
 
     #[test]

@@ -190,6 +190,8 @@ impl KunTerminalApp {
                         }];
                         ide.loading.clear();
                         ide.pending_directory = None;
+                        ide.pending_ai_writes.clear();
+                        ide.ai_refresh_observer = None;
                         ide.documents.clear();
                         ide.active = None;
                     }

@@ -18,6 +18,12 @@ pub(crate) enum PanelEvent {
     CloseDrawer,
     CloseIde,
     RevealIdeTerminal(String),
+    OpenIdeTerminal(String),
+    FileWritten {
+        connection_id: String,
+        switch_action_id: Option<String>,
+        path: String,
+    },
 }
 
 pub(crate) struct AiHost {
@@ -26,10 +32,22 @@ pub(crate) struct AiHost {
     pub(super) production: bool,
     scope: String,
     pane: Option<WeakEntity<TerminalView>>,
-    ide: bool,
+    pub(super) ide: bool,
+    pub(super) files: Option<super::ide::FileTarget>,
+    pub(super) current_file: Option<super::ide::FileContext>,
 }
 
 impl AiHost {
+    pub(super) fn matches_session(&self, session_id: &str, cx: &App) -> bool {
+        self.pane
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|pane| {
+                let view = pane.read(cx);
+                view.session_id == session_id && view.connection_id == self.connection_id
+            })
+    }
+
     pub(crate) fn terminal(pane: Option<&Entity<TerminalView>>, cx: &App) -> Self {
         let view = pane.map(|p| p.read(cx));
         let connection_id = view.and_then(|v| v.connection_id.clone());
@@ -45,6 +63,8 @@ impl AiHost {
             production: false,
             pane: pane.map(Entity::downgrade),
             ide: false,
+            files: None,
+            current_file: None,
         }
     }
 
@@ -76,6 +96,8 @@ impl AiHost {
             connection_id,
             pane: pane.map(Entity::downgrade),
             ide: true,
+            files: None,
+            current_file: None,
         }
     }
 }
@@ -118,6 +140,7 @@ pub(crate) struct AiPanel {
     width: f32,
     theme: KunTheme,
     animate: bool,
+    pub(super) file_dismissed: bool,
 }
 
 impl EventEmitter<PanelEvent> for AiPanel {}
@@ -136,6 +159,7 @@ impl AiPanel {
             width: 380.,
             theme: KunTheme::for_skin(ThemeSkin::Paper),
             animate: false,
+            file_dismissed: false,
         }
     }
 
@@ -166,8 +190,22 @@ impl AiPanel {
     }
 
     pub(super) fn bind_host(&mut self, host: AiHost, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host.scope != host.scope || self.host.current_file != host.current_file {
+            self.file_dismissed = false;
+        }
         self.host = host;
         let state = &mut self.copilot;
+        // Drop a previously selected excerpt if the file account changed.
+        // Switching editor tabs under the same account keeps the selection.
+        if let Some(files) = &self.host.files
+            && state.active_scope == self.host.scope
+            && state
+                .ide_attachment
+                .as_ref()
+                .is_some_and(|file| file.target != *files)
+        {
+            state.ide_attachment = None;
+        }
         if self.host.scope == state.active_scope {
             return;
         }
@@ -181,7 +219,8 @@ impl AiPanel {
                 turns: std::mem::take(&mut state.turns),
                 pending_action: state.pending_action.take(),
                 pending_turn_id: state.pending_turn_id.take(),
-                session_allow_ro_priv: state.session_allow_ro_priv,
+                session_allow_ro_priv: state.session_allow_ro_priv.take(),
+                ide_attachment: state.ide_attachment.take(),
                 draft: state.input.read(cx).value().to_string(),
                 attached_snippet: state.attached_snippet.take(),
                 skill: state.skill.take(),
@@ -198,6 +237,12 @@ impl AiPanel {
         state.pending_action = restored.pending_action;
         state.pending_turn_id = restored.pending_turn_id;
         state.session_allow_ro_priv = restored.session_allow_ro_priv;
+        state.ide_attachment = restored.ide_attachment.filter(|file| {
+            self.host
+                .files
+                .as_ref()
+                .is_none_or(|files| file.target == *files)
+        });
         state.skill = restored.skill;
         state.attached_snippet = restored.attached_snippet;
         state.context_chips = restored.context_chips;

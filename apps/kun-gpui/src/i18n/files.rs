@@ -36,6 +36,32 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "未保存" => "Unsaved",
         "保存中" => "Saving",
         "保存到远端 · ⌘S / Ctrl+S" => "Save to server · ⌘S / Ctrl+S",
+        "问 AI" => "Ask AI",
+        "解释" => "Explain",
+        "查错" => "Find problems",
+        "生成修改" => "Suggest changes",
+        "附加选区" => "Selected text",
+        "附加文件片段" => "File excerpt",
+        "最多 8 KiB" => "Up to 8 KiB",
+        "请结合行号解释这段代码或配置的作用。" => {
+            "Explain what this code or configuration does, referring to the line numbers."
+        }
+        "请检查这段代码或配置，按行号说明问题、影响和修复建议。" => {
+            "Review this code or configuration. Give line numbers, impact, and a fix for each issue."
+        }
+        "请根据这段代码或配置生成最小修改，并说明如何验证。" => {
+            "Suggest a minimal change to this code or configuration and explain how to verify it."
+        }
+        "已截断" => "Truncated",
+        "此文件路径不支持作为 AI 附件。" => {
+            "This file cannot be attached to an AI request."
+        }
+        "当前文件为空，暂无内容可附加。" => {
+            "This file is empty. There is nothing to attach."
+        }
+        "AI 已更新远端文件，已保留编辑器中的本地修改。" => {
+            "AI updated the remote file. Your local edits are preserved in the editor."
+        }
         "正在读取远端内容…" => "Loading remote content…",
         "打开一个文件开始编辑" => "Open a file to start editing",
         "从左侧文件树打开文本文件" => {

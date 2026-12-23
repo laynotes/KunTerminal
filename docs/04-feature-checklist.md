@@ -64,10 +64,15 @@
 
 ## AI Copilot
 
+- [x] 选区附行号提问，写入后刷新文件并保护未保存的编辑。 [`ai.rs`](../apps/kun-gpui/src/app/ide/ai.rs)
+- [x] 文件工具跟随文件树身份，预览 Diff、审批和完整备份。 [`files.rs`](../crates/kun-core/src/ai/tools/files.rs)
+- [x] 可配置排查上限、续跑步数、智能重复检测和连续失败上限。 [`investigation.rs`](../apps/kun-gpui/src/app/ai_settings/investigation.rs)
+- [x] 终端拖选后可点击「问 AI」或用自定义快捷键提问，保留右键粘贴。 [`selection_ai.rs`](../apps/kun-gpui/src/terminal_view/selection_ai.rs)
+
 - [x] OpenAI 兼容 API 多 Provider、模型拉取、推理强度与图片引用。 [AI 设置](../apps/kun-gpui/src/app/ai_settings/providers.rs)
 - [x] 本地 CLI 预设（Codex、Claude、Antigravity、Gemini、Ollama）、自动发现与自定义命令。 [本地 CLI](../crates/kun-core/src/ai/local_cli.rs)
 - [x] Agent、Skill、Playbook、自定义技能、知识文档与按连接的主机记忆。 [AI 侧栏](../apps/kun-gpui/src/terminal_workspace/ai.rs)
-- [x] 命令逐条确认执行、任务暂停 / 继续 / 取消、上下文脱敏与 Markdown 报告导出。 [任务执行](../apps/kun-gpui/src/terminal_workspace/ai/tasks.rs) · [脱敏](../crates/kun-core/src/ai.rs)
+- [x] 命令逐条确认执行、任务暂停 / 继续 / 取消、上下文脱敏与 Markdown 报告导出。 [任务执行](../apps/kun-gpui/src/terminal_workspace/ai/plan_card.rs) · [脱敏](../crates/kun-core/src/ai.rs)
 
 ## 会话、外观与发布
 

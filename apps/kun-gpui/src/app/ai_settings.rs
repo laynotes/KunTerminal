@@ -1,3 +1,4 @@
+mod investigation;
 #[cfg(test)]
 mod layout_tests;
 mod provider_editor;
@@ -13,6 +14,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, PathPromptOptions, PromptLevel, Role,
@@ -126,6 +128,7 @@ pub(crate) struct AiSettingsUi {
     detecting_cli: bool,
     asset: Asset,
     show_audit: bool,
+    investigation: investigation::InvestigationUi,
     entry_id: Option<String>,
     selected_builtin_skill: Option<String>,
     search: Entity<InputState>,
@@ -239,6 +242,7 @@ impl AiSettingsUi {
             detecting_cli: false,
             asset: Asset::Skill,
             show_audit: false,
+            investigation: investigation::InvestigationUi::new(window, cx),
             entry_id: None,
             selected_builtin_skill: None,
             search,
@@ -674,13 +678,15 @@ pub(crate) fn render_ai_settings(
                     |app, _, cx| {
                         app.ai_settings.show_provider = false;
                         app.ai_settings.show_audit = true;
+                        app.ai_settings.investigation.show_policy = false;
+                        app.refresh_ai_channel();
                         app.ai_settings.message = None;
                         cx.notify();
                     },
                 )),
         )
         .child(if form.show_audit {
-            render_channel_and_audit(info, &app, theme)
+            render_channel_and_audit(form, info, &app, theme)
         } else if form.show_provider {
             render_provider(form, &app, theme, cx)
         } else {
@@ -1923,17 +1929,53 @@ fn render_assets(
         .into_any_element()
 }
 
+const AUDIT_TIME_WIDTH: f32 = 136.0;
+
+// Parse the offset before formatting. Cutting off the suffix turns a UTC
+// instant into a misleading wall clock time and loses day rollovers.
+fn local_audit_time(raw: &str, zone: &jiff::tz::TimeZone) -> String {
+    raw.trim()
+        .parse::<jiff::Timestamp>()
+        .map(|stamp| {
+            stamp.to_zoned_datetime(zone.clone())
+                .strftime("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|_| "—".to_owned())
+}
+
 fn render_channel_and_audit(
+    form: &AiSettingsUi,
     info: &ConfigLoadResult,
-    _app: &WeakEntity<KunTerminalApp>,
+    app: &WeakEntity<KunTerminalApp>,
     theme: &KunTheme,
 ) -> AnyElement {
     let audits = &info.state.ai_audit_records;
     let matrix = [
-        (tr("常规只读探测（df / ps / read_file）"), tr("逐次确认"), tr("自动执行"), tr("自动执行")),
-        (tr("自主提权只读（sudo / su 查日志）"), tr("逐次确认"), tr("首轮确认 / 本轮免扰"), tr("自动执行")),
-        (tr("配置写入 / Diff / 服务变更"), tr("逐次确认"), tr("内联 Diff + 确认"), tr("自动执行")),
-        (tr("高危破坏命令（rm -rf / mkfs）"), tr("强制确认"), tr("红框警告 + 强确认"), tr("保留风险提示")),
+        (
+            tr("常规只读探测（df / ps / read_file）"),
+            tr("逐次确认"),
+            tr("自动执行"),
+            tr("自动执行"),
+        ),
+        (
+            tr("自主提权只读（sudo / su 查日志）"),
+            tr("逐次确认"),
+            tr("首轮确认 / 本轮免扰"),
+            tr("自动执行"),
+        ),
+        (
+            tr("文件写入（含 Diff）"),
+            tr("逐次确认"),
+            tr("逐次确认"),
+            tr("逐次确认"),
+        ),
+        (
+            tr("高危破坏命令（rm -rf / mkfs）"),
+            tr("强制确认"),
+            tr("强制确认"),
+            tr("强制确认"),
+        ),
     ];
     let policy_card = card_frame(theme)
         .id("ai-channel-policy-card")
@@ -1945,13 +1987,13 @@ fn render_channel_and_audit(
             tr("执行通道与自主提权策略（与 MCP 统一治理）"),
             IconName::ShieldAlert,
             theme,
-        ))
+        ).child(investigation::switch_view(app, false)))
         .child(
             div()
                 .text_xs()
                 .text_color(theme.secondary_text())
                 .child(tr(
-                    "内置 AI Copilot 与外部 MCP 客户端共用同一后台 SSH/SFTP 通道与加密提权凭据库，密码仅在桌面端安全注入，绝不发送给任何模型。",
+                    "AI 与 MCP 共用后台 SSH/SFTP 通道，提权口令仅在桌面端注入。启用生产保护后，生产主机的变更和提权均需确认。",
                 )),
         )
         .child(
@@ -2045,7 +2087,12 @@ fn render_channel_and_audit(
                 .text_size(px(10.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.secondary_text())
-                .child(div().w(px(124.0)).flex_shrink_0().child(tr("时间")))
+                .child(
+                    div()
+                        .w(px(AUDIT_TIME_WIDTH))
+                        .flex_shrink_0()
+                        .child(tr("本地时间")),
+                )
                 .child(div().w(px(96.0)).flex_shrink_0().child(tr("主机")))
                 .child(div().flex_1().min_w_0().child(tr("执行命令")))
                 .child(div().w(px(64.0)).flex_shrink_0().text_right().child(tr("耗时"))),
@@ -2084,16 +2131,13 @@ fn render_channel_and_audit(
             .flex()
             .flex_col()
             .gap(px(2.0));
+        let local_zone = jiff::tz::TimeZone::system();
         for (idx, rec) in audits.iter().rev().take(200).enumerate() {
             let cmd = rec["command"].as_str().unwrap_or_default().to_owned();
             let host = rec["host"].as_str().unwrap_or("-").to_owned();
             let switched = rec["switchedUser"].as_str().map(str::to_owned);
-            let ts = rec["createdAt"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(19)
-                .collect::<String>();
+            let created_at = rec["createdAt"].as_str().unwrap_or_default();
+            let ts = local_audit_time(created_at, &local_zone);
             let ms = rec["durationMs"].as_u64();
             rows = rows.child(
                 div()
@@ -2113,12 +2157,22 @@ fn render_channel_and_audit(
                     .text_xs()
                     .child(
                         div()
-                            .w(px(124.0))
+                            .id(SharedString::from(format!("ai-audit-time-{idx}")))
+                            .w(px(AUDIT_TIME_WIDTH))
                             .flex_shrink_0()
                             .font_family("monospace")
-                            .text_size(px(10.5))
+                            .text_size(px(11.0))
                             .text_color(theme.secondary_text())
-                            .child(ts),
+                            .whitespace_nowrap()
+                            .aria_label(ts.clone())
+                            .when(!created_at.is_empty(), |el| {
+                                let original = created_at.to_owned();
+                                el.tooltip(move |window, cx| {
+                                    Tooltip::new(original.clone()).build(window, cx)
+                                })
+                            })
+                            .child(ts)
+                            .test_support(),
                     )
                     .child(
                         div()
@@ -2172,7 +2226,16 @@ fn render_channel_and_audit(
         .flex_col()
         .gap(px(12.0))
         .overflow_hidden()
-        .child(policy_card)
+        .child(if form.investigation.show_policy {
+            policy_card.into_any_element()
+        } else {
+            investigation::render(
+                &form.investigation,
+                info.state.settings.ai_investigation,
+                app,
+                theme,
+            )
+        })
         .child(audit_card)
         .into_any_element()
 }

@@ -1,14 +1,15 @@
 //! Inline approval, privilege-escalation, unified diff preview, and host memory proposal cards.
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::{Disableable, Icon};
 use gpui_kit::{Anchor, AnyElement, Context, FontWeight, div, prelude::*, px};
 use kun_core::ai::AiToolCall;
 use uuid::Uuid;
 
 use super::AiPanel;
+use super::file_tools::WritePreview;
 use crate::i18n::tr;
 use crate::theme::KunTheme;
 use crate::views::controls::{compact_button, micro_button};
@@ -26,6 +27,7 @@ impl AiPanel {
         let pending = self.copilot.pending_action.as_ref()?;
         let pending_id = pending.id;
         let is_write = matches!(pending.call, AiToolCall::WriteFile { .. });
+        let request_preview = is_write && pending.preview.can_request();
         let header_bg = if pending.risky || pending.production {
             theme.danger_soft
         } else if pending.elevated {
@@ -60,6 +62,35 @@ impl AiPanel {
             );
         }
 
+        if pending.call.is_file_tool() {
+            let user = pending
+                .call
+                .switch_action_id()
+                .and_then(|id| {
+                    pending
+                        .available_switches
+                        .iter()
+                        .find(|action| action.id == id)
+                })
+                .map_or_else(
+                    || tr("登录账号").to_owned(),
+                    |action| action.strategy_display.clone(),
+                );
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_xs()
+                    .text_color(header_fg)
+                    .child(Icon::new(IconName::User).size(px(12.)).flex_shrink_0())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(format!("{} · {}", pending.host_name, user)),
+                    ),
+            );
+        }
         if matches!(pending.call, AiToolCall::ExecCommand { .. })
             && !pending.available_switches.is_empty()
         {
@@ -168,13 +199,18 @@ impl AiPanel {
             ..
         } = &pending.call
         {
-            let diff_content = if pending.loading_diff {
-                tr("正在读取远端原文件生成 Diff…").to_owned()
-            } else {
-                pending
-                    .diff_preview
-                    .clone()
-                    .unwrap_or_else(|| tr("（新建文件）").to_owned())
+            let diff_content = match &pending.preview {
+                WritePreview::NotRequested => {
+                    tr("批准读取原文件后显示 Diff，写入需再次确认。").to_owned()
+                }
+                WritePreview::Loading => tr("正在读取远端原文件生成 Diff…").to_owned(),
+                WritePreview::Failed(error) => {
+                    format!("{}\n{}", tr("读取原文件失败，无法应用修改。"), error)
+                }
+                WritePreview::Ready(preview) if !preview.exists => {
+                    format!("{}\n{}", tr("（新建文件）"), preview.diff)
+                }
+                WritePreview::Ready(preview) => preview.diff.clone(),
             };
             body = body.child(
                 div()
@@ -200,10 +236,9 @@ impl AiPanel {
                                     .flex_1()
                                     .text_size(px(11.0))
                                     .font_family("monospace")
-                                    .truncate()
                                     .child(remote_path.clone()),
                             )
-                            .when(*backup, |el| {
+                            .when(*backup && matches!(&pending.preview, WritePreview::Ready(p) if p.exists), |el| {
                                 el.child(
                                     div()
                                         .flex_shrink_0()
@@ -222,6 +257,7 @@ impl AiPanel {
                             .bg(theme.surface)
                             .font_family("monospace")
                             .text_size(px(11.0))
+                            .when(matches!(pending.preview, WritePreview::Failed(_)), |el| el.text_color(theme.error_text()))
                             .child(diff_content),
                     ),
             );
@@ -261,20 +297,30 @@ impl AiPanel {
                 ),
             );
         }
-        actions = actions.child(
-            compact_button(
-                "ai-tool-approve",
-                if is_write {
-                    tr("批准备份并应用")
-                } else {
-                    tr("批准执行")
-                },
-            )
-            .primary()
-            .on_click(cx.listener(move |ws, _, window, cx| {
-                ws.approve_pending_tool(pending_id, false, window, cx)
-            })),
-        );
+        if request_preview {
+            let scope = self.copilot.active_scope.clone();
+            actions = actions.child(
+                compact_button("ai-tool-preview", tr("读取并预览 Diff"))
+                    .primary()
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        panel.request_file_preview(&scope, turn_id, pending_id, cx);
+                    })),
+            );
+        } else {
+            let label = match &pending.preview {
+                WritePreview::Ready(preview) if !preview.exists => tr("批准创建文件"),
+                _ if is_write => tr("批准备份并应用"),
+                _ => tr("批准执行"),
+            };
+            actions = actions.child(
+                compact_button("ai-tool-approve", label)
+                    .primary()
+                    .disabled(is_write && !matches!(pending.preview, WritePreview::Ready(_)))
+                    .on_click(cx.listener(move |ws, _, window, cx| {
+                        ws.approve_pending_tool(pending_id, false, window, cx)
+                    })),
+            );
+        }
         body = body.child(actions);
 
         Some(

@@ -7,6 +7,7 @@ mod interaction;
 mod internal_script;
 mod output;
 mod scrollbar;
+mod selection_ai;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -33,6 +34,7 @@ pub(crate) use command_run::{SwitchPlan, resolve_switch, su_target, valid_su_use
 pub(crate) use directory::directory_command;
 use interaction::TerminalSearch;
 pub(crate) use output::{BackgroundOutput, DetectedPortEvent};
+pub(crate) use selection_ai::AskAiSelection;
 
 const TERMINAL_KEY_CONTEXT: &str = "TerminalView";
 
@@ -94,6 +96,7 @@ pub struct TerminalView {
     font_family: Option<SharedString>,
     preferred_font_family: String,
     selection: Option<TerminalSelection>,
+    selection_offer: Option<String>,
     drag_anchor: Option<GridCellPoint>,
     ime_marked_text: String,
     last_bounds: Option<Bounds<Pixels>>,
@@ -223,6 +226,7 @@ impl TerminalView {
             font_family: None,
             preferred_font_family: String::new(),
             selection: None,
+            selection_offer: None,
             drag_anchor: None,
             ime_marked_text: String::new(),
             last_bounds: None,
@@ -291,6 +295,7 @@ impl TerminalView {
         }
         self.drag_anchor = None;
         self.selection = None;
+        self.selection_offer = None;
         self.engine.reset_scroll();
         self.scrollbar = scrollbar::TerminalScrollbar::default();
         if let Some((cols, rows)) = self.output.viewport {
@@ -348,6 +353,7 @@ impl TerminalView {
     }
 
     pub fn write_bytes(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.dismiss_selection_offer(cx);
         if let Some(pending) = &mut self.pending_local_input {
             pending.extend_from_slice(bytes);
             return;
@@ -376,6 +382,7 @@ impl TerminalView {
     }
 
     pub fn clear_buffer(&mut self, cx: &mut Context<Self>) {
+        self.selection_offer = None;
         self.cancel_command_with_feedback(cx);
         self.engine.clear_history();
         self.scrollbar = scrollbar::TerminalScrollbar::default();
@@ -387,6 +394,10 @@ impl TerminalView {
     }
 
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        self.copy_selected_text(false, cx)
+    }
+
+    fn copy_selected_text(&mut self, from_drag: bool, cx: &mut Context<Self>) -> bool {
         let Some(sel) = self.selection else {
             return false;
         };
@@ -397,11 +408,15 @@ impl TerminalView {
         if text.trim().is_empty() {
             return false;
         }
+        if from_drag {
+            self.offer_selection(sel, &text);
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         true
     }
 
     pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_selection_offer(cx);
         if !self.accepts_input() {
             return;
         }
@@ -442,6 +457,7 @@ impl TerminalView {
     }
 
     fn mark_closed(&mut self, reason: &str, cx: &mut Context<Self>) {
+        self.selection_offer = None;
         self.pending_directory = None;
         self.close_history_block(cx);
         self.take_command_run();
@@ -502,6 +518,7 @@ impl TerminalView {
     ) {
         window.focus(&self.focus_handle, cx);
         window.prevent_default();
+        self.dismiss_selection_offer(cx);
         self.drag_anchor = None;
 
         // Selection already copied on release. Never overwrite a newer clipboard
@@ -600,7 +617,7 @@ impl TerminalView {
             // was outside the pane. Only commit a non-empty drag once.
             self.selection = self.drag_selection(event.position);
             self.drag_anchor = None;
-            self.copy_selection(cx);
+            self.copy_selected_text(true, cx);
             cx.notify();
         }
     }
@@ -869,6 +886,7 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.cancel_command_with_feedback(cx);
+        self.selection_offer = None;
         self.ime_marked_text = new_text.to_string();
         cx.notify();
     }
@@ -1393,12 +1411,22 @@ impl Render for TerminalView {
             .flex()
             .key_context(TERMINAL_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_action(
+                cx.listener(|view, _: &crate::app::AskWithSelection, _, cx| {
+                    if !view.ask_ai_selection(cx) {
+                        cx.propagate();
+                    }
+                }),
+            )
             .cursor(if self.hovered_link {
                 CursorStyle::PointingHand
             } else {
                 CursorStyle::IBeam
             })
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if !event.keystroke.modifiers.platform && !event.keystroke.modifiers.control {
+                    view.dismiss_selection_offer(cx);
+                }
                 if event.keystroke.key == "escape" && view.command_run.is_some() {
                     view.cancel_command_with_feedback(cx);
                     cx.notify();
@@ -1432,8 +1460,10 @@ impl Render for TerminalView {
                     .min_w_0()
                     .min_h_0()
                     .size_full()
+                    .relative()
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                    .child(TerminalElement { view: cx.entity() }),
+                    .child(TerminalElement { view: cx.entity() })
+                    .children(self.render_selection_offer(&theme, cx)),
             )
             .child(self.render_scrollbar(&theme, window, cx))
             .children(self.render_command_status(&theme, cx))

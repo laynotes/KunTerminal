@@ -1,6 +1,7 @@
 //! Approved remote file operations for MCP. Each call opens a fresh SFTP
 //! channel and never exposes raw protocol errors or server handles.
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use russh::Disconnect;
@@ -10,12 +11,15 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 
+pub(crate) use super::upload::FileRevision;
 use super::upload::{self, local::Download};
 use crate::config::SavedSshRoute;
 use crate::session::CoreError;
+use crate::sftp::SftpConnection;
 use crate::ssh::{
     AuthenticatedSsh, SshForwardHooks, connect_authenticated_with_hops, disconnect_jump_handles,
 };
+use crate::switch_user::SwitchPlan;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -40,6 +44,14 @@ async fn connect(
     route: SavedSshRoute,
     known_hosts: &Path,
 ) -> Result<(AuthenticatedSsh, SftpSession)> {
+    connect_as(&route, known_hosts, None).await
+}
+
+async fn connect_as(
+    route: &SavedSshRoute,
+    known_hosts: &Path,
+    switch: Option<(&SwitchPlan, Option<&str>)>,
+) -> Result<(AuthenticatedSsh, SftpSession)> {
     let ssh = connect_authenticated_with_hops(
         &route.target,
         &route.hops,
@@ -50,8 +62,19 @@ async fn connect(
     )
     .await
     .map_err(connect_error)?;
-    let sftp = upload::open_session(&ssh).await?;
-    Ok((ssh, sftp))
+    let result = match switch {
+        Some((plan, password)) => SftpConnection::switched_session(&ssh, plan, password)
+            .await
+            .map_err(connect_error),
+        None => upload::open_session(&ssh).await,
+    };
+    match result {
+        Ok(sftp) => Ok((ssh, sftp)),
+        Err(err) => {
+            close(ssh);
+            Err(err)
+        }
+    }
 }
 
 fn close(ssh: AuthenticatedSsh) {
@@ -99,41 +122,51 @@ pub(crate) async fn read(
     let (ssh, sftp) = timeout(Duration::from_secs(30), connect(route, known_hosts))
         .await
         .map_err(|_| "TIMEOUT")??;
-    let result = timeout(Duration::from_secs(30), async {
-        upload::check_resolved_path(&sftp, remote).await?;
-        let meta = sftp
-            .symlink_metadata(remote)
-            .await
-            .map_err(|err| match err {
-                russh_sftp::client::error::Error::Status(s)
-                    if s.status_code == StatusCode::NoSuchFile =>
-                {
-                    "NOT_FOUND"
-                }
-                _ => FAILED,
-            })?;
-        if !meta.is_regular() {
-            return Err("INVALID_REMOTE_PATH");
-        }
-        let size = meta.size.unwrap_or(0);
-        if !authorized() {
-            return Err(REVOKED);
-        }
-        let mut file = sftp.open(remote).await.map_err(|_| FAILED)?;
-        let mut data = Vec::new();
-        let read = (&mut file)
-            .take(max_bytes as u64 + 4)
-            .read_to_end(&mut data)
-            .await;
-        let _ = file.close().await;
-        read.map_err(|_| FAILED)?;
-        let (text, truncated) = bounded_text(&data, max_bytes, size)?;
-        Ok(json!({"success": true, "size": size, "text": text, "truncated": truncated}))
-    })
+    let result = timeout(
+        Duration::from_secs(30),
+        read_on(&sftp, remote, max_bytes, authorized),
+    )
     .await
     .unwrap_or(Err("TIMEOUT"));
     close(ssh);
     result
+}
+
+async fn read_on(
+    sftp: &SftpSession,
+    remote: &str,
+    max_bytes: usize,
+    authorized: impl Fn() -> bool,
+) -> Result<Value> {
+    upload::check_resolved_path(sftp, remote).await?;
+    let meta = sftp
+        .symlink_metadata(remote)
+        .await
+        .map_err(|err| match err {
+            russh_sftp::client::error::Error::Status(s)
+                if s.status_code == StatusCode::NoSuchFile =>
+            {
+                "NOT_FOUND"
+            }
+            _ => FAILED,
+        })?;
+    if !meta.is_regular() {
+        return Err("INVALID_REMOTE_PATH");
+    }
+    let size = meta.size.unwrap_or(0);
+    if !authorized() {
+        return Err(REVOKED);
+    }
+    let mut file = sftp.open(remote).await.map_err(|_| FAILED)?;
+    let mut data = Vec::new();
+    let read = (&mut file)
+        .take(max_bytes as u64 + 4)
+        .read_to_end(&mut data)
+        .await;
+    let _ = file.close().await;
+    read.map_err(|_| FAILED)?;
+    let (text, truncated) = bounded_text(&data, max_bytes, size)?;
+    Ok(json!({"success": true, "size": size, "text": text, "truncated": truncated}))
 }
 
 pub(crate) async fn write(
@@ -185,65 +218,201 @@ pub(crate) async fn list(
     let (ssh, sftp) = timeout(Duration::from_secs(30), connect(route, known_hosts))
         .await
         .map_err(|_| "TIMEOUT")??;
-    let result = timeout(Duration::from_secs(30), async {
-        upload::check_resolved_path(&sftp, path).await?;
-        if !authorized() {
-            return Err(REVOKED);
-        }
-        let mut entries = Vec::new();
-        let mut total = 0usize;
-        let dir = sftp.read_dir(path).await.map_err(|err| match err {
-            russh_sftp::client::error::Error::Status(s)
-                if s.status_code == StatusCode::NoSuchFile =>
-            {
-                "NOT_FOUND"
-            }
-            _ => FAILED,
-        })?;
-        for entry in dir {
-            total += 1;
-            if entries.len() == DEFAULT_FILES {
-                continue;
-            }
-            let meta = entry.metadata();
-            let kind = if meta.is_dir() {
-                "dir"
-            } else if meta.is_symlink() {
-                "symlink"
-            } else if meta.is_regular() {
-                "file"
-            } else {
-                "other"
-            };
-            let raw = entry.file_name();
-            let raw = raw.to_string_lossy();
-            let name: String = raw
-                .chars()
-                .take(512)
-                .map(|c| if c.is_control() { '?' } else { c })
-                .collect();
-            entries.push(json!({
-                "name": name,
-                "type": kind,
-                "size": meta.size.unwrap_or(0),
-                "mtime": meta.mtime,
-            }));
-        }
-        entries.sort_by(|a, b| {
-            (a["type"] != "dir", a["name"].as_str()).cmp(&(b["type"] != "dir", b["name"].as_str()))
-        });
-        Ok(json!({
-            "success": true,
-            "path": path,
-            "entries": entries,
-            "total": total,
-            "truncated": total > entries.len(),
-        }))
-    })
-    .await
-    .unwrap_or(Err("TIMEOUT"));
+    let result = timeout(Duration::from_secs(30), list_on(&sftp, path, authorized))
+        .await
+        .unwrap_or(Err("TIMEOUT"));
     close(ssh);
     result
+}
+
+async fn list_on(sftp: &SftpSession, path: &str, authorized: impl Fn() -> bool) -> Result<Value> {
+    upload::check_resolved_path(sftp, path).await?;
+    if !authorized() {
+        return Err(REVOKED);
+    }
+    let mut entries = Vec::new();
+    let mut total = 0usize;
+    let dir = sftp.read_dir(path).await.map_err(|err| match err {
+        russh_sftp::client::error::Error::Status(s) if s.status_code == StatusCode::NoSuchFile => {
+            "NOT_FOUND"
+        }
+        _ => FAILED,
+    })?;
+    for entry in dir {
+        total += 1;
+        if entries.len() == DEFAULT_FILES {
+            continue;
+        }
+        let meta = entry.metadata();
+        let kind = if meta.is_dir() {
+            "dir"
+        } else if meta.is_symlink() {
+            "symlink"
+        } else if meta.is_regular() {
+            "file"
+        } else {
+            "other"
+        };
+        let raw = entry.file_name();
+        let raw = raw.to_string_lossy();
+        let name: String = raw
+            .chars()
+            .take(512)
+            .map(|c| if c.is_control() { '?' } else { c })
+            .collect();
+        entries.push(json!({
+            "name": name,
+            "type": kind,
+            "size": meta.size.unwrap_or(0),
+            "mtime": meta.mtime,
+        }));
+    }
+    entries.sort_by(|a, b| {
+        (a["type"] != "dir", a["name"].as_str()).cmp(&(b["type"] != "dir", b["name"].as_str()))
+    });
+    Ok(json!({
+        "success": true,
+        "path": path,
+        "entries": entries,
+        "total": total,
+        "truncated": total > entries.len(),
+    }))
+}
+
+pub(crate) fn validate_path(path: &str) -> Result<()> {
+    upload::validate_remote_access(path)
+}
+
+pub(crate) const REVIEW_LIMIT: usize = upload::REVIEW_LIMIT;
+
+/// A single account and connection for a whole reviewed write, including the
+/// backup and final pre-rename check. No writable session escapes the desktop.
+pub(crate) struct FileChannel {
+    ssh: Option<AuthenticatedSsh>,
+    sftp: Arc<SftpSession>,
+}
+
+impl Drop for FileChannel {
+    fn drop(&mut self) {
+        if let Some(ssh) = self.ssh.take() {
+            close(ssh);
+        }
+    }
+}
+
+impl FileChannel {
+    pub(crate) async fn open(
+        route: &SavedSshRoute,
+        known_hosts: &Path,
+        switch: Option<(&SwitchPlan, Option<&str>)>,
+    ) -> Result<Self> {
+        let (ssh, sftp) = timeout(
+            Duration::from_secs(30),
+            connect_as(route, known_hosts, switch),
+        )
+        .await
+        .map_err(|_| "TIMEOUT")??;
+        Ok(Self {
+            ssh: Some(ssh),
+            sftp: Arc::new(sftp),
+        })
+    }
+
+    pub(crate) async fn read(
+        &self,
+        path: &str,
+        max: usize,
+        authorized: impl Fn() -> bool,
+    ) -> Result<Value> {
+        validate_path(path)?;
+        timeout(
+            Duration::from_secs(30),
+            read_on(&self.sftp, path, max, authorized),
+        )
+        .await
+        .unwrap_or(Err("TIMEOUT"))
+    }
+
+    pub(crate) async fn list(&self, path: &str, authorized: impl Fn() -> bool) -> Result<Value> {
+        if path != "/" {
+            validate_path(path)?;
+        }
+        timeout(
+            Duration::from_secs(30),
+            list_on(&self.sftp, path, authorized),
+        )
+        .await
+        .unwrap_or(Err("TIMEOUT"))
+    }
+
+    pub(crate) async fn inspect(&self, path: &str) -> Result<Option<(FileRevision, String)>> {
+        timeout(Duration::from_secs(30), upload::inspect(&self.sftp, path))
+            .await
+            .unwrap_or(Err("TIMEOUT"))
+    }
+
+    pub(crate) async fn write_reviewed(
+        &self,
+        path: &str,
+        content: &str,
+        expected: Option<&FileRevision>,
+        authorized: impl Fn() -> bool,
+    ) -> Result<Option<String>> {
+        let mut committing = false;
+        timeout(Duration::from_secs(120), async {
+            if !authorized() {
+                return Err(REVOKED);
+            }
+            let current = upload::inspect(&self.sftp, path).await?;
+            if current.as_ref().map(|(rev, _)| rev) != expected {
+                return Err("DESTINATION_CHANGED");
+            }
+            let mut backup = None;
+            if let Some((_, original)) = current {
+                // Never overwrite an existing backup, copy permissions from it,
+                // or publish a partial/truncated/redacted version of the source.
+                let mut bak = format!("{path}.bak");
+                for attempt in 0..2 {
+                    validate_path(&bak)?;
+                    let result = upload::transfer(
+                        self.sftp.clone(),
+                        original.as_bytes(),
+                        &bak,
+                        false,
+                        &authorized,
+                        &mut committing,
+                        None,
+                    )
+                    .await;
+                    if result == Err("DESTINATION_EXISTS") && attempt == 0 {
+                        bak = format!("{path}.{}.bak", uuid::Uuid::new_v4());
+                        continue;
+                    }
+                    result?;
+                    committing = false;
+                    backup = Some(bak);
+                    break;
+                }
+            }
+            upload::transfer(
+                self.sftp.clone(),
+                content.as_bytes(),
+                path,
+                expected.is_some(),
+                &authorized,
+                &mut committing,
+                expected,
+            )
+            .await?;
+            Ok(backup)
+        })
+        .await
+        .unwrap_or(Err(if committing {
+            "UPLOAD_RESULT_UNKNOWN"
+        } else {
+            "TIMEOUT"
+        }))
+    }
 }
 
 pub(super) async fn download(
@@ -420,6 +589,27 @@ mod tests {
         ) -> StdResult<(), Self::Error> {
             self.channel = Some(channel);
             reply.accept().await;
+            Ok(())
+        }
+
+        // Emulate passwordless sudo and a verified SFTP launch without
+        // executing the command received from the client.
+        async fn exec_request(
+            &mut self,
+            id: ChannelId,
+            command: &[u8],
+            session: &mut Session,
+        ) -> StdResult<(), Self::Error> {
+            let text = std::str::from_utf8(command).unwrap();
+            assert!(text.starts_with("sudo -S") && text.contains("sftp-server"));
+            let nonce = &text.split_once("KunSu;").unwrap().1[..32];
+            session.channel_success(id)?;
+            session.data(
+                id,
+                format!("\x1b]777;KunSu;{nonce};A\x07\x1b]777;KunSu;{nonce};V;deploy\x07"),
+            )?;
+            let stream = self.channel.take().unwrap().into_stream();
+            russh_sftp::server::run(stream, self.disk.clone()).await;
             Ok(())
         }
 
@@ -843,6 +1033,68 @@ mod tests {
             Some(b"second\n".as_slice())
         );
         assert!(write("x", true).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn reviewed_switch_session_rechecks_exact_content_and_preserves_full_backup() {
+        const PATH: &str = "/srv/app.conf";
+        let directory = tempfile::tempdir().unwrap();
+        let known = directory.path().join("known_hosts");
+        let original = "token=unredacted\n".repeat(18_000);
+        let (port, disk) = serve(&known, |store| {
+            store.dirs.insert("/srv".into());
+            store
+                .files
+                .insert(PATH.into(), original.as_bytes().to_vec());
+            store.files.insert(format!("{PATH}.bak"), b"prior".to_vec());
+        })
+        .await;
+        let plan = SwitchPlan::new(kun_proto::SwitchStrategy::Sudo, "deploy");
+        let channel = FileChannel::open(&route(port), &known, Some((&plan, None)))
+            .await
+            .unwrap();
+        assert!(channel.inspect("/srv/missing").await.unwrap().is_none());
+        assert_eq!(
+            channel.inspect("/linked/app.conf").await,
+            Err("INVALID_REMOTE_PATH")
+        );
+        assert_eq!(channel.inspect("/srv/.env").await, Err(SENSITIVE));
+        assert_eq!(
+            channel.read(PATH, 16, || true).await.unwrap()["truncated"],
+            true
+        );
+        assert_eq!(channel.list("/srv", || true).await.unwrap()["total"], 2);
+        let (reviewed, old) = channel.inspect(PATH).await.unwrap().unwrap();
+        assert_eq!(old, original);
+        // The server reports identical size, mtime and permissions after this edit.
+        disk.0.lock().unwrap().files.get_mut(PATH).unwrap()[0] = b'!';
+        let publish =
+            |allowed| channel.write_reviewed(PATH, "new", Some(&reviewed), move || allowed);
+        assert_eq!(publish(true).await, Err("DESTINATION_CHANGED"));
+        assert_eq!(publish(false).await, Err(REVOKED));
+        assert_eq!(disk.0.lock().unwrap().files.len(), 2);
+        disk.0.lock().unwrap().files.get_mut(PATH).unwrap()[0] = b't';
+        let backup = publish(true).await.unwrap().unwrap();
+        let store = disk.0.lock().unwrap();
+        assert_eq!(store.files[PATH], b"new");
+        assert_eq!(store.files["/srv/app.conf.bak"], b"prior");
+        assert_eq!(store.files[&backup], original.as_bytes());
+        assert_eq!(store.files.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn reviewed_create_fails_if_destination_appears_and_skips_backup_when_absent() {
+        let directory = tempfile::tempdir().unwrap();
+        let known = directory.path().join("known_hosts");
+        let (port, disk) = serve(&known, |store| {
+            store.dirs.insert("/srv".into());
+        })
+        .await;
+        let channel = FileChannel::open(&route(port), &known, None).await.unwrap();
+        let create = || channel.write_reviewed("/srv/file", "new", None, || true);
+        assert_eq!(create().await, Ok(None));
+        assert_eq!(create().await, Err("DESTINATION_CHANGED"));
+        assert_eq!(disk.0.lock().unwrap().files.len(), 1);
     }
 
     #[test]

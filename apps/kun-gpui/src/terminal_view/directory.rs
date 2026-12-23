@@ -78,8 +78,11 @@ impl TerminalView {
     // An explicit action in the selected IDE shell may use an idle ordinary
     // prompt. Automatic pane selection above still requires OSC integration.
     pub(crate) fn can_sync_ide_directory(&self) -> bool {
-        self.available_for_directory()
-            && self.pending_directory.is_none()
+        self.available_for_directory() && self.ready_for_ide_command()
+    }
+
+    pub(crate) fn ready_for_ide_command(&self) -> bool {
+        self.pending_directory.is_none()
             && self.alias_inject.is_none()
             && !self.history_in_command()
             && self.history_at_prompt()

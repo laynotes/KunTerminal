@@ -1,6 +1,9 @@
+mod ai;
 #[cfg(test)]
 mod ai_tests;
 mod identity;
+
+pub(crate) use ai::IdeQuestion;
 
 use crate::feedback::Timed;
 use std::sync::Arc;
@@ -43,6 +46,7 @@ pub(crate) enum IdeAction {
     ToggleExplorer,
     ResizeExplorer(f32),
     ToggleAi,
+    AskAi(gpui_kit::EntityId, IdeQuestion),
     ResizeAi(f32),
     ResizeTerminal(f32),
     Prompt(IdePromptKind),
@@ -106,6 +110,8 @@ pub(crate) struct IdeState {
     pub host_search: Option<Entity<InputState>>,
     pub layout: IdeLayout,
     pending_directory: Option<RemotePath>,
+    pending_ai_writes: Vec<RemotePath>,
+    ai_refresh_observer: Option<gpui_kit::Subscription>,
 }
 
 #[derive(Clone, Copy)]
@@ -277,6 +283,9 @@ impl KunTerminalApp {
             IdeAction::ToggleExplorer => {
                 self.ide.layout.explorer_collapsed = !self.ide.layout.explorer_collapsed;
                 self.ide.reveal_active_tab();
+            }
+            IdeAction::AskAi(editor, question) if !self.ide.busy && self.ide.prompt.is_none() => {
+                self.ask_ide_ai(editor, question, window, cx);
             }
             IdeAction::ToggleAi => {
                 self.ide.layout.ai_collapsed = !self.ide.layout.ai_collapsed;
@@ -471,6 +480,28 @@ impl KunTerminalApp {
             }
         })
         .detach();
+        cx.subscribe_in(
+            &terminal,
+            window,
+            |app, source, event: &crate::terminal_view::AskAiSelection, window, cx| {
+                if app.current_tab != super::MainTab::Ide
+                    || app.ide.terminal.as_ref() != Some(source)
+                    || app.ide.layout.terminal_collapsed
+                    || app.ide.prompt.is_some()
+                {
+                    return;
+                }
+                let host = crate::terminal_workspace::ai::AiHost::for_ide(&app.ide, cx);
+                let panel = app.terminal_workspace.read(cx).ai_panel.clone();
+                if panel.update(cx, |panel, cx| {
+                    panel.ask_with_selection(host, event, window, cx)
+                }) && app.ide.layout.ai_collapsed
+                {
+                    app.handle_ide_action(IdeAction::ToggleAi, window, cx);
+                }
+            },
+        )
+        .detach();
         self.ide.terminal = Some(terminal);
         self.ide.layout.terminal_collapsed = false;
         cx.notify();
@@ -517,13 +548,20 @@ impl KunTerminalApp {
                         if navigate {
                             app.ide.root = Some(directory.path.clone());
                         }
-                        app.ide
+                        if let Some(node) = app
+                            .ide
                             .folders
-                            .retain(|node| node.directory.path != directory.path);
-                        app.ide.folders.push(IdeFolder {
-                            directory,
-                            open: true,
-                        });
+                            .iter_mut()
+                            .find(|node| node.directory.path == directory.path)
+                        {
+                            node.directory = directory;
+                            node.open |= navigate;
+                        } else {
+                            app.ide.folders.push(IdeFolder {
+                                directory,
+                                open: true,
+                            });
+                        }
                     }
                     Err(err) => app.ide.feedback(false, err.to_string(), cx),
                 }
@@ -701,6 +739,7 @@ impl KunTerminalApp {
             return;
         };
         let original = doc.editor.read(cx).value();
+        let editor = doc.editor.entity_id();
         self.ide.busy = true;
         let input = path.clone();
         let work = cx.background_spawn(async move { client.read_text_file(&input) });
@@ -710,12 +749,13 @@ impl KunTerminalApp {
                 app.ide.busy = false;
                 match result {
                     Ok(text) => {
-                        if let Some(doc) = app.ide.documents.iter_mut().find(|doc| doc.path == path)
+                        if let Some(doc) = app
+                            .ide
+                            .documents
+                            .iter_mut()
+                            .find(|doc| doc.path == path && doc.editor.entity_id() == editor)
                         {
-                            if doc.editor.read(cx).value() == original {
-                                doc.saved = text.clone();
-                                doc.editor
-                                    .update(cx, |editor, cx| editor.set_value(text, window, cx));
+                            if doc.apply_reload(&original, text, window, cx) {
                                 app.ide.feedback(true, "已重新读取远端文件。", cx);
                             } else {
                                 app.ide.feedback(false, "文件在读取期间又被修改。", cx);

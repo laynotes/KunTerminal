@@ -439,6 +439,76 @@ pub enum McpPolicy {
     Strict,
 }
 
+/// The desktop snapshots these limits when a new investigation starts.
+/// Only an explicit "unlimited" value removes the cap. Missing and malformed
+/// settings must keep the default bound without invalidating the rest of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Value", rename_all = "camelCase")]
+pub struct AiInvestigationSettings {
+    #[serde(serialize_with = "serialize_step_limit")]
+    pub max_steps: Option<usize>,
+    pub continuation_steps: usize,
+    pub detect_repeats: bool,
+    pub failure_limit: usize,
+}
+
+impl Default for AiInvestigationSettings {
+    fn default() -> Self {
+        Self {
+            max_steps: Some(20),
+            continuation_steps: 10,
+            detect_repeats: true,
+            failure_limit: 3,
+        }
+    }
+}
+
+impl AiInvestigationSettings {
+    pub fn normalized(mut self) -> Self {
+        let defaults = Self::default();
+        if self.max_steps == Some(0) {
+            self.max_steps = defaults.max_steps;
+        }
+        if !matches!(self.continuation_steps, 5 | 10 | 20) {
+            self.continuation_steps = defaults.continuation_steps;
+        }
+        if !matches!(self.failure_limit, 2 | 3 | 5) {
+            self.failure_limit = defaults.failure_limit;
+        }
+        self
+    }
+}
+
+impl From<Value> for AiInvestigationSettings {
+    fn from(value: Value) -> Self {
+        let defaults = Self::default();
+        let number = |key: &str| value[key].as_u64().and_then(|n| usize::try_from(n).ok());
+        Self {
+            max_steps: if value["maxSteps"] == "unlimited" {
+                None
+            } else {
+                number("maxSteps").or(defaults.max_steps)
+            },
+            continuation_steps: number("continuationSteps").unwrap_or(defaults.continuation_steps),
+            detect_repeats: value["detectRepeats"]
+                .as_bool()
+                .unwrap_or(defaults.detect_repeats),
+            failure_limit: number("failureLimit").unwrap_or(defaults.failure_limit),
+        }
+        .normalized()
+    }
+}
+
+fn serialize_step_limit<S: serde::Serializer>(
+    limit: &Option<usize>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match limit {
+        None => serializer.serialize_str("unlimited"),
+        Some(n) => n.serialize(serializer),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -483,6 +553,8 @@ pub struct Settings {
     pub keybindings: BTreeMap<String, String>,
     #[serde(default)]
     pub ai: AIProviderSettings,
+    #[serde(default)]
+    pub ai_investigation: AiInvestigationSettings,
 }
 
 impl Default for Settings {
@@ -507,6 +579,7 @@ impl Default for Settings {
             mcp_policy: McpPolicy::default(),
             keybindings: BTreeMap::new(),
             ai: AIProviderSettings::default(),
+            ai_investigation: AiInvestigationSettings::default(),
         }
     }
 }
@@ -744,6 +817,31 @@ pub struct LegacyConfigState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn investigation_limits_migrate_each_field_and_require_explicit_unlimited() {
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.ai_investigation, AiInvestigationSettings::default());
+        let mut limits: AiInvestigationSettings = serde_json::from_value(serde_json::json!({
+            "maxSteps": null, "continuationSteps": 20, "detectRepeats": false, "failureLimit": 2,
+        }))
+        .unwrap();
+        assert_eq!(limits.max_steps, Some(20));
+        assert_eq!(limits.continuation_steps, 20);
+        assert!(!limits.detect_repeats);
+        assert_eq!(limits.failure_limit, 2);
+        for limit in [None, Some(1), Some(73), Some(usize::MAX)] {
+            limits.max_steps = limit;
+            let encoded = serde_json::to_value(limits).unwrap();
+            if limit.is_none() {
+                assert_eq!(encoded["maxSteps"], "unlimited");
+            }
+            assert_eq!(
+                serde_json::from_value::<AiInvestigationSettings>(encoded).unwrap(),
+                limits
+            );
+        }
+    }
 
     #[test]
     fn deserializes_legacy_go_config_fields() {

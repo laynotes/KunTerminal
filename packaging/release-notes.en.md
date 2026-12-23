@@ -1,23 +1,21 @@
-### Multi-strategy user switching
+### Start an investigation from terminal output
 
-- Switch-user commands now support three strategies: **Direct su** (`su - root` or `su - <user>` in a single hop without redundant nested `su`), **Via root** (`su - root → su - <user>` for passwordless or locked service accounts), and **sudo** (`sudo -i` / `sudo -iu <user>`, supporting both `NOPASSWD` and no-echo password entry).
-- New switch-user forms default to direct `root` switching with a live command preview, one-click “Use root”, and a toggle between saved password and passwordless `sudo`. Existing 2-step and 3-step `su` commands and encrypted passwords stay compatible automatically.
-- The status-bar switch menu avoids repeating target usernames already in the title, marks `sudo` entries, and marks the current confirmed user as Active to prevent nested shells. Terminal echo compaction, command cards, and MCP approval dialogs all show the exact strategy summary.
+- Select output in Terminal or the embedded Cloud IDE terminal and click **Ask AI** to attach it to the current host’s draft. For shorter selections, press `⌘⇧L` on macOS or `Ctrl+Shift+L` on Windows or Linux. Press Enter to send. Selection still copies immediately, and right-click still pastes.
+- Copilot can check host health, analyze logs, run commands, and work with remote files. Run commands over background SSH or in the current terminal. Review tool calls, approval requests, and results in the conversation.
+- Terminal and Cloud IDE share conversations and host memory for the same SSH connection within a window. Each host keeps its own drafts, pending approvals, and running tasks.
 
-### Scoped quick commands and aliases
+### Edit files and switch accounts in Cloud IDE
 
-- Quick commands, switch-user commands, and command aliases now share a unified three-level scope (**Server only > Group shared > Global**) and shell-type filtering (`Bash/Zsh`, `PowerShell`, `cmd`).
-- The Commands drawer organizes entries automatically by the focused terminal context (Current server, Group shared, Global commands, and Built-in commands), showing only applicable items by default with a **Show all** toggle for cross-scope and cross-shell management.
-- Legacy custom command groups whose names match an existing server group automatically migrate into that server group, removing duplicate group management. Renaming or deleting server groups and deleting servers cascade cleanly to scoped commands and aliases.
-- Aliases can share names across different scopes and merge by precedence (**Server only > Group shared > Global**) when injected, with clear badges when a broader alias is overridden. Edits sync only to matching active sessions.
-- The status-bar switch menu, connection login-command picker, and MCP action lists, prompts, and authorization checks strictly filter by target server scope, ordered by precedence with optional `shells` metadata.
+- The file tree supports saved `sudo`, direct `su`, and two-step `su` through `root`. It prompts before discarding unsaved edits. The embedded terminal supports host aliases and can sync the file tree’s saved account and current directory on request.
+- Choose **Ask AI** in the editor to explain code, diagnose a problem, or suggest changes. By default, the editor shares only the path and file account. Excerpts you attach include line numbers and up to 8 KiB of text.
+- AI file tools use the login account or saved switch action selected at the start of the request. Temporary `sudo` credentials stay with the file tree. Writes require diff approval. Before replacing a file, the app rechecks the original and creates a full backup. Successful writes refresh files under the same account and preserve unsaved edits.
 
-### Shell- and OS-aware built-in commands
+### Investigation settings and audit history
 
-- Built-in commands stay global and dynamically adapt to the focused terminal's actual shell and OS: Linux (`free -h`, `ss -tlnp`, `journalctl`, `systemctl`), macOS (`vm_stat`, `lsof`), PowerShell (`Get-Location`, `Get-PSDrive`, `Get-NetTCPConnection`, `Get-Process`), and cmd.
+- Under **AI Settings → Channel & audit**, configure step limits, continuation steps, repetition detection, and the consecutive failure limit. Investigations default to 20 steps with 10 more on manual continuation. By default, Copilot pauses and summarizes before a third similar call in a row or after three consecutive failures.
+- Collapse or resize the sidebar and the app remembers your layout. Open host memory from the bookmark in the header. Audit times now use your local time zone. Hover to see the original timestamp.
 
 ### Before upgrading
 
-- Restarting ends terminal sessions and port forwards. Save files and finish transfers first. For manual upgrades, quit the previous version completely before starting the new one.
-- Legacy command groups matching an existing server group name are automatically mapped to that server group on load, while other commands stay in Global commands. Saved switch-user passwords are preserved automatically.
-- Changing a command's scope, switch strategy, target user, or password revokes prior MCP approval until confirmed again.
+- **Opening a new Cloud IDE terminal runs the connection’s configured login command.** Opening the file tree alone does not trigger it. Review login commands, save files, and finish transfers before upgrading.
+- **With “Check for updates every 2 hours” off, the app still checks every 24 hours while in use.** If overdue, it checks once when reopened. Automatic downloads have a separate switch and installation still requires confirmation.

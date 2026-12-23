@@ -34,6 +34,7 @@ impl TerminalView {
     }
 
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_selection_offer(cx);
         if let Some(search) = &self.search {
             let input = search.input.clone();
             cx.focus_view(&input, window);

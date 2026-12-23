@@ -467,6 +467,32 @@ impl TerminalWorkspace {
         (pane_id, pane)
     }
 
+    fn register_pane(
+        &mut self,
+        id: String,
+        pane: Entity<TerminalView>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe_in(
+            &pane,
+            window,
+            |ws, source, event: &crate::terminal_view::AskAiSelection, window, cx| {
+                if ws.focused_pane_entity().as_ref() != Some(source) {
+                    return;
+                }
+                let host = ai::AiHost::terminal(Some(source), cx);
+                if ws.ai_panel.update(cx, |panel, cx| {
+                    panel.ask_with_selection(host, event, window, cx)
+                }) {
+                    ws.open_drawer(Drawer::Ai, window, cx);
+                }
+            },
+        )
+        .detach();
+        self.panes.insert(id, pane);
+    }
+
     fn insert_tab(
         &mut self,
         pane_id: String,
@@ -484,7 +510,7 @@ impl TerminalWorkspace {
             &title,
         );
         let focus = pane.focus_handle.clone();
-        self.panes.insert(pane_id.clone(), pane_entity);
+        self.register_pane(pane_id.clone(), pane_entity, window, cx);
         self.tabs.push(TerminalTab {
             id: tab_id.clone(),
             title,
@@ -895,7 +921,7 @@ impl TerminalWorkspace {
                     None if connection_id.is_none() => {
                         *session_id = None;
                         let view = self.mount_local_pane(id.clone(), cx);
-                        self.panes.insert(id, view);
+                        self.register_pane(id, view, window, cx);
                         continue;
                     }
                     None => {
@@ -918,7 +944,7 @@ impl TerminalWorkspace {
                 *session_id = Some(info.id.clone());
                 self.recovery.attached(&id, &info);
                 let view = self.mount_pane(id.clone(), info, transport, Some(rx), cx);
-                self.panes.insert(id, view);
+                self.register_pane(id, view, window, cx);
             }
             let panes = tab.layout.pane_ids();
             if let Some(first) = panes.first() {
@@ -996,7 +1022,7 @@ impl TerminalWorkspace {
         }
         tab.focused_pane_id = pane_id.clone();
         let focus = pane.focus_handle.clone();
-        self.panes.insert(pane_id.clone(), entity);
+        self.register_pane(pane_id, entity, window, cx);
         window.focus(&focus, cx);
 
         self.emit_log(

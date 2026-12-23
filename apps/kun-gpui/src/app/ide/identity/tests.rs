@@ -192,6 +192,7 @@ fn ide_terminal_runs_login_then_syncs_only_at_an_idle_current_session(cx: &mut T
             let view = app.ide.terminal.as_ref().unwrap().read(cx);
             assert_eq!(view.connection_id.as_deref(), Some("server"));
             assert!(view.can_sync_ide_directory());
+            assert!(view.ready_for_ide_command());
             app.handle_ide_action(IdeAction::SyncDirectory("stale".into()), window, cx);
         });
         assert!(writes.is_empty());
@@ -204,6 +205,14 @@ fn ide_terminal_runs_login_then_syncs_only_at_an_idle_current_session(cx: &mut T
     assert_eq!(writes.try_recv().unwrap(), b"\r");
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
+            assert!(
+                !app.ide
+                    .terminal
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .ready_for_ide_command()
+            );
             app.handle_ide_action(IdeAction::SyncDirectory("current".into()), window, cx)
         });
     });
@@ -211,4 +220,82 @@ fn ide_terminal_runs_login_then_syncs_only_at_an_idle_current_session(cx: &mut T
         writes.is_empty(),
         "the terminal has not reached a new prompt"
     );
+}
+
+#[gpui_kit::test]
+fn terminal_excerpt_opens_the_ide_panel_only_for_the_current_session(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.json"));
+    let host = store.save_connection(profile()).unwrap();
+    cx.update(|cx| {
+        cx.set_global(DesktopRuntime::with_config(store));
+        cx.set_global(AiProviders::default());
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (_sender, rx) = async_channel::unbounded();
+    let (sink, writes) = async_channel::unbounded();
+    let mut fixture = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            let mut app = KunTerminalApp::new(None, None, window, cx);
+            app.current_tab = MainTab::Ide;
+            app.ide.user = host.username.clone();
+            app.ide.profile = Some(host.clone());
+            app.set_ide_terminal(
+                SessionInfo {
+                    id: "running".into(),
+                    mode: "ssh".into(),
+                    connection_id: host.id,
+                    name: "IDE".into(),
+                    shell: "bash".into(),
+                    os_type: "linux".into(),
+                    ..Default::default()
+                },
+                Arc::new(Sink(sink)),
+                rx,
+                Ok(None),
+                window,
+                cx,
+            );
+            app
+        });
+        fixture = Some(app.clone());
+        Root::new(app, window, cx)
+    });
+    let app = fixture.unwrap();
+    cx.simulate_resize(size(px(1210.), px(740.)));
+    cx.run_until_parked();
+    for session in ["previous", "running"] {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let terminal = app.read(cx).ide_terminal().unwrap();
+            terminal.update(cx, |_, cx| {
+                cx.emit(crate::terminal_view::AskAiSelection {
+                    session_id: session.to_owned(),
+                    text: "alert message".to_owned(),
+                })
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let app = app.read(cx);
+            assert_eq!(app.current_tab, MainTab::Ide);
+            assert_eq!(app.ide.layout.ai_collapsed, session != "running");
+            let workspace = app.terminal_workspace.read(cx);
+            assert_eq!(workspace.active_drawer(), None);
+            if session == "running" {
+                assert!(window.find("ai-clear-snippet").visible());
+                assert!(
+                    workspace
+                        .ai_panel
+                        .read(cx)
+                        .focus
+                        .contains_focused(window, cx)
+                );
+            }
+        });
+    }
+    assert!(writes.is_empty());
 }

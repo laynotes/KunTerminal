@@ -124,9 +124,17 @@ impl AiPanel {
             cx.notify();
             return;
         };
+        if self.host.ide && !terminal.read(cx).ready_for_ide_command() {
+            self.copilot.error = Some(ai_error(tr("请先回到空闲的命令提示符"), cx));
+            cx.notify();
+            return;
+        }
         let scope = self.copilot.active_scope.clone();
         match terminal.update(cx, |view, cx| view.run_confirmed_command(&command, cx)) {
             Ok(output) => {
+                if self.host.ide {
+                    cx.emit(super::PanelEvent::RevealIdeTerminal(terminal.read(cx).session_id.clone()));
+                }
                 if let Some(plan) = self
                     .copilot
                     .turns

@@ -570,7 +570,8 @@ impl AiPanel {
         };
         let auto_entries_for_keys = auto_entries.clone();
 
-        let has_chips = !state.attachments.is_empty()
+        let file_chip = self.file_chip(width, theme, cx);
+        let has_chips = file_chip.is_some() || !state.attachments.is_empty()
             || state.skill.is_some()
             || state.attached_snippet.is_some()
             || !state.context_chips.is_empty()
@@ -810,6 +811,7 @@ impl AiPanel {
                                 .flex()
                                 .gap(px(4.0))
                                 .flex_wrap()
+                                .children(file_chip)
                                 .when_some(active_skill_label, |row, lbl| {
                                     row.child(
                                         div()

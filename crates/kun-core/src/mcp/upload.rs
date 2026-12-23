@@ -15,7 +15,8 @@ use russh::{ChannelMsg, Disconnect};
 use russh_sftp::client::{SftpSession, error::Error};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -92,7 +93,16 @@ pub(in crate::mcp) async fn send(
     })?;
     drop(route);
     let sftp = open_session(&ssh).await?;
-    let result = transfer(sftp, bytes, remote, overwrite, authorized, committing).await;
+    let result = transfer(
+        Arc::new(sftp),
+        bytes,
+        remote,
+        overwrite,
+        authorized,
+        committing,
+        None,
+    )
+    .await;
     // Do not turn a successful rename into a timeout during SSH shutdown.
     tokio::spawn(async move {
         let _ = ssh
@@ -128,7 +138,7 @@ pub(in crate::mcp) async fn open_session(ssh: &AuthenticatedSsh) -> Result<SftpS
 
 // Keep a snapshot of the original regular file across the upload. SFTP v3
 // doesn't offer a compare-and-swap operation, so recheck just before rename.
-#[derive(PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Destination {
     size: Option<u64>,
     owner: Option<u32>,
@@ -180,6 +190,49 @@ async fn destination(
     }
 }
 
+/// Keep only the digest and checked metadata in a pending approval. The raw
+/// contents are read again on the approved session for a byte-exact backup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileRevision {
+    metadata: Destination,
+    digest: [u8; 32],
+}
+
+pub(super) const REVIEW_LIMIT: usize = 1024 * 1024;
+
+pub(super) async fn inspect(
+    session: &SftpSession,
+    path: &str,
+) -> Result<Option<(FileRevision, String)>> {
+    validate_remote_access(path)?;
+    let (dir, _) = path.rsplit_once('/').ok_or("INVALID_REMOTE_PATH")?;
+    let parent = if dir.is_empty() { "/" } else { dir };
+    let Some(metadata) = destination(session, parent, path, true).await? else {
+        return Ok(None);
+    };
+    check_resolved_path(session, path).await?;
+    let size = metadata.size.ok_or(FAILED)?;
+    if size > REVIEW_LIMIT as u64 {
+        return Err("FILE_TOO_LARGE");
+    }
+    let mut file = session.open(path).await.map_err(|_| FAILED)?;
+    let mut bytes = Vec::new();
+    let result = (&mut file).take(size + 1).read_to_end(&mut bytes).await;
+    let _ = file.close().await;
+    result.map_err(|_| FAILED)?;
+    if bytes.len() as u64 != size
+        || destination(session, parent, path, true).await?.as_ref() != Some(&metadata)
+    {
+        return Err("DESTINATION_CHANGED");
+    }
+    if bytes.contains(&0) {
+        return Err("NOT_TEXT");
+    }
+    let digest = Sha256::digest(&bytes).into();
+    let text = String::from_utf8(bytes).map_err(|_| "NOT_TEXT")?;
+    Ok(Some((FileRevision { metadata, digest }, text)))
+}
+
 fn check_staged(
     meta: &FileAttributes,
     original: Option<&Destination>,
@@ -228,17 +281,21 @@ impl Drop for Staging {
     }
 }
 
-async fn transfer(
-    session: SftpSession,
+pub(super) async fn transfer(
+    session: Arc<SftpSession>,
     bytes: &[u8],
     remote: &str,
     overwrite: bool,
     authorized: impl Fn() -> bool,
     committing: &mut bool,
+    reviewed: Option<&FileRevision>,
 ) -> Result<()> {
     let (directory, _) = remote.rsplit_once('/').ok_or("INVALID_REMOTE_PATH")?;
     let parent = if directory.is_empty() { "/" } else { directory };
     let original = destination(&session, parent, remote, overwrite).await?;
+    if reviewed.is_some_and(|rev| original.as_ref() != Some(&rev.metadata)) {
+        return Err("DESTINATION_CHANGED");
+    }
     if !authorized() {
         return Err(REVOKED);
     }
@@ -255,7 +312,6 @@ async fn transfer(
         )
         .await
         .map_err(|_| FAILED)?;
-    let session = Arc::new(session);
     let mut guard = Staging {
         session: session.clone(),
         path: Some(path.clone()),
@@ -306,6 +362,15 @@ async fn transfer(
             .await
             .map_err(|_| FAILED)?;
         check_staged(&staged, original.as_ref(), bytes.len() as u64, true)?;
+        if let Some(rev) = reviewed
+            && inspect(&session, remote)
+                .await?
+                .as_ref()
+                .map(|(current, _)| current)
+                != Some(rev)
+        {
+            return Err("DESTINATION_CHANGED");
+        }
         recheck().await?;
         *committing = true;
         let rename = if original.is_some() {

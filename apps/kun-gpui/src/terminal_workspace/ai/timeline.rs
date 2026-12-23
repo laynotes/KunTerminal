@@ -16,6 +16,27 @@ use crate::i18n::tr;
 use crate::theme::KunTheme;
 use crate::views::controls::{icon_tile, micro_button};
 
+impl Turn {
+    fn step_progress(&self) -> String {
+        match self.investigation.max_steps {
+            Some(limit) => format!("{}/{limit}", self.react_steps),
+            None => format!("{}/∞", self.react_steps),
+        }
+    }
+
+    fn continue_label(&self) -> String {
+        if self.investigation.max_steps.is_none() {
+            return tr("继续排查").to_owned();
+        }
+        let steps = self.investigation.continuation_steps;
+        if crate::i18n::english() {
+            format!("Continue (+{steps} steps)")
+        } else {
+            format!("继续排查 +{steps} 步")
+        }
+    }
+}
+
 impl AiPanel {
     pub(super) fn render_ai_timeline(
         &self,
@@ -446,7 +467,7 @@ impl AiPanel {
         } else if turn.status == TurnStatus::Summarizing && turn.streaming_text.is_empty() {
             col = col.child(waiting::indicator_with_label(
                 theme,
-                tr("已达步数上限，正在自动汇总阶段性结论…"),
+                tr("正在汇总阶段性结论…"),
             ));
         }
 
@@ -552,9 +573,53 @@ impl AiPanel {
             );
         }
 
-        // 8. Message action bar below completed / step-limit answers
+        // A summary can be empty or unavailable. The pause reason and explicit
+        // continuation must remain available without a generated answer.
+        if matches!(turn.status, TurnStatus::Paused | TurnStatus::Summarizing)
+            && let Some(reason) = turn.pause_reason
+        {
+            col = col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.secondary_text())
+                            .child(reason.label())
+                            .when_some(turn.error.as_deref(), |el, error| {
+                                el.child(
+                                    div()
+                                        .text_color(theme.error_text())
+                                        .child(crate::i18n::error(error)),
+                                )
+                            }),
+                    )
+                    .when(turn.status == TurnStatus::Paused, |bar| {
+                        bar.child(
+                            micro_button(
+                                SharedString::from(format!("ai-continue-{turn_idx}")),
+                                turn.continue_label(),
+                            )
+                            .bg(theme.primary_soft)
+                            .text_color(theme.accent_text())
+                            .on_click(cx.listener(
+                                move |ws, _, window, cx| {
+                                    ws.continue_turn_budget(turn_id, window, cx);
+                                },
+                            )),
+                        )
+                    }),
+            );
+        }
+
+        // 8. Message action bar below completed and paused answers
         if let Some(answer) = &turn.final_answer
-            && matches!(turn.status, TurnStatus::Completed | TurnStatus::StepLimitReached)
+            && matches!(turn.status, TurnStatus::Completed | TurnStatus::Paused)
         {
             let copy_payload = answer.clone();
             col = col.child(
@@ -598,20 +663,7 @@ impl AiPanel {
                         .on_click(cx.listener(move |ws, _, _, cx| {
                             ws.save_turn_to_memory(turn_id, cx);
                         })),
-                    )
-                    .when(turn.status == TurnStatus::StepLimitReached, |bar| {
-                        bar.child(div().flex_1().min_w(px(4.0))).child(
-                            micro_button(
-                                SharedString::from(format!("ai-continue-{turn_idx}")),
-                                tr("继续深入排查 +4 步"),
-                            )
-                            .bg(theme.primary_soft)
-                            .text_color(theme.accent_text())
-                            .on_click(cx.listener(move |ws, _, window, cx| {
-                                ws.continue_turn_budget(turn_id, window, cx);
-                            })),
-                        )
-                    }),
+                    ),
             );
         }
 
@@ -640,15 +692,15 @@ impl AiPanel {
             .iter()
             .find(|s| matches!(s, TurnStep::Tool(r) if r.state == ToolRunState::Running))
         {
-            format!("{} · {}", tr("排查中"), run.title)
+            format!("{} {} · {}", tr("排查中"), turn.step_progress(), run.title)
         } else if turn.status == TurnStatus::Cancelled {
             format!("{} · {}", tr("排查过程"), tr("已中止"))
         } else if tool_count == 0 {
             tr("思考过程").to_owned()
         } else if crate::i18n::english() {
-            format!("Inspection · {tool_count} steps")
+            format!("Inspection · {} steps", turn.step_progress())
         } else {
-            format!("排查过程 · 已完成 {tool_count} 步")
+            format!("排查过程 · {} 步", turn.step_progress())
         };
 
         div()
@@ -1057,6 +1109,37 @@ mod tests {
     use super::*;
     use crate::app::ai_settings::AiProviders;
     use gpui_kit::{WeakEntity, base::Root, test::TestWindowExt};
+
+    #[test]
+    fn continuation_labels_match_the_actual_budget_after_a_guard_pause() {
+        let mut turn = Turn::new_user_turn(
+            "inspect".into(),
+            None,
+            vec![],
+            None,
+            None,
+            vec![],
+            AiExecutionChannel::BackgroundSsh,
+        );
+        turn.react_steps = 2;
+        for steps in [5, 10, 20] {
+            turn.investigation.max_steps = Some(37);
+            turn.investigation.continuation_steps = steps;
+            turn.status = TurnStatus::Paused;
+            turn.pause_reason = Some(super::super::model::PauseReason::Repetition);
+            assert_eq!(turn.step_progress(), "2/37");
+            assert!(turn.continue_label().contains(&format!("+{steps}")));
+            assert!(turn.resume().is_some());
+            assert_eq!(turn.step_progress(), format!("2/{}", 2 + steps));
+        }
+        turn.investigation.max_steps = None;
+        turn.status = TurnStatus::Paused;
+        turn.pause_reason = Some(super::super::model::PauseReason::Failures(2));
+        assert!(!turn.continue_label().contains('+'));
+        assert!(turn.resume().is_some());
+        assert_eq!(turn.step_progress(), "2/∞");
+        assert_eq!(turn.investigation.max_steps, None);
+    }
 
     #[gpui_kit::test]
     fn round_one_process_group_renders_above_round_two_user_message(

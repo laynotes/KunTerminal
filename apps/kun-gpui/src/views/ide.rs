@@ -11,15 +11,15 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, CursorStyle, DragMoveEvent, FontWeight, KeyDownEvent,
-    Role, SharedString, WeakEntity, Window, div, prelude::*, px, relative,
+    Anchor, AnyElement, App, AppContext, Context, CursorStyle, DragMoveEvent, FontWeight,
+    KeyDownEvent, Role, SharedString, WeakEntity, Window, div, prelude::*, px, relative,
 };
 use kun_core::sftp::{EntryKind, RemotePath};
 use kun_proto::Connection;
 
 use crate::app::KunTerminalApp;
 use crate::app::connections::is_ftp;
-use crate::app::ide::{IdeAction, IdeDocument, IdePrompt, IdePromptKind, IdeState};
+use crate::app::ide::{IdeAction, IdeDocument, IdePrompt, IdePromptKind, IdeQuestion, IdeState};
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
 use crate::terminal_workspace::ai::{AiHost, AiPanel};
@@ -87,7 +87,7 @@ pub fn render_ide_view(
     let sidebar = ai_open.then(|| {
         let available = f32::from(window.viewport_size().width) - crate::app::SIDEBAR_WIDTH;
         let (width, overlay) = ai_sidebar_size(state.layout.ai_width, available, explorer_width);
-        let host = AiHost::ide(state.profile.as_ref(), state.terminal.as_ref(), cx);
+        let host = AiHost::for_ide(state, cx);
         panel.update(cx, |panel, cx| {
             panel.mount(host, width, theme, true, window, cx)
         });
@@ -736,6 +736,51 @@ fn tabs(
         }))
 }
 
+fn ai_attachment_header(selected: bool, theme: &KunTheme) -> PopupMenuItem {
+    let (id, label) = if selected {
+        ("ide-attach-selection", tr("附加选区"))
+    } else {
+        ("ide-attach-file", tr("附加文件片段"))
+    };
+    let limit = tr("最多 8 KiB");
+    let muted = theme.secondary_text();
+    let background = theme.canvas;
+    // Keep the limit independent of the translated label and out of the
+    // keyboard navigation order. The menu supplies the same gutter as its actions.
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .text_color(muted)
+            .child(
+                div()
+                    .id(id)
+                    .flex_shrink_0()
+                    .text_xs()
+                    .child(label)
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .id("ide-attach-limit")
+                    .flex_shrink_0()
+                    .rounded(px(4.0))
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .text_size(px(10.5))
+                    .bg(background)
+                    .child(limit)
+                    .test_support(),
+            )
+    })
+    .icon(Icon::new(IconName::FileCode))
+    .accessibility_label(format!("{label} · {limit}"))
+    .disabled(true)
+}
+
 fn editor_toolbar(
     doc: &IdeDocument,
     busy: bool,
@@ -776,6 +821,42 @@ fn editor_toolbar(
                     .child(div().size(px(6.0)).rounded_full().bg(theme.warning))
                     .child(tr("未保存")),
             )
+        })
+        .child({
+            let app = app.clone();
+            let editor = doc.editor.clone();
+            let theme = theme.clone();
+            micro_button("ide-ask-ai", tr("问 AI"))
+                .ghost()
+                .icon(IconName::Sparkles)
+                .tint(theme.primary_soft, theme.accent_text())
+                .dropdown_caret(true)
+                .disabled(busy || doc.saving)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                    let has_selection = editor
+                        .read(cx)
+                        .selections()
+                        .iter()
+                        .any(|(r, _)| !r.is_empty());
+                    let mut menu = menu
+                        .accessibility_label(tr("问 AI"))
+                        .min_w(window.rem_size() * 12.5)
+                        .item(ai_attachment_header(has_selection, &theme))
+                        .separator();
+                    for (intent, label, icon) in [
+                        (IdeQuestion::Explain, tr("解释"), IconName::FileText),
+                        (IdeQuestion::Diagnose, tr("查错"), IconName::Search),
+                        (IdeQuestion::Suggest, tr("生成修改"), IconName::Pencil),
+                    ] {
+                        menu = menu.item(menu_item(
+                            label,
+                            icon,
+                            IdeAction::AskAi(editor.entity_id(), intent),
+                            &app,
+                        ));
+                    }
+                    menu
+                })
         })
         .child(
             dispatch_button(

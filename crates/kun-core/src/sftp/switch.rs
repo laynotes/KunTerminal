@@ -17,6 +17,18 @@ use crate::switch_user::{
 };
 
 impl SftpConnection {
+    /// Shared by synchronous IDE connections and async, policy-checked file tools.
+    pub(crate) async fn switched_session(
+        auth: &AuthenticatedSsh,
+        plan: &SwitchPlan,
+        password: Option<&str>,
+    ) -> Result<SftpSession, CoreError> {
+        validate(plan, password)?;
+        tokio::time::timeout(Duration::from_secs(15), open_session(auth, plan, password))
+            .await
+            .unwrap_or_else(|_| Err(CoreError::Ssh("切换远端文件用户超时。".into())))
+    }
+
     /// Starts an SFTP subsystem under a user authorized by sudo on the remote host.
     pub fn connect_as(
         profile: &Connection,
@@ -68,11 +80,7 @@ impl SftpConnection {
                 None,
             )
             .await?;
-            let result =
-                tokio::time::timeout(Duration::from_secs(15), open_session(&auth, plan, password))
-                    .await
-                    .unwrap_or_else(|_| Err(CoreError::Ssh("切换远端文件用户超时。".into())));
-            let session = match result {
+            let session = match Self::switched_session(&auth, plan, password).await {
                 Ok(session) => session,
                 Err(err) => {
                     disconnect_jump_handles(auth.jump_handles).await;

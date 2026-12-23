@@ -32,6 +32,7 @@ gpui_kit::actions!(
         ToggleHistory,
         ToggleCommands,
         ToggleAi,
+        AskWithSelection,
         IncreaseFontSize,
         DecreaseFontSize,
         ResetFontSize,
@@ -66,6 +67,7 @@ mod keys {
     pub const TOGGLE_HISTORY: &str = "cmd-alt-2";
     pub const TOGGLE_COMMANDS: &str = "cmd-alt-3";
     pub const TOGGLE_AI: &str = "cmd-alt-4";
+    pub const ASK_SELECTION: &str = "cmd-shift-l";
     pub const FONT_INCREASE: &str = "cmd-=";
     pub const FONT_DECREASE: &str = "cmd--";
     pub const FONT_RESET: &str = "cmd-0";
@@ -90,6 +92,7 @@ mod keys {
     pub const TOGGLE_HISTORY: &str = "ctrl-alt-2";
     pub const TOGGLE_COMMANDS: &str = "ctrl-alt-3";
     pub const TOGGLE_AI: &str = "ctrl-alt-4";
+    pub const ASK_SELECTION: &str = "ctrl-shift-l";
     pub const FONT_INCREASE: &str = "ctrl-=";
     pub const FONT_DECREASE: &str = "ctrl--";
     pub const FONT_RESET: &str = "ctrl-0";
@@ -138,6 +141,12 @@ impl ShortcutDef {
         self.default_chord
     }
 
+    // Match the order used by Keystroke::unparse when recording a chord.
+    // For example, macOS records cmd-alt-4 as alt-cmd-4.
+    pub(crate) fn normalized_default(&self, os: OperatingSystem) -> String {
+        valid_chord(self.default_chord(), os).unwrap_or_else(|| self.default_chord().to_owned())
+    }
+
     /// Chord overridden in config, normalized for the host OS, when it differs
     /// from the platform default.
     pub(crate) fn override_chord(
@@ -146,7 +155,19 @@ impl ShortcutDef {
         os: OperatingSystem,
     ) -> Option<String> {
         let chord = valid_chord(overrides.get(self.id)?, os)?;
-        (chord != self.default_chord).then_some(chord)
+        (chord != self.normalized_default(os) && self.accepts_chord(&chord, os)).then_some(chord)
+    }
+
+    pub(crate) fn accepts_chord(&self, chord: &str, os: OperatingSystem) -> bool {
+        if !matches!(self.command, MenuCommand::AskWithSelection) {
+            return true;
+        }
+        // These shortcuts are handled by the terminal itself, outside SHORTCUTS.
+        chord != "ctrl-c"
+            && match os {
+                OperatingSystem::Mac => !matches!(chord, "cmd-c" | "cmd-v"),
+                _ => !matches!(chord, "ctrl-shift-c" | "ctrl-shift-v"),
+            }
     }
 }
 
@@ -251,6 +272,15 @@ pub(crate) const SHORTCUTS: &[ShortcutDef] = &[
         command: MenuCommand::ClearTerminal,
     },
     ShortcutDef {
+        id: "askWithSelection",
+        group: ShortcutGroup::Terminal,
+        zh: "带选区问 AI",
+        en: "Ask AI about Selection",
+        default_chord: keys::ASK_SELECTION,
+        context: Some(TERMINAL_CONTEXT),
+        command: MenuCommand::AskWithSelection,
+    },
+    ShortcutDef {
         id: "toggleForwards",
         group: ShortcutGroup::View,
         zh: "端口转发",
@@ -326,7 +356,7 @@ pub(crate) fn current_chord(
     os: OperatingSystem,
 ) -> String {
     def.override_chord(overrides, os)
-        .unwrap_or_else(|| def.default_chord.to_owned())
+        .unwrap_or_else(|| def.normalized_default(os))
 }
 
 fn is_modifier_key(key: &str) -> bool {
@@ -491,7 +521,7 @@ pub(crate) fn apply_shortcut_overrides(cx: &mut App, overrides: &BTreeMap<String
         let previous_chord = previous
             .get(def.id)
             .cloned()
-            .unwrap_or_else(|| def.default_chord.to_owned());
+            .unwrap_or_else(|| def.normalized_default(os));
         if desired == previous_chord {
             continue;
         }
@@ -556,6 +586,7 @@ pub(crate) enum MenuCommand {
     ToggleHistory,
     ToggleCommands,
     ToggleAi,
+    AskWithSelection,
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
@@ -588,6 +619,7 @@ impl MenuCommand {
             Self::ToggleHistory => Box::new(ToggleHistory),
             Self::ToggleCommands => Box::new(ToggleCommands),
             Self::ToggleAi => Box::new(ToggleAi),
+            Self::AskWithSelection => Box::new(AskWithSelection),
             Self::IncreaseFontSize => Box::new(IncreaseFontSize),
             Self::DecreaseFontSize => Box::new(DecreaseFontSize),
             Self::ResetFontSize => Box::new(ResetFontSize),
@@ -620,6 +652,7 @@ impl MenuCommand {
             Self::ToggleHistory => MenuItem::action(label, ToggleHistory),
             Self::ToggleCommands => MenuItem::action(label, ToggleCommands),
             Self::ToggleAi => MenuItem::action(label, ToggleAi),
+            Self::AskWithSelection => MenuItem::action(label, AskWithSelection),
             Self::IncreaseFontSize => MenuItem::action(label, IncreaseFontSize),
             Self::DecreaseFontSize => MenuItem::action(label, DecreaseFontSize),
             Self::ResetFontSize => MenuItem::action(label, ResetFontSize),

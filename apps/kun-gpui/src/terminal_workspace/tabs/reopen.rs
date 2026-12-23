@@ -135,7 +135,7 @@ impl TerminalWorkspace {
             }
             let view = entity.read(cx);
             *node = pane_layout(&key, "", view.connection_id.as_deref(), &view.title);
-            self.panes.insert(key, entity);
+            self.register_pane(key, entity, window, cx);
         }
         tab.id = format!("tab-{}", Uuid::new_v4());
         let next = tab.id.clone();

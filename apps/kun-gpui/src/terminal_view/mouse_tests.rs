@@ -71,6 +71,184 @@ fn clipboard(cx: &App) -> String {
         .unwrap()
 }
 
+fn observe_ask_ai(
+    pane: &Entity<TerminalView>,
+    cx: &mut VisualTestContext,
+) -> async_channel::Receiver<(String, String)> {
+    let (send, events) = async_channel::unbounded();
+    cx.update(|_, app| {
+        app.subscribe(pane, move |_, event: &AskAiSelection, _| {
+            send.try_send((event.session_id.clone(), event.text.clone()))
+                .unwrap();
+        })
+        .detach();
+    });
+    events
+}
+
+#[gpui_kit::test]
+fn ask_ai_pill_copies_immediately_but_only_emits_the_release_snapshot_on_click(
+    cx: &mut TestAppContext,
+) {
+    let (pane, transport, cx) = terminal(cx);
+    let events = observe_ask_ai(&pane, cx);
+    cx.update(|window, app| {
+        let start = cell(pane.read(app), 0, 0);
+        let end = cell(pane.read(app), 9, 0);
+        window.drag(start, end, app);
+        assert_eq!(clipboard(app), "alpha beta");
+        window.render_frame(app);
+        let pill = window.find("terminal-ask-ai").bounds();
+        let grid = pane.read(app).last_bounds.unwrap();
+        assert_eq!(pill.size.height, px(24.));
+        assert!(pill.top() > start.y && pill.bottom() <= grid.bottom());
+        assert!(pill.left() >= grid.left() && pill.right() <= grid.right());
+        assert!(pane.read(app).focus_handle.is_focused(window));
+        // Neither changing output nor a later clipboard write can substitute
+        // text for what the user actually highlighted.
+        app.write_to_clipboard(ClipboardItem::new_string("new".into()));
+        pane.update(app, |view, _| view.engine.feed(b"\x1b[Hreplaced!!"));
+        assert!(events.is_empty());
+        window.click("terminal-ask-ai", app);
+        window.render_frame(app);
+        assert!(window.find_all("terminal-ask-ai").is_empty());
+        assert_eq!(clipboard(app), "new");
+        assert!(pane.read(app).focus_handle.is_focused(window));
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        events.try_recv().unwrap(),
+        ("session".into(), "alpha beta".into())
+    );
+    assert!(events.is_empty());
+    assert!(transport.0.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn selection_shortcut_accepts_a_short_drag_without_showing_the_pill(cx: &mut TestAppContext) {
+    let (pane, transport, cx) = terminal(cx);
+    let events = observe_ask_ai(&pane, cx);
+    let chord = if cfg!(target_os = "macos") {
+        "cmd-shift-l"
+    } else {
+        "ctrl-shift-l"
+    };
+    cx.update(|window, app| {
+        app.bind_keys([KeyBinding::new(
+            chord,
+            crate::app::AskWithSelection,
+            Some(TERMINAL_KEY_CONTEXT),
+        )]);
+        let start = cell(pane.read(app), 0, 1);
+        let end = cell(pane.read(app), 3, 1);
+        window.drag(start, end, app);
+        window.render_frame(app);
+        assert!(window.find_all("terminal-ask-ai").is_empty());
+        window.press(chord, app);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        events.try_recv().unwrap(),
+        ("session".into(), "中文".into())
+    );
+    assert!(events.is_empty());
+    assert!(transport.0.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn selection_pill_hides_on_scroll_outside_click_typing_and_right_click(cx: &mut TestAppContext) {
+    let (pane, transport, cx) = terminal(cx);
+    let events = observe_ask_ai(&pane, cx);
+    cx.update(|window, app| {
+        let start = cell(pane.read(app), 8, 0);
+        let end = cell(pane.read(app), 3, 1);
+        for gesture in 0..4 {
+            window.drag(start, end, app);
+            window.render_frame(app);
+            let pill = window.find("terminal-ask-ai").bounds();
+            match gesture {
+                0 => window.scroll(
+                    "terminal-ask-ai",
+                    gpui_kit::ScrollDelta::Lines(point(0., 1.)),
+                    app,
+                ),
+                1 => {
+                    window.pointer_down(start, MouseButton::Left, app);
+                    window.pointer_up(start, MouseButton::Left, app);
+                }
+                2 => window.input("x", app),
+                _ => {
+                    app.write_to_clipboard(ClipboardItem::new_string("paste".into()));
+                    window.pointer_down(pill.center(), MouseButton::Right, app);
+                    window.pointer_up(pill.center(), MouseButton::Right, app);
+                }
+            }
+            window.render_frame(app);
+            assert!(
+                window.find_all("terminal-ask-ai").is_empty(),
+                "gesture {gesture}"
+            );
+        }
+    });
+    cx.run_until_parked();
+    assert!(events.is_empty());
+    assert_eq!(
+        *transport.0.lock().unwrap(),
+        [b"x".to_vec(), b"paste".to_vec()]
+    );
+}
+
+#[gpui_kit::test]
+fn scrolling_over_selection_pill_moves_terminal_history_once(cx: &mut TestAppContext) {
+    let (pane, _, cx) = terminal(cx);
+    cx.update(|window, app| {
+        pane.update(app, |view, cx| {
+            let lines = "history line\r\n".repeat(view.engine.rows() + 5);
+            view.engine.feed(lines.as_bytes());
+            cx.notify();
+        });
+        window.drag(cell(pane.read(app), 0, 0), cell(pane.read(app), 9, 0), app);
+        window.render_frame(app);
+        assert_eq!(pane.read(app).engine.scroll_position().0, 0);
+        window.scroll(
+            "terminal-ask-ai",
+            gpui_kit::ScrollDelta::Lines(point(0., 1.)),
+            app,
+        );
+        assert!(window.find_all("terminal-ask-ai").is_empty());
+        assert_eq!(pane.read(app).engine.scroll_position().0, 1);
+    });
+}
+
+#[gpui_kit::test]
+fn double_click_long_word_and_blank_or_single_character_drags_only_copy(cx: &mut TestAppContext) {
+    let (pane, _, cx) = terminal(cx);
+    cx.update(|window, app| {
+        pane.update(app, |view, _| view.engine.feed(b"\x1b[Habcdefghij"));
+        let at = cell(pane.read(app), 4, 0);
+        window.dispatch_event(
+            MouseDownEvent {
+                position: at,
+                button: MouseButton::Left,
+                click_count: 2,
+                modifiers: Default::default(),
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            app,
+        );
+        window.pointer_up(at, MouseButton::Left, app);
+        assert_eq!(clipboard(app), "abcdefghij");
+        assert!(pane.read(app).selection_offer.is_none());
+        window.drag(cell(pane.read(app), 15, 0), cell(pane.read(app), 0, 1), app);
+        assert!(pane.read(app).selection_offer.is_none());
+        window.drag(cell(pane.read(app), 0, 2), cell(pane.read(app), 8, 3), app);
+        assert!(pane.read(app).selection_offer.is_none());
+        window.drag(cell(pane.read(app), 0, 0), cell(pane.read(app), 7, 0), app);
+        assert_eq!(pane.read(app).selection_offer.as_deref(), Some("abcdefgh"));
+    });
+}
+
 #[gpui_kit::test]
 fn selection_copies_on_release_and_one_right_click_pastes_once(cx: &mut TestAppContext) {
     let (pane, transport, cx) = terminal(cx);

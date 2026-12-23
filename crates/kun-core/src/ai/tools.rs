@@ -2,19 +2,21 @@
 //! execution with autonomous switch-user escalation, and hybrid CJK/ASCII
 //! knowledge matching.
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use kun_proto::{Connection, CustomCommand, McpPolicy};
+use kun_proto::McpPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::{ConfigLoadResult, ConfigStore};
-use crate::mcp::files as mcp_files;
+use crate::config::{ConfigLoadResult, ConfigStore, SavedSshRoute};
 use crate::mcp::policy::routine_command;
 use crate::ssh::mcp::{self as ssh_mcp, CheckRequest, Journal, Operation, Preview};
 use crate::switch_user;
+
+mod files;
+pub use files::{AiFilePreview, start_read_file_preview, validate_ai_file_path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,6 +64,8 @@ pub enum AiToolCall {
         reason: String,
     },
     ReadFile {
+        #[serde(default)]
+        switch_action_id: Option<String>,
         remote_path: String,
         #[serde(default)]
         max_bytes: Option<usize>,
@@ -69,6 +73,8 @@ pub enum AiToolCall {
         reason: String,
     },
     WriteFile {
+        #[serde(default)]
+        switch_action_id: Option<String>,
         remote_path: String,
         content: String,
         #[serde(default = "default_true")]
@@ -79,6 +85,8 @@ pub enum AiToolCall {
         reason: String,
     },
     ListFiles {
+        #[serde(default)]
+        switch_action_id: Option<String>,
         path: String,
         #[serde(default)]
         reason: String,
@@ -181,8 +189,39 @@ impl AiToolCall {
         match self {
             Self::ExecCommand {
                 switch_action_id, ..
+            }
+            | Self::ReadFile {
+                switch_action_id, ..
+            }
+            | Self::WriteFile {
+                switch_action_id, ..
+            }
+            | Self::ListFiles {
+                switch_action_id, ..
             } => switch_action_id.as_deref().filter(|s| !s.trim().is_empty()),
             _ => None,
+        }
+    }
+
+    pub fn is_file_tool(&self) -> bool {
+        matches!(
+            self,
+            Self::ReadFile { .. } | Self::WriteFile { .. } | Self::ListFiles { .. }
+        )
+    }
+
+    pub fn set_file_switch_action_id(&mut self, id: Option<String>) {
+        match self {
+            Self::ReadFile {
+                switch_action_id, ..
+            }
+            | Self::WriteFile {
+                switch_action_id, ..
+            }
+            | Self::ListFiles {
+                switch_action_id, ..
+            } => *switch_action_id = id,
+            _ => {}
         }
     }
 
@@ -450,6 +489,14 @@ pub fn openai_tool_definitions(
     allow_privilege_escalation: bool,
     has_ssh_connection: bool,
 ) -> Vec<Value> {
+    let switch_schema = json!({
+        "type": "string",
+        "description": if allow_privilege_escalation {
+            "Optional saved switch-user action ID from the host metadata to escalate privileges securely."
+        } else {
+            "Leave empty (privilege escalation is disabled)."
+        }
+    });
     let mut tools = vec![json!({
         "type": "function",
         "function": {
@@ -459,14 +506,7 @@ pub fn openai_tool_definitions(
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "Single shell command to run" },
-                    "switch_action_id": {
-                        "type": "string",
-                        "description": if allow_privilege_escalation {
-                            "Optional saved switch-user action ID from the host metadata to escalate privileges securely."
-                        } else {
-                            "Leave empty (privilege escalation is disabled)."
-                        }
-                    },
+                    "switch_action_id": switch_schema,
                     "reason": { "type": "string", "description": "Short explanation of why this command is needed" }
                 },
                 "required": ["command"]
@@ -502,6 +542,7 @@ pub fn openai_tool_definitions(
                     "parameters": {
                         "type": "object",
                         "properties": {
+                            "switch_action_id": switch_schema,
                             "remote_path": { "type": "string" },
                             "max_bytes": { "type": "integer", "minimum": 1, "maximum": 65536 },
                             "reason": { "type": "string" }
@@ -514,14 +555,14 @@ pub fn openai_tool_definitions(
                 "type": "function",
                 "function": {
                     "name": "write_file",
-                    "description": "Write updated text content to a remote file over SFTP (desktop shows diff & requests confirmation; automatically creates .bak backup when backup=true).",
+                    "description": "Write updated text content to a remote file over SFTP (desktop shows diff & requests confirmation; always backs up an existing file before replacing it).",
                     "parameters": {
                         "type": "object",
                         "properties": {
+                            "switch_action_id": switch_schema,
                             "remote_path": { "type": "string" },
                             "content": { "type": "string" },
                             "overwrite": { "type": "boolean" },
-                            "backup": { "type": "boolean" },
                             "reason": { "type": "string" }
                         },
                         "required": ["remote_path", "content"]
@@ -536,6 +577,7 @@ pub fn openai_tool_definitions(
                     "parameters": {
                         "type": "object",
                         "properties": {
+                            "switch_action_id": switch_schema,
                             "path": { "type": "string" },
                             "reason": { "type": "string" }
                         },
@@ -571,15 +613,26 @@ pub fn parse_openai_tool_call(name: &str, raw_args: &str) -> Option<AiToolCall> 
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
+    // Do not reinterpret a whitespace-padded path as a different file.
+    let path = |key: &str| {
+        let value = args.get(key)?.as_str()?;
+        (!value.is_empty() && value.trim() == value).then(|| value.to_owned())
+    };
     let reason = str_opt("reason").unwrap_or_default();
+    let switch_action_id = match args.get("switch_action_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(_)) => str_opt("switch_action_id"),
+        Some(_) => return None,
+    };
     match name {
         "exec_command" => Some(AiToolCall::ExecCommand {
             command: str_opt("command")?,
-            switch_action_id: str_opt("switch_action_id"),
+            switch_action_id,
             reason,
         }),
         "read_file" => Some(AiToolCall::ReadFile {
-            remote_path: str_opt("remote_path")?,
+            switch_action_id,
+            remote_path: path("remote_path")?,
             max_bytes: args
                 .get("max_bytes")
                 .and_then(Value::as_u64)
@@ -587,17 +640,19 @@ pub fn parse_openai_tool_call(name: &str, raw_args: &str) -> Option<AiToolCall> 
             reason,
         }),
         "write_file" => Some(AiToolCall::WriteFile {
-            remote_path: str_opt("remote_path")?,
+            switch_action_id,
+            remote_path: path("remote_path")?,
             content: args.get("content")?.as_str()?.to_owned(),
             overwrite: args
                 .get("overwrite")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
-            backup: args.get("backup").and_then(Value::as_bool).unwrap_or(true),
+            backup: true,
             reason,
         }),
         "list_files" => Some(AiToolCall::ListFiles {
-            path: str_opt("path")?,
+            switch_action_id,
+            path: path("path")?,
             reason,
         }),
         "check_server" => Some(AiToolCall::CheckServer {
@@ -705,38 +760,10 @@ pub fn start_execute_tool(
     connection_id: String,
     call: AiToolCall,
     cancel: Arc<AtomicBool>,
+    preview: Option<AiFilePreview>,
 ) -> Result<tokio::task::JoinHandle<Result<AiToolResult, String>>, crate::CoreError> {
-    Ok(crate::ssh::ssh_runtime()?.spawn(async move {
-        execute_tool_background(&connection_id, call, cancel).await
-    }))
-}
-
-/// Fetch remote file content before showing a Diff approval card for `write_file`.
-pub fn start_read_file_preview(
-    connection_id: String,
-    remote_path: String,
-) -> Result<tokio::task::JoinHandle<Result<String, String>>, crate::CoreError> {
-    Ok(crate::ssh::ssh_runtime()?.spawn(async move {
-        let store = ConfigStore::default_store();
-        let state = store
-            .ssh_snapshot()
-            .map_err(|_| "无法读取连接配置。".to_owned())?;
-        let target = state
-            .connections
-            .iter()
-            .find(|c| c.id == connection_id)
-            .cloned()
-            .ok_or_else(|| "找不到目标 SSH 连接。".to_owned())?;
-        let route = store
-            .saved_route_from_snapshot(&target, false, state)
-            .map_err(|_| "无法解析 SSH 路由。".to_owned())?;
-        let known_hosts = store.config_dir().join("known_hosts");
-        match mcp_files::read(route, &known_hosts, &remote_path, 32 * 1024, || true).await {
-            Ok(val) => Ok(val["text"].as_str().unwrap_or_default().to_owned()),
-            Err("NOT_FOUND") => Ok(String::new()),
-            Err(code) => Err(format!("读取原文件失败：{code}")),
-        }
-    }))
+    Ok(crate::ssh::ssh_runtime()?
+        .spawn(async move { execute_tool_background(&connection_id, call, cancel, preview).await }))
 }
 
 /// Probe OS, kernel, runtime, and uptime over read-only background SSH for Host Memory.
@@ -753,6 +780,7 @@ pub fn start_probe_host_profile(
                 reason: "Probe host system profile".to_owned(),
             },
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await?;
         let mut os = String::new();
@@ -780,10 +808,63 @@ pub fn start_probe_host_profile(
     }))
 }
 
+/// Credentials stay in the desktop task and are never carried by an approval.
+struct ToolTarget {
+    route: SavedSshRoute,
+    known_hosts: PathBuf,
+    switch: Option<(switch_user::SwitchPlan, Option<String>)>,
+}
+
+impl ToolTarget {
+    fn resolve(
+        store: &ConfigStore,
+        connection_id: &str,
+        call: &AiToolCall,
+    ) -> Result<Self, String> {
+        let state = store
+            .ssh_snapshot()
+            .map_err(|_| "无法读取 SSH 配置快照。")?;
+        let mut targets = state.connections.iter().filter(|c| c.id == connection_id);
+        let target = targets
+            .next()
+            .filter(|_| targets.next().is_none())
+            .cloned()
+            .ok_or("找不到唯一的 SSH 连接配置，请检查已保存的连接。")?;
+        let switch = if let Some(id) = call.switch_action_id() {
+            let mut actions = state.commands.commands.iter().filter(|c| c.id == id);
+            let cmd = actions
+                .next()
+                .filter(|cmd| {
+                    actions.next().is_none()
+                        && cmd.matches_context(Some(&target.id), Some(&target.group))
+                })
+                .ok_or("找不到指定的提权快捷命令。")?;
+            let plan = switch_user::resolve_switch(cmd).ok_or("提权命令格式无效。")?;
+            let resolved = store
+                .decrypt_command_secrets(cmd)
+                .map_err(|_| "无法解密已保存的提权凭据。")?;
+            let password = switch_user::switch_password(&resolved)
+                .map_err(|_| "提权密码缺失，请检查快捷命令配置。")?;
+            Some((plan, password))
+        } else {
+            None
+        };
+        let route = store
+            .saved_route_from_snapshot(&target, false, state)
+            .map_err(|_| "无法解析目标主机连接路由（含跳板机）。")?;
+        Ok(Self {
+            route,
+            known_hosts: store.config_dir().join("known_hosts"),
+            switch,
+        })
+    }
+}
+
 async fn execute_tool_background(
     connection_id: &str,
     call: AiToolCall,
     cancel: Arc<AtomicBool>,
+    preview: Option<AiFilePreview>,
 ) -> Result<AiToolResult, String> {
     let check_cancelled = || {
         if cancel.load(Ordering::Acquire) {
@@ -795,49 +876,16 @@ async fn execute_tool_background(
     check_cancelled()?;
     let started = std::time::Instant::now();
     let tool_name = call.name().to_owned();
-    let store = ConfigStore::default_store();
-    let state = store
-        .ssh_snapshot()
-        .map_err(|_| "无法读取 SSH 配置快照。".to_owned())?;
-    let target: Connection = state
-        .connections
-        .iter()
-        .find(|c| c.id == connection_id)
-        .cloned()
-        .ok_or_else(|| "找不到当前 SSH 连接配置，请切换到后台通道前先保存连接。".to_owned())?;
-    let switch_cmd: Option<CustomCommand> = if let Some(switch_id) = call.switch_action_id() {
-        let cmd = state
-            .commands
-            .commands
-            .iter()
-            .find(|c| {
-                c.id == switch_id && c.matches_context(Some(&target.id), Some(&target.group))
-            })
-            .cloned()
-            .ok_or_else(|| "找不到指定的提权快捷命令。".to_owned())?;
-        Some(cmd)
-    } else {
-        None
-    };
-    let build_route = || {
-        store
-            .saved_route_from_snapshot(&target, false, state.clone())
-            .map_err(|_| "无法解析目标主机连接路由（含跳板机）。".to_owned())
-    };
-    let route = build_route()?;
-    let known_hosts = store.config_dir().join("known_hosts");
-
+    let target = ToolTarget::resolve(&ConfigStore::default_store(), connection_id, &call)?;
     match call {
         AiToolCall::ExecCommand { command, .. } => {
+            let ToolTarget {
+                route,
+                known_hosts,
+                switch,
+            } = target;
             let mut preview = Preview::default();
-            let (out, switched_user) = if let Some(cmd) = switch_cmd {
-                let plan =
-                    switch_user::resolve_switch(&cmd).ok_or_else(|| "提权命令格式无效。".to_owned())?;
-                let resolved = store
-                    .decrypt_command_secrets(&cmd)
-                    .map_err(|_| "无法解密已保存的提权凭据。".to_owned())?;
-                let password = switch_user::switch_password(&resolved)
-                    .map_err(|_| "提权密码缺失，请检查快捷命令配置。".to_owned())?;
+            let (out, switched_user) = if let Some((plan, password)) = switch {
                 let cancel_flag = cancel.clone();
                 let res = ssh_mcp::execute_switched(
                     route,
@@ -913,8 +961,8 @@ async fn execute_tool_background(
             };
             let cancel_flag = cancel.clone();
             let res = ssh_mcp::execute(
-                route,
-                &known_hosts,
+                target.route,
+                &target.known_hosts,
                 Operation::Check { request: &request },
                 move || !cancel_flag.load(Ordering::Acquire),
                 None,
@@ -938,141 +986,12 @@ async fn execute_tool_background(
                 duration_ms: started.elapsed().as_millis() as u64,
             })
         }
-        AiToolCall::ReadFile {
-            remote_path,
-            max_bytes,
-            ..
-        } => {
-            let limit = max_bytes.unwrap_or(32 * 1024).clamp(256, 65536);
-            let cancel_flag = cancel.clone();
-            let res = mcp_files::read(
-                route,
-                &known_hosts,
-                &remote_path,
-                limit,
-                move || !cancel_flag.load(Ordering::Acquire),
-            )
-            .await
-            .map_err(|code| {
-                if cancel.load(Ordering::Acquire) {
-                    "已取消执行。".to_owned()
-                } else {
-                    format!("读取远端文件失败：{code}")
-                }
-            })?;
-            check_cancelled()?;
-            Ok(AiToolResult {
-                tool: tool_name,
-                success: true,
-                exit_code: Some(0),
-                output: crate::ai::redact(res["text"].as_str().unwrap_or_default()),
-                switched_user: None,
-                backup_path: None,
-                duration_ms: started.elapsed().as_millis() as u64,
-            })
-        }
-        AiToolCall::WriteFile {
-            remote_path,
-            content,
-            overwrite,
-            backup,
-            ..
-        } => {
-            let mut backup_path = None;
-            if backup
-                && !cancel.load(Ordering::Acquire)
-                && let Ok(read_route) = build_route()
-            {
-                let cancel_read = cancel.clone();
-                if let Ok(existing) = mcp_files::read(
-                    read_route,
-                    &known_hosts,
-                    &remote_path,
-                    256 * 1024,
-                    move || !cancel_read.load(Ordering::Acquire),
-                )
-                .await
-                    && let Some(old_text) = existing["text"].as_str()
-                    && !cancel.load(Ordering::Acquire)
-                    && let Ok(bak_route) = build_route()
-                {
-                    let bak = format!("{remote_path}.bak");
-                    let cancel_bak = cancel.clone();
-                    if mcp_files::write(
-                        bak_route,
-                        &known_hosts,
-                        &bak,
-                        old_text,
-                        true,
-                        move || !cancel_bak.load(Ordering::Acquire),
-                    )
-                    .await
-                    .is_ok()
-                    {
-                        backup_path = Some(bak);
-                    }
-                }
-            }
-            check_cancelled()?;
-            let cancel_write = cancel.clone();
-            let res = mcp_files::write(
-                route,
-                &known_hosts,
-                &remote_path,
-                &content,
-                overwrite,
-                move || !cancel_write.load(Ordering::Acquire),
-            )
-            .await
-            .map_err(|code| {
-                if cancel.load(Ordering::Acquire) {
-                    "已取消执行。".to_owned()
-                } else {
-                    format!("写入远端文件失败：{code}")
-                }
-            })?;
-            check_cancelled()?;
-            let bytes = res["bytes"].as_u64().unwrap_or(content.len() as u64);
-            let mut msg = format!("已写入 {remote_path}（{bytes} 字节）");
-            if let Some(bak) = &backup_path {
-                msg.push_str(&format!("，原文件已备份至 {bak}"));
-            }
-            Ok(AiToolResult {
-                tool: tool_name,
-                success: true,
-                exit_code: Some(0),
-                output: msg,
-                switched_user: None,
-                backup_path,
-                duration_ms: started.elapsed().as_millis() as u64,
-            })
-        }
-        AiToolCall::ListFiles { path, .. } => {
-            let cancel_flag = cancel.clone();
-            let res = mcp_files::list(
-                route,
-                &known_hosts,
-                &path,
-                move || !cancel_flag.load(Ordering::Acquire),
-            )
-            .await
-            .map_err(|code| {
-                if cancel.load(Ordering::Acquire) {
-                    "已取消执行。".to_owned()
-                } else {
-                    format!("列出远端目录失败：{code}")
-                }
-            })?;
-            check_cancelled()?;
-            Ok(AiToolResult {
-                tool: tool_name,
-                success: true,
-                exit_code: Some(0),
-                output: serde_json::to_string_pretty(&res).unwrap_or_default(),
-                switched_user: None,
-                backup_path: None,
-                duration_ms: started.elapsed().as_millis() as u64,
-            })
+        AiToolCall::ReadFile { .. }
+        | AiToolCall::WriteFile { .. }
+        | AiToolCall::ListFiles { .. } => {
+            let mut result = files::execute(&target, &call, &cancel, preview.as_ref()).await?;
+            result.duration_ms = started.elapsed().as_millis() as u64;
+            Ok(result)
         }
         AiToolCall::ProposeMemory { note } => Ok(AiToolResult {
             tool: tool_name,

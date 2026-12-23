@@ -268,24 +268,49 @@ fn skills_list_scrolls_independently_and_matches_card_heights(cx: &mut TestAppCo
     });
 }
 
+#[test]
+fn audit_times_use_the_recorded_offset_and_local_calendar_date() {
+    use jiff::tz::{TimeZone, offset};
+    let china = TimeZone::fixed(offset(8));
+    for stamp in [
+        "2026-12-23T07:50:15Z",
+        "2026-12-23T07:50:15.895121Z",
+        "2026-12-23T15:50:15+08:00",
+    ] {
+        assert_eq!(local_audit_time(stamp, &china), "2026-12-23 15:50:15");
+    }
+    assert_eq!(
+        local_audit_time("2026-12-31T17:00:00Z", &china),
+        "2027-01-01 01:00:00"
+    );
+    assert_eq!(
+        local_audit_time("2026-12-23T06:00:00+08:00", &TimeZone::UTC),
+        "2026-12-22 22:00:00"
+    );
+    for raw in ["", "not a timestamp", "2026-02-30T12:00:00Z"] {
+        assert_eq!(local_audit_time(raw, &china), "—");
+    }
+}
+
 #[gpui_kit::test]
 fn channel_audit_scrolls_only_audit_list_keeping_policy_and_header_fixed(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let store = ConfigStore::at(dir.path().join("config.json"));
     let (app, cx) = open_ai_settings(cx, &store, 1050., 700.);
-    cx.update(|window, cx| {
-        app.update(cx, |app, _| {
-            app.config_info.state.ai_audit_records = (0..30)
-                .map(|i| {
-                    json!({
-                        "command": format!("echo check-{i}"),
-                        "host": "prod-1",
-                        "durationMs": 10 + i,
-                        "createdAt": "2026-12-23T03:50:06Z",
-                    })
+    // Records may arrive after this window was opened.
+    store
+        .update_ai_records(AiCollection::Audit, |records| {
+            records.extend((0..30).map(|i| {
+                json!({
+                    "command": format!("echo check-{i}"),
+                    "host": "prod-1",
+                    "durationMs": 10 + i,
+                    "createdAt": "2026-12-23T03:50:06Z",
                 })
-                .collect();
-        });
+            }));
+        })
+        .unwrap();
+    cx.update(|window, cx| {
         draw(window, cx);
         window.click("ai-settings-audit", cx);
         draw(window, cx);
@@ -304,6 +329,14 @@ fn channel_audit_scrolls_only_audit_list_keeping_policy_and_header_fixed(cx: &mu
         );
 
         let row0_before = window.find("ai-audit-row-0").bounds();
+        let time = window.find("ai-audit-time-0");
+        let local = local_audit_time("2026-12-23T03:50:06Z", &jiff::tz::TimeZone::system());
+        assert_eq!(time.label(), Some(local.as_str()));
+        assert_inside(row0_before, time.bounds(), "local timestamp");
+        assert_eq!(
+            app.read(cx).config_info.state.ai_audit_records[0]["createdAt"],
+            "2026-12-23T03:50:06Z"
+        );
         window.scroll("ai-audit-row-0", ScrollDelta::Lines(point(0., -300.)), cx);
         draw(window, cx);
 
@@ -399,5 +432,131 @@ fn provider_list_scrolls_inside_card_without_moving_tabs(cx: &mut TestAppContext
             window.find("ai-provider-list-header").bounds(),
             "provider header moved",
         );
+    });
+}
+
+#[gpui_kit::test]
+fn investigation_controls_fit_and_policy_remains_available_in_both_languages(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.json"));
+    let (_, cx) = open_ai_settings(cx, &store, 900., 600.);
+    for language in ["zh", "en"] {
+        cx.update(|window, cx| {
+            crate::i18n::set_language(language, cx);
+            draw(window, cx);
+            window.click("ai-settings-audit", cx);
+            draw(window, cx);
+            let card = window.find("ai-channel-policy-card").bounds();
+            let audit = window.find("ai-audit-card").bounds();
+            assert!(audit.top() >= card.bottom() && audit.bottom() <= px(601.));
+            for id in [
+                "ai-investigation-limit-10",
+                "ai-investigation-limit-50",
+                "ai-investigation-custom",
+                "ai-investigation-unlimited",
+                "ai-investigation-continue-20",
+                "ai-investigation-failures-5",
+                "ai-investigation-repeats",
+                "ai-investigation-switch-view",
+            ] {
+                assert_inside(card, window.find(id).bounds(), id);
+            }
+            window.click("ai-investigation-switch-view", cx);
+            draw(window, cx);
+            assert!(window.try_find("ai-investigation-unlimited").is_none());
+            let policy = window.find("ai-channel-policy-card").bounds();
+            assert_inside(
+                policy,
+                window.find("ai-investigation-switch-view").bounds(),
+                "back",
+            );
+            window.click("ai-investigation-switch-view", cx);
+            draw(window, cx);
+            assert!(window.find("ai-investigation-custom").visible());
+        });
+    }
+    cx.update(|_, cx| crate::i18n::set_language("zh", cx));
+}
+
+#[gpui_kit::test]
+fn investigation_controls_persist_validate_custom_and_refresh_other_windows(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.json"));
+    let (app, cx) = open_ai_settings(cx, &store, 1050., 700.);
+    cx.update(|window, cx| {
+        assert_eq!(app.read(cx).config_store.path(), store.path());
+        draw(window, cx);
+        window.click("ai-settings-audit", cx);
+        draw(window, cx);
+        assert_eq!(
+            store.load_ai_investigation(),
+            kun_proto::AiInvestigationSettings::default()
+        );
+        for id in [
+            "ai-investigation-limit-30",
+            "ai-investigation-continue-5",
+            "ai-investigation-failures-2",
+            "ai-investigation-repeats",
+        ] {
+            window.click(id, cx);
+            draw(window, cx);
+        }
+        assert_eq!(
+            store.load_ai_investigation(),
+            kun_proto::AiInvestigationSettings {
+                max_steps: Some(30),
+                continuation_steps: 5,
+                failure_limit: 2,
+                detect_repeats: false
+            }
+        );
+        window.click("ai-investigation-custom", cx);
+        draw(window, cx);
+        let input = app.read(cx).ai_settings.investigation.custom.clone();
+        for invalid in ["", "0", "-2", "1.2", "9999999999999999999999999"] {
+            input.update(cx, |field, cx| field.set_value(invalid, window, cx));
+            draw(window, cx);
+            window.click("ai-investigation-apply", cx);
+            draw(window, cx);
+            assert_eq!(store.load_ai_investigation().max_steps, Some(30));
+            assert!(window.find("ai-investigation-apply").visible());
+        }
+        input.update(cx, |field, cx| field.set_value("73", window, cx));
+        draw(window, cx);
+        window.click("ai-investigation-apply", cx);
+        draw(window, cx);
+        assert_eq!(store.load_ai_investigation().max_steps, Some(73));
+        window.click("ai-investigation-unlimited", cx);
+        draw(window, cx);
+        assert_eq!(store.load_ai_investigation().max_steps, None);
+        assert!(window.try_find("ai-investigation-continue-5").is_none());
+        assert!(window.find("ai-investigation-failures-2").visible());
+        assert!(window.find("ai-investigation-repeats").visible());
+
+        window.click("ai-settings-skills", cx);
+        draw(window, cx);
+        let other = ConfigStore::at(store.path());
+        other
+            .update_ai_investigation(|prefs| prefs.max_steps = Some(44))
+            .unwrap();
+        window.click("ai-settings-audit", cx);
+        draw(window, cx);
+        assert_eq!(
+            app.read(cx)
+                .config_info
+                .state
+                .settings
+                .ai_investigation
+                .max_steps,
+            Some(44)
+        );
+        window.click("ai-investigation-continue-20", cx);
+        draw(window, cx);
+        assert_eq!(other.load_ai_investigation().max_steps, Some(44));
+        assert_eq!(other.load_ai_investigation().continuation_steps, 20);
     });
 }

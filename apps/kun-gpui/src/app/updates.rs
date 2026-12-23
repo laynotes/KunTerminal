@@ -30,10 +30,10 @@ pub(crate) use view::{render, render_popup};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PUBLIC_KEY: &str = env!("KUN_UPDATE_PUBLIC_KEY");
 const RELEASES: &str = "https://github.com/laynotes/KunTerminal/releases";
-/// Automatic checks run one minute after launch, then every two hours.
+// Frequent and daily checks share one scheduler across all windows.
 const CHECK_INTERVAL: u64 = 2 * 60 * 60;
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
-const CHECK_PERIOD: Duration = Duration::from_secs(CHECK_INTERVAL);
+const DAILY_INTERVAL: u64 = 24 * 60 * 60;
 
 fn t(zh: &'static str, en: &'static str) -> &'static str {
     if crate::i18n::english() { en } else { zh }
@@ -46,6 +46,9 @@ struct Preferences {
     auto_download: bool,
     skipped: Option<String>,
     last_check: u64,
+    // A failed automatic request also counts for daily pacing, without
+    // misrepresenting the timestamp of the last successful check in the UI.
+    last_auto_failure: u64,
     /// `None` follows the UI language (mirrors on for Chinese, off otherwise);
     /// an explicit choice persists across language switches.
     use_mirrors: Option<bool>,
@@ -62,6 +65,7 @@ impl Default for Preferences {
             auto_download: false,
             skipped: None,
             last_check: 0,
+            last_auto_failure: 0,
             use_mirrors: None,
             mirror_order: Vec::new(),
             removed_mirrors: Vec::new(),
@@ -116,11 +120,17 @@ impl Preferences {
             .retain(|id| update::mirrors::builtin().iter().any(|m| m.id == *id));
     }
 
-    fn due(&self, now: u64) -> bool {
-        self.auto_check
-            && (self.last_check == 0
-                || now < self.last_check
-                || now - self.last_check >= CHECK_INTERVAL)
+    fn daily_delay(&self, now: u64) -> Duration {
+        let last = if self.last_auto_failure == 0 {
+            self.last_check
+        } else {
+            self.last_auto_failure
+        };
+        // A clock correction must not prevent a check until a future date.
+        if last == 0 || last > now {
+            return Duration::ZERO;
+        }
+        Duration::from_secs(DAILY_INTERVAL.saturating_sub(now - last))
     }
 
     fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -193,6 +203,7 @@ struct Center {
     problem: Option<String>,
     checked: bool,
     in_place: bool,
+    timer: Option<gpui_kit::Task<()>>,
 }
 
 enum Probe {
@@ -239,6 +250,7 @@ impl Center {
             problem: None,
             checked: false,
             in_place: can_install(),
+            timer: None,
         }
     }
 
@@ -398,14 +410,20 @@ impl Center {
         self.activity = Activity::Idle;
         match result {
             Err(message) => {
+                if !manual && !self.prefs.auto_check {
+                    self.prefs.last_auto_failure = now();
+                    let _ = self.prefs.save(&self.path);
+                }
                 self.problem = Some(message);
                 false
             }
             Ok(update) => {
                 self.checked = true;
                 self.problem = None;
+                // Keep the in-memory deadline even if preferences cannot be persisted.
+                self.prefs.last_check = now();
+                self.prefs.last_auto_failure = 0;
                 self.configure(|prefs| {
-                    prefs.last_check = now();
                     if manual {
                         prefs.skipped = None;
                     }
@@ -432,28 +450,70 @@ impl Center {
         }
     }
 
+    fn next_delay(&self, now: u64, frequent_delay: Duration) -> Option<Duration> {
+        if self.prefs.auto_check {
+            return Some(frequent_delay);
+        }
+        // A resident tray/Dock process resumes when a window reopens.
+        if !self.windows.iter().any(|window| window.is_upgradable()) {
+            return None;
+        }
+        let delay = self.prefs.daily_delay(now);
+        if delay.is_zero() && (self.busy() || self.package.is_some()) {
+            return Some(FIRST_CHECK_DELAY);
+        }
+        Some(delay)
+    }
+
     fn start_check(manual: bool, cx: &mut App) {
         let state = cx.global::<Self>();
         if state.busy()
             || (!manual
-                && (!state.prefs.due(now()) || !state.prefs.auto_check || state.package.is_some()))
+                && (state.package.is_some()
+                    || state.next_delay(now(), Duration::ZERO) != Some(Duration::ZERO)))
         {
             return;
         }
         Self::run_check(manual, cx);
     }
 
-    /// The launch/every-two-hours timer already paces automatic checks, so it
-    /// only skips while a check, download or staged package is in flight.
-    fn start_scheduled_check(cx: &mut App) {
-        let state = cx.global::<Self>();
-        if state.busy() || state.package.is_some() {
+    /// Replace the one process-wide timer when the frequency changes. A
+    /// completed manual check can postpone the daily deadline as well.
+    fn schedule(cx: &mut App, frequent_delay: Duration) {
+        if cx.is_test() || !update::valid_public_key(PUBLIC_KEY) {
             return;
         }
-        if !state.prefs.auto_check {
+        let Some(delay) = cx.global::<Self>().next_delay(now(), frequent_delay) else {
+            cx.global_mut::<Self>().timer = None;
             return;
+        };
+        let timer = cx.spawn(async move |cx| {
+            cx.background_executor().timer(delay).await;
+            cx.update(|cx| {
+                // Detach this completed timer before replacing its slot.
+                if let Some(timer) = cx.global_mut::<Self>().timer.take() {
+                    timer.detach();
+                }
+                Self::start_check(false, cx);
+                // The daily timestamp advances when the request finishes.
+                // Retry a due check later if a download or install blocked it.
+                if cx.global::<Self>().prefs.auto_check {
+                    Self::schedule(cx, Duration::from_secs(CHECK_INTERVAL));
+                } else if !matches!(cx.global::<Self>().activity, Activity::Checking) {
+                    Self::schedule(cx, FIRST_CHECK_DELAY);
+                }
+            });
+        });
+        cx.global_mut::<Self>().timer = Some(timer);
+    }
+
+    fn set_auto_check(enabled: bool, cx: &mut App) {
+        if cx
+            .global_mut::<Self>()
+            .configure(|prefs| prefs.auto_check = enabled)
+        {
+            Self::schedule(cx, FIRST_CHECK_DELAY);
         }
-        Self::run_check(false, cx);
     }
 
     fn run_check(manual: bool, cx: &mut App) {
@@ -477,6 +537,9 @@ impl Center {
                 let auto = cx.global_mut::<Self>().finish_check(result, manual);
                 if auto {
                     Self::start_download(cx);
+                }
+                if !cx.global::<Self>().prefs.auto_check {
+                    Self::schedule(cx, FIRST_CHECK_DELAY);
                 }
             });
         })
@@ -580,26 +643,24 @@ fn init(cx: &mut App) {
     let root = cx.global::<DesktopRuntime>().config.config_dir();
     let center = Center::new(root);
     cx.set_global(center);
-    if !cx.is_test() {
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(FIRST_CHECK_DELAY).await;
-            loop {
-                cx.update(|cx| Center::start_scheduled_check(cx));
-                // First launch checks after one minute, then every two hours.
-                // Never block window creation.
-                cx.background_executor().timer(CHECK_PERIOD).await;
-            }
-        })
-        .detach();
-    }
 }
 
-pub(super) fn register_window(cx: &mut Context<KunTerminalApp>) {
+pub(super) fn register_window(window: &mut gpui_kit::Window, cx: &mut Context<KunTerminalApp>) {
     init(cx);
     let app = cx.weak_entity();
     let center = cx.global_mut::<Center>();
     center.windows.retain(|w| w.is_upgradable());
     center.windows.push(app);
+    if center.timer.is_none() {
+        Center::schedule(cx, FIRST_CHECK_DELAY);
+    }
+    // A machine may have slept through the scheduled wall-clock deadline.
+    cx.observe_window_activation(window, |_, window, cx| {
+        if window.is_window_active() && !cx.global::<Center>().prefs.auto_check {
+            Center::schedule(cx, FIRST_CHECK_DELAY);
+        }
+    })
+    .detach();
     cx.observe_global::<Center>(|_, cx| cx.notify()).detach();
 }
 

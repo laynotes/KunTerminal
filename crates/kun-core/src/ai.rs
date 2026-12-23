@@ -24,11 +24,11 @@ pub use local_cli::{
     start_fast_cli_discovery,
 };
 pub use tools::{
-    AiExecutionChannel, AiPolicyMode, AiToolCall, AiToolResult, BUILTIN_SKILLS, BuiltinSkill,
-    KnowledgeHit, SwitchActionInfo, ToolApprovalDecision, available_switch_actions,
+    AiExecutionChannel, AiFilePreview, AiPolicyMode, AiToolCall, AiToolResult, BUILTIN_SKILLS,
+    BuiltinSkill, KnowledgeHit, SwitchActionInfo, ToolApprovalDecision, available_switch_actions,
     compute_unified_diff, dangerous_command, evaluate_tool_policy, extract_search_terms,
     match_knowledge_docs, match_knowledge_docs_relevant, start_execute_tool,
-    start_probe_host_profile, start_read_file_preview,
+    start_probe_host_profile, start_read_file_preview, validate_ai_file_path,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -932,7 +932,8 @@ fn parse_reply(body: &str) -> Reply {
 
 static REDACTORS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     [
-        (r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", "[REDACTED PRIVATE KEY]"),
+        (r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)", "[REDACTED PRIVATE KEY]"),
+        (r#"(?i)(["'][\w-]*(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key)["']\s*:\s*)(?:"(?:\\.|[^"\\])*(?:"|\z)|'[^']*'|[^\s,}]+)"#, r#"$1"[REDACTED]""#),
         (r"(?i)(authorization\s*:\s*bearer\s+)[^\s]+", "${1}[REDACTED]"),
         (r#"(?i)([\w-]*(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)"#, "${1}[REDACTED]"),
         (r"\bsk-(?:proj-)?[A-Za-z0-9_-]{12,}", "[REDACTED API KEY]"),

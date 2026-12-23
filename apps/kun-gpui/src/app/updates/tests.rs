@@ -39,7 +39,10 @@ fn offer() -> Update {
 fn default_policy_skip_is_per_version_and_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = Center::new(dir.path());
-    assert!(state.prefs.due(0));
+    assert_eq!(
+        state.next_delay(0, FIRST_CHECK_DELAY),
+        Some(Duration::from_secs(60))
+    );
     assert!(!state.prefs.auto_download);
     assert!(!state.finish_check(Ok(Some(offer())), false));
     assert!(state.offer.is_some());
@@ -47,8 +50,10 @@ fn default_policy_skip_is_per_version_and_survives_restart() {
     let mut state = Center::new(dir.path());
     assert_eq!(state.prefs.skipped.as_deref(), Some("2.1.0"));
     let at = state.prefs.last_check;
-    assert!(!state.prefs.due(at + CHECK_INTERVAL - 1));
-    assert!(state.prefs.due(at + CHECK_INTERVAL));
+    assert_eq!(
+        state.next_delay(at, Duration::from_secs(CHECK_INTERVAL)),
+        Some(Duration::from_secs(7200))
+    );
     assert!(!state.finish_check(Ok(Some(offer())), false));
     assert!(state.offer.is_none());
     state.configure(|prefs| prefs.auto_download = true);
@@ -56,8 +61,117 @@ fn default_policy_skip_is_per_version_and_survives_restart() {
     assert!(state.offer.is_some());
     assert!(state.prefs.skipped.is_none());
     state.configure(|prefs| prefs.auto_check = false);
-    assert!(!Center::new(dir.path()).prefs.due(at + 2 * CHECK_INTERVAL));
+    assert!(
+        !Center::new(dir.path())
+            .prefs
+            .daily_delay(at + 2 * CHECK_INTERVAL)
+            .is_zero()
+    );
     assert!(!dir.path().join("config.json").exists());
+}
+
+#[test]
+fn daily_checks_resume_at_the_original_deadline_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = Center::new(dir.path());
+    assert!(state.configure(|prefs| prefs.auto_check = false));
+    assert!(state.prefs.daily_delay(now()).is_zero());
+    assert!(!state.finish_check(Ok(None), true));
+    let saved = state.prefs.last_check;
+    let mut reopened = Center::new(dir.path());
+    assert!(!reopened.prefs.auto_check);
+    assert_eq!(
+        reopened.prefs.daily_delay(saved + 86_399),
+        Duration::from_secs(1)
+    );
+    assert!(reopened.prefs.daily_delay(saved + 86_400).is_zero());
+    assert!(reopened.prefs.daily_delay(saved + 3 * 86_400).is_zero());
+    assert!(reopened.prefs.daily_delay(saved - 1).is_zero());
+    assert!(!reopened.finish_check(Err("offline".into()), false));
+    let failed = Center::new(dir.path());
+    assert_eq!(failed.prefs.last_check, saved);
+    let attempt = failed.prefs.last_auto_failure;
+    assert!(attempt >= saved);
+    assert_eq!(
+        failed.prefs.daily_delay(attempt),
+        Duration::from_secs(86_400)
+    );
+    assert!(!reopened.finish_check(Ok(Some(offer())), false));
+    assert_eq!(reopened.prefs.last_auto_failure, 0);
+    reopened.configure(|prefs| prefs.auto_download = true);
+    assert!(reopened.finish_check(Ok(Some(offer())), false));
+}
+
+#[test]
+fn daily_check_failure_after_clock_rollback_does_not_retry_in_a_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = Center::new(dir.path());
+    let future = now() + 7 * DAILY_INTERVAL;
+    state.prefs.auto_check = false;
+    state.prefs.last_check = future;
+    assert!(state.prefs.daily_delay(now()).is_zero());
+    assert!(!state.finish_check(Err("offline".into()), false));
+    let mut restarted = Center::new(dir.path());
+    let attempt = restarted.prefs.last_auto_failure;
+    assert!(attempt != 0 && attempt < future);
+    assert_eq!(restarted.prefs.last_check, future);
+    assert_eq!(
+        restarted.prefs.daily_delay(attempt + DAILY_INTERVAL - 1),
+        Duration::from_secs(1)
+    );
+    assert!(
+        restarted
+            .prefs
+            .daily_delay(attempt + DAILY_INTERVAL)
+            .is_zero()
+    );
+    assert!(!restarted.finish_check(Ok(None), false));
+    let prefs = &Center::new(dir.path()).prefs;
+    assert_eq!(prefs.last_auto_failure, 0);
+    assert!(prefs.last_check >= attempt && prefs.last_check < future);
+    assert_eq!(
+        prefs.daily_delay(prefs.last_check),
+        Duration::from_secs(DAILY_INTERVAL)
+    );
+}
+
+#[gpui_kit::test]
+fn daily_check_waits_for_a_window_and_skips_concurrent_requests(cx: &mut TestAppContext) {
+    let dir = setup(cx);
+    let mut state = Center::new(dir.path());
+    state.prefs.auto_check = false;
+    assert_eq!(state.next_delay(now(), FIRST_CHECK_DELAY), None);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            let mut view = KunTerminalApp::new(None, None, window, cx);
+            view.current_tab = MainTab::Connections;
+            view
+        });
+        state.windows.push(app.downgrade());
+        Root::new(app, window, cx)
+    });
+    cx.update(|_, _| {
+        assert_eq!(
+            state.next_delay(now(), FIRST_CHECK_DELAY),
+            Some(Duration::ZERO)
+        );
+        state.activity = Activity::Checking;
+        assert_eq!(
+            state.next_delay(now(), FIRST_CHECK_DELAY),
+            Some(FIRST_CHECK_DELAY)
+        );
+        state.activity = Activity::Idle;
+        state.prefs.last_check = 7;
+        assert_eq!(
+            state.next_delay(100, FIRST_CHECK_DELAY),
+            Some(Duration::from_secs(86_307))
+        );
+        state.prefs.auto_check = true;
+        assert_eq!(
+            state.next_delay(100, FIRST_CHECK_DELAY),
+            Some(FIRST_CHECK_DELAY)
+        );
+    });
 }
 
 fn active_ids(state: &Center) -> Vec<String> {

@@ -315,6 +315,14 @@ impl KunTerminalApp {
         let Some(def) = actions::shortcut_def(id) else {
             return;
         };
+        if !def.accepts_chord(&chord, os) {
+            self.preferences.shortcuts.error = Some(t(
+                "请保留终端的中断、复制和粘贴快捷键，选择其他组合键。",
+                "Choose a different shortcut to keep terminal interrupt, copy and paste available.",
+            ).to_owned());
+            cx.notify();
+            return;
+        }
         let overrides = &self.config_info.state.settings.keybindings;
         for other in SHORTCUTS {
             if other.id == id {
@@ -332,7 +340,7 @@ impl KunTerminalApp {
         }
         self.preferences.shortcuts.cancel();
         let mut settings = self.config_info.state.settings.clone();
-        if chord == def.default_chord() {
+        if chord == def.normalized_default(os) {
             settings.keybindings.remove(id);
         } else {
             settings.keybindings.insert(id.to_owned(), chord);
@@ -556,6 +564,70 @@ mod tests {
         });
     }
 
+    fn show_lower_shortcuts(window: &mut Window, cx: &mut App) {
+        window.scroll(
+            "shortcut-recorder-findInTerminal",
+            gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -200.)),
+            cx,
+        );
+        window.render_frame(cx);
+    }
+
+    #[gpui_kit::test]
+    fn selection_shortcut_reserves_interrupt_and_rebinds_without_colliding_with_copilot(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        init_store(cx, &store);
+        let (app, cx) = quick_actions_window(cx);
+        let shortcut = actions::shortcut_def("askWithSelection").unwrap();
+        assert_eq!(
+            shortcut.default_chord(),
+            if cfg!(target_os = "macos") {
+                "cmd-shift-l"
+            } else {
+                "ctrl-shift-l"
+            }
+        );
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            show_lower_shortcuts(window, cx);
+            window.click("shortcut-recorder-askWithSelection", cx);
+        });
+        for chord in [
+            "ctrl-c",
+            actions::shortcut_def("toggleAi").unwrap().default_chord(),
+        ] {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.press(chord, cx);
+                let state = &app.read(cx).preferences.shortcuts;
+                assert!(state.error.is_some(), "expected rejection for {chord}");
+                assert_eq!(state.recording, Some(shortcut.id));
+            });
+        }
+        cx.update(|window, cx| window.press("ctrl-alt-9", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            store.load_readonly().state.settings.keybindings[shortcut.id],
+            "ctrl-alt-9"
+        );
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("shortcut-reset-askWithSelection", cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            !store
+                .load_readonly()
+                .state
+                .settings
+                .keybindings
+                .contains_key(shortcut.id)
+        );
+    }
+
     #[gpui_kit::test]
     fn settings_rebinds_conflicts_and_resets_shortcuts(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -572,6 +644,7 @@ mod tests {
                     .try_find("shortcut-recorder-increaseFontSize")
                     .is_some()
             );
+            show_lower_shortcuts(window, cx);
             window.click("shortcut-recorder-increaseFontSize", cx);
         });
         cx.run_until_parked();
@@ -694,6 +767,7 @@ mod tests {
             let state = app.read(cx);
             assert_eq!(state.preferences.shortcuts.recording, None);
             assert!(state.preferences.shortcuts.error.is_none());
+            show_lower_shortcuts(window, cx);
             window.click("shortcut-reset-increaseFontSize", cx);
         });
         cx.run_until_parked();

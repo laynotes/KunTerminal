@@ -1,5 +1,6 @@
 mod about_modal;
 mod actions;
+pub(crate) use actions::AskWithSelection;
 pub(crate) mod ai_settings;
 pub(crate) mod connections;
 pub(crate) mod diagnostics;
@@ -209,7 +210,7 @@ impl KunTerminalApp {
             }
         })
         .detach();
-        updates::register_window(cx);
+        updates::register_window(window, cx);
         if let Some(language) = cx.try_global::<crate::i18n::Language>() {
             config_info.state.settings.language = language.0.into();
         } else {
@@ -329,12 +330,41 @@ impl KunTerminalApp {
             &ai_panel,
             window,
             |app, _, event: &PanelEvent, window, cx| {
+                // A background write can finish while another page is visible.
+                if let PanelEvent::FileWritten {
+                    connection_id,
+                    switch_action_id,
+                    path,
+                } = event
+                {
+                    app.ide_ai_file_written(
+                        connection_id,
+                        switch_action_id.as_deref(),
+                        path,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
                 if app.current_tab != MainTab::Ide {
                     return;
                 }
                 match event {
                     PanelEvent::CloseIde if !app.ide.layout.ai_collapsed => {
                         app.handle_ide_action(ide::IdeAction::ToggleAi, window, cx);
+                    }
+                    PanelEvent::OpenIdeTerminal(id)
+                        if app
+                            .ide
+                            .profile
+                            .as_ref()
+                            .is_some_and(|profile| &profile.id == id)
+                            && app.ide.terminal.as_ref().is_none_or(|terminal| {
+                                terminal.read(cx).status
+                                    == crate::terminal_view::TerminalSessionStatus::Closed
+                            }) =>
+                    {
+                        app.handle_ide_action(ide::IdeAction::Terminal, window, cx);
                     }
                     PanelEvent::RevealIdeTerminal(session) => {
                         if let Some(terminal) = &app.ide.terminal
@@ -760,6 +790,8 @@ impl KunTerminalApp {
             self.refresh_daemon_status(cx);
             if self.settings_tab == SettingsTab::Diagnostics {
                 self.refresh_diagnostics(cx);
+            } else if self.settings_tab == SettingsTab::Ai {
+                self.refresh_ai_channel();
             }
         }
         self.sync_menus(cx);
@@ -773,11 +805,11 @@ impl KunTerminalApp {
         self.switch_tab(MainTab::Settings, window, cx);
     }
 
-    pub(crate) fn open_ai_memory_settings(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn ide_file_state(&self) -> &ide::IdeState {
+        &self.ide
+    }
+
+    pub(crate) fn open_ai_memory_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_tab = SettingsTab::Ai;
         self.ai_settings.select_memory_tab();
         self.switch_tab(MainTab::Settings, window, cx);
@@ -1425,6 +1457,7 @@ impl Render for KunTerminalApp {
                                 if tab == SettingsTab::Terminal {
                                     this.load_terminal_fonts(window, cx);
                                 } else if tab == SettingsTab::Ai {
+                                    this.refresh_ai_channel();
                                     ai_settings::AiProviders::ensure_local_models(cx);
                                 } else if tab == SettingsTab::Diagnostics {
                                     this.refresh_diagnostics(cx);

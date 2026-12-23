@@ -60,7 +60,7 @@ fn terminal_and_ide_share_only_the_same_connection(cx: &mut TestAppContext) {
                 .input
                 .update(cx, |input, cx| input.set_value("draft A", window, cx));
             panel.copilot.attached_snippet = Some("output A".into());
-            panel.copilot.session_allow_ro_priv = true;
+            panel.copilot.session_allow_ro_priv = Some("switch-a".into());
             panel.copilot.executions.insert(
                 "conn:A".into(),
                 ActiveExecution::new(
@@ -85,7 +85,7 @@ fn terminal_and_ide_share_only_the_same_connection(cx: &mut TestAppContext) {
             assert!(panel.copilot.turns.is_empty());
             assert!(panel.copilot.input.read(cx).value().is_empty());
             assert!(panel.copilot.attached_snippet.is_none());
-            assert!(!panel.copilot.session_allow_ro_priv);
+            assert!(panel.copilot.session_allow_ro_priv.is_none());
             assert!(!panel.abort_active_turn(cx));
             assert!(!panel.copilot.is_active_turn_running());
             assert!(panel.copilot.execution("conn:A", id).is_some());
@@ -93,7 +93,10 @@ fn terminal_and_ide_share_only_the_same_connection(cx: &mut TestAppContext) {
             panel.bind_host(AiHost::terminal(Some(&terminal), cx), window, cx);
             assert_eq!(panel.copilot.input.read(cx).value().as_ref(), "draft A");
             assert_eq!(panel.copilot.attached_snippet.as_deref(), Some("output A"));
-            assert!(panel.copilot.session_allow_ro_priv);
+            assert_eq!(
+                panel.copilot.session_allow_ro_priv.as_deref(),
+                Some("switch-a")
+            );
             assert_eq!(panel.copilot.turns[0].id, id);
             assert!(panel.abort_active_turn(cx));
         });
@@ -109,5 +112,98 @@ fn a_reconnected_terminal_cannot_inherit_pending_commands(cx: &mut TestAppContex
         assert_eq!(target.resolve(cx).as_ref(), Some(&terminal));
         terminal.update(cx, |view, _| view.session_id = "session-B".into());
         assert!(target.resolve(cx).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn terminal_selection_opens_the_owning_chat_preserving_draft_and_focus(cx: &mut TestAppContext) {
+    use crate::terminal_view::AskAiSelection;
+    use crate::terminal_workspace::{Drawer, TerminalWorkspace};
+    use gpui_kit::{base::Root, test::TestWindowExt};
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(AiProviders::default());
+    });
+    let mut holder = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let workspace = cx.new(|cx| {
+            let mut ws = TerminalWorkspace::new(
+                Arc::new(kun_core::InProcessBackend::new()),
+                ThemeSkin::Paper,
+                14.,
+                Default::default(),
+                WeakEntity::new_invalid(),
+                window,
+                cx,
+            );
+            let terminal = pane(cx);
+            ws.insert_tab(
+                "tab-A".into(),
+                terminal.clone(),
+                "Server A".into(),
+                window,
+                cx,
+            );
+            ws.ai_panel.update(cx, |panel, cx| {
+                panel.bind_host(AiHost::terminal(Some(&terminal), cx), window, cx);
+                panel
+                    .copilot
+                    .input
+                    .update(cx, |draft, cx| draft.set_value("draft A", window, cx));
+                panel.bind_host(AiHost::terminal(None, cx), window, cx);
+            });
+            ws
+        });
+        holder = Some(workspace.clone());
+        Root::new(workspace, window, cx)
+    });
+    let ws = holder.unwrap();
+    cx.run_until_parked();
+    let emit = |id: &str, cx: &mut App| {
+        let source = ws.read(cx).focused_pane_entity().unwrap();
+        source.update(cx, |_, cx| {
+            cx.emit(AskAiSelection {
+                session_id: id.into(),
+                text: "connection refused".into(),
+            })
+        });
+    };
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        emit("replaced", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(ws.read(cx).active_drawer(), None);
+        emit("session-A", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let ws = ws.read(cx);
+        assert_eq!(ws.active_drawer(), Some(Drawer::Ai));
+        let panel = ws.ai_panel.read(cx);
+        assert_eq!(panel.copilot.active_scope, "conn:A");
+        assert_eq!(
+            panel.copilot.attached_snippet.as_deref(),
+            Some("connection refused")
+        );
+        assert_eq!(panel.copilot.input.read(cx).value().as_ref(), "draft A");
+        assert!(panel.copilot.turns.is_empty());
+        assert!(panel.focus.contains_focused(window, cx));
+        assert!(window.find("ai-clear-snippet").visible());
+        window.click("ai-clear-snippet", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(
+            ws.read(cx)
+                .ai_panel
+                .read(cx)
+                .copilot
+                .attached_snippet
+                .is_none()
+        );
     });
 }

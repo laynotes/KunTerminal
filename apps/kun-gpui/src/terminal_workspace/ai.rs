@@ -4,7 +4,10 @@ mod code;
 mod composer;
 mod context;
 mod engine;
+mod header;
 mod host;
+mod ide;
+mod file_tools;
 mod model;
 mod model_picker;
 mod plan_card;
@@ -18,8 +21,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use base64::Engine;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Selectable;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::{
@@ -38,7 +39,7 @@ use crate::feedback::Timed;
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
 use crate::theme::KunTheme;
-use crate::views::controls::{enter_panel, icon_button, icon_tile, micro_button};
+use crate::views::controls::{enter_panel, micro_button};
 pub(crate) use host::{AiHost, AiPanel, PanelEvent};
 use model::{
     ActiveExecution, ArchivedChat, AutocompleteKind, ContextChip, KnowledgeRef, PendingToolAction,
@@ -63,7 +64,8 @@ struct Copilot {
     pub(super) production_guard: bool,
     pub(super) include_terminal: bool,
     pub(super) include_memory: bool,
-    session_allow_ro_priv: bool,
+    session_allow_ro_priv: Option<String>,
+    ide_attachment: Option<ide::FileContext>,
     skill: Option<String>,
     attached_snippet: Option<String>,
     context_chips: Vec<ContextChip>,
@@ -177,7 +179,8 @@ impl Copilot {
             production_guard: true,
             include_terminal: true,
             include_memory: true,
-            session_allow_ro_priv: false,
+            session_allow_ro_priv: None,
+            ide_attachment: None,
             skill: None,
             attached_snippet: None,
             context_chips: Vec::new(),
@@ -270,7 +273,8 @@ impl AiPanel {
         }
         self.copilot.pending_action = None;
         self.copilot.pending_turn_id = None;
-        self.copilot.session_allow_ro_priv = false;
+        self.copilot.session_allow_ro_priv = None;
+        self.copilot.ide_attachment = None;
         self.copilot.sub_drawer = None;
         self.copilot.autocomplete = None;
         self.copilot.context_chips.clear();
@@ -293,6 +297,7 @@ impl AiPanel {
             return;
         };
         self.abort_active_turn(cx);
+        self.copilot.session_allow_ro_priv = None;
         self.copilot.turns = found.turns;
         self.copilot.pending_action = None;
         self.copilot.pending_turn_id = None;
@@ -340,6 +345,31 @@ impl AiPanel {
             });
         })
         .detach();
+    }
+
+    // Bind the originating pane before changing the draft. The other surface
+    // may have used this shared panel for a different connection.
+    pub(crate) fn ask_with_selection(
+        &mut self,
+        host: AiHost,
+        event: &crate::terminal_view::AskAiSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.text.trim().is_empty() || !host.matches_session(&event.session_id, cx) {
+            return false;
+        }
+        self.bind_host(host, window, cx);
+        self.copilot.attached_snippet = Some(event.text.clone());
+        // An explicit selection replaces the live @selection reference.
+        self.copilot.context_chips.retain(|chip| chip.kind != model::ContextChipKind::TerminalSelection);
+        self.copilot.sub_drawer = None;
+        self.copilot.autocomplete = None;
+        self.copilot.autocomplete_index = 0;
+        self.copilot.error = None;
+        self.focus_ai_input(window, cx);
+        cx.notify();
+        true
     }
 
     fn attach_terminal_selection(&mut self, cx: &mut Context<Self>) {
@@ -430,9 +460,12 @@ impl AiPanel {
                             div()
                                 .flex()
                                 .items_center()
-                                .justify_between()
+                                .gap(px(8.0))
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
                                         .text_xs()
                                         .font_weight(FontWeight::BOLD)
                                         .child(format!("{} · {session_title}", tr("主机记忆"))),
@@ -484,6 +517,8 @@ impl AiPanel {
                         .gap(px(5.0))
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .font_weight(FontWeight::BOLD)
                                 .child(format!("{} · {session_title}", tr("历史会话"))),
@@ -538,102 +573,7 @@ impl AiPanel {
             .flex()
             .flex_col()
             .bg(theme.surface)
-            .child(
-                div()
-                    .h(px(44.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(10.0))
-                    .border_b_1()
-                    .border_color(theme.line_soft)
-                    .child(icon_tile(theme, IconName::Sparkles))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::BOLD)
-                                            .truncate()
-                                            .child(tr("运维 AI 助手")),
-                                    )
-                                    .when(production, |el| {
-                                        el.child(
-                                            div()
-                                                .px(px(4.0))
-                                                .py(px(1.0))
-                                                .rounded(px(4.0))
-                                                .bg(theme.danger_soft)
-                                                .text_color(theme.error_text())
-                                                .text_size(px(9.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(tr("生产")),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .text_size(px(10.0))
-                                            .text_color(theme.secondary_text())
-                                            .truncate()
-                                            .child(session_title.clone()),
-                                    )
-                                    .when(connection_id.is_some(), |el| {
-                                        el.child(
-                                            micro_button("ai-peek-memory", tr("记忆"))
-                                                .on_click(cx.listener(|ws, _, _, cx| {
-                                                    ws.copilot.sub_drawer = if ws.copilot.sub_drawer
-                                                        == Some(SubDrawer::Memory)
-                                                    {
-                                                        None
-                                                    } else {
-                                                        Some(SubDrawer::Memory)
-                                                    };
-                                                    cx.notify();
-                                                })),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        icon_button("ai-new-chat", IconName::Plus, tr("新建对话")).on_click(
-                            cx.listener(|ws, _, window, cx| ws.start_new_ai_chat(window, cx)),
-                        ),
-                    )
-                    .child(
-                        icon_button("ai-history", IconName::ClockArrowLeft, tr("历史会话"))
-                            .selected(state.sub_drawer == Some(SubDrawer::History))
-                            .on_click(cx.listener(|ws, _, _, cx| {
-                                ws.copilot.sub_drawer =
-                                    if ws.copilot.sub_drawer == Some(SubDrawer::History) {
-                                        None
-                                    } else {
-                                        Some(SubDrawer::History)
-                                    };
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        icon_button("ai-close", IconName::X, tr("收起 AI 助手"))
-                            .on_click(cx.listener(|panel, _, _, cx| panel.dismiss(cx))),
-                    ),
-            )
+            .child(self.render_header(production, theme, cx))
             .children(sub_drawer_el)
             .child(self.render_ai_timeline(
                 session_active,

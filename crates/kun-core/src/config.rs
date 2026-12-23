@@ -1,3 +1,4 @@
+mod ai_investigation;
 mod ai_provider;
 mod connection_change;
 pub use ai_provider::same_api_endpoint;
@@ -1484,6 +1485,7 @@ fn write_connection_groups(state: &mut Map<String, Value>, groups: &[String]) {
 pub fn normalize_settings(mut settings: Settings) -> Settings {
     ai_provider::migrate_default_api_key(&mut settings.ai);
     settings.ssh_reconnect = settings.ssh_reconnect.normalized();
+    settings.ai_investigation = settings.ai_investigation.normalized();
     if !matches!(settings.theme.as_str(), "light" | "dark" | "system") {
         settings.theme = "dark".to_string();
     }
