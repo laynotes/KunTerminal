@@ -1491,11 +1491,40 @@ fn alias_switch_rejects_unsolicited_echo_and_cancelled_or_replayed_transitions(
     s.output("\r\n[root@host ~]# ", cx);
     cx.executor().advance_clock(Duration::from_millis(700));
     s.assert_alias_writes(0);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.alias_feedback.is_none());
+    });
     s.submit_echoed("su - capaa", cx);
     s.output("\r\n[capaa@host ~]$ ", cx);
     cx.update(|_, app| app.set_global(AutoApplyAliases(false)));
     cx.executor().advance_clock(Duration::from_millis(700));
     s.assert_alias_writes(0);
+}
+
+#[gpui_kit::test]
+fn ctrl_c_during_su_password_stays_silent_and_keeps_original_shell_aliases(
+    cx: &mut TestAppContext,
+) {
+    let (s, cx) = Session::new(cx, false);
+    let aliases = s.switch_aliases(cx);
+    s.output("[clog@host ~]$ ", cx);
+    s.pane
+        .update(cx, |view, cx| view.sync_aliases(&aliases, cx));
+    s.output("\r\n__KUN_ALIAS_EXISTS__ ll\r\n[clog@host ~]$ ", cx);
+    s.assert_alias_writes(1);
+
+    s.submit_echoed("su - root", cx);
+    s.output("\r\nPassword: ", cx);
+    s.pane.update(cx, |view, cx| view.write_bytes(b"\x03", cx));
+    s.output("^C\r\n[clog@host ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+
+    s.assert_alias_writes(1);
+    s.pane.read_with(cx, |view, _| {
+        assert!(view.alias_feedback.is_none());
+        assert_eq!(view.applied_alias_names(), &["tde"]);
+        assert_eq!(view.alias_conflicts(), &["ll"]);
+    });
 }
 
 #[gpui_kit::test]

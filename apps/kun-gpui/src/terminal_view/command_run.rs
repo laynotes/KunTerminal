@@ -445,7 +445,7 @@ impl TerminalView {
         let Some(switch) = self.take_command_run().and_then(|run| run.switch) else {
             return false;
         };
-        self.unknown_alias_shell(cx);
+        self.cancel_alias_shell(cx);
         let _ = self.transport.write(b"\x03");
         self.show_switch_feedback("已中断切换，请核对当前用户", switch.target, false, cx);
         true

@@ -505,7 +505,6 @@ impl TerminalWorkspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab = self.command_panel.tab;
-        let can_apply = self.can_apply_aliases(cx);
         let commands_label = if crate::i18n::english() {
             format!("Commands ({total_commands})")
         } else {
@@ -555,15 +554,6 @@ impl TerminalWorkspace {
                     }
                 }),
             ))
-            .when(tab == PanelTab::Aliases, |el| {
-                el.child(div().flex_1()).child(
-                    compact_button("aliases-apply", tr("应用到当前会话"))
-                        .disabled(!can_apply)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.apply_aliases_to_focused(window, cx);
-                        })),
-                )
-            })
             .into_any_element()
     }
 
@@ -574,6 +564,7 @@ impl TerminalWorkspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let panel = &self.command_panel;
+        let can_apply = self.can_apply_aliases(cx);
         let automatic = auto_apply_aliases(cx);
         let ctx = self.command_context(cx);
         let server_names = self.server_name_map(cx);
@@ -627,33 +618,40 @@ impl TerminalWorkspace {
             .flex_col()
             .gap(px(6.0))
             .px(px(12.0))
-            .pb(px(12.0));
-        if other_count > 0 || show_all {
-            list = list.child(
+            .pb(px(12.0))
+            .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        toggle_button("aliases-show-all", tr("显示全部"), show_all, theme)
-                            .on_click(cx.listener(|ws, _, _, cx| {
-                                ws.command_panel.dismiss_delete();
-                                ws.command_panel.show_all_aliases =
-                                    !ws.command_panel.show_all_aliases;
-                                cx.notify();
+                        compact_button("aliases-apply", tr("应用到当前会话"))
+                            .disabled(!can_apply)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_aliases_to_focused(window, cx);
                             })),
                     )
-                    .when(!show_all && other_count > 0, |el| {
+                    .when(other_count > 0 || show_all, |el| {
                         el.child(
-                            div()
-                                .text_size(px(10.0))
-                                .text_color(theme.secondary_text())
-                                .child(hidden_aliases_hint(other_count)),
+                            toggle_button("aliases-show-all", tr("显示全部"), show_all, theme)
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.command_panel.dismiss_delete();
+                                    ws.command_panel.show_all_aliases =
+                                        !ws.command_panel.show_all_aliases;
+                                    cx.notify();
+                                })),
                         )
+                        .when(!show_all && other_count > 0, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(theme.secondary_text())
+                                    .child(hidden_aliases_hint(other_count)),
+                            )
+                        })
                     }),
             );
-        }
         if let Some(err) = panel.error.as_deref() {
             list = list.child(
                 div()
@@ -1615,6 +1613,34 @@ mod tests {
 
         let raw = std::fs::read_to_string(dir.path().join("config.json")).unwrap();
         assert!(raw.contains("\"la\"") && raw.contains("ls -la"));
+    }
+
+    #[gpui_kit::test]
+    fn alias_apply_button_fits_inside_narrow_drawer_in_english(cx: &mut TestAppContext) {
+        let (_ws, _dir, cx) = alias_workspace(cx);
+        cx.update(|window, cx| {
+            crate::i18n::set_language("en", cx);
+            draw(window, cx);
+            window.click("commands-tab-aliases", cx);
+            draw(window, cx);
+            let close = window.find("commands-close").bounds();
+            let apply = window.find("aliases-apply").bounds();
+            let tab = window.find("commands-tab-aliases").bounds();
+            crate::i18n::set_language("zh", cx);
+            assert!(apply.size.width > px(0.));
+            assert!(
+                apply.right() <= close.right(),
+                "apply button right {:?} overflowed drawer right {:?}",
+                apply.right(),
+                close.right()
+            );
+            assert!(
+                apply.top() >= tab.bottom(),
+                "apply button {:?} should sit below the tab bar {:?}",
+                apply,
+                tab
+            );
+        });
     }
 
     #[test]

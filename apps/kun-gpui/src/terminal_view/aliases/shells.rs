@@ -33,6 +33,7 @@ pub(super) struct Pending {
     from: Option<String>,
     nonce: Option<String>,
     pub(super) automatic: bool,
+    cancelled: bool,
     typing: bool,
     settle: Option<Task<()>>,
     _timeout: Task<()>,
@@ -56,7 +57,8 @@ impl Shells {
                 if !verified && same_user && account.as_ref() != Some(&target) {
                     return Outcome::Unchanged;
                 }
-                if account.as_ref().is_some_and(|user| user != &target)
+                if pending.cancelled
+                    || account.as_ref().is_some_and(|user| user != &target)
                     || (!verified && (account.is_none() || same_user))
                 {
                     return Outcome::Unknown;
@@ -75,6 +77,13 @@ impl Shells {
                 Outcome::Entered
             }
             Transition::Leave => {
+                if pending.cancelled {
+                    return if !verified && same_user {
+                        Outcome::Unchanged
+                    } else {
+                        Outcome::Unknown
+                    };
+                }
                 let Some(parent) = self.parents.pop_if(|parent| {
                     verified || (account.is_some() && !same_user && parent.account == account)
                 }) else {
@@ -141,6 +150,7 @@ impl TerminalView {
             from,
             nonce,
             automatic: auto_apply_aliases(cx),
+            cancelled: false,
             typing: false,
             settle: None,
             _timeout: cx.spawn(async move |this, cx| {
@@ -184,7 +194,16 @@ impl TerminalView {
         // Track only whether a line is outstanding. Never collect a password.
         pending.typing = !matches!(data.last(), Some(b'\r' | b'\n'));
         if data == b"\x03" {
-            self.unknown_alias_shell(cx);
+            if pending.nonce.is_some() {
+                self.cancel_alias_shell(cx);
+            } else {
+                // User aborted the switch (e.g. Ctrl+C at Password:). Suppress
+                // automatic injection and manual-apply warnings, while letting
+                // the returning prompt confirm if we stayed in the same shell.
+                pending.settle = None;
+                pending.automatic = false;
+                pending.cancelled = true;
+            }
         } else if pending.settle.take().is_some() && pending.typing {
             // Yield before the user's text is echoed. An empty Enter instead
             // cancels the timer and waits for the next prompt redraw.
@@ -215,6 +234,12 @@ impl TerminalView {
     pub(in crate::terminal_view) fn unknown_alias_shell(&mut self, cx: &mut Context<Self>) {
         if let Some(pending) = self.alias_shells.pending.take() {
             self.invalidate_alias_owner(pending.automatic, cx);
+        }
+    }
+
+    pub(in crate::terminal_view) fn cancel_alias_shell(&mut self, cx: &mut Context<Self>) {
+        if self.alias_shells.pending.take().is_some() {
+            self.invalidate_alias_owner(false, cx);
         }
     }
 

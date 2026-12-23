@@ -559,8 +559,11 @@ pub(crate) enum MenuCommand {
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
+    #[cfg(target_os = "macos")]
     MinimizeWindow,
+    #[cfg(target_os = "macos")]
     ZoomWindow,
+    #[cfg(target_os = "macos")]
     ToggleFullScreen,
     CheckUpdates,
     OpenDiagnostics,
@@ -588,8 +591,11 @@ impl MenuCommand {
             Self::IncreaseFontSize => Box::new(IncreaseFontSize),
             Self::DecreaseFontSize => Box::new(DecreaseFontSize),
             Self::ResetFontSize => Box::new(ResetFontSize),
+            #[cfg(target_os = "macos")]
             Self::MinimizeWindow => Box::new(MinimizeWindow),
+            #[cfg(target_os = "macos")]
             Self::ZoomWindow => Box::new(ZoomWindow),
+            #[cfg(target_os = "macos")]
             Self::ToggleFullScreen => Box::new(ToggleFullScreen),
             Self::CheckUpdates => Box::new(CheckUpdates),
             Self::OpenDiagnostics => Box::new(OpenDiagnostics),
@@ -617,8 +623,11 @@ impl MenuCommand {
             Self::IncreaseFontSize => MenuItem::action(label, IncreaseFontSize),
             Self::DecreaseFontSize => MenuItem::action(label, DecreaseFontSize),
             Self::ResetFontSize => MenuItem::action(label, ResetFontSize),
+            #[cfg(target_os = "macos")]
             Self::MinimizeWindow => MenuItem::action(label, MinimizeWindow),
+            #[cfg(target_os = "macos")]
             Self::ZoomWindow => MenuItem::action(label, ZoomWindow),
+            #[cfg(target_os = "macos")]
             Self::ToggleFullScreen => MenuItem::action(label, ToggleFullScreen),
             Self::CheckUpdates => MenuItem::action(label, CheckUpdates),
             Self::OpenDiagnostics => MenuItem::action(label, OpenDiagnostics),
