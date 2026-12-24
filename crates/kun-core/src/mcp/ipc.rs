@@ -37,6 +37,15 @@ struct Endpoint {
     key: [u8; 32],
 }
 
+#[derive(Serialize, Deserialize)]
+struct IpcEnvelope {
+    call: Call,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client: Option<String>,
+}
+
 fn endpoint(config: &ConfigStore) -> PathBuf {
     config.config_dir().join("run/mcp.json")
 }
@@ -237,7 +246,15 @@ impl Listener {
             let _ = self.broker.events.try_send(Event::Clients(count));
             return Ok(());
         }
-        let call: Call = serde_json::from_slice(&request)?;
+        let (call, raw_trace_id, raw_client) =
+            match serde_json::from_slice::<IpcEnvelope>(&request) {
+                Ok(envelope) => (envelope.call, envelope.trace_id, envelope.client),
+                Err(_) => (serde_json::from_slice::<Call>(&request)?, None, None),
+            };
+        let trace_id = raw_trace_id.as_deref().and_then(crate::call_logs::sanitize_id);
+        let client = raw_client
+            .as_deref()
+            .and_then(|name| crate::call_logs::sanitize_label(name, 64));
         let mut server = None;
         let mut detail = None;
         let started = Instant::now();
@@ -258,7 +275,31 @@ impl Listener {
             Ok(_) => "OK",
             Err(code) => *code,
         };
+        let entry = crate::call_logs::CallLogEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            trace_id: trace_id.clone(),
+            created_at_ms: jiff::Timestamp::now().as_millisecond(),
+            host: server.clone().unwrap_or_default(),
+            action: call.name().to_owned(),
+            summary: detail.clone().unwrap_or_default(),
+            status: crate::call_logs::status_from_mcp_code(status),
+            duration_ms,
+            client: client
+                .clone()
+                .unwrap_or_else(|| "MCP Client".to_owned()),
+            model: None,
+            switched_user: None,
+            raw_status: Some(status.to_owned()),
+        };
+        let _ = crate::call_logs::append(
+            self.broker.config.config_dir(),
+            crate::call_logs::CallLogKind::Mcp,
+            entry,
+            self.broker.config.load_call_log_retention(),
+        );
         let _ = self.broker.events.try_send(Event::Record(Record {
+            trace_id,
+            client,
             tool: call.name(),
             server,
             status,
@@ -296,15 +337,31 @@ fn open(config: &ConfigStore, data: &[u8]) -> io::Result<TcpStream> {
     Ok(stream)
 }
 
+#[cfg(test)]
 pub(crate) fn request(
     config: &ConfigStore,
     call: Call,
     cancelled: &AtomicBool,
 ) -> Result<Value, String> {
+    request_with_context(config, call, None, None, cancelled)
+}
+
+pub(crate) fn request_with_context(
+    config: &ConfigStore,
+    call: Call,
+    trace_id: Option<String>,
+    client: Option<String>,
+    cancelled: &AtomicBool,
+) -> Result<Value, String> {
     if cancelled.load(Ordering::Acquire) {
         return Err("CANCELLED".into());
     }
-    let data = serde_json::to_vec(&call).map_err(|_| "INVALID_ARGUMENTS")?;
+    let envelope = IpcEnvelope {
+        call,
+        trace_id,
+        client,
+    };
+    let data = serde_json::to_vec(&envelope).map_err(|_| "INVALID_ARGUMENTS")?;
     let mut stream = open(config, &data).map_err(|_| "APP_UNAVAILABLE")?;
     stream
         .set_read_timeout(Some(Duration::from_millis(150)))

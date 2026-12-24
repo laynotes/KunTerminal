@@ -1,3 +1,5 @@
+mod call_logs;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
@@ -8,8 +10,9 @@ use gpui_kit::{
     AnyElement, AppContext, ClipboardItem, Context, FontWeight, Hsla, SharedString, WeakEntity,
     Window, div, prelude::*, px,
 };
+use kun_core::call_logs::CallLogKind;
 
-use super::KunTerminalApp;
+use super::{KunTerminalApp, MainTab, SettingsTab};
 use crate::diagnostics::{self, Event, Level};
 use crate::feedback::Timed;
 use crate::i18n::tr;
@@ -31,8 +34,27 @@ struct Tone {
     weight: FontWeight,
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum DiagnosticsTab {
+    #[default]
+    Events,
+    AiLogs,
+    McpLogs,
+}
+
+impl DiagnosticsTab {
+    pub(super) fn call_log_kind(self) -> Option<CallLogKind> {
+        match self {
+            Self::Events => None,
+            Self::AiLogs => Some(CallLogKind::Ai),
+            Self::McpLogs => Some(CallLogKind::Mcp),
+        }
+    }
+}
+
 pub(crate) struct Center {
+    pub(crate) tab: DiagnosticsTab,
+    call_logs: call_logs::CallLogsUi,
     events: Vec<Event>,
     service: bool,
     connections: usize,
@@ -43,7 +65,54 @@ pub(crate) struct Center {
     pending: Option<gpui_kit::Task<()>>,
 }
 
+impl Center {
+    pub(crate) fn new(
+        settings: &kun_proto::Settings,
+        window: &mut Window,
+        cx: &mut Context<KunTerminalApp>,
+    ) -> Self {
+        cx.observe_window_activation(window, |app, window, cx| {
+            if window.is_window_active()
+                && app.current_tab == MainTab::Settings
+                && app.settings_tab == SettingsTab::Diagnostics
+            {
+                app.refresh_call_logs(cx);
+            }
+        })
+        .detach();
+        Self {
+            tab: DiagnosticsTab::default(),
+            call_logs: call_logs::CallLogsUi::new(settings.call_log_retention, window, cx),
+            events: Vec::new(),
+            service: false,
+            connections: 0,
+            tabs: 0,
+            crash_only: false,
+            confirm_clear: false,
+            notice: None,
+            pending: None,
+        }
+    }
+}
+
 impl KunTerminalApp {
+    pub(crate) fn open_diagnostics_tab(
+        &mut self,
+        tab: DiagnosticsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.current_tab = MainTab::Settings;
+        self.settings_tab = SettingsTab::Diagnostics;
+        self.preferences.diagnostics.tab = tab;
+        self.preferences
+            .diagnostics
+            .call_logs
+            .on_tab_changed(tab, window, cx);
+        self.refresh_diagnostics(cx);
+        cx.notify();
+    }
+
     pub(crate) fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
         let directory = self.config_store.config_dir().to_owned();
         let center = &mut self.preferences.diagnostics;
@@ -65,6 +134,7 @@ impl KunTerminalApp {
                 cx.notify();
             });
         }));
+        self.refresh_call_logs(cx);
         cx.notify();
     }
 
@@ -210,25 +280,12 @@ impl Center {
     pub(crate) fn render(
         &self,
         theme: &KunTheme,
+        policy: kun_proto::CallLogRetentionSettings,
         app: WeakEntity<KunTerminalApp>,
         window: &Window,
     ) -> AnyElement {
-        // Only the event rows scroll; keep the panel header, stats and tools fixed.
-        let list_max_h = (window.viewport_size().height - px(400.)).clamp(px(160.), px(560.));
-        let refresh = app.clone();
-        let copy = app.clone();
-        let export = app.clone();
-        let clear = app.clone();
-        let cancel = app.clone();
-
-        let total = self.events.len();
-        let crash_count = self.events.iter().filter(|e| e.kind.crash()).count();
-        let visible: Vec<&Event> = self.visible().collect();
-        let truncated = visible.len() > SHOWN_LIMIT;
-        let shown: Vec<&Event> = visible.iter().take(SHOWN_LIMIT).copied().collect();
-        let notice = self.notice.as_deref().copied();
-
         let header = div()
+            .flex_shrink_0()
             .flex()
             .flex_wrap()
             .items_start()
@@ -261,7 +318,7 @@ impl Center {
                                     .text_xs()
                                     .text_color(theme.secondary_text())
                                     .child(tr(
-                                        "本地记录事件类型、时间和异常代码位置，可导出最近 300 条。报告不含主机地址、终端内容或凭据。",
+                                        "本地记录崩溃与连接事件，以及分开落盘的 AI 运维日志（logs/ai/）与 MCP 调用日志（logs/mcp/）。",
                                     )),
                             ),
                     ),
@@ -285,6 +342,201 @@ impl Center {
                         std::env::consts::ARCH
                     )),
             );
+
+        let sub_tab = |id: &'static str,
+                       tab: DiagnosticsTab,
+                       label: &'static str,
+                       icon: IconName,
+                       count: usize| {
+            let selected = self.tab == tab;
+            let app = app.clone();
+            let hover_text = theme.text;
+            gpui_kit::base::Button::new(id)
+                .role(gpui_kit::Role::Tab)
+                .selected(selected)
+                .accessibility_label(tr(label))
+                .h_full()
+                .px(px(2.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .border_b_2()
+                .border_color(if selected {
+                    theme.primary
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .text_xs()
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if selected {
+                    theme.accent_text()
+                } else {
+                    theme.secondary_text()
+                })
+                .cursor_pointer()
+                .hover(move |s| s.text_color(hover_text))
+                .child(Icon::new(icon).size(px(13.)))
+                .child(tr(label))
+                .child(
+                    div()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(99.))
+                        .bg(if selected {
+                            theme.primary_soft
+                        } else {
+                            theme.canvas
+                        })
+                        .text_size(px(10.5))
+                        .text_color(if selected {
+                            theme.accent_text()
+                        } else {
+                            theme.secondary_text()
+                        })
+                        .child(count.to_string()),
+                )
+                .on_click(move |_, window, cx| {
+                    let _ = app.update(cx, |app, cx| {
+                        app.preferences.diagnostics.tab = tab;
+                        app.preferences
+                            .diagnostics
+                            .call_logs
+                            .on_tab_changed(tab, window, cx);
+                        if tab != DiagnosticsTab::Events {
+                            app.refresh_call_logs(cx);
+                        }
+                        cx.notify();
+                    });
+                })
+        };
+
+        let policy_toggle_app = app.clone();
+        let tab_bar = div()
+            .id("diagnostics-tabs")
+            .role(gpui_kit::Role::TabList)
+            .flex_shrink_0()
+            .w_full()
+            .h(px(36.))
+            .border_b_1()
+            .border_color(theme.line_soft)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(18.))
+                    .child(sub_tab(
+                        "diagnostics-tab-events",
+                        DiagnosticsTab::Events,
+                        "崩溃与连接",
+                        IconName::ShieldAlert,
+                        self.events.len(),
+                    ))
+                    .child(sub_tab(
+                        "diagnostics-tab-ai",
+                        DiagnosticsTab::AiLogs,
+                        "AI 运维日志",
+                        IconName::Bot,
+                        self.call_logs.count(CallLogKind::Ai),
+                    ))
+                    .child(sub_tab(
+                        "diagnostics-tab-mcp",
+                        DiagnosticsTab::McpLogs,
+                        "MCP 调用日志",
+                        IconName::Link,
+                        self.call_logs.count(CallLogKind::Mcp),
+                    )),
+            )
+            .when(self.tab != DiagnosticsTab::Events, |el| {
+                let policy_text = if crate::i18n::english() {
+                    format!(
+                        "Keep {}d · {} MB/file",
+                        policy.retention_days, policy.max_file_mb
+                    )
+                } else {
+                    format!(
+                        "保留 {} 天 · 单文件 {} MB",
+                        policy.retention_days, policy.max_file_mb
+                    )
+                };
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.secondary_text())
+                                .child(policy_text),
+                        )
+                        .child(
+                            compact_button("call-log-policy-toggle", tr("保留策略"))
+                                .icon(IconName::SlidersHorizontal)
+                                .when(self.call_logs.editing_policy, |b| b.primary())
+                                .on_click(move |_, window, cx| {
+                                    let _ = policy_toggle_app.update(cx, |app, cx| {
+                                        let open =
+                                            !app.preferences.diagnostics.call_logs.editing_policy;
+                                        let saved =
+                                            app.config_info.state.settings.call_log_retention;
+                                        app.preferences
+                                            .diagnostics
+                                            .call_logs
+                                            .show_policy_form(open, saved, window, cx);
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+            });
+
+        let mut panel = div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.line)
+            .bg(theme.surface)
+            .text_xs()
+            .child(header)
+            .child(tab_bar);
+
+        if let Some(kind) = self.tab.call_log_kind() {
+            if self.call_logs.editing_policy {
+                panel = panel.child(call_logs::render_policy_form(&self.call_logs, theme, app.clone()));
+            }
+            panel = panel.child(call_logs::render(&self.call_logs, kind, theme, app, window));
+            return panel.into_any_element();
+        }
+
+        // Only the event rows scroll; keep the panel header, stats and tools fixed.
+        let list_max_h = (window.viewport_size().height - px(430.)).clamp(px(160.), px(560.));
+        let refresh = app.clone();
+        let copy = app.clone();
+        let export = app.clone();
+        let clear = app.clone();
+        let cancel = app.clone();
+
+        let total = self.events.len();
+        let crash_count = self.events.iter().filter(|e| e.kind.crash()).count();
+        let visible: Vec<&Event> = self.visible().collect();
+        let truncated = visible.len() > SHOWN_LIMIT;
+        let shown: Vec<&Event> = visible.iter().take(SHOWN_LIMIT).copied().collect();
+        let notice = self.notice.as_deref().copied();
 
         let stat = |label: &'static str, value: String, extra: Option<String>, dot: bool| {
             div()
@@ -702,17 +954,7 @@ impl Center {
             list_card = list_card.child(rows);
         }
 
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .p(px(16.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme.line)
-            .bg(theme.surface)
-            .text_xs()
-            .child(header)
+        panel = panel
             .child(stats)
             .child(tools)
             .child(filters)
@@ -792,6 +1034,188 @@ mod tests {
             window.click("diagnostic-clear", cx);
             assert!(diagnostics::load(dir.path()).unwrap().is_empty());
             assert!(dir.path().join("config.json").exists());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn call_log_tabs_isolate_traces_and_persist_retention_policy(cx: &mut TestAppContext) {
+        use jiff::ToSpan;
+        use kun_core::call_logs::{self, CallLogEntry, CallLogKind, CallLogStatus};
+        use kun_proto::CallLogRetentionSettings;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        let now = jiff::Timestamp::now();
+        let old = now
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .date()
+            .checked_sub(4.days())
+            .unwrap()
+            .at(10, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap()
+            .timestamp()
+            .as_millisecond();
+        let policy = CallLogRetentionSettings::default();
+        let make = |id: &str, tid: &str, ms: i64, action: &str| CallLogEntry {
+            id: id.into(),
+            trace_id: Some(tid.into()),
+            created_at_ms: ms,
+            host: "prod-web-01".into(),
+            action: action.into(),
+            summary: "ok".into(),
+            status: CallLogStatus::Success,
+            duration_ms: 25,
+            client: "Codex".into(),
+            model: Some("test-model".into()),
+            switched_user: None,
+            raw_status: None,
+        };
+        call_logs::append(
+            dir.path(),
+            CallLogKind::Ai,
+            make("ai-1", "T-11111111", now.as_millisecond() - 2000, "df -h"),
+            policy,
+        )
+        .unwrap();
+        call_logs::append(
+            dir.path(),
+            CallLogKind::Ai,
+            make("ai-2", "T-11111111", now.as_millisecond() - 1000, "nginx -t"),
+            policy,
+        )
+        .unwrap();
+        call_logs::append(
+            dir.path(),
+            CallLogKind::Ai,
+            make("ai-old", "T-OLDTRACE", old, "uptime"),
+            policy,
+        )
+        .unwrap();
+        call_logs::append(
+            dir.path(),
+            CallLogKind::Mcp,
+            make("mcp-1", "S-22222222", now.as_millisecond() - 3000, "open_session"),
+            policy,
+        )
+        .unwrap();
+        call_logs::append(
+            dir.path(),
+            CallLogKind::Mcp,
+            make("mcp-2", "S-22222222", now.as_millisecond() - 500, "exec_command"),
+            policy,
+        )
+        .unwrap();
+        call_logs::append(
+            dir.path(),
+            CallLogKind::Mcp,
+            make("mcp-old", "S-OLDTRACE", old, "list_files"),
+            policy,
+        )
+        .unwrap();
+
+        cx.update(|cx| {
+            cx.set_global(DesktopRuntime::with_config(store.clone()));
+            cx.set_global(AiProviders::default());
+            gpui_kit::init(cx);
+        });
+        let mut holder = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = KunTerminalApp::new(None, None, window, cx);
+                app.current_tab = MainTab::Settings;
+                app
+            });
+            holder = Some(app.clone());
+            cx.set_reduce_motion(true);
+            Root::new(app, window, cx)
+        });
+        let app = holder.unwrap();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("settings-tab-4", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("diagnostics-tab-events").visible());
+            assert!(window.find("diagnostics-tab-ai").visible());
+            assert!(window.find("diagnostics-tab-mcp").visible());
+
+            // AI tab shows AI entries only and opens chronological trace timeline.
+            window.click("diagnostics-tab-ai", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                app.read(cx).preferences.diagnostics.call_logs.ai_entries.len(),
+                3
+            );
+            window.click("call-log-trace-0", cx);
+            window.render_frame(cx);
+            assert!(window.find("call-log-trace-view").visible());
+            assert!(window.find("call-log-trace-row-0").visible());
+            assert!(window.find("call-log-trace-row-1").visible());
+            assert!(window.try_find("call-log-trace-row-2").is_none());
+            window.click("call-log-trace-back", cx);
+            window.render_frame(cx);
+            assert!(window.find("call-log-browser").visible());
+
+            // MCP tab opens MCP-only chronological trace timeline.
+            window.click("diagnostics-tab-mcp", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                app.read(cx).preferences.diagnostics.call_logs.mcp_entries.len(),
+                3
+            );
+            window.click("call-log-trace-0", cx);
+            window.render_frame(cx);
+            assert!(window.find("call-log-trace-view").visible());
+            assert!(window.find("call-log-trace-row-0").visible());
+            assert!(window.find("call-log-trace-row-1").visible());
+            window.click("call-log-trace-back", cx);
+            window.render_frame(cx);
+
+            // Retention policy validation + save prunes old files in both logs/ai and logs/mcp.
+            window.click("call-log-policy-toggle", cx);
+            window.render_frame(cx);
+            let days_input = app
+                .read(cx)
+                .preferences
+                .diagnostics
+                .call_logs
+                .policy_days
+                .clone();
+            days_input.update(cx, |inp, cx| inp.set_value("0", window, cx));
+            window.click("call-log-policy-save", cx);
+            window.render_frame(cx);
+            assert!(
+                app.read(cx)
+                    .preferences
+                    .diagnostics
+                    .call_logs
+                    .policy_error
+                    .is_some()
+            );
+            days_input.update(cx, |inp, cx| inp.set_value("1", window, cx));
+            window.click("call-log-policy-save", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(store.load_call_log_retention().retention_days, 1);
+            assert_eq!(
+                app.read(cx).preferences.diagnostics.call_logs.ai_entries.len(),
+                2
+            );
+            assert_eq!(
+                app.read(cx).preferences.diagnostics.call_logs.mcp_entries.len(),
+                2
+            );
         });
     }
 }

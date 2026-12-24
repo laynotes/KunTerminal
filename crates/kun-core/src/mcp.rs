@@ -133,8 +133,13 @@ impl Call {
     }
 }
 
-fn dispatch(call: Call, cancelled: Arc<AtomicBool>) -> Result<Value, String> {
-    ipc::request(&ConfigStore::default_store(), call, &cancelled)
+fn dispatch(
+    call: Call,
+    trace_id: Option<String>,
+    client: Option<String>,
+    cancelled: Arc<AtomicBool>,
+) -> Result<Value, String> {
+    ipc::request_with_context(&ConfigStore::default_store(), call, trace_id, client, &cancelled)
 }
 
 /// Only the desktop receives these events. The response channel is never
@@ -214,6 +219,8 @@ impl Approval {
 }
 
 pub struct Record {
+    pub trace_id: Option<String>,
+    pub client: Option<String>,
     pub tool: &'static str,
     pub server: Option<String>,
     pub status: &'static str,

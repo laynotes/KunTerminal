@@ -1,5 +1,5 @@
 //! One broker for all windows. Desktop prompts have no counterpart in the MCP API.
-use std::{collections::VecDeque, time::Duration};
+use std::time::Duration;
 
 use gpui_kit::{
     App, Context, Global, PromptLevel, SharedString, Window,
@@ -14,7 +14,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use kun_core::mcp::{Approval, ApprovalKind, Event, Record, Service};
+use kun_core::mcp::{Approval, ApprovalKind, Event, Service};
 use kun_proto::{McpPolicy, Settings};
 
 use super::{KunTerminalApp, MainTab, SettingsTab};
@@ -52,11 +52,25 @@ pub(crate) fn policy_hint(policy: McpPolicy) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum McpSettingsTab {
-    #[default]
-    Config,
-    Activity,
+pub(crate) fn tool_label(tool: &str) -> &'static str {
+    match tool {
+        "list_servers" => t("列出服务器", "List servers"),
+        "check_server" => t("健康检查", "Health check"),
+        "run_action" => t("快捷命令", "Quick command"),
+        "exec_command" => t("临时命令", "One-off command"),
+        "upload_file" => t("上传文件", "Upload"),
+        "read_file" => t("读取文件", "Read file"),
+        "write_file" => t("写入文件", "Write file"),
+        "list_files" => t("列出目录", "List files"),
+        "download_file" => t("下载文件", "Download"),
+        "open_session" => t("打开会话", "Open session"),
+        "close_session" => t("关闭会话", "Close session"),
+        "open_terminal" => t("打开终端", "Open terminal"),
+        "send_terminal_input" => t("终端输入", "Terminal input"),
+        "read_terminal_output" => t("读取终端输出", "Read terminal output"),
+        "close_terminal" => t("关闭终端", "Close terminal"),
+        _ => t("其他", "Other"),
+    }
 }
 
 #[derive(Default)]
@@ -66,9 +80,9 @@ pub(crate) struct State {
     pub allow_all_commands: bool,
     pub policy: McpPolicy,
     access_revision: u64,
+    pub logs_revision: u64,
     pub clients: usize,
     pub service: Option<Service>,
-    pub recent: VecDeque<(String, Record)>,
     generation: u64,
     prompting: bool,
 }
@@ -97,13 +111,22 @@ pub(super) fn register_window(settings: &mut Settings, cx: &mut Context<KunTermi
         }
     }
     cx.global::<State>().sync_settings(settings);
-    cx.observe_global::<State>(|app, cx| {
+    let mut seen_logs_revision = cx.global::<State>().logs_revision;
+    cx.observe_global::<State>(move |app, cx| {
         let state = cx.global::<State>();
+        let logs_changed = state.logs_revision != seen_logs_revision;
+        seen_logs_revision = state.logs_revision;
         let settings = &mut app.config_info.state.settings;
         let access_changed = settings.mcp_allow_all_ssh != state.allow_all_ssh
             || settings.mcp_allow_all_commands != state.allow_all_commands
             || settings.mcp_policy != state.policy;
         state.sync_settings(settings);
+        if logs_changed
+            && app.current_tab == MainTab::Settings
+            && app.settings_tab == SettingsTab::Diagnostics
+        {
+            app.refresh_call_logs(cx);
+        }
         if access_changed
             || (app.current_tab == MainTab::Settings && app.settings_tab == SettingsTab::Mcp)
         {
@@ -141,11 +164,9 @@ fn start(cx: &mut App) {
                 match event {
                     Event::Clients(n) => cx.global_mut::<State>().clients = n,
                     Event::Confirm(request) => confirm(request, cx),
-                    Event::Record(record) => {
-                        let recent = &mut cx.global_mut::<State>().recent;
-                        let time = jiff::ZonedDateTime::now().strftime("%H:%M:%S").to_string();
-                        recent.push_front((time, record));
-                        recent.truncate(50);
+                    Event::Record(_) => {
+                        let state = cx.global_mut::<State>();
+                        state.logs_revision = state.logs_revision.wrapping_add(1);
                     }
                 }
                 true
@@ -815,11 +836,6 @@ impl KunTerminalApp {
             }
         })
         .detach();
-    }
-
-    pub(crate) fn clear_mcp_recent(&mut self, cx: &mut Context<Self>) {
-        cx.global_mut::<State>().recent.clear();
-        cx.notify();
     }
 
     fn save_mcp_access(

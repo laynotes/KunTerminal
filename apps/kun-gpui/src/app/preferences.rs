@@ -48,7 +48,6 @@ impl From<&Settings> for ConnectionPreferences {
 pub(crate) struct PreferenceInputs {
     pub diagnostics: super::diagnostics::Center,
     pub shortcuts: super::shortcuts::ShortcutsUi,
-    pub mcp_tab: super::mcp::McpSettingsTab,
     pub keepalive: Entity<InputState>,
     pub attempts: Entity<InputState>,
     pub initial_delay: Entity<InputState>,
@@ -193,9 +192,8 @@ impl PreferenceInputs {
             .detach();
         }
         Self {
-            diagnostics: Default::default(),
+            diagnostics: super::diagnostics::Center::new(settings, window, cx),
             shortcuts: super::shortcuts::ShortcutsUi::new(cx),
-            mcp_tab: Default::default(),
             keepalive,
             attempts,
             initial_delay,
@@ -223,17 +221,6 @@ impl KunTerminalApp {
         let mut settings = self.config_info.state.settings.clone();
         settings.ssh_reconnect.enabled = enabled;
         self.save_preferences(settings, &["sshReconnect"], cx);
-    }
-
-    pub(crate) fn set_mcp_settings_tab(
-        &mut self,
-        tab: super::mcp::McpSettingsTab,
-        cx: &mut Context<Self>,
-    ) {
-        if self.preferences.mcp_tab != tab {
-            self.preferences.mcp_tab = tab;
-            cx.notify();
-        }
     }
 
     pub(crate) fn show_font_license(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
@@ -612,33 +599,52 @@ mod tests {
         cx.update(|window, cx| {
             assert!(store.load_readonly().state.settings.mcp_allow_all_commands);
             assert!(cx.global::<State>().allow_all_commands);
-            cx.global_mut::<State>().recent.push_front((
-                "12:00:00".into(),
-                kun_core::mcp::Record {
-                    tool: "list_servers",
-                    server: Some("prod".into()),
-                    status: "OK",
+            kun_core::call_logs::append(
+                store.config_dir(),
+                kun_core::call_logs::CallLogKind::Mcp,
+                kun_core::call_logs::CallLogEntry {
+                    id: "mcp-test-1".into(),
+                    trace_id: Some("S-TEST1234".into()),
+                    created_at_ms: jiff::Timestamp::now().as_millisecond(),
+                    host: "prod".into(),
+                    action: "list_servers".into(),
+                    summary: "Listed shared servers".into(),
+                    status: kun_core::call_logs::CallLogStatus::Success,
                     duration_ms: 12,
-                    detail: None,
+                    client: "Codex".into(),
+                    model: None,
+                    switched_user: None,
+                    raw_status: Some("OK".into()),
                 },
-            ));
-            window.render_frame(cx);
-            window.click("mcp-tab-activity", cx);
-            window.render_frame(cx);
-            assert_eq!(
-                app.read(cx).preferences.mcp_tab,
-                crate::app::mcp::McpSettingsTab::Activity
-            );
-            window.click("mcp-clear-activity", cx);
-            window.render_frame(cx);
-            assert!(cx.global::<State>().recent.is_empty());
-            window.click("mcp-tab-config", cx);
+                store.load_call_log_retention(),
+            )
+            .unwrap();
             window.render_frame(cx);
             window.click("mcp-allow-all-commands", cx);
             window.render_frame(cx);
             window.click("mcp-enabled", cx);
+            window.render_frame(cx);
+            window.scroll(
+                "mcp-enabled",
+                gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -300.)),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("mcp-open-call-logs", cx);
         });
         cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                app.read(cx).settings_tab,
+                crate::views::settings::SettingsTab::Diagnostics
+            );
+            assert_eq!(
+                app.read(cx).preferences.diagnostics.tab,
+                crate::app::diagnostics::DiagnosticsTab::McpLogs
+            );
+            assert!(window.find("call-log-row-0").visible());
+        });
         assert!(!endpoint.exists());
         assert!(!store.load_readonly().state.settings.mcp_enabled);
         assert!(!store.load_readonly().state.settings.mcp_allow_all_commands);

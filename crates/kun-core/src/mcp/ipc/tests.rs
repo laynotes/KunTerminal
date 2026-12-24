@@ -440,3 +440,39 @@ fn all_ssh_includes_new_profiles_and_restores_individual_grants_when_disabled() 
     assert_eq!(list(), ["cluster"]);
     assert_eq!(grants(), before);
 }
+
+#[tokio::test]
+async fn request_with_context_persists_mcp_log_with_trace_id_and_client() {
+    let (dir, store) = sample();
+    let (_service, events) = Service::start(store.clone()).unwrap();
+    let trace_id = "S-ABCD1234".to_owned();
+    let result = request_with_context(
+        &store,
+        Call::ListServers,
+        Some(trace_id.clone()),
+        Some("Codex".into()),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(result["servers"].is_array());
+    match next(&events).await {
+        Event::Record(record) => {
+            assert_eq!(record.trace_id.as_deref(), Some("S-ABCD1234"));
+            assert_eq!(record.client.as_deref(), Some("Codex"));
+            assert_eq!(record.tool, "list_servers");
+        }
+        _ => panic!("expected Event::Record"),
+    }
+    let entries = crate::call_logs::load(
+        dir.path(),
+        crate::call_logs::CallLogKind::Mcp,
+        store.load_call_log_retention(),
+    )
+    .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].trace_id.as_deref(), Some("S-ABCD1234"));
+    assert_eq!(entries[0].client, "Codex");
+    assert_eq!(entries[0].action, "list_servers");
+    assert_eq!(entries[0].status, crate::call_logs::CallLogStatus::Success);
+    assert_eq!(entries[0].raw_status.as_deref(), Some("OK"));
+}

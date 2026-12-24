@@ -236,6 +236,8 @@ impl AiPanel {
             cancel: cancel.clone(),
         });
         self.copilot.error = None;
+        let store = Self::audit_store(cx);
+        let (client, model) = Self::audit_caller(cx);
         let started = Instant::now();
         cx.spawn(async move |panel, cx| {
             let result = execute(&receipt, reviewed, cancel.clone()).await;
@@ -252,15 +254,20 @@ impl AiPanel {
             let written = matches!(result, Ok(State::Restored(_)));
             // Never put the restore Diff or raw contents in the audit log.
             Self::record_tool_audit(
+                &store,
+                turn_id,
                 &host,
                 &command,
                 "",
                 result.is_ok(),
+                cancel.load(Ordering::Acquire),
                 receipt
                     .read_call()
                     .switch_action_id()
                     .map(|_| receipt.user()),
                 started.elapsed().as_millis() as u64,
+                client,
+                model,
             );
             let _ = panel.update(cx, |panel, cx| {
                 if written {

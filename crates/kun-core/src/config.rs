@@ -2,6 +2,7 @@ mod ai_context;
 mod ai_investigation;
 mod ai_provider;
 mod ai_tool_policy;
+mod call_log_retention;
 mod connection_change;
 pub use ai_provider::same_api_endpoint;
 pub use ai_tool_policy::{AiToolPolicy, HostToolPolicy};

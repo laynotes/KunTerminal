@@ -510,6 +510,61 @@ fn serialize_step_limit<S: serde::Serializer>(
     }
 }
 
+/// Shared retention policy applied separately to `logs/ai/` and `logs/mcp/`.
+/// Missing and malformed fields fall back to defaults without breaking config loading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallLogRetentionSettings {
+    pub retention_days: u32,
+    pub max_file_mb: u32,
+}
+
+impl Default for CallLogRetentionSettings {
+    fn default() -> Self {
+        Self {
+            retention_days: 7,
+            max_file_mb: 20,
+        }
+    }
+}
+
+impl CallLogRetentionSettings {
+    pub const MIN_DAYS: u32 = 1;
+    pub const MAX_DAYS: u32 = 3650;
+    pub const MIN_FILE_MB: u32 = 1;
+    pub const MAX_FILE_MB: u32 = 1024;
+
+    pub fn normalized(mut self) -> Self {
+        self.retention_days = self.retention_days.clamp(Self::MIN_DAYS, Self::MAX_DAYS);
+        self.max_file_mb = self.max_file_mb.clamp(Self::MIN_FILE_MB, Self::MAX_FILE_MB);
+        self
+    }
+}
+
+impl From<Value> for CallLogRetentionSettings {
+    fn from(value: Value) -> Self {
+        let defaults = Self::default();
+        let positive_u32 = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_u64)
+                .filter(|&v| v >= 1 && v <= u32::MAX as u64)
+                .map(|v| v as u32)
+        };
+        Self {
+            retention_days: positive_u32("retentionDays").unwrap_or(defaults.retention_days),
+            max_file_mb: positive_u32("maxFileMb").unwrap_or(defaults.max_file_mb),
+        }
+        .normalized()
+    }
+}
+
+impl<'de> Deserialize<'de> for CallLogRetentionSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Value::deserialize(deserializer).map(Self::from)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -558,6 +613,8 @@ pub struct Settings {
     pub ai_investigation: AiInvestigationSettings,
     #[serde(default)]
     pub ai_context: AiContextSettings,
+    #[serde(default)]
+    pub call_log_retention: CallLogRetentionSettings,
 }
 
 impl Default for Settings {
@@ -584,6 +641,7 @@ impl Default for Settings {
             ai: AIProviderSettings::default(),
             ai_investigation: AiInvestigationSettings::default(),
             ai_context: AiContextSettings::default(),
+            call_log_retention: CallLogRetentionSettings::default(),
         }
     }
 }
@@ -845,6 +903,55 @@ mod tests {
                 limits
             );
         }
+    }
+
+    #[test]
+    fn call_log_retention_defaults_fallbacks_clamping_and_round_trip() {
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            legacy.call_log_retention,
+            CallLogRetentionSettings::default()
+        );
+        assert_eq!(legacy.call_log_retention.retention_days, 7);
+        assert_eq!(legacy.call_log_retention.max_file_mb, 20);
+
+        let partial: CallLogRetentionSettings =
+            serde_json::from_value(serde_json::json!({"retentionDays": 30, "maxFileMb": 0}))
+                .unwrap();
+        assert_eq!(partial.retention_days, 30);
+        assert_eq!(partial.max_file_mb, 20);
+
+        for bad in [
+            serde_json::json!(null),
+            serde_json::json!(false),
+            serde_json::json!({"retentionDays": -5, "maxFileMb": "50"}),
+            serde_json::json!({"retentionDays": 0, "maxFileMb": null}),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<CallLogRetentionSettings>(bad).unwrap(),
+                CallLogRetentionSettings::default()
+            );
+        }
+
+        let clamped: CallLogRetentionSettings =
+            serde_json::from_value(serde_json::json!({"retentionDays": 99999, "maxFileMb": 99999}))
+                .unwrap();
+        assert_eq!(clamped.retention_days, CallLogRetentionSettings::MAX_DAYS);
+        assert_eq!(clamped.max_file_mb, CallLogRetentionSettings::MAX_FILE_MB);
+
+        let custom = CallLogRetentionSettings {
+            retention_days: 14,
+            max_file_mb: 50,
+        };
+        let encoded = serde_json::to_value(custom).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({"retentionDays": 14, "maxFileMb": 50})
+        );
+        assert_eq!(
+            serde_json::from_value::<CallLogRetentionSettings>(encoded).unwrap(),
+            custom
+        );
     }
 
     #[test]

@@ -174,7 +174,6 @@ impl TerminalWorkspace {
             );
             return;
         }
-        self.port_forwards.clear_selected_connection();
         self.set_drawer(Some(Drawer::Forwards), window, cx);
     }
 

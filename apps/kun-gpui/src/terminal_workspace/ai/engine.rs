@@ -1517,13 +1517,20 @@ impl AiPanel {
                                             ws.acknowledge_late_write(
                                                 &scope, turn_id, trace_id, result, cx,
                                             );
+                                            let store = Self::audit_store(cx);
+                                            let (client, model) = Self::audit_caller(cx);
                                             Self::record_tool_audit(
+                                                &store,
+                                                turn_id,
                                                 &host_name,
                                                 &command_or_target,
                                                 &result.output,
                                                 true,
+                                                false,
                                                 result.switched_user.as_deref(),
                                                 result.duration_ms,
+                                                client,
+                                                model,
                                             );
                                         }
                                         cx.emit(event);
@@ -1724,7 +1731,8 @@ impl AiPanel {
         });
 
         let mut hold = None;
-        let (audit_cmd, audit_out, audit_ok, audit_priv, audit_ms) = match outcome {
+        let (audit_cmd, audit_out, audit_ok, audit_cancelled, audit_priv, audit_ms) = match outcome
+        {
             Ok(res) => {
                 let mut cmd = String::new();
                 if let Some(turn) = self.find_turn_mut(scope, turn_id)
@@ -1758,6 +1766,7 @@ impl AiPanel {
                     cmd,
                     redact(&res.output),
                     res.success,
+                    false,
                     res.switched_user,
                     res.duration_ms,
                 )
@@ -1790,20 +1799,27 @@ impl AiPanel {
                     }
                     run.expanded = !cancelled;
                 }
-                (cmd, redact(&err), false, None, 0)
+                (cmd, redact(&err), false, cancelled, None, 0)
             }
         };
 
         if !audit_ok {
             self.stop_dependent_steps(scope, turn_id, hold);
         }
+        let store = Self::audit_store(cx);
+        let (client, model) = Self::audit_caller(cx);
         Self::record_tool_audit(
+            &store,
+            turn_id,
             &host_name,
             &audit_cmd,
             &audit_out,
             audit_ok,
+            audit_cancelled,
             audit_priv.as_deref(),
             audit_ms,
+            client,
+            model,
         );
 
         self.checkpoint_chat(scope, cx);
@@ -1811,33 +1827,107 @@ impl AiPanel {
         self.run_next_queued_tool(scope.to_owned(), turn_id, window, cx);
     }
 
+    pub(super) fn audit_store(cx: &gpui_kit::App) -> ConfigStore {
+        cx.try_global::<crate::persistence::DesktopRuntime>()
+            .map(|r| r.config.clone())
+            .unwrap_or_else(ConfigStore::default_store)
+    }
+
+    pub(super) fn audit_caller(cx: &gpui_kit::App) -> (String, Option<String>) {
+        let Some(providers) = cx.try_global::<crate::app::ai_settings::AiProviders>() else {
+            return ("AI Copilot".into(), None);
+        };
+        let current = &providers.current;
+        if current.mode == "local_cli" {
+            let cmd_base = current
+                .local_command
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default();
+            let client = match cmd_base.to_ascii_lowercase().as_str() {
+                "codex" => "Codex".into(),
+                "claude" | "claude-code" => "Claude Code".into(),
+                "gemini" => "Gemini CLI".into(),
+                "agy" => "Antigravity".into(),
+                other if !other.is_empty() => cmd_base.to_owned(),
+                _ => "Local CLI".into(),
+            };
+            let model = (!current.local_model.trim().is_empty())
+                .then(|| current.local_model.trim().to_owned());
+            return (client, model);
+        }
+        if let Some(provider) = current
+            .providers
+            .iter()
+            .find(|p| p.id == current.active_provider_id)
+        {
+            let client = if !provider.name.trim().is_empty() {
+                provider.name.trim().to_owned()
+            } else {
+                "AI Copilot".into()
+            };
+            let model = provider
+                .models
+                .first()
+                .map(|m| m.trim())
+                .filter(|m| !m.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    (!current.openai_model.trim().is_empty())
+                        .then(|| current.openai_model.trim().to_owned())
+                });
+            return (client, model);
+        }
+        let model = (!current.openai_model.trim().is_empty())
+            .then(|| current.openai_model.trim().to_owned());
+        ("AI Copilot".into(), model)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn record_tool_audit(
+        store: &ConfigStore,
+        turn_id: Uuid,
         host_name: &str,
         audit_cmd: &str,
         audit_out: &str,
         audit_ok: bool,
+        audit_cancelled: bool,
         audit_priv: Option<&str>,
         audit_ms: u64,
+        client: String,
+        model: Option<String>,
     ) {
-        let record = json!({
-            "id": Uuid::new_v4().to_string(),
-            "source": "AI Copilot",
-            "host": host_name,
-            "action": "tool",
-            "command": redact(audit_cmd),
-            "output": redact(audit_out).chars().take(1200).collect::<String>(),
-            "success": audit_ok,
-            "switchedUser": audit_priv,
-            "durationMs": audit_ms,
-            "createdAt": jiff::Timestamp::now().to_string(),
-        });
-        let _ = ConfigStore::default_store().update_ai_records(AiCollection::Audit, |records| {
-            records.push(record);
-            if records.len() > 200 {
-                let drain = records.len() - 200;
-                records.drain(..drain);
-            }
-        });
+        let status = if audit_ok {
+            kun_core::call_logs::CallLogStatus::Success
+        } else if audit_cancelled {
+            kun_core::call_logs::CallLogStatus::Cancelled
+        } else {
+            kun_core::call_logs::CallLogStatus::Failure
+        };
+        let entry = kun_core::call_logs::CallLogEntry {
+            id: Uuid::new_v4().to_string(),
+            trace_id: Some(kun_core::call_logs::format_ai_trace_id(turn_id)),
+            created_at_ms: jiff::Timestamp::now().as_millisecond(),
+            host: host_name.trim().to_owned(),
+            action: redact(audit_cmd),
+            summary: redact(audit_out).chars().take(1200).collect(),
+            status,
+            duration_ms: audit_ms,
+            client: kun_core::call_logs::sanitize_label(&client, 64)
+                .unwrap_or_else(|| "AI Copilot".into()),
+            model: model.and_then(|m| kun_core::call_logs::sanitize_label(&m, 96)),
+            switched_user: audit_priv.and_then(|u| kun_core::call_logs::sanitize_label(u, 64)),
+            raw_status: None,
+        };
+        let _ = kun_core::call_logs::append(
+            store.config_dir(),
+            kun_core::call_logs::CallLogKind::Ai,
+            entry,
+            store.load_call_log_retention(),
+        );
     }
 
     pub(super) fn abort_active_turn(&mut self, cx: &mut Context<Self>) -> bool {

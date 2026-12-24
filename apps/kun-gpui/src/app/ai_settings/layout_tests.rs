@@ -293,81 +293,55 @@ fn audit_times_use_the_recorded_offset_and_local_calendar_date() {
 }
 
 #[gpui_kit::test]
-fn channel_audit_scrolls_only_audit_list_keeping_policy_and_header_fixed(cx: &mut TestAppContext) {
+fn channel_policy_redirects_to_diagnostics_with_legacy_ai_records(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let store = ConfigStore::at(dir.path().join("config.json"));
-    let (app, cx) = open_ai_settings(cx, &store, 1050., 700.);
-    // Records may arrive after this window was opened.
+    let now = jiff::Timestamp::now();
     store
         .update_ai_records(AiCollection::Audit, |records| {
-            records.extend((0..30).map(|i| {
-                json!({
-                    "command": format!("echo check-{i}"),
-                    "host": "prod-1",
-                    "durationMs": 10 + i,
-                    "createdAt": "2026-12-23T03:50:06Z",
-                })
+            records.push(json!({
+                "id": "legacy-row-1",
+                "command": "echo legacy-check",
+                "host": "prod-legacy",
+                "durationMs": 45,
+                "createdAt": now.to_string(),
             }));
         })
         .unwrap();
+    let (app, cx) = open_ai_settings(cx, &store, 1050., 700.);
     cx.update(|window, cx| {
         draw(window, cx);
         window.click("ai-settings-audit", cx);
         draw(window, cx);
 
-        let tabs_before = window.find("ai-settings-tabs").bounds();
         let policy_before = window.find("ai-channel-policy-card").bounds();
         let audit_card = window.find("ai-audit-card").bounds();
-        let audit_header_before = window.find("ai-audit-card-header").bounds();
-        assert!(
-            policy_before.bottom() <= px(700.0) + px(0.5),
-            "policy card overflows viewport: {policy_before:?}"
-        );
-        assert!(
-            audit_card.bottom() <= px(700.0) + px(0.5),
-            "audit card overflows viewport: {audit_card:?}"
-        );
-
-        let row0_before = window.find("ai-audit-row-0").bounds();
-        let time = window.find("ai-audit-time-0");
-        let local = local_audit_time("2026-12-23T03:50:06Z", &jiff::tz::TimeZone::system());
-        assert_eq!(time.label(), Some(local.as_str()));
-        assert_inside(row0_before, time.bounds(), "local timestamp");
-        assert_eq!(
-            app.read(cx).config_info.state.ai_audit_records[0]["createdAt"],
-            "2026-12-23T03:50:06Z"
-        );
-        window.scroll("ai-audit-row-0", ScrollDelta::Lines(point(0., -300.)), cx);
-        draw(window, cx);
-
-        if let Some(row0_after) = window.try_find("ai-audit-row-0") {
-            assert!(
-                row0_after.bounds().top() < row0_before.top(),
-                "audit list did not scroll: {:?} vs {:?}",
-                row0_after.bounds(),
-                row0_before
-            );
-        }
+        assert!(policy_before.bottom() <= px(700.0) + px(0.5));
+        assert!(audit_card.bottom() <= px(700.0) + px(0.5));
         assert_inside(
             audit_card,
-            window.find("ai-audit-row-29").bounds(),
-            "last audit row",
+            window.find("ai-open-call-logs").bounds(),
+            "ai-open-call-logs",
         );
-        assert_same_bounds(
-            tabs_before,
-            window.find("ai-settings-tabs").bounds(),
-            "tabs moved",
+
+        window.click("ai-open-call-logs", cx);
+        draw(window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        draw(window, cx);
+        assert_eq!(
+            app.read(cx).settings_tab,
+            crate::views::settings::SettingsTab::Diagnostics
         );
-        assert_same_bounds(
-            policy_before,
-            window.find("ai-channel-policy-card").bounds(),
-            "policy card moved",
+        assert_eq!(
+            app.read(cx).preferences.diagnostics.tab,
+            crate::app::diagnostics::DiagnosticsTab::AiLogs
         );
-        assert_same_bounds(
-            audit_header_before,
-            window.find("ai-audit-card-header").bounds(),
-            "audit header moved",
-        );
+        assert!(window.find("call-log-row-0").visible());
+        window.click("call-log-row-0", cx);
+        draw(window, cx);
+        assert!(window.find("call-log-detail-0").visible());
     });
 }
 
@@ -451,6 +425,11 @@ fn investigation_controls_fit_and_policy_remains_available_in_both_languages(
             let card = window.find("ai-channel-policy-card").bounds();
             let audit = window.find("ai-audit-card").bounds();
             assert!(audit.top() >= card.bottom() && audit.bottom() <= px(601.));
+            assert_inside(
+                audit,
+                window.find("ai-open-call-logs").bounds(),
+                "ai-open-call-logs",
+            );
             for id in [
                 "ai-investigation-limit-10",
                 "ai-investigation-limit-50",

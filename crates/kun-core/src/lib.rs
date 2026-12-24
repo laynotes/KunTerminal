@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod alias_echo;
+pub mod call_logs;
 mod command_safety;
 pub mod config;
 pub mod daemon;

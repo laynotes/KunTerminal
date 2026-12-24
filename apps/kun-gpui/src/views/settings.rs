@@ -98,7 +98,7 @@ pub fn render_settings_view(
         (
             SettingsTab::Diagnostics,
             tr("诊断中心"),
-            tr("崩溃记录、连接事件与诊断报告"),
+            tr("崩溃连接、AI 运维与 MCP 调用日志"),
             IconName::Activity,
         ),
         (
@@ -228,6 +228,23 @@ pub fn render_settings_view(
                             cx,
                         ))
                         .into_any_element()
+                } else if active_tab == SettingsTab::Diagnostics {
+                    div()
+                        .id("settings-diagnostics-pane")
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .p(px(16.0))
+                        .flex()
+                        .flex_col()
+                        .child(preferences.diagnostics.render(
+                            theme,
+                            config_info.state.settings.call_log_retention,
+                            app,
+                            window,
+                        ))
+                        .into_any_element()
                 } else {
                     div()
                         .id("settings-scroll")
@@ -297,13 +314,8 @@ pub fn render_settings_view(
                                         cx,
                                     ))
                                     .into_any_element(),
-                                SettingsTab::Ai => unreachable!(),
-                                SettingsTab::Diagnostics => {
-                                    preferences.diagnostics.render(theme, app, window)
-                                }
-                                SettingsTab::Mcp => {
-                                    mcp::render(theme, preferences.mcp_tab, app, cx)
-                                }
+                                SettingsTab::Ai | SettingsTab::Diagnostics => unreachable!(),
+                                SettingsTab::Mcp => mcp::render(theme, app, cx),
                                 SettingsTab::About => div()
                                     .flex()
                                     .flex_col()

@@ -418,7 +418,12 @@ const SERVER_RESOURCE: &str = "kunterminal://servers";
 const COMMAND_RESOURCE: &str = "kunterminal://commands";
 
 fn list_snapshot() -> Result<Value, String> {
-    super::dispatch(Call::ListServers, Arc::new(AtomicBool::new(false)))
+    super::dispatch(
+        Call::ListServers,
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+    )
 }
 
 fn actions_of(list: &Value) -> Vec<Value> {
@@ -518,10 +523,22 @@ enum Event {
     },
 }
 
-#[derive(Default)]
 struct Session {
     legacy: bool,
+    trace_id: String,
+    client_name: Option<String>,
     pending: HashMap<Value, Arc<AtomicBool>>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            legacy: false,
+            trace_id: crate::call_logs::new_mcp_trace_id(),
+            client_name: None,
+            pending: HashMap::new(),
+        }
+    }
 }
 
 impl Drop for Session {
@@ -587,6 +604,11 @@ impl Session {
                 VERSIONS[1]
             };
             self.legacy = true;
+            self.client_name = params
+                .get("clientInfo")
+                .and_then(|info| info.get("name"))
+                .and_then(Value::as_str)
+                .and_then(|name| crate::call_logs::sanitize_label(name, 64));
             return Some(success(
                 id,
                 json!({"protocolVersion":version,"capabilities":{"tools":{},"resources":{},"prompts":{}},
@@ -723,11 +745,13 @@ impl Session {
                 self.pending.insert(id.clone(), cancelled.clone());
                 let tx = tx.clone();
                 let request_id = id.clone();
+                let trace_id = self.trace_id.clone();
+                let client_name = self.client_name.clone();
                 let worker = thread::Builder::new().spawn(move || {
                     let result = if cancelled.load(Ordering::Acquire) {
                         Err("CANCELLED".into())
                     } else {
-                        super::dispatch(call, cancelled)
+                        super::dispatch(call, Some(trace_id), client_name, cancelled)
                     };
                     let _ = tx.send(Event::Completed {
                         id: request_id,
@@ -824,9 +848,12 @@ mod tests {
         let init = request(
             &mut s,
             "initialize",
-            json!({"protocolVersion":"2025-06-18"}),
+            json!({"protocolVersion":"2025-06-18","clientInfo":{"name":"  Codex\u{202e} CLI  "}}),
         );
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+        assert!(s.trace_id.starts_with("S-"));
+        assert_eq!(s.trace_id.len(), 10);
+        assert_eq!(s.client_name.as_deref(), Some("Codex CLI"));
         let (tx, _) = mpsc::sync_channel(1);
         assert!(
             s.request(
@@ -1047,10 +1074,8 @@ mod tests {
 
     #[test]
     fn invalid_writes_are_rejected_without_echoing_arguments_or_dispatching() {
-        let mut s = Session {
-            legacy: true,
-            pending: HashMap::new(),
-        };
+        let mut s = Session::default();
+        s.legacy = true;
         let local = if cfg!(windows) {
             r"C:\build\marker.jar"
         } else {
@@ -1099,10 +1124,8 @@ mod tests {
 
     #[test]
     fn cancellation_suppresses_the_reply_and_eof_cancels_workers() {
-        let mut s = Session {
-            legacy: true,
-            pending: HashMap::new(),
-        };
+        let mut s = Session::default();
+        s.legacy = true;
         let flag = Arc::new(AtomicBool::new(false));
         s.pending.insert(json!("work"), flag.clone());
         let (tx, _) = mpsc::sync_channel(1);

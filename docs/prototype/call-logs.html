@@ -1,0 +1,1147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>KunTerminal · 设置 / 诊断中心</title>
+<style>html,body{margin:0;padding:0;background:transparent}</style>
+</head>
+<body>
+<style>
+#kun-logs{
+  --kl-canvas:light-dark(#f3f5f8,#151921);--kl-surface:light-dark(#ffffff,#1d232e);
+  --kl-ink:light-dark(#263449,#e1e8f4);--kl-sub:light-dark(#5d6b82,#acbbd2);
+  --kl-muted:light-dark(#718097,#95a5be);--kl-soft:light-dark(#f7f9fc,#222a37);
+  --kl-stroke:light-dark(#d0d7e3,#3b4659);--kl-line:light-dark(#e4e9f1,#303c4e);
+  --kl-blue:light-dark(#2044a0,#a1bfff);--kl-selected:light-dark(#eaf1ff,#243961);
+  --kl-wash:light-dark(#f5f8ff,#202d43);--kl-green:light-dark(#087859,#65dfb4);
+  --kl-red:light-dark(#c0383d,#ff999b);--kl-amber:light-dark(#9a5609,#ffc581);
+  --kl-red-soft:light-dark(#fdf1f1,#3a2227);
+  --kl-purple-bg:light-dark(#eeeafb,#392e57);--kl-purple-fg:light-dark(#6143a1,#ceb7ff);
+  --kl-row:44px;--kl-code:12.5px;--kl-mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  background:var(--kl-canvas);color:var(--kl-ink);font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  border:1px solid var(--kl-stroke);border-radius:13px;overflow:clip;isolation:isolate;
+  text-align:left;font-variant-numeric:tabular-nums;container:kl / inline-size;
+}
+#kun-logs *{box-sizing:border-box}
+#kun-logs [hidden]{display:none!important}
+#kun-logs button,#kun-logs input,#kun-logs select{font:inherit;letter-spacing:normal;color:inherit;margin:0;min-width:0;line-height:1.45}
+#kun-logs button{appearance:none;background:none;border:0;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0;white-space:nowrap;cursor:pointer}
+#kun-logs button:disabled{opacity:.38;cursor:default}
+#kun-logs button:not(:disabled):hover{color:var(--kl-blue)}
+#kun-logs svg{flex:none;display:block;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+
+/* Titlebar */
+#kun-logs .kl-titlebar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;min-height:40px;border-bottom:1px solid var(--kl-stroke);background:var(--kl-soft);padding:0 16px}
+#kun-logs .kl-lights{display:flex;gap:7px}
+#kun-logs .kl-lights i{display:block;width:11px;height:11px;border-radius:100%;background:#ff6059;box-shadow:inset 0 0 0 .6px #0002}
+#kun-logs .kl-lights i:nth-child(2){background:#ffbd43}
+#kun-logs .kl-lights i:nth-child(3){background:#2bc840}
+#kun-logs .kl-caption{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--kl-sub)}
+#kun-logs .kl-caption svg{color:var(--kl-blue);width:16px;height:16px}
+#kun-logs .kl-caption .kl-crumb-sep{color:var(--kl-muted);font-weight:400}
+
+/* Settings Shell */
+#kun-logs .kl-shell{display:grid;grid-template-columns:176px minmax(0,1fr);min-height:540px}
+#kun-logs .kl-sidebar{background:var(--kl-soft);border-right:1px solid var(--kl-line);padding:12px 8px;display:flex;flex-direction:column;gap:2px}
+#kun-logs .kl-side-label{font-size:11px;font-weight:600;color:var(--kl-muted);padding:4px 10px 6px;letter-spacing:.2px}
+#kun-logs .kl-side-item{display:flex;align-items:center;gap:9px;width:100%;padding:8px 10px;border-radius:7px;justify-content:flex-start;text-align:left;color:var(--kl-sub);font-size:12.5px;font-weight:500;position:relative;white-space:normal}
+#kun-logs .kl-side-item svg{width:15px;height:15px;color:var(--kl-muted)}
+#kun-logs .kl-side-item.kl-passive{opacity:.52;cursor:default;pointer-events:none}
+#kun-logs .kl-side-item:not(.kl-passive):hover{background:light-dark(#e9eef6,#2a3444);color:var(--kl-ink)}
+#kun-logs .kl-side-item[aria-current="page"]{background:var(--kl-selected);color:var(--kl-blue);font-weight:600}
+#kun-logs .kl-side-item[aria-current="page"] svg{color:var(--kl-blue)}
+#kun-logs .kl-side-item[aria-current="page"]::before{content:"";position:absolute;left:-8px;top:9px;bottom:9px;width:3px;border-radius:0 3px 3px 0;background:var(--kl-blue)}
+#kun-logs .kl-side-text{display:flex;flex-direction:column;min-width:0;line-height:1.25}
+#kun-logs .kl-side-sub{font-size:10.5px;font-weight:400;color:var(--kl-muted);margin-top:2px}
+#kun-logs .kl-side-item[aria-current="page"] .kl-side-sub{color:light-dark(#4464b2,#9cb9f5)}
+
+/* Compact top nav (narrow containers) */
+#kun-logs .kl-topbar-nav{display:none;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--kl-line);background:var(--kl-soft);flex-wrap:wrap}
+#kun-logs .kl-topbar-nav .kl-crumb-root{font-size:12px;color:var(--kl-muted);font-weight:500}
+#kun-logs .kl-pill-nav{display:flex;gap:5px;flex-wrap:wrap}
+#kun-logs .kl-pill-btn{font-size:12px;font-weight:500;color:var(--kl-sub);padding:4px 10px;border-radius:6px;border:1px solid transparent}
+#kun-logs .kl-pill-btn:hover{background:var(--kl-surface);border-color:var(--kl-line)}
+#kun-logs .kl-pill-btn[aria-current="page"]{background:var(--kl-selected);color:var(--kl-blue);border-color:light-dark(#c4d4f8,#49669e);font-weight:600}
+
+/* Main Content */
+#kun-logs .kl-main{padding:16px 18px 18px;min-width:0;display:flex;flex-direction:column;gap:12px}
+
+/* Center Header */
+#kun-logs .kl-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#kun-logs .kl-head-left{display:flex;align-items:flex-start;gap:10px;min-width:0;flex:1}
+#kun-logs .kl-icon-tile{width:34px;height:34px;border-radius:8px;background:var(--kl-selected);color:var(--kl-blue);display:flex;align-items:center;justify-content:center;flex:none;border:1px solid light-dark(#cfddfa,#334d80)}
+#kun-logs .kl-icon-tile svg{width:17px;height:17px}
+#kun-logs .kl-head-text{min-width:0}
+#kun-logs .kl-head-text h1{margin:0;font-size:15px;font-weight:650;color:var(--kl-ink);line-height:1.35}
+#kun-logs .kl-head-text p{margin:2px 0 0;font-size:12px;color:var(--kl-sub);line-height:1.5}
+#kun-logs .kl-head-text code,#kun-logs .kl-storage-chip code,#kun-logs .kl-store-row code,#kun-logs .kl-redirect code{font:500 11.5px var(--kl-mono);background:light-dark(#e7ecf4,#2a3444);padding:1px 5px;border-radius:4px;color:var(--kl-ink)}
+#kun-logs .kl-ver-chip{font:500 11px var(--kl-mono);color:var(--kl-sub);background:var(--kl-surface);border:1px solid var(--kl-line);border-radius:6px;padding:4px 9px;white-space:nowrap}
+
+/* Sub-tabs Bar */
+#kun-logs .kl-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--kl-line);flex-wrap:wrap}
+#kun-logs .kl-tabs{display:flex;gap:20px;align-self:stretch;flex-wrap:wrap}
+#kun-logs .kl-tab{min-height:42px;position:relative;font-size:13px;color:var(--kl-sub);font-weight:500;gap:6px}
+#kun-logs .kl-tab[aria-selected="true"]{color:var(--kl-blue);font-weight:600}
+#kun-logs .kl-tab[aria-selected="true"]::after{position:absolute;bottom:-1px;height:2.5px;border-radius:3px;left:0;right:0;content:"";background:var(--kl-blue)}
+#kun-logs .kl-count{background:light-dark(#e4e9f1,#303b4d);font-size:11px;line-height:17px;min-width:20px;padding:0 6px;border-radius:9px;color:var(--kl-sub)}
+#kun-logs .kl-tab[aria-selected="true"] .kl-count{background:light-dark(#dae6ff,#334f87);color:var(--kl-blue)}
+#kun-logs .kl-policy-link{display:flex;align-items:center;gap:10px;color:var(--kl-sub);font-size:12px;padding-bottom:6px}
+#kun-logs .kl-policy-link b{font-weight:600;color:var(--kl-ink)}
+
+/* Buttons & Cards */
+#kun-logs .kl-button{padding:5px 10px;border-radius:6px;border:1px solid var(--kl-stroke);background:var(--kl-surface);font-weight:500;font-size:12px;min-height:31px;color:var(--kl-ink)}
+#kun-logs .kl-button:hover,#kun-logs .kl-button[aria-expanded="true"]{border-color:var(--kl-blue);color:var(--kl-blue);background:var(--kl-wash)}
+#kun-logs .kl-button.kl-save{background:#244db3;color:white;border-color:#244db3}
+#kun-logs .kl-button.kl-save:hover{background:#173c98;color:white;border-color:#173c98}
+#kun-logs .kl-button.kl-danger{background:var(--kl-red-soft);color:var(--kl-red);border-color:light-dark(#ecc0c2,#6b353c)}
+#kun-logs .kl-button.kl-danger:hover{background:light-dark(#fae1e2,#4d282e);color:var(--kl-red);border-color:var(--kl-red)}
+#kun-logs .kl-button.kl-ghost-danger{border-color:transparent;background:transparent;color:var(--kl-red)}
+#kun-logs .kl-button.kl-ghost-danger:hover{background:var(--kl-red-soft);border-color:light-dark(#ecc0c2,#6b353c);color:var(--kl-red)}
+#kun-logs .kl-paper{background:var(--kl-surface);border:1px solid var(--kl-stroke);border-radius:9px;overflow:clip;box-shadow:0 1px 2px #18273d06}
+#kun-logs .kl-small{font-size:12px;color:var(--kl-blue);font-weight:500}
+
+/* Retention Policy Form */
+#kun-logs .kl-policy{padding:14px 16px}
+#kun-logs .kl-policy h3{display:flex;align-items:center;margin:0 0 10px;gap:8px;font-size:13.5px;font-weight:600;color:var(--kl-ink);flex-wrap:wrap}
+#kun-logs .kl-policy h3 svg{color:var(--kl-blue)}
+#kun-logs .kl-policy h3 span{font-weight:400;font-size:12px;color:var(--kl-sub)}
+#kun-logs .kl-store-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+#kun-logs .kl-store-row{background:var(--kl-soft);border:1px solid var(--kl-line);border-radius:7px;padding:8px 10px;display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--kl-sub)}
+#kun-logs .kl-store-row strong{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--kl-ink)}
+#kun-logs .kl-store-row strong svg{width:13.5px;height:13.5px;color:var(--kl-blue)}
+#kun-logs .kl-policy-edit{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+#kun-logs .kl-policy-edit label{font-weight:500;min-width:0;font-size:12.5px}
+#kun-logs .kl-unit{margin-top:5px;display:flex;align-items:center;gap:8px;padding-right:12px;font-weight:400}
+#kun-logs .kl-unit input{padding:0 11px;font-variant-numeric:tabular-nums}
+#kun-logs .kl-policy p{font-size:12px;color:var(--kl-sub);margin:8px 0 0;line-height:1.55}
+#kun-logs .kl-policy p[role="alert"]{color:var(--kl-red)}
+#kun-logs .kl-actions{display:flex;align-items:center;gap:8px;margin-top:12px}
+#kun-logs .kl-actions .kl-small{margin-right:auto}
+
+/* Fields & Toolbar */
+#kun-logs .kl-toolbar{display:flex;align-items:center;padding:11px 14px;gap:9px;flex-wrap:wrap}
+#kun-logs .kl-field{display:flex;position:relative;align-items:center;height:33px;border:1px solid var(--kl-stroke);border-radius:6px;background:var(--kl-surface);color:var(--kl-muted);min-width:0}
+#kun-logs .kl-field:hover{border-color:var(--kl-muted)}
+#kun-logs .kl-field:focus-within{border-color:var(--kl-blue);box-shadow:0 0 0 2px var(--kl-selected)}
+#kun-logs .kl-search{flex:1 1 200px}
+#kun-logs .kl-field>svg{pointer-events:none;position:absolute;left:10px}
+#kun-logs .kl-field>svg.kl-down{left:auto;right:8px;width:14px}
+#kun-logs .kl-field input,#kun-logs .kl-field select{appearance:none;background:none;color:var(--kl-ink);border:0;flex:1;padding:0 9px 0 31px;height:100%;border-radius:6px;width:100%;font-size:12.5px}
+#kun-logs input::placeholder{color:var(--kl-muted);opacity:1}
+#kun-logs .kl-host-field{flex:0 1 185px}
+#kun-logs .kl-host-field select{padding-right:26px}
+#kun-logs .kl-host-field option{color:var(--kl-ink);background:var(--kl-surface)}
+#kun-logs .kl-host-field.kl-chosen{border-color:var(--kl-blue);background:var(--kl-wash);color:var(--kl-blue)}
+#kun-logs .kl-clear{min-width:30px;height:100%}
+#kun-logs .kl-storage-chip{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--kl-sub);background:var(--kl-soft);border:1px solid var(--kl-line);border-radius:6px;padding:4px 8px;white-space:nowrap}
+#kun-logs .kl-storage-chip svg{width:13px;height:13px;color:var(--kl-muted)}
+
+/* Log Table */
+#kun-logs .kl-grid{display:grid;grid-template-columns:14px 110px 88px clamp(102px,15%,156px) var(--kl-content-columns,minmax(0,1fr)) 64px 62px;gap:10px;align-items:center;text-align:left;width:100%;padding:0 14px}
+#kun-logs[data-kind="mcp"]{--kl-content-columns:clamp(74px,11%,112px) minmax(0,1fr)}
+#kun-logs .kl-heading{font-weight:500;font-size:11.5px;color:var(--kl-sub);background:var(--kl-soft);border-block:1px solid var(--kl-line);min-height:32px}
+#kun-logs .kl-heading .kl-duration{justify-self:end}
+#kun-logs .kl-heading .kl-time{display:flex;align-items:center;gap:5px}
+#kun-logs .kl-heading .kl-time svg{width:12px;height:12px}
+#kun-logs .kl-heading .kl-id-head{display:inline-flex;align-items:center;gap:4px}
+#kun-logs .kl-entry{position:relative;border-bottom:1px solid var(--kl-line)}
+#kun-logs .kl-entry:last-child{border-bottom:0}
+#kun-logs .kl-row{min-height:var(--kl-row);font-size:12.5px;color:var(--kl-ink);position:relative;white-space:nowrap}
+#kun-logs .kl-row:not(:disabled):hover{background:var(--kl-soft);color:var(--kl-ink)}
+#kun-logs .kl-expanded>.kl-row,#kun-logs .kl-expanded>.kl-row:hover{background:var(--kl-selected)}
+#kun-logs .kl-entry.kl-expanded::before{position:absolute;content:"";top:0;bottom:0;left:0;width:3px;z-index:1;background:light-dark(#3a61c7,#91affe)}
+#kun-logs .kl-arrow{color:var(--kl-muted);transition:transform .14s ease}
+#kun-logs .kl-expanded .kl-arrow{color:var(--kl-blue)}
+#kun-logs .kl-expanded .kl-arrow svg{transform:rotate(90deg)}
+#kun-logs .kl-arrow::after{content:"";position:absolute;inset:0}
+#kun-logs .kl-id{color:var(--kl-blue);font:550 11.8px/1.6 var(--kl-mono);justify-self:start;position:relative;z-index:1;min-height:26px}
+#kun-logs .kl-id:hover,#kun-logs .kl-follow:hover{text-decoration:underline;text-underline-offset:3px}
+#kun-logs .kl-id-empty{color:var(--kl-muted);font:500 12px var(--kl-mono);justify-self:start}
+#kun-logs .kl-row .kl-time,#kun-logs .kl-row .kl-duration{color:var(--kl-sub);font-size:12px;white-space:nowrap}
+#kun-logs .kl-row .kl-duration{text-align:right}
+#kun-logs .kl-host,#kun-logs .kl-status{display:flex;align-items:center;gap:6px}
+#kun-logs .kl-host{font-weight:500;min-width:0}
+#kun-logs .kl-host svg{color:var(--kl-muted);width:14px;height:14px}
+#kun-logs .kl-summary,#kun-logs .kl-host span,#kun-logs .kl-mcp-summary{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+#kun-logs .kl-summary{font:var(--kl-code)/1.55 var(--kl-mono);letter-spacing:-.12px}
+#kun-logs .kl-tool{font-weight:550}
+#kun-logs .kl-mcp-summary{color:var(--kl-sub);font-size:12px}
+#kun-logs .kl-status{font-size:11.8px;font-weight:500;gap:4px}
+#kun-logs .kl-status svg{width:14px;height:14px;stroke-width:1.9}
+#kun-logs .kl-success{color:var(--kl-green)}
+#kun-logs .kl-failure{color:var(--kl-red)}
+#kun-logs .kl-denied{color:var(--kl-amber)}
+#kun-logs mark{background:light-dark(#ffe492,#865e11);color:var(--kl-ink);border-radius:2px}
+
+/* Row Detail */
+#kun-logs .kl-detail{background:var(--kl-wash);padding:11px 16px 13px 38px;white-space:normal}
+#kun-logs .kl-metadata{display:flex;flex-wrap:wrap;gap:5px 22px;align-items:center;font-size:12px;color:var(--kl-sub);margin:0 0 9px}
+#kun-logs .kl-metadata span{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere}
+#kun-logs .kl-metadata b{color:var(--kl-ink);font-weight:500}
+#kun-logs .kl-codebox{border-radius:6px;background:light-dark(#202c42,#111826);color:#e4edff;display:flex;align-items:flex-start;min-width:0;gap:8px;padding:9px 11px}
+#kun-logs .kl-codebox code{flex:1;font:var(--kl-code)/1.6 var(--kl-mono);color:inherit;white-space:pre-wrap;overflow-wrap:anywhere;padding:0;min-width:0;background:transparent}
+#kun-logs .kl-prompt{color:#82b3ff;font:bold 12.5px/1.6 var(--kl-mono)}
+#kun-logs .kl-copy{color:#c6d2e6;font-size:11.5px;min-height:20px;gap:4px}
+#kun-logs .kl-copy:not(:disabled):hover{color:white}
+#kun-logs .kl-copy svg{width:13.5px;height:13.5px}
+#kun-logs .kl-detail-note{font-size:12px;overflow-wrap:anywhere;line-height:1.6}
+#kun-logs .kl-detail-note:not(:first-child){margin-top:8px}
+#kun-logs .kl-detail-note>span{color:var(--kl-sub);margin-right:8px}
+#kun-logs .kl-lineage{border-top:1px solid var(--kl-line);padding-top:9px;margin-top:10px;display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center;color:var(--kl-sub);font-size:12px}
+#kun-logs .kl-idinfo{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
+#kun-logs .kl-idinfo b{font:550 12px var(--kl-mono);color:var(--kl-ink);overflow-wrap:anywhere}
+#kun-logs .kl-id-map{font-size:11px;color:var(--kl-sub);background:light-dark(#e6ecf6,#2c384b);border-radius:4px;padding:1px 6px}
+#kun-logs .kl-id-copy{color:var(--kl-muted);min-width:20px;min-height:20px}
+#kun-logs .kl-id-copy svg,#kun-logs .kl-follow svg{width:13.5px;height:13.5px}
+#kun-logs .kl-follow{color:var(--kl-blue);margin-left:auto;font-size:12px;font-weight:550;gap:4px}
+
+/* Bottom / Pagination / Empty */
+#kun-logs .kl-bottom{display:flex;align-items:center;padding:8px 14px;border-top:1px solid var(--kl-line);justify-content:space-between;font-size:12px;color:var(--kl-sub);gap:8px;min-height:44px;flex-wrap:wrap}
+#kun-logs .kl-pager{display:flex;align-items:center;gap:4px}
+#kun-logs .kl-pager button{min-width:26px;height:26px;border:1px solid transparent;border-radius:5px;font-weight:500}
+#kun-logs .kl-pager button:not(:disabled):hover{background:var(--kl-soft)}
+#kun-logs .kl-pager button[aria-current="page"]{background:var(--kl-selected);color:var(--kl-blue);border-color:light-dark(#c4d4f8,#49669e)}
+#kun-logs .kl-empty{min-height:190px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;color:var(--kl-sub);padding:20px;text-align:center}
+#kun-logs .kl-empty svg{height:26px;width:26px;color:var(--kl-muted)}
+
+/* Single-Channel Trace Timeline */
+#kun-logs .kl-tracebar,#kun-logs .kl-tracehead{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:11px 14px;border-bottom:1px solid var(--kl-line)}
+#kun-logs .kl-tracehead{background:var(--kl-soft);color:var(--kl-sub);font-size:12px}
+#kun-logs .kl-tracehead strong{font-size:13.5px;color:var(--kl-ink)}
+#kun-logs .kl-channel-badge{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:550;color:var(--kl-blue);background:var(--kl-selected);padding:3px 9px;border-radius:6px}
+#kun-logs .kl-channel-badge.kl-badge-mcp{background:var(--kl-purple-bg);color:var(--kl-purple-fg)}
+#kun-logs .kl-channel-badge code{font:500 11px var(--kl-mono);opacity:.85}
+#kun-logs .kl-path{margin:0;padding:0;list-style:none}
+#kun-logs .kl-node{position:relative;--kl-axis:124px}
+#kun-logs .kl-node+.kl-node{border-top:1px solid var(--kl-line)}
+#kun-logs .kl-node:before{content:"";position:absolute;left:var(--kl-axis);width:1px;top:-1px;bottom:0;background:var(--kl-stroke);pointer-events:none}
+#kun-logs .kl-node:first-child:before{top:30px}
+#kun-logs .kl-node:last-child:before{bottom:auto;height:30px}
+#kun-logs .kl-node:only-child:before{display:none}
+#kun-logs .kl-node .kl-step{display:grid;grid-template-columns:94px 12px minmax(0,1fr) 62px 62px 14px;gap:11px;align-items:center;width:100%;padding:11px 14px;text-align:left;white-space:normal;min-height:60px}
+#kun-logs .kl-step:hover{background:var(--kl-soft)}
+#kun-logs .kl-node.kl-active{background:var(--kl-wash)}
+#kun-logs .kl-step .kl-timestamp,#kun-logs .kl-step .kl-duration{font-size:11.8px;color:var(--kl-sub);white-space:nowrap}
+#kun-logs .kl-step .kl-duration{text-align:right}
+#kun-logs .kl-pin{display:block;position:relative;width:11px;height:11px;background:var(--kl-surface);border-radius:100%;border:2px solid currentColor}
+#kun-logs .kl-step-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 9px;color:var(--kl-sub);font-size:11.8px;margin-bottom:3px}
+#kun-logs .kl-step-meta strong{font-size:12px;color:var(--kl-ink)}
+#kun-logs .kl-seq{background:light-dark(#e6ecf6,#2c384b);color:var(--kl-sub);border-radius:4px;padding:0 5px;font:600 10.5px/1.6 var(--kl-mono)}
+#kun-logs .kl-kind{background:var(--kl-selected);color:var(--kl-blue);border-radius:4px;padding:1px 5px;line-height:1.45;font-size:10.5px;font-weight:600}
+#kun-logs .kl-kind-mcp{background:var(--kl-purple-bg);color:var(--kl-purple-fg)}
+#kun-logs .kl-step-label{display:block;overflow-wrap:anywhere;font-size:12.5px;line-height:1.55;color:var(--kl-ink)}
+#kun-logs .kl-step[aria-expanded="true"]>svg{transform:rotate(90deg)}
+#kun-logs .kl-node .kl-detail{margin-left:141px;padding:0 14px 12px 0}
+
+/* Diagnostics Tab */
+#kun-logs .kl-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+#kun-logs .kl-stat{background:var(--kl-surface);border:1px solid var(--kl-line);border-radius:8px;padding:9px 11px;display:flex;flex-direction:column;gap:3px;min-width:0}
+#kun-logs .kl-stat-label{font-size:11px;color:var(--kl-sub)}
+#kun-logs .kl-stat-val{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:650;color:var(--kl-ink);flex-wrap:wrap}
+#kun-logs .kl-stat-extra{font-size:11px;font-weight:400;color:var(--kl-sub)}
+#kun-logs .kl-dot{width:7px;height:7px;border-radius:100%;background:var(--kl-blue);flex:none}
+#kun-logs .kl-diag-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#kun-logs .kl-diag-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#kun-logs .kl-chip{padding:4px 10px;border-radius:6px;border:1px solid var(--kl-stroke);background:var(--kl-surface);font-size:12px;font-weight:500;color:var(--kl-sub);min-height:29px}
+#kun-logs .kl-chip[aria-pressed="true"]{background:var(--kl-selected);color:var(--kl-blue);border-color:light-dark(#b7cbf6,#4766a1);font-weight:600}
+#kun-logs .kl-chip .kl-count{background:light-dark(#eef2f7,#2b3545);font-size:10.5px;min-width:18px;line-height:16px;padding:0 5px}
+#kun-logs .kl-chip[aria-pressed="true"] .kl-count{background:var(--kl-surface);color:var(--kl-blue)}
+#kun-logs .kl-notice{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--kl-green)}
+#kun-logs .kl-notice svg{width:14px;height:14px}
+#kun-logs .kl-diag-grid{display:grid;grid-template-columns:138px minmax(0,1fr) 74px;gap:10px;align-items:center;padding:0 14px}
+#kun-logs .kl-diag-row{min-height:38px;border-bottom:1px solid var(--kl-line);font-size:12.5px}
+#kun-logs .kl-diag-row:last-child{border-bottom:0}
+#kun-logs .kl-diag-row:hover{background:var(--kl-soft)}
+#kun-logs .kl-diag-time{font:400 11.5px var(--kl-mono);color:var(--kl-sub);white-space:nowrap}
+#kun-logs .kl-diag-event{display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap}
+#kun-logs .kl-diag-dot{width:6px;height:6px;border-radius:100%;flex:none}
+#kun-logs .kl-diag-dot.kl-sev-ok{background:var(--kl-blue)}
+#kun-logs .kl-diag-dot.kl-sev-muted{background:var(--kl-muted)}
+#kun-logs .kl-diag-dot.kl-sev-warn{background:var(--kl-amber)}
+#kun-logs .kl-diag-dot.kl-sev-crit{background:var(--kl-red)}
+#kun-logs .kl-diag-loc{font:400 11.5px var(--kl-mono);color:var(--kl-muted)}
+#kun-logs .kl-diag-src{justify-self:end;font:500 11px var(--kl-mono);color:var(--kl-sub);background:var(--kl-soft);border:1px solid var(--kl-line);border-radius:5px;padding:1px 6px}
+
+/* Redirect Preview Cards (AI 设置 / MCP 服务) */
+#kun-logs .kl-redirect{padding:18px;display:flex;flex-direction:column;gap:14px}
+#kun-logs .kl-redirect-head{display:flex;align-items:flex-start;gap:11px}
+#kun-logs .kl-redirect-head h2{margin:0;font-size:14.5px;font-weight:650;color:var(--kl-ink)}
+#kun-logs .kl-redirect-head p{margin:3px 0 0;font-size:12.5px;color:var(--kl-sub);line-height:1.6}
+#kun-logs .kl-redirect-box{background:var(--kl-soft);border:1px solid var(--kl-line);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:7px;font-size:12.5px;color:var(--kl-sub)}
+#kun-logs .kl-redirect-box strong{color:var(--kl-ink);font-size:12.5px}
+#kun-logs .kl-redirect-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+
+/* Responsive */
+@container kl (max-width:880px){
+  #kun-logs .kl-shell{grid-template-columns:1fr;min-height:0}
+  #kun-logs .kl-sidebar{display:none}
+  #kun-logs .kl-topbar-nav{display:flex}
+  #kun-logs .kl-main{padding:13px 13px 15px}
+}
+@container kl (max-width:740px){
+  #kun-logs .kl-grid{grid-template-columns:14px 100px 76px 102px var(--kl-content-columns,minmax(0,1fr)) 58px 54px;gap:7px;padding-inline:11px}
+  #kun-logs .kl-detail{padding-left:30px}
+  #kun-logs .kl-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #kun-logs .kl-store-grid{grid-template-columns:1fr}
+}
+@container kl (max-width:600px){
+  #kun-logs .kl-heading{display:none}
+  #kun-logs .kl-grid.kl-row{padding:10px;grid-template-columns:14px minmax(0,1fr) auto auto;grid-template-areas:"arrow host state ms" ". summary summary summary" ". time ref ref";gap:5px 8px}
+  #kun-logs[data-kind="mcp"] .kl-grid.kl-row{grid-template-columns:14px 66px minmax(0,1fr) auto auto;grid-template-areas:"arrow host host state ms" ". tool summary summary summary" ". time time ref ref"}
+  #kun-logs .kl-arrow{grid-area:arrow}
+  #kun-logs .kl-host{grid-area:host}
+  #kun-logs .kl-status{grid-area:state}
+  #kun-logs .kl-duration{grid-area:ms}
+  #kun-logs .kl-tool{grid-area:tool}
+  #kun-logs .kl-summary,#kun-logs .kl-mcp-summary{grid-area:summary}
+  #kun-logs .kl-time{grid-area:time}
+  #kun-logs .kl-row .kl-id,#kun-logs .kl-row .kl-id-empty{grid-area:ref;justify-self:end;min-height:20px}
+  #kun-logs .kl-detail{padding:10px 12px}
+  #kun-logs .kl-follow{margin-left:0}
+  #kun-logs .kl-policy-edit{grid-template-columns:1fr}
+  #kun-logs .kl-diag-grid{grid-template-columns:minmax(0,1fr) auto;padding:8px 11px;gap:4px 8px}
+  #kun-logs .kl-diag-time{grid-column:1 / -1}
+  #kun-logs .kl-node{--kl-axis:17px}
+  #kun-logs .kl-node:first-child:before{top:21px}
+  #kun-logs .kl-node:last-child:before{height:22px}
+  #kun-logs .kl-node .kl-step{grid-template-columns:12px minmax(0,1fr) auto auto 14px;gap:7px;padding:10px 11px}
+  #kun-logs .kl-step .kl-pin{grid-area:1/1}
+  #kun-logs .kl-step-text{grid-area:2/2/3/-1}
+  #kun-logs .kl-node .kl-detail{margin-left:29px}
+  #kun-logs .kl-ver-chip{display:none}
+}
+</style>
+
+<section id="kun-logs" lang="zh-CN" aria-label="KunTerminal 设置 / 诊断中心">
+  <div class="kl-titlebar">
+    <div aria-hidden="true" class="kl-lights"><i></i><i></i><i></i></div>
+    <div class="kl-caption">
+      <i data-lucide="settings" aria-hidden="true"></i>
+      <span>KunTerminal</span>
+      <span class="kl-crumb-sep">·</span>
+      <span>设置</span>
+      <span class="kl-crumb-sep">/</span>
+      <span id="kl-crumb-page">诊断中心</span>
+    </div>
+    <div></div>
+  </div>
+
+  <div class="kl-topbar-nav" aria-label="设置导航">
+    <span class="kl-crumb-root">设置 /</span>
+    <div class="kl-pill-nav">
+      <button class="kl-pill-btn" data-nav="ai-settings" aria-current="false">AI 设置</button>
+      <button class="kl-pill-btn" data-nav="diagnostics" aria-current="page">诊断中心</button>
+      <button class="kl-pill-btn" data-nav="mcp-settings" aria-current="false">MCP 服务</button>
+    </div>
+  </div>
+
+  <div class="kl-shell">
+    <aside class="kl-sidebar" aria-label="设置菜单">
+      <div class="kl-side-label">设置</div>
+      <div class="kl-side-item kl-passive"><i data-lucide="sliders-horizontal" aria-hidden="true"></i><span class="kl-side-text">基础设置</span></div>
+      <div class="kl-side-item kl-passive"><i data-lucide="square-terminal" aria-hidden="true"></i><span class="kl-side-text">终端设置</span></div>
+      <div class="kl-side-item kl-passive"><i data-lucide="zap" aria-hidden="true"></i><span class="kl-side-text">快捷操作</span></div>
+      <button class="kl-side-item" data-nav="ai-settings" aria-current="false">
+        <i data-lucide="bot" aria-hidden="true"></i>
+        <span class="kl-side-text">AI 设置<span class="kl-side-sub">模型、通道与提权</span></span>
+      </button>
+      <button class="kl-side-item" data-nav="diagnostics" aria-current="page">
+        <i data-lucide="activity" aria-hidden="true"></i>
+        <span class="kl-side-text">诊断中心<span class="kl-side-sub">崩溃连接与调用日志</span></span>
+      </button>
+      <button class="kl-side-item" data-nav="mcp-settings" aria-current="false">
+        <i data-lucide="plug" aria-hidden="true"></i>
+        <span class="kl-side-text">MCP 服务<span class="kl-side-sub">客户端接入与授权</span></span>
+      </button>
+      <div class="kl-side-item kl-passive"><i data-lucide="info" aria-hidden="true"></i><span class="kl-side-text">关于与更新</span></div>
+    </aside>
+
+    <main class="kl-main">
+      <!-- Diagnostics Center Pane -->
+      <div id="kl-diag-view" style="display:flex;flex-direction:column;gap:12px;min-width:0">
+        <header class="kl-head">
+          <div class="kl-head-left">
+            <div class="kl-icon-tile"><i data-lucide="activity" aria-hidden="true"></i></div>
+            <div class="kl-head-text">
+              <h1>诊断中心</h1>
+              <p>本地记录崩溃与连接事件，以及分开落盘的 AI 运维日志（<code>logs/ai/</code>）与 MCP 调用日志（<code>logs/mcp/</code>）。</p>
+            </div>
+          </div>
+          <span class="kl-ver-chip">KunTerminal v1.0.20 · macos aarch64</span>
+        </header>
+
+        <div class="kl-nav">
+          <div class="kl-tabs" role="tablist" aria-label="诊断中心视图">
+            <button class="kl-tab" role="tab" data-source="diag" aria-selected="false"><i data-lucide="shield-alert" aria-hidden="true"></i>崩溃与连接<span class="kl-count" id="kl-diag-count"></span></button>
+            <button class="kl-tab" role="tab" data-source="ai" aria-selected="true"><i data-lucide="bot" aria-hidden="true"></i>AI 运维日志<span class="kl-count" id="kl-ai-count"></span></button>
+            <button class="kl-tab" role="tab" data-source="mcp" aria-selected="false"><i data-lucide="plug" aria-hidden="true"></i>MCP 调用日志<span class="kl-count" id="kl-mcp-count"></span></button>
+          </div>
+          <div class="kl-policy-link" id="kl-policy-bar">
+            <span class="kl-policy-info"></span>
+            <button class="kl-button" id="kl-edit" aria-expanded="false" aria-controls="kl-policy"><i data-lucide="sliders-horizontal" aria-hidden="true"></i>保留策略</button>
+          </div>
+        </div>
+
+        <!-- Shared Retention Policy Panel (applies separately to logs/ai/ and logs/mcp/) -->
+        <form class="kl-paper kl-policy" id="kl-policy" hidden novalidate>
+          <h3><i data-lucide="hard-drive" aria-hidden="true"></i>日志保留策略<span>独立存储，策略对 AI 与 MCP 日志分别生效</span></h3>
+          <div class="kl-store-grid">
+            <div class="kl-store-row">
+              <strong><i data-lucide="bot" aria-hidden="true"></i>AI 运维日志 · <code>logs/ai/*.jsonl</code></strong>
+              <span>保留脱敏后的命令与输出预览；链路 ID 映射对话任务 ID。</span>
+            </div>
+            <div class="kl-store-row">
+              <strong><i data-lucide="plug" aria-hidden="true"></i>MCP 调用日志 · <code>logs/mcp/*.jsonl</code></strong>
+              <span>仅记录工具与调用摘要，不含输出正文；链路 ID 映射客户端会话 ID。</span>
+            </div>
+          </div>
+          <div class="kl-policy-edit">
+            <label>保留时长<span class="kl-field kl-unit"><input id="kl-days" type="number" required min="1" step="1" inputmode="numeric" aria-label="保留天数">天</span></label>
+            <label>单文件大小上限<span class="kl-field kl-unit"><input id="kl-size" type="number" required min="1" step="1" inputmode="numeric" aria-label="单文件上限，单位 MB">MB</span></label>
+          </div>
+          <p id="kl-advice" aria-live="polite"></p>
+          <p id="kl-error" role="alert" hidden></p>
+          <div class="kl-actions">
+            <button type="button" class="kl-small" id="kl-default">恢复默认</button>
+            <button type="button" class="kl-button" id="kl-cancel">取消</button>
+            <button type="submit" class="kl-button kl-save">保存策略</button>
+          </div>
+        </form>
+
+        <!-- Sub-tab 1: Crash & Connection Diagnostics -->
+        <section id="kl-diag-panel" hidden aria-label="崩溃与连接诊断">
+          <div class="kl-stats" style="margin-bottom:10px">
+            <div class="kl-stat">
+              <span class="kl-stat-label">运行模式</span>
+              <span class="kl-stat-val"><span class="kl-dot" aria-hidden="true"></span>后台会话常驻</span>
+            </div>
+            <div class="kl-stat">
+              <span class="kl-stat-label">连接数</span>
+              <span class="kl-stat-val">6</span>
+            </div>
+            <div class="kl-stat">
+              <span class="kl-stat-label">终端标签</span>
+              <span class="kl-stat-val">3</span>
+            </div>
+            <div class="kl-stat">
+              <span class="kl-stat-label">已记录事件</span>
+              <span class="kl-stat-val"><span id="kl-stat-events">0</span><span class="kl-stat-extra" id="kl-stat-anomaly"></span></span>
+            </div>
+          </div>
+
+          <div class="kl-diag-bar" style="margin-bottom:10px">
+            <div class="kl-diag-group">
+              <button type="button" class="kl-button" id="kl-diag-refresh"><i data-lucide="refresh-cw" aria-hidden="true"></i>刷新</button>
+              <button type="button" class="kl-button" id="kl-diag-copy"><i data-lucide="copy" aria-hidden="true"></i>复制报告</button>
+              <button type="button" class="kl-button kl-save" id="kl-diag-export"><i data-lucide="download" aria-hidden="true"></i>导出报告</button>
+            </div>
+            <div class="kl-diag-group">
+              <button type="button" class="kl-button" id="kl-diag-cancel-clear" hidden>取消</button>
+              <button type="button" class="kl-button kl-ghost-danger" id="kl-diag-clear"><i data-lucide="trash" aria-hidden="true"></i>清空日志</button>
+              <button type="button" class="kl-button" id="kl-diag-restore" hidden>恢复示例</button>
+            </div>
+          </div>
+
+          <div class="kl-diag-bar" style="margin-bottom:10px">
+            <div class="kl-diag-group" role="group" aria-label="诊断事件筛选">
+              <button type="button" class="kl-chip" data-diag-filter="all" aria-pressed="true">全部事件<span class="kl-count" id="kl-diag-all-count"></span></button>
+              <button type="button" class="kl-chip" data-diag-filter="crash" aria-pressed="false">崩溃与异常退出<span class="kl-count" id="kl-diag-crash-count"></span></button>
+            </div>
+            <span class="kl-notice" id="kl-diag-notice" role="status" hidden></span>
+          </div>
+
+          <div class="kl-paper">
+            <div class="kl-diag-grid kl-heading" aria-hidden="true">
+              <span>时间</span><span>事件</span><span style="justify-self:end">来源</span>
+            </div>
+            <div id="kl-diag-rows"></div>
+          </div>
+        </section>
+
+        <!-- Sub-tabs 2 & 3: Call Logs Browser -->
+        <div class="kl-paper" id="kl-browser">
+          <div class="kl-toolbar">
+            <div class="kl-field kl-host-field">
+              <i data-lucide="server" aria-hidden="true"></i>
+              <select id="kl-hosts" aria-label="按有调用记录的主机筛选"></select>
+              <svg class="kl-down" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </div>
+            <div class="kl-field kl-search">
+              <i data-lucide="search" aria-hidden="true"></i>
+              <input type="text" id="kl-query" aria-label="搜索日志" autocomplete="off" spellcheck="false" maxlength="160">
+              <button id="kl-clear" class="kl-clear" aria-label="清空关键词" hidden><i data-lucide="x" aria-hidden="true"></i></button>
+            </div>
+            <span class="kl-storage-chip" id="kl-storage-chip" title="与另一类日志分开独立存储"></span>
+            <button class="kl-small" id="kl-reset" hidden>清除筛选</button>
+          </div>
+          <div class="kl-grid kl-heading" aria-hidden="true">
+            <span></span>
+            <span class="kl-time">本地时间<i data-lucide="arrow-down" aria-hidden="true"></i></span>
+            <span class="kl-id-head" id="kl-id-heading">链路 ID</span>
+            <span>主机</span>
+            <span id="kl-column">执行命令</span>
+            <span id="kl-summary-heading" hidden>摘要</span>
+            <span>状态</span>
+            <span class="kl-duration">耗时</span>
+          </div>
+          <div class="kl-rows" id="kl-rows" aria-label="调用记录"></div>
+          <div class="kl-bottom">
+            <span id="kl-results" role="status"></span>
+            <nav class="kl-pager" aria-label="日志分页"></nav>
+          </div>
+        </div>
+
+        <!-- Single-Channel Trace Timeline -->
+        <section class="kl-paper" id="kl-trace" aria-label="链路追踪" hidden></section>
+      </div>
+
+      <!-- Redirect Preview: AI 设置 -->
+      <section class="kl-paper kl-redirect" id="kl-ai-redirect" hidden aria-label="AI 设置跳转说明">
+        <div class="kl-redirect-head">
+          <div class="kl-icon-tile"><i data-lucide="bot" aria-hidden="true"></i></div>
+          <div>
+            <h2>AI 设置 · 通道与策略</h2>
+            <p>内置工具执行通道、提权策略矩阵与模型配置仍保留在此处。操作审计日志已统一迁移至「设置 / 诊断中心 / AI 运维日志」，并独立落盘到 <code>logs/ai/</code>。</p>
+          </div>
+        </div>
+        <div class="kl-redirect-box">
+          <strong>统一链路追踪口径</strong>
+          <span>每条 AI 运维日志记录一个 <code>链路 ID</code>（内部对应当轮对话任务 <code>Turn.id</code>），可在诊断中心按链路回放同一次任务的全部工具与命令步骤。</span>
+        </div>
+        <div class="kl-redirect-actions">
+          <button type="button" class="kl-button kl-save" data-jump="ai">前往诊断中心 · AI 运维日志<i data-lucide="arrow-right" aria-hidden="true"></i></button>
+        </div>
+      </section>
+
+      <!-- Redirect Preview: MCP 服务 -->
+      <section class="kl-paper kl-redirect" id="kl-mcp-redirect" hidden aria-label="MCP 服务跳转说明">
+        <div class="kl-redirect-head">
+          <div class="kl-icon-tile"><i data-lucide="plug" aria-hidden="true"></i></div>
+          <div>
+            <h2>MCP 服务 · 服务与访问</h2>
+            <p>MCP 服务启停、客户端接入配置与授权模式仍保留在此处。调用日志已改为持久化并统一收口至「设置 / 诊断中心 / MCP 调用日志」，独立落盘到 <code>logs/mcp/</code>。</p>
+          </div>
+        </div>
+        <div class="kl-redirect-box">
+          <strong>统一链路追踪口径</strong>
+          <span>外部客户端每次 stdio 连接分配一个独立 <code>链路 ID</code>（内部对应 MCP 会话 ID，与 SSH <code>session_id</code> 区分），可在诊断中心按链路查看该连接内的全部工具调用。</span>
+        </div>
+        <div class="kl-redirect-actions">
+          <button type="button" class="kl-button kl-save" data-jump="mcp">前往诊断中心 · MCP 调用日志<i data-lucide="arrow-right" aria-hidden="true"></i></button>
+        </div>
+      </section>
+    </main>
+  </div>
+</section>
+
+<script>
+(() => {
+  const root = document.getElementById("kun-logs");
+  const $ = sel => root.querySelector(sel);
+  const all = sel => [...root.querySelectorAll(sel)];
+  const query = $("#kl-query"), hosts = $("#kl-hosts"), list = $("#kl-rows");
+  const form = $("#kl-policy"), days = $("#kl-days"), size = $("#kl-size");
+  const tracePanel = $("#kl-trace");
+  const defaults = {days:7, mb:20};
+  const perPage = 8;
+
+  const local = "本地终端", web = "prod-web-01", db = "prod-db-02", test = "staging-api", files = "files-01";
+  const codex = {client:"Codex", model:"GPT-6.3"};
+  const claude = {client:"Claude Code", model:"Claude Sonnet 4.5"};
+  const inspector = {client:"MCP Inspector", model:null};
+
+  // Unified single-channel traceId: AI uses Task ID (T-xxxxxx), MCP uses Session ID (S-xxxxxx).
+  const ai = [
+    ["T-8B42F1",codex,0,"15:58:08",web,"journalctl -u nginx --since '30 minutes ago' --no-pager | tail -n 80","成功",342,"nginx.service: Reloaded successfully.","deploy"],
+    ["T-8B42F1",codex,0,"15:57:49",web,"nginx -t","成功",54,"nginx: configuration file /etc/nginx/nginx.conf test is successful","deploy"],
+    ["T-8B42F1",codex,0,"15:57:30",web,"df -h / /var/log","成功",86,"/dev/vda1    80G    38G    42G    48%    /"],
+    ["T-2C906D",codex,0,"15:53:26",local,'du -sh "$HOME/Downloads" "$HOME/Documents"',"成功",1427,"3.6G  ~/Downloads    1.2G  ~/Documents"],
+    ["T-2C906D",codex,0,"15:38:33",local,'du -sh "$HOME/orca/projects/KunTerminal/target"',"成功",648,"5.4G    ~/orca/projects/KunTerminal/target"],
+    ["T-15E27B",codex,0,"15:48:32",db,"systemctl status postgresql --no-pager","失败",215,"postgresql.service · inactive (dead)","postgres"],
+    ["T-15E27B",codex,0,"15:48:11",db,"pg_isready -p 5432","失败",129,"localhost:5432 - no response","postgres"],
+    ["T-916DAC",claude,0,"14:25:06",test,"docker compose ps --all","成功",832,"api  running (healthy) · worker  running"],
+    ["T-70D2EA",codex,1,"19:42:53",db,"free -h && uptime","成功",142,"Mem: 16 GiB · available 8.4 GiB · load average 0.16, 0.25, 0.19"],
+    ["T-4E8A24",codex,1,"18:06:11",web,"tail -n 50 /var/log/nginx/error.log","失败",117,"无法读取 error.log，当前用户权限不足。"],
+    ["T-867B30",codex,1,"13:22:09",local,"git status --short","成功",45,"工作区没有变更。"],
+    ["T-215C9A",codex,2,"11:14:37",web,"nginx -v","成功",63,"nginx version: nginx/1.26.3"],
+    ["T-6AE980",claude,2,"10:05:28",test,"systemctl is-active api.service","成功",108,"active"],
+    ["T-5E50EC",codex,3,"19:32:15",db,"pg_isready -p 5432","成功",177,"localhost:5432 · accepting connections","postgres"],
+    ["T-A32461",codex,3,"10:18:58",local,"uname -m","成功",9,"arm64"],
+    ["T-4D2FFA",claude,4,"16:28:41",test,"docker compose logs --tail 30 api","成功",368,"api · 服务已启动，正在监听端口 8080。"],
+    ["T-83177A",codex,5,"12:51:40",web,"uptime","成功",55,"up 33 days · load average 0.18, 0.16, 0.23"],
+    // Legacy record written before traceId support: renders "—"
+    [null,codex,6,"09:15:25",db,"df -h /var/lib/postgresql","成功",99,"/dev/vdb1    500G    161G    339G    33%    /data"]
+  ];
+
+  const mcp = [
+    ["S-3E1D7A",codex,0,"15:57:42",web,"exec_command","成功",268,"查看 nginx 服务状态，命令正常结束，退出码 0。","执行命令"],
+    ["S-3E1D7A",codex,0,"15:57:37",web,"read_file","成功",159,"读取 /etc/nginx/nginx.conf 的前 100 行。","读取文件"],
+    ["S-3E1D7A",codex,0,"15:48:39",db,"check_server","超时",10000,"等待服务器响应超过 10 秒。","检查连接"],
+    ["S-3E1D7A",codex,0,"15:48:29",db,"open_session","成功",503,"已建立 SSH 会话。","打开会话"],
+    ["S-A72F30",claude,0,"15:54:13",files,"list_files","成功",125,"列出 /srv/releases 下的 14 个目录项。","列出文件"],
+    ["S-A72F30",claude,0,"15:40:15",files,"upload_file","已拒绝",23,"用户未批准上传 report.csv 到 /srv/reports。","上传文件"],
+    ["S-B40376",inspector,1,"20:12:24",null,"list_servers","成功",5,"已列出可用的服务器。","列出服务器"],
+    ["S-52ADCE",codex,1,"17:28:13",web,"exec_command","失败",203,"检查应用服务状态时命令返回非零退出码 3。","执行命令"],
+    ["S-803BA6",claude,1,"14:22:58",files,"read_file","成功",319,"读取 /srv/releases/VERSION。","读取文件"],
+    ["S-B5E303",codex,2,"18:12:15",db,"list_files","成功",128,"列出 /var/backups 下的 6 个目录项。","列出文件"],
+    ["S-7A5716",codex,3,"13:47:21",web,"check_server","成功",240,"连接测试通过。","检查连接"],
+    ["S-BD1C30",claude,4,"16:09:58",files,"open_session","已取消",780,"用户取消连接，未创建会话。","打开会话"],
+    ["S-319D54",codex,5,"11:15:44",db,"exec_command","成功",312,"检查 PostgreSQL 服务状态，退出码 0。","执行命令"],
+    ["S-AED2FA",codex,6,"10:48:23",web,"list_files","成功",113,"列出 /var/log/nginx 下的 7 个目录项。","列出文件"]
+  ];
+
+  const initialDiagEvents = [
+    {time:"2026-12-24 15:52:18", label:"SSH 会话保活重连成功", detail:"", sev:"ok", crash:false, src:"daemon"},
+    {time:"2026-12-24 15:48:39", label:"SSH 连接保活超时", detail:"prod-db-02", sev:"warn", crash:false, src:"daemon"},
+    {time:"2026-12-24 15:12:04", label:"SFTP 文件传输完成", detail:"4.2 MB", sev:"muted", crash:false, src:"desktop"},
+    {time:"2026-12-24 14:40:27", label:"SSH 连接已建立", detail:"prod-web-01", sev:"muted", crash:false, src:"daemon"},
+    {time:"2026-12-24 10:05:11", label:"桌面进程异常退出 (Panic)", detail:"ssh/session.rs:412", sev:"crit", crash:true, src:"desktop"},
+    {time:"2026-12-24 10:05:14", label:"应用启动", detail:"v1.0.20", sev:"ok", crash:false, src:"desktop"},
+    {time:"2026-12-24 10:05:14", label:"后台会话服务启动", detail:"IPC v1", sev:"ok", crash:false, src:"daemon"},
+    {time:"2026-12-23 22:18:45", label:"应用正常退出", detail:"", sev:"muted", crash:false, src:"desktop"}
+  ];
+
+  const logs = {};
+  for (const [kind, rows] of Object.entries({ai, mcp})) {
+    logs[kind] = rows.map(([traceId, caller, age, time, host, command, status, ms, note, extra], i) => {
+      const date = "12-" + String(24 - age).padStart(2, "0") + " " + time;
+      const duration = ms >= 1000 ? Number((ms / 1000).toFixed(2)) + " s" : ms + " ms";
+      const key = kind + "-" + i;
+      const metadata = [
+        ["本地时间", "2026-" + date],
+        kind === "ai" ? ["执行来源", "AI Copilot"] : ["工具名", command],
+        ["客户端", caller.client],
+        ["模型", caller.model || "未提供"],
+        ...(kind === "ai" && extra ? [["切换用户", extra]] : []),
+        ["耗时", ms + " ms"],
+        ["存储位置", kind === "ai" ? "logs/ai/" : "logs/mcp/"]
+      ];
+      const text = [traceId || "", host || "", command, status, duration, note, extra || "", ...metadata.map(p => p[1])].join(" ").toLowerCase();
+      return {kind, traceId, age, date, host, command, status, ms, duration, note, extra, key, metadata, text};
+    }).sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  let navPage = "diagnostics"; // "diagnostics" | "ai-settings" | "mcp-settings"
+  let source = "ai"; // "diag" | "ai" | "mcp"
+  let policy = {...defaults};
+  let traceView = null; // {kind, traceId, open, origin}
+  let diagEvents = initialDiagEvents.map(e => ({...e}));
+  let diagFilter = "all";
+  let diagConfirmClear = false;
+  let diagNoticeTimer = null;
+
+  const mapLabel = kind => kind === "ai" ? "任务 ID" : "会话 ID";
+  const storagePath = kind => kind === "ai" ? "logs/ai/" : "logs/mcp/";
+  const newView = kind => ({keyword:"", host:"", page:1, open:kind + "-0"});
+  const views = {ai:newView("ai"), mcp:newView("mcp")};
+  const current = () => views[source];
+  const kept = kind => logs[kind].filter(log => log.age < policy.days);
+  const valid = n => Number.isSafeInteger(n) && n > 0;
+  const escape = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const symbol = name => '<i data-lucide="' + name + '" aria-hidden="true"></i>';
+
+  const iconPaths = {
+    "settings":"M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z",
+    "square-terminal":"M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2Z M7 8l4 4-4 4m6 0h4",
+    "activity":"M2 12h5l3-9 5 18 3-9h4",
+    "plug":"M6 8h12v3a6 6 0 0 1-12 0Z M9 3v5m6-5v5m-3 9v4",
+    "sliders-horizontal":"M3 6h9m4 0h5M3 12h3m4 0h11M3 18h11m4 0h3 M12 4h4v4h-4Z M6 10h4v4H6Z M14 16h4v4h-4Z",
+    "hard-drive":"M2 13h20v6H2Z M2 13l4-9h12l4 9M6 16h.1m3 0h.1",
+    "folder":"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
+    "search":"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
+    "search-x":"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6M8 8l4 4m0-4-4 4",
+    "server":"M3 4h18v6H3Z M3 14h18v6H3Z M6 7h.1M6 17h.1",
+    "monitor":"M3 4h18v12H3Z M12 16v4m-4 0h8",
+    "chevron-left":"M15 6l-6 6 6 6",
+    "chevron-right":"M9 6l6 6-6 6",
+    "arrow-down":"M12 4v16m-6-6 6 6 6-6",
+    "arrow-right":"M5 12h14m-6-6 6 6-6 6",
+    "x":"M6 6l12 12m0-12L6 18",
+    "copy":"M9 9h12v12H9Z M15 6V3H3v12h3",
+    "check":"M4 12l5 5L20 6",
+    "text-select":"M5 4h14M12 4v16m-4 0h8",
+    "circle-check":"M8 12l3 3 5-6",
+    "circle-slash":"M5 19 19 5",
+    "circle-x":"M9 9l6 6m0-6-6 6",
+    "clock":"M12 7v5l3 2",
+    "bot":"M12 8V4H8 M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z M9 14h.01M15 14h.01M2 14h2M20 14h2",
+    "zap":"M13 2 3 14h7l-1 8 10-12h-7Z",
+    "info":"M12 16v-4m0-4h.01",
+    "shield-alert":"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z M12 8v4m0 4h.01",
+    "refresh-cw":"M21 12a9 9 0 1 1-2.6-6.4L21 8m0-5v5h-5",
+    "download":"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3",
+    "trash":"M3 6h18 M8 6V4h8v2 M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6 M10 11v6M14 11v6",
+    "inbox":"M22 12h-6l-2 3h-4l-2-3H2 M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.7 4H7.3a2 2 0 0 0-1.8 1.1Z"
+  };
+
+  function icons() {
+    for (const el of all("i[data-lucide]")) {
+      const name = el.dataset.lucide;
+      const circle = (name.startsWith("circle-") || name === "clock" || name === "info")
+        ? '<circle cx="12" cy="12" r="9.5"/>' : "";
+      if (iconPaths[name]) {
+        el.outerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + circle + '<path d="' + iconPaths[name] + '"/></svg>';
+      }
+    }
+  }
+
+  function highlight(text) {
+    if (!text) return "";
+    if (source === "diag") return escape(text);
+    const token = current().keyword.trim().toLowerCase();
+    if (!token) return escape(text);
+    let result = "", lower = text.toLowerCase(), last = 0, index;
+    while ((index = lower.indexOf(token, last)) !== -1) {
+      result += escape(text.slice(last, index)) + "<mark>" + escape(text.slice(index, index + token.length)) + "</mark>";
+      last = index + token.length;
+    }
+    return result + escape(text.slice(last));
+  }
+
+  function idInfo(id, kind) {
+    return '<span class="kl-idinfo">链路 ID<b>' + highlight(id) + '</b>' +
+      '<button class="kl-id-copy" data-copy="id" aria-label="复制链路 ID">' + symbol("copy") + '</button>' +
+      '<span class="kl-id-map">内部映射：' + mapLabel(kind) + '</span></span>';
+  }
+
+  function details(log, inTrace = false) {
+    const fields = log.metadata.map(([k, v]) => '<span>' + k + '<b>' + highlight(v) + '</b></span>').join("");
+    const code = log.kind === "ai"
+      ? '<div class="kl-codebox"><span class="kl-prompt" aria-hidden="true">$</span><code aria-label="完整命令">' + highlight(log.command) + '</code><button class="kl-copy" data-copy="' + log.key + '" aria-label="复制完整命令">' + symbol("copy") + '<span>复制</span></button></div>'
+      : "";
+    const label = log.kind === "mcp" ? "调用摘要" : (log.status === "成功" ? "输出预览" : "错误摘要");
+    let links = "";
+    if (!inTrace) {
+      if (log.traceId) {
+        const sameCount = kept(log.kind).filter(r => r.traceId === log.traceId).length;
+        const action = sameCount > 1 ? "查看同链路 " + sameCount + " 条记录" : "查看链路时间线";
+        links = '<div class="kl-lineage">' + idInfo(log.traceId, log.kind) +
+          '<button class="kl-follow" data-follow="' + log.key + '">' + action + symbol("chevron-right") + '</button></div>';
+      } else {
+        links = '<div class="kl-lineage"><span style="color:var(--kl-muted)">历史日志未记录链路 ID（无法自动关联时间线）</span></div>';
+      }
+    }
+    return '<div class="kl-detail" id="kl-detail-' + log.key + '"><div class="kl-metadata">' + fields + '</div>' + code +
+      '<div class="kl-detail-note"><span>' + label + '</span>' + highlight(log.note) + '</div>' + links + '</div>';
+  }
+
+  function status(log) {
+    const [tone, icon] = log.status === "成功"
+      ? ["success", "circle-check"]
+      : log.status === "失败"
+        ? ["failure", "circle-x"]
+        : ["denied", log.status === "超时" ? "clock" : "circle-slash"];
+    return {tone, html:'<span class="kl-status kl-' + tone + '">' + symbol(icon) + '<span>' + highlight(log.status) + '</span></span>'};
+  }
+
+  function row(log) {
+    const expanded = current().open === log.key;
+    const name = log.host || "—";
+    const hostIcon = log.host ? symbol(log.host === local ? "monitor" : "server") : "";
+    const command = source === "ai"
+      ? '<span class="kl-summary">' + highlight(log.command) + '</span>'
+      : '<span class="kl-tool">' + highlight(log.extra) + '</span><span class="kl-mcp-summary">' + highlight(log.note) + '</span>';
+    const traceCell = log.traceId
+      ? '<button class="kl-id" data-follow="' + log.key + '" title="内部对应' + mapLabel(source) + '，点击查看链路时间线" aria-label="查看链路 ' + log.traceId + ' 的记录">' + highlight(log.traceId) + '</button>'
+      : '<span class="kl-id-empty" title="历史日志未记录链路 ID">—</span>';
+    return '<div class="kl-entry' + (expanded ? ' kl-expanded' : '') + '">' +
+      '<div class="kl-grid kl-row">' +
+      '<button class="kl-arrow" data-log="' + log.key + '" aria-label="' + escape(log.date + ' ' + name + ' ' + (log.kind === "mcp" ? log.extra : log.command) + ' 明细') + '" aria-expanded="' + expanded + '"' + (expanded ? ' aria-controls="kl-detail-' + log.key + '"' : '') + '>' + symbol("chevron-right") + '</button>' +
+      '<span class="kl-time">' + highlight(log.date) + '</span>' +
+      traceCell +
+      '<span class="kl-host">' + hostIcon + '<span>' + highlight(name) + '</span></span>' +
+      command + status(log).html +
+      '<span class="kl-duration">' + highlight(log.duration) + '</span></div>' +
+      (expanded ? details(log, false) : "") + '</div>';
+  }
+
+  function renderTrace(anchor) {
+    const kind = anchor.kind;
+    const items = kept(kind)
+      .filter(r => r.traceId === anchor.traceId)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const issues = items.filter(r => r.status !== "成功").length;
+    const count = items.length + " 条记录 · " + (issues ? issues + " 条未成功" : "全部成功");
+    const badgeClass = kind === "mcp" ? "kl-channel-badge kl-badge-mcp" : "kl-channel-badge";
+    const badgeLabel = kind === "ai" ? "AI 运维 · 任务链路" : "MCP 调用 · 会话链路";
+    const steps = items.map((r, idx) => {
+      const open = traceView.open === r.key, result = status(r);
+      const title = r.kind === "ai" ? r.command : (r.extra + " · " + r.note);
+      return '<li class="kl-node' + (open ? ' kl-active' : '') + '">' +
+        '<button class="kl-step" data-step="' + r.key + '" aria-expanded="' + open + '">' +
+        '<span class="kl-timestamp">' + highlight(r.date) + '</span>' +
+        '<span class="kl-pin kl-' + result.tone + '" aria-hidden="true"></span>' +
+        '<span class="kl-step-text">' +
+        '<span class="kl-step-meta">' +
+        '<span class="kl-seq">#' + (idx + 1) + '</span>' +
+        '<span class="kl-kind' + (r.kind === "mcp" ? ' kl-kind-mcp' : '') + '">' + (r.kind === "ai" ? "AI 运维" : "MCP") + '</span>' +
+        '<strong>' + highlight(r.host || "—") + '</strong>' +
+        '</span>' +
+        '<span class="kl-step-label">' + highlight(title) + '</span></span>' +
+        result.html +
+        '<span class="kl-duration">' + r.duration + '</span>' +
+        symbol("chevron-right") + '</button>' +
+        (open ? details(r, true) : "") + '</li>';
+    }).join("");
+    tracePanel.innerHTML =
+      '<div class="kl-tracebar">' +
+      '<button id="kl-back" class="kl-small">' + symbol("chevron-left") + '返回日志</button>' +
+      '<span class="' + badgeClass + '">' + badgeLabel + ' · <code>' + storagePath(kind) + '</code></span></div>' +
+      '<div class="kl-tracehead">' +
+      idInfo(anchor.traceId, kind) +
+      '<span role="status">' + count + ' · 按时间正序</span></div>' +
+      '<ol class="kl-path">' + steps + '</ol>';
+  }
+
+  function showDiagNotice(msg) {
+    const el = $("#kl-diag-notice");
+    el.innerHTML = symbol("circle-check") + '<span>' + escape(msg) + '</span>';
+    el.hidden = false;
+    icons();
+    if (diagNoticeTimer) clearTimeout(diagNoticeTimer);
+    diagNoticeTimer = setTimeout(() => { el.hidden = true; }, 2200);
+  }
+
+  function renderDiag() {
+    const total = diagEvents.length;
+    const crashCount = diagEvents.filter(e => e.crash).length;
+    $("#kl-diag-count").textContent = total;
+    $("#kl-stat-events").textContent = total;
+    $("#kl-stat-anomaly").textContent = crashCount ? "含 " + crashCount + " 条异常" : "无异常记录";
+    $("#kl-diag-all-count").textContent = total;
+    $("#kl-diag-crash-count").textContent = crashCount;
+
+    all("[data-diag-filter]").forEach(btn => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.diagFilter === diagFilter));
+    });
+
+    const clearBtn = $("#kl-diag-clear");
+    clearBtn.hidden = total === 0;
+    clearBtn.classList.toggle("kl-danger", diagConfirmClear);
+    clearBtn.classList.toggle("kl-ghost-danger", !diagConfirmClear);
+    clearBtn.innerHTML = symbol("trash") + (diagConfirmClear ? "确认清空全部日志" : "清空日志");
+    $("#kl-diag-cancel-clear").hidden = !diagConfirmClear;
+    $("#kl-diag-restore").hidden = total > 0;
+
+    const shown = diagEvents.filter(e => diagFilter === "all" || e.crash);
+    const container = $("#kl-diag-rows");
+    if (!shown.length) {
+      const title = total === 0 ? "暂无诊断记录" : "暂无崩溃或异常退出记录";
+      const hint = total === 0 ? "进程启动、异常退出与连接事件会记录在这里。" : "切换到「全部事件」查看其他诊断记录。";
+      container.innerHTML = '<div class="kl-empty">' + symbol("inbox") + '<strong>' + title + '</strong><span>' + hint + '</span></div>';
+    } else {
+      container.innerHTML = shown.map(e =>
+        '<div class="kl-diag-grid kl-diag-row">' +
+        '<span class="kl-diag-time">' + escape(e.time) + '</span>' +
+        '<span class="kl-diag-event"><span class="kl-diag-dot kl-sev-' + e.sev + '" aria-hidden="true"></span>' +
+        '<span>' + escape(e.label) + '</span>' +
+        (e.detail ? '<span class="kl-diag-loc">' + escape(e.detail) + '</span>' : '') + '</span>' +
+        '<span class="kl-diag-src">' + escape(e.src) + '</span></div>'
+      ).join("");
+    }
+  }
+
+  function render() {
+    const pageTitle = navPage === "diagnostics" ? "诊断中心" : (navPage === "ai-settings" ? "AI 设置" : "MCP 服务");
+    $("#kl-crumb-page").textContent = pageTitle;
+    all("[data-nav]").forEach(btn => {
+      btn.setAttribute("aria-current", btn.dataset.nav === navPage ? "page" : "false");
+    });
+    $("#kl-diag-view").hidden = navPage !== "diagnostics";
+    $("#kl-ai-redirect").hidden = navPage !== "ai-settings";
+    $("#kl-mcp-redirect").hidden = navPage !== "mcp-settings";
+    if (navPage !== "diagnostics") {
+      icons();
+      return;
+    }
+
+    $("#kl-diag-count").textContent = diagEvents.length;
+    $("#kl-ai-count").textContent = kept("ai").length;
+    $("#kl-mcp-count").textContent = kept("mcp").length;
+    all("[data-source]").forEach(tab => {
+      tab.setAttribute("aria-selected", String(source === tab.dataset.source));
+    });
+
+    const isDiag = source === "diag";
+    $("#kl-policy-bar").hidden = isDiag;
+    if (isDiag) {
+      form.hidden = true;
+      $("#kl-edit").setAttribute("aria-expanded", "false");
+      $("#kl-diag-panel").hidden = false;
+      $("#kl-browser").hidden = true;
+      tracePanel.hidden = true;
+      renderDiag();
+      icons();
+      return;
+    }
+
+    $("#kl-diag-panel").hidden = true;
+    all(".kl-policy-info").forEach(el => {
+      el.innerHTML = '保留 <b>' + policy.days + '</b> 天 · 单文件 <b>' + policy.mb + '</b> MB';
+    });
+
+    const view = current(), records = kept(source);
+    const counts = new Map();
+    for (const r of records) if (r.host) counts.set(r.host, (counts.get(r.host) || 0) + 1);
+    if (!counts.has(view.host)) view.host = "";
+    hosts.replaceChildren(new Option("全部主机", ""));
+    counts.forEach((n, host) => hosts.add(new Option(host + "  (" + n + ")", host)));
+    hosts.value = view.host;
+    hosts.parentElement.classList.toggle("kl-chosen", !!view.host);
+    root.dataset.kind = source;
+
+    const anchor = traceView && kept(traceView.kind).find(r => r.traceId && r.traceId === traceView.traceId && r.key === traceView.open)
+      || (traceView && kept(traceView.kind).find(r => r.traceId && r.traceId === traceView.traceId));
+    tracePanel.hidden = !anchor;
+    $("#kl-browser").hidden = !!anchor;
+    if (anchor) {
+      list.replaceChildren();
+      renderTrace(anchor);
+      icons();
+      return;
+    }
+    traceView = null;
+    tracePanel.replaceChildren();
+
+    const headEl = $("#kl-id-heading");
+    headEl.textContent = "链路 ID";
+    headEl.title = source === "ai" ? "AI 运维内部对应任务 ID" : "MCP 内部对应会话 ID";
+    $("#kl-column").textContent = source === "ai" ? "执行命令" : "调用工具";
+    $("#kl-summary-heading").hidden = source !== "mcp";
+    query.placeholder = source === "ai" ? "搜索链路 ID (任务)、命令、主机或模型" : "搜索链路 ID (会话)、工具、主机或摘要";
+    $("#kl-storage-chip").innerHTML = symbol("folder") + '存储：<code>' + storagePath(source) + '</code>';
+    if (query.value !== view.keyword) query.value = view.keyword;
+    $("#kl-clear").hidden = !view.keyword;
+    const term = view.keyword.trim().toLowerCase();
+    $("#kl-reset").hidden = !term && !view.host;
+    const hits = records.filter(r => (!view.host || r.host === view.host) && r.text.includes(term));
+    const last = Math.max(1, Math.ceil(hits.length / perPage));
+    view.page = Math.min(last, Math.max(1, view.page));
+    const start = (view.page - 1) * perPage;
+    const slice = hits.slice(start, start + perPage);
+    list.innerHTML = slice.length
+      ? slice.map(row).join("")
+      : '<div class="kl-empty">' + symbol("search-x") + '<strong>未找到匹配的日志</strong><span>试试其他关键词或主机</span></div>';
+    $("#kl-results").textContent = (term || view.host ? "匹配 " : "共 ") + hits.length + " 条记录" + (last > 1 ? " · " + (start + 1) + "–" + (start + slice.length) + " 条" : "");
+    const pager = $(".kl-pager");
+    const pageButton = (page, content, label) =>
+      '<button data-page="' + page + '" aria-label="' + label + '"' + (page === view.page ? ' aria-current="page"' : '') + (page < 1 || page > last ? ' disabled' : '') + '>' + content + '</button>';
+    pager.hidden = last === 1;
+    pager.innerHTML = last === 1 ? "" :
+      pageButton(view.page - 1, symbol("chevron-left"), "上一页") +
+      Array.from({length:last}, (_, i) => pageButton(i + 1, i + 1, "第 " + (i + 1) + " 页")).join("") +
+      pageButton(view.page + 1, symbol("chevron-right"), "下一页");
+    icons();
+  }
+
+  function update(focus) {
+    render();
+    if (focus) $(focus)?.focus({preventScroll:true});
+  }
+
+  function filter() {
+    const view = current();
+    view.keyword = query.value;
+    view.host = hosts.value;
+    view.page = 1;
+    view.open = null;
+    const token = view.keyword.toLowerCase().trim();
+    if (token) {
+      const first = kept(source).find(r => (!view.host || r.host === view.host) && r.text.includes(token));
+      if (first && ![first.host, first.status, first.date, first.duration, first.traceId, source === "ai" ? first.command : first.extra].some(v => v?.toLowerCase().includes(token))) {
+        view.open = first.key;
+      }
+    }
+    update();
+  }
+
+  function reset() {
+    query.value = "";
+    hosts.value = "";
+    filter();
+    query.focus({preventScroll:true});
+  }
+
+  function backToLogs() {
+    const key = traceView?.origin;
+    traceView = null;
+    update();
+    all(".kl-id").find(el => el.dataset.follow === key)?.focus({preventScroll:true});
+  }
+
+  // Navigation events
+  all("[data-nav]").forEach(btn => {
+    btn.onclick = () => {
+      navPage = btn.dataset.nav;
+      traceView = null;
+      diagConfirmClear = false;
+      update();
+    };
+  });
+  all("[data-jump]").forEach(btn => {
+    btn.onclick = () => {
+      navPage = "diagnostics";
+      source = btn.dataset.jump;
+      traceView = null;
+      update();
+    };
+  });
+  all("[data-source]").forEach(tab => {
+    tab.onclick = () => {
+      source = tab.dataset.source;
+      traceView = null;
+      diagConfirmClear = false;
+      update();
+    };
+  });
+
+  // Search / filter / pagination
+  query.addEventListener("input", filter);
+  hosts.addEventListener("change", filter);
+  $("#kl-clear").onclick = () => { query.value = ""; filter(); query.focus({preventScroll:true}); };
+  $("#kl-reset").onclick = reset;
+  $(".kl-pager").onclick = e => {
+    const btn = e.target.closest("[data-page]");
+    if (!btn || btn.disabled) return;
+    current().page = Number(btn.dataset.page);
+    current().open = null;
+    update('[aria-current="page"]');
+  };
+
+  // Diagnostics actions
+  all("[data-diag-filter]").forEach(btn => {
+    btn.onclick = () => {
+      diagFilter = btn.dataset.diagFilter;
+      diagConfirmClear = false;
+      update();
+    };
+  });
+  $("#kl-diag-refresh").onclick = () => { diagConfirmClear = false; showDiagNotice("已刷新诊断事件"); renderDiag(); icons(); };
+  $("#kl-diag-copy").onclick = async () => {
+    const text = diagEvents.map(e => e.time + "  [" + e.src + "] " + e.label + (e.detail ? " " + e.detail : "")).join("\n");
+    try { await navigator.clipboard.writeText(text); } catch {}
+    showDiagNotice("诊断报告已复制");
+  };
+  $("#kl-diag-export").onclick = () => showDiagNotice("已生成演示诊断报告（KunTerminal-diagnostics.txt）");
+  $("#kl-diag-clear").onclick = () => {
+    if (!diagConfirmClear) {
+      diagConfirmClear = true;
+      renderDiag(); icons();
+      return;
+    }
+    diagEvents = [];
+    diagConfirmClear = false;
+    diagFilter = "all";
+    showDiagNotice("诊断日志已清空");
+    renderDiag(); icons();
+  };
+  $("#kl-diag-cancel-clear").onclick = () => { diagConfirmClear = false; renderDiag(); icons(); };
+  $("#kl-diag-restore").onclick = () => {
+    diagEvents = initialDiagEvents.map(e => ({...e}));
+    diagFilter = "all";
+    showDiagNotice("已恢复示例记录");
+    renderDiag(); icons();
+  };
+
+  // Log list & trace timeline interactions
+  list.onclick = tracePanel.onclick = async e => {
+    if (e.target.closest("#kl-back")) { backToLogs(); return; }
+    const follow = e.target.closest("[data-follow]");
+    if (follow) {
+      const key = follow.dataset.follow;
+      const rec = kept(source).find(r => r.key === key);
+      if (rec && rec.traceId) {
+        traceView = {kind:rec.kind, traceId:rec.traceId, open:key, origin:key};
+        update("#kl-back");
+      }
+      return;
+    }
+    const step = e.target.closest("[data-step]");
+    if (step) {
+      const key = step.dataset.step;
+      traceView.open = traceView.open === key ? null : key;
+      update('[data-step="' + key + '"]');
+      return;
+    }
+    const copy = e.target.closest("[data-copy]");
+    if (copy) {
+      const code = copy.previousElementSibling;
+      const previous = copy.innerHTML;
+      let copied = false;
+      try { await navigator.clipboard.writeText(code.textContent); copied = true; }
+      catch {
+        const range = document.createRange(); range.selectNodeContents(code);
+        const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+        try { copied = document.execCommand("copy"); } catch {}
+        if (copied) selection.removeAllRanges();
+      }
+      copy.innerHTML = symbol(copied ? "check" : "text-select") + (copy.dataset.copy === "id" ? "" : "<span>" + (copied ? "已复制" : "已选中") + "</span>");
+      icons();
+      setTimeout(() => { copy.innerHTML = previous; icons(); }, 1600);
+      return;
+    }
+    const button = e.target.closest("[data-log]");
+    if (!button) return;
+    const key = button.dataset.log;
+    current().open = current().open === key ? null : key;
+    update('[data-log="' + key + '"]');
+  };
+
+  // Retention policy
+  function advice() {
+    const d = days.valueAsNumber, m = size.valueAsNumber;
+    $("#kl-error").hidden = true;
+    $("#kl-advice").textContent = valid(d) && valid(m)
+      ? "将分别清理 logs/ai/ 与 logs/mcp/ 中超过 " + d + " 天的日志；各自单文件超过 " + m + " MB 时自动滚动新建文件。"
+      : "保留天数与单文件大小均需填写正整数。";
+  }
+  function draft(values) {
+    if (days.valueAsNumber !== values.days) days.value = values.days;
+    if (size.valueAsNumber !== values.mb) size.value = values.mb;
+    advice();
+  }
+  function edit(open) {
+    form.hidden = !open;
+    $("#kl-edit").setAttribute("aria-expanded", String(open));
+    if (open) { draft(policy); days.focus({preventScroll:true}); days.select(); }
+    else $("#kl-edit").focus({preventScroll:true});
+  }
+  $("#kl-edit").onclick = () => edit(form.hidden);
+  $("#kl-cancel").onclick = () => edit(false);
+  $("#kl-default").onclick = () => draft(defaults);
+  form.oninput = advice;
+  form.onsubmit = e => {
+    e.preventDefault();
+    const invalid = [days, size].find(el => !valid(el.valueAsNumber) || !el.validity.valid);
+    if (invalid) {
+      const error = $("#kl-error");
+      error.hidden = false;
+      error.textContent = (invalid === days ? "保留时长" : "单文件大小上限") + "必须是大于 0 的整数。";
+      invalid.focus({preventScroll:true});
+      return;
+    }
+    policy = {days:days.valueAsNumber, mb:size.valueAsNumber};
+    edit(false);
+    update();
+  };
+
+  // Keyboard Escape
+  root.onkeydown = e => {
+    if (e.key !== "Escape") return;
+    if (!form.hidden) edit(false);
+    else if (traceView) backToLogs();
+    else if (navPage === "diagnostics" && source !== "diag" && e.target === query && query.value) { query.value = ""; filter(); }
+    else if (navPage === "diagnostics" && source !== "diag" && current().open) {
+      const key = current().open;
+      current().open = null;
+      update('[data-log="' + key + '"]');
+    }
+  };
+
+  render();
+})();
+</script>
+</body>
+</html>

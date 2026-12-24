@@ -16,7 +16,6 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, PathPromptOptions, PromptLevel, Role,
@@ -689,7 +688,7 @@ pub(crate) fn render_ai_settings(
                 )
                 .child(underline_tab(
                     "ai-settings-audit",
-                    tr("通道与审计").to_owned(),
+                    tr("通道与策略").to_owned(),
                     form.show_audit,
                     &app,
                     theme,
@@ -1917,10 +1916,9 @@ fn render_assets(
         .into_any_element()
 }
 
-const AUDIT_TIME_WIDTH: f32 = 136.0;
-
 // Parse the offset before formatting. Cutting off the suffix turns a UTC
 // instant into a misleading wall clock time and loses day rollovers.
+#[cfg(test)]
 fn local_audit_time(raw: &str, zone: &jiff::tz::TimeZone) -> String {
     raw.trim()
         .parse::<jiff::Timestamp>()
@@ -1938,7 +1936,6 @@ fn render_channel_and_audit(
     app: &WeakEntity<KunTerminalApp>,
     theme: &KunTheme,
 ) -> AnyElement {
-    let audits = &info.state.ai_audit_records;
     let matrix = [
         (
             tr("常规只读探测（df / ps / read_file）"),
@@ -2040,170 +2037,38 @@ fn render_channel_and_audit(
                 }),
         );
 
-    let mut audit_header = div()
-        .id("ai-audit-card-header")
-        .test_support()
-        .flex_shrink_0()
-        .px(px(14.0))
-        .pt(px(12.0))
-        .pb(px(8.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .border_b_1()
-        .border_color(theme.line_soft)
-        .child(
-            section_header(tr("最近 AI 运维审计记录"), IconName::Activity, theme).when(
-                !audits.is_empty(),
-                |el| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.0))
-                            .text_color(theme.secondary_text())
-                            .child(format!("{} {}", audits.len(), tr("条记录"))),
-                    )
-                },
-            ),
-        );
-    if !audits.is_empty() {
-        audit_header = audit_header.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .text_size(px(10.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.secondary_text())
-                .child(
-                    div()
-                        .w(px(AUDIT_TIME_WIDTH))
-                        .flex_shrink_0()
-                        .child(tr("本地时间")),
-                )
-                .child(div().w(px(96.0)).flex_shrink_0().child(tr("主机")))
-                .child(div().flex_1().min_w_0().child(tr("执行命令")))
-                .child(div().w(px(64.0)).flex_shrink_0().text_right().child(tr("耗时"))),
-        );
-    }
-
-    let mut audit_card = card_frame(theme)
+    let open_logs_app = app.clone();
+    let audit_card = card_frame(theme)
         .id("ai-audit-card")
         .test_support()
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .child(audit_header);
-
-    if audits.is_empty() {
-        audit_card = audit_card.child(
+        .flex_shrink_0()
+        .p(px(14.0))
+        .gap(px(8.0))
+        .child(
+            section_header(tr("AI 运维调用日志"), IconName::Activity, theme).child(
+                compact_button("ai-open-call-logs", tr("前往诊断中心 · AI 运维日志"))
+                    .primary()
+                    .icon(IconName::ArrowRight)
+                    .on_click(move |_, window, cx| {
+                        let _ = open_logs_app.update(cx, |app, cx| {
+                            app.open_diagnostics_tab(
+                                crate::app::diagnostics::DiagnosticsTab::AiLogs,
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
+            ),
+        )
+        .child(
             div()
-                .flex_1()
-                .min_h_0()
-                .p(px(16.0))
-                .flex()
-                .items_center()
-                .justify_center()
                 .text_xs()
+                .whitespace_normal()
                 .text_color(theme.secondary_text())
-                .child(tr("暂无审计记录。AI 通过后台通道或终端执行的操作将自动汇总于此。")),
+                .child(tr(
+                    "AI 运维操作日志已独立落盘至 logs/ai/，并统一收口至「设置 / 诊断中心 / AI 运维日志」。每条记录以「链路 ID」关联当轮对话任务，支持按主机筛选与时间线回放。",
+                )),
         );
-    } else {
-        let row_hover = theme.surface_hover;
-        let mut rows = div()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .px(px(8.0))
-            .py(px(6.0))
-            .flex()
-            .flex_col()
-            .gap(px(2.0));
-        let local_zone = jiff::tz::TimeZone::system();
-        for (idx, rec) in audits.iter().rev().take(200).enumerate() {
-            let cmd = rec["command"].as_str().unwrap_or_default().to_owned();
-            let host = rec["host"].as_str().unwrap_or("-").to_owned();
-            let switched = rec["switchedUser"].as_str().map(str::to_owned);
-            let created_at = rec["createdAt"].as_str().unwrap_or_default();
-            let ts = local_audit_time(created_at, &local_zone);
-            let ms = rec["durationMs"].as_u64();
-            rows = rows.child(
-                div()
-                    .id(SharedString::from(format!("ai-audit-row-{idx}")))
-                    .test_support()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .px(px(6.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .when(idx > 0, |el| {
-                        el.border_t_1().border_color(theme.line_soft)
-                    })
-                    .hover(move |style| style.bg(row_hover))
-                    .text_xs()
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("ai-audit-time-{idx}")))
-                            .w(px(AUDIT_TIME_WIDTH))
-                            .flex_shrink_0()
-                            .font_family("monospace")
-                            .text_size(px(11.0))
-                            .text_color(theme.secondary_text())
-                            .whitespace_nowrap()
-                            .aria_label(ts.clone())
-                            .when(!created_at.is_empty(), |el| {
-                                let original = created_at.to_owned();
-                                el.tooltip(move |window, cx| {
-                                    Tooltip::new(original.clone()).build(window, cx)
-                                })
-                            })
-                            .child(ts)
-                            .test_support(),
-                    )
-                    .child(
-                        div()
-                            .w(px(96.0))
-                            .flex_shrink_0()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(host),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_family("monospace")
-                            .truncate()
-                            .child(cmd),
-                    )
-                    .when_some(switched, |el, user| {
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .bg(theme.warning_soft)
-                                .text_color(theme.warning_text())
-                                .text_size(px(10.0))
-                                .child(format!("→ {user}")),
-                        )
-                    })
-                    .child(
-                        div()
-                            .w(px(64.0))
-                            .flex_shrink_0()
-                            .text_right()
-                            .text_size(px(10.5))
-                            .text_color(theme.secondary_text())
-                            .child(ms.map(|v| format!("{v} ms")).unwrap_or_default()),
-                    ),
-            );
-        }
-        audit_card = audit_card.child(rows.overflow_y_scrollbar().id("ai-audit-list-scroll"));
-    }
 
     div()
         .id("ai-audit-view")

@@ -228,6 +228,8 @@ impl AiPanel {
             exec.tool_cancel = Some(cancel);
             exec.tool_abort = Some(job.abort_handle());
         }
+        let store = Self::audit_store(cx);
+        let (client, model) = Self::audit_caller(cx);
         let scope = scope.to_owned();
         cx.spawn(async move |this, cx| {
             let result = match job.await {
@@ -237,12 +239,17 @@ impl AiPanel {
             };
             // Keep file contents and the proposed diff out of the audit log.
             Self::record_tool_audit(
+                &store,
+                turn,
                 &host,
                 &command,
                 "",
                 matches!(result, WritePreview::Ready(_)),
+                false,
                 user.as_deref(),
                 started.elapsed().as_millis() as u64,
+                client,
+                model,
             );
             let _ = this.update(cx, |panel, cx| {
                 if let Some(pending) = panel.pending_for_scope(&scope, id) {

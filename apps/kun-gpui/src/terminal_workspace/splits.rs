@@ -524,9 +524,6 @@ impl TerminalWorkspace {
             tab.focused_pane_id = next;
         }
         self.zoomed_panes.remove(&tab_id);
-        if self.has_active_ssh_pane(cx) {
-            self.port_forwards.clear_selected_connection();
-        }
         self.focus_active_terminal(window, cx);
         cx.notify();
     }
@@ -563,9 +560,6 @@ impl TerminalWorkspace {
         };
         if tab.focused_pane_id != pane_id {
             tab.focused_pane_id = pane_id.to_owned();
-        }
-        if self.has_active_ssh_pane(cx) {
-            self.port_forwards.clear_selected_connection();
         }
         cx.notify();
     }
@@ -653,9 +647,6 @@ impl TerminalWorkspace {
         self.remove_pane(pane_id, cx);
         self.register_pane(new_pane_id, entity, window, cx);
         self.split_drop_target = None;
-        if self.has_active_ssh_pane(cx) {
-            self.port_forwards.clear_selected_connection();
-        }
         window.focus(&focus, cx);
         self.emit_log(
             "info",
@@ -1934,9 +1925,6 @@ impl TerminalWorkspace {
                                 && let Some(tab) = this.tabs.iter_mut().find(|t| t.id == active_id)
                             {
                                 tab.focused_pane_id = pane_id_focus.clone();
-                                if this.has_active_ssh_pane(cx) {
-                                    this.port_forwards.clear_selected_connection();
-                                }
                                 this.focus_active_terminal(window, cx);
                                 cx.notify();
                             }

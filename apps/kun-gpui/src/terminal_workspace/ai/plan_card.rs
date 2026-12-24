@@ -198,6 +198,7 @@ impl AiPanel {
         }) else {
             return;
         };
+        let ok = result.is_ok();
         let output = match result {
             Ok(capture) => format!(
                 "Exit {}\n{}",
@@ -207,7 +208,6 @@ impl AiPanel {
             Err(err) => redact(&err),
         };
         let cmd = plan.steps[index].proposal.command.clone();
-        let session = plan.session.clone();
         plan.steps[index].result = Some(output.clone());
         plan.advance();
         if steering && plan.pending() {
@@ -215,19 +215,22 @@ impl AiPanel {
         }
         let still_pending = plan.pending();
 
-        let record = json!({
-            "id": Uuid::new_v4().to_string(),
-            "sessionId": session,
-            "action": "command",
-            "command": redact(&cmd),
-            "output": output,
-            "createdAt": jiff::Timestamp::now().to_string(),
-        });
-        if let Err(err) = ConfigStore::default_store()
-            .update_ai_records(AiCollection::Audit, |records| records.push(record))
-        {
-            self.copilot.error = Some(ai_error(err.to_string(), cx));
-        }
+        let store = Self::audit_store(cx);
+        let (client, model) = Self::audit_caller(cx);
+        let host_name = self.host.title.clone();
+        Self::record_tool_audit(
+            &store,
+            turn_id,
+            &host_name,
+            &cmd,
+            &output,
+            ok,
+            false,
+            None,
+            0,
+            client,
+            model,
+        );
         if self.copilot.active_scope == scope {
             let scroll = &self.copilot.scroll.handle;
             if still_pending && scroll.max_offset().y + scroll.offset().y <= px(24.0) {

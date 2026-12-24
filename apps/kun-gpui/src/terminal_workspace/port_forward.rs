@@ -80,7 +80,7 @@ pub(super) struct PortForwardModal {
 pub(super) struct PortForwardPanel {
     rules: Vec<PortForwardRule>,
     rules_scroll: PanelScroll,
-    selected_connection_id: Option<String>,
+    local_selection: Option<String>,
     detected: HashMap<String, DetectedServices>,
     suggested_ports: HashMap<(String, String), u16>,
     starting: HashSet<(String, String)>,
@@ -103,7 +103,7 @@ impl PortForwardPanel {
         Self {
             rules: Vec::new(),
             rules_scroll: PanelScroll::default(),
-            selected_connection_id: None,
+            local_selection: None,
             detected: HashMap::new(),
             suggested_ports: HashMap::new(),
             starting: HashSet::new(),
@@ -113,10 +113,13 @@ impl PortForwardPanel {
             conn_search,
         }
     }
+}
 
-    pub(super) fn clear_selected_connection(&mut self) {
-        self.selected_connection_id = None;
-    }
+struct ForwardTarget {
+    connection: Connection,
+    is_live: bool,
+    // Only local terminals can choose a different SSH profile.
+    choices: Vec<Connection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,7 +127,6 @@ struct ConnectionPickerItem {
     id: String,
     name: String,
     address: String,
-    is_active_pane: bool,
     is_live: bool,
     rule_count: usize,
     running_count: usize,
@@ -279,7 +281,6 @@ fn connection_address(conn: &Connection) -> String {
 
 fn build_connection_picker_items(
     connections: &[Connection],
-    active_pane_conn_id: Option<&str>,
     live_ids: &HashSet<String>,
     rule_counts: &HashMap<String, (usize, usize)>,
     query: &str,
@@ -304,7 +305,6 @@ fn build_connection_picker_items(
             {
                 return None;
             }
-            let is_active_pane = active_pane_conn_id == Some(conn.id.as_str());
             let is_live = live_ids.contains(&conn.id);
             let (rule_count, running_count) = rule_counts.get(&conn.id).copied().unwrap_or((0, 0));
             Some((
@@ -316,7 +316,6 @@ fn build_connection_picker_items(
                     id: conn.id.clone(),
                     name,
                     address,
-                    is_active_pane,
                     is_live,
                     rule_count,
                     running_count,
@@ -328,7 +327,6 @@ fn build_connection_picker_items(
     indexed.sort_by(
         |(idx_a, pin_a, fav_a, rec_a, item_a), (idx_b, pin_b, fav_b, rec_b, item_b)| {
             (
-                !item_a.is_active_pane,
                 !item_a.is_live,
                 item_a.rule_count == 0,
                 !*pin_a,
@@ -337,7 +335,6 @@ fn build_connection_picker_items(
                 idx_a,
             )
                 .cmp(&(
-                    !item_b.is_active_pane,
                     !item_b.is_live,
                     item_b.rule_count == 0,
                     !*pin_b,
@@ -436,8 +433,8 @@ impl TerminalWorkspace {
             .starting
             .retain(|(_, cid)| cid != connection_id);
         self.port_forwards.detected.remove(connection_id);
-        if self.port_forwards.selected_connection_id.as_deref() == Some(connection_id) {
-            self.port_forwards.selected_connection_id = None;
+        if self.port_forwards.local_selection.as_deref() == Some(connection_id) {
+            self.port_forwards.local_selection = None;
         }
         if let Some(modal) = &self.port_forwards.modal
             && modal.scope == PortForwardScope::Private
@@ -581,15 +578,6 @@ impl TerminalWorkspace {
             })
     }
 
-    fn active_ssh_pane_connection_id(&self, cx: &App) -> Option<(String, bool)> {
-        let pane = self.focused_pane_entity()?.read(cx);
-        let conn_id = pane.connection_id.as_ref().filter(|id| !id.is_empty())?;
-        Some((
-            conn_id.clone(),
-            pane.status == TerminalSessionStatus::Active,
-        ))
-    }
-
     fn is_connection_live_in_workspace(&self, conn_id: &str, cx: &App) -> bool {
         self.panes.values().any(|pane| {
             let view = pane.read(cx);
@@ -598,44 +586,52 @@ impl TerminalWorkspace {
         })
     }
 
-    pub(super) fn has_active_ssh_pane(&self, cx: &App) -> bool {
-        self.active_ssh_pane_connection_id(cx).is_some()
-    }
+    fn active_target_connection(&self, cx: &App) -> Result<ForwardTarget, &'static str> {
+        if let Some(pane) = self.focused_pane_entity()
+            && let view = pane.read(cx)
+            && let Some(id) = view.connection_id.as_deref()
+        {
+            // Never fall back to another profile when the SSH pane's target disappears.
+            // Restored offline placeholders have no original endpoint to compare.
+            let session = self
+                .recovery
+                .session(&view.pane_id)
+                .filter(|s| !s.host.is_empty());
+            let connection = self
+                .app
+                .read_with(cx, |app, _| app.saved_ssh_connection(id))
+                .ok()
+                .flatten()
+                .filter(|conn| session.is_none_or(|s| super::files::same_server(s, conn)))
+                .ok_or("SSH 连接配置已移除或目标已更改，请重新连接。")?;
+            return Ok(ForwardTarget {
+                connection,
+                is_live: view.status == TerminalSessionStatus::Active,
+                choices: Vec::new(),
+            });
+        }
 
-    fn active_target_connection(&self, cx: &App) -> Option<(Connection, bool, bool)> {
-        let connections = self
+        let choices = self
             .app
             .read_with(cx, |app, _| app.saved_ssh_connections())
             .unwrap_or_default();
-        if connections.is_empty() {
-            return None;
-        }
-        let pane_conn = self.active_ssh_pane_connection_id(cx);
-
-        if let Some(selected_id) = self.port_forwards.selected_connection_id.as_deref()
-            && let Some(conn) = connections.iter().find(|c| c.id == selected_id).cloned()
-        {
-            let is_live = pane_conn
-                .as_ref()
-                .is_some_and(|(id, live)| id == &conn.id && *live)
-                || self.is_connection_live_in_workspace(&conn.id, cx);
-            let from_pane = pane_conn.as_ref().is_some_and(|(id, _)| id == &conn.id);
-            return Some((conn, is_live, from_pane));
-        }
-
-        if let Some((conn_id, is_live)) = pane_conn
-            && let Some(conn) = connections.iter().find(|c| c.id == conn_id).cloned()
-        {
-            return Some((conn, is_live, true));
-        }
-
-        let chosen = connections
+        let selected = self.port_forwards.local_selection.as_deref();
+        let connection = choices
             .iter()
-            .find(|c| self.is_connection_live_in_workspace(&c.id, cx))
-            .unwrap_or(&connections[0])
+            .find(|c| Some(c.id.as_str()) == selected)
+            .or_else(|| {
+                choices
+                    .iter()
+                    .find(|c| self.is_connection_live_in_workspace(&c.id, cx))
+            })
+            .or_else(|| choices.first())
+            .ok_or("请先在连接管理中添加 SSH 服务器")?
             .clone();
-        let is_live = self.is_connection_live_in_workspace(&chosen.id, cx);
-        Some((chosen, is_live, false))
+        Ok(ForwardTarget {
+            is_live: self.is_connection_live_in_workspace(&connection.id, cx),
+            connection,
+            choices,
+        })
     }
 
     fn persist_port_forwards(
@@ -748,11 +744,9 @@ impl TerminalWorkspace {
                 if ws.forwards_visible()
                     && manual_scroll_offset == Some(ws.port_forwards.rules_scroll.handle.offset().y)
                     && ws.port_forwards.pending_delete.is_none()
-                    && ws
-                        .active_target_connection(cx)
-                        .is_some_and(|(target, _, _)| {
-                            target.id == conn_id && rule.applies_to(&target)
-                        })
+                    && ws.active_target_connection(cx).is_ok_and(|target| {
+                        target.connection.id == conn_id && rule.applies_to(&target.connection)
+                    })
                 {
                     ws.port_forwards.rules_scroll.request(rule_id.clone());
                 }
@@ -1988,7 +1982,7 @@ impl TerminalWorkspace {
         if self.forwards_visible()
             && self
                 .active_target_connection(cx)
-                .is_some_and(|(conn, _, _)| rule.applies_to(&conn))
+                .is_ok_and(|target| rule.applies_to(&target.connection))
         {
             self.port_forwards.rules_scroll.request(rule_id);
         }
@@ -2192,80 +2186,64 @@ impl TerminalWorkspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let target = self.active_target_connection(cx);
-        let connections = self
-            .app
-            .read_with(cx, |app, _| app.saved_ssh_connections())
-            .unwrap_or_default();
         let manager = port_forward_manager(cx);
-        let resolved_rules: Vec<ResolvedConnectionRule> = if let Some((conn, _, _)) = &target {
-            resolve_rules_for_connection(&self.port_forwards.rules, conn)
-        } else {
-            Vec::new()
-        };
-        let detected_entries = target
-            .as_ref()
-            .and_then(|(conn, _, _)| self.port_forwards.detected.get(&conn.id))
-            .map(|entries| entries.services.as_slice())
-            .unwrap_or_default();
-
-        let rule_count = resolved_rules.len();
-        let workspace = cx.weak_entity();
-        let active_pane_conn_id = self.active_ssh_pane_connection_id(cx).map(|(id, _)| id);
-        let live_ids: HashSet<String> = connections
-            .iter()
-            .filter(|c| self.is_connection_live_in_workspace(&c.id, cx))
-            .map(|c| c.id.clone())
-            .collect();
-        let mut rule_counts: HashMap<String, (usize, usize)> = HashMap::new();
-        for conn in &connections {
-            let resolved = resolve_rules_for_connection(&self.port_forwards.rules, conn);
-            let total = resolved.len();
-            let running = resolved
-                .iter()
-                .filter(|item| {
-                    item.overridden_by.is_none()
-                        && manager
-                            .as_ref()
-                            .and_then(|mgr| mgr.snapshot_for(&item.rule.id, &conn.id))
-                            .is_some_and(|snap| snap.status == PortForwardStatus::Running)
-                })
-                .count();
-            if total > 0 || running > 0 {
-                rule_counts.insert(conn.id.clone(), (total, running));
-            }
-        }
-
-        let conn_strip = match &target {
-            Some((conn, is_live, _from_pane)) => {
-                let conn_dot = if *is_live {
+        let (target, conn_strip) = match self.active_target_connection(cx) {
+            Ok(ForwardTarget {
+                connection: conn,
+                is_live,
+                choices: list,
+            }) => {
+                let conn_dot = if is_live {
                     PortForwardStatus::Running
                 } else {
                     PortForwardStatus::Stopped
                 };
-                let conn_name = connection_display_name(conn);
-                let conn_addr = connection_address(conn);
+                let conn_name = connection_display_name(&conn);
+                let conn_addr = connection_address(&conn);
                 let jump_tip = self
                     .app
                     .read_with(cx, |app, _| app.resolved_jump_tooltip(&conn.id))
                     .ok()
                     .flatten();
-                if connections.len() > 1 {
+                let strip = if list.len() > 1 {
+                    let live_set: HashSet<String> = list
+                        .iter()
+                        .filter(|c| self.is_connection_live_in_workspace(&c.id, cx))
+                        .map(|c| c.id.clone())
+                        .collect();
+                    let mut counts_map: HashMap<String, (usize, usize)> = HashMap::new();
+                    for conn in &list {
+                        let resolved =
+                            resolve_rules_for_connection(&self.port_forwards.rules, conn);
+                        let total = resolved.len();
+                        let running = resolved
+                            .iter()
+                            .filter(|item| {
+                                item.overridden_by.is_none()
+                                    && manager
+                                        .as_ref()
+                                        .and_then(|mgr| mgr.snapshot_for(&item.rule.id, &conn.id))
+                                        .is_some_and(|snap| {
+                                            snap.status == PortForwardStatus::Running
+                                        })
+                            })
+                            .count();
+                        if total > 0 || running > 0 {
+                            counts_map.insert(conn.id.clone(), (total, running));
+                        }
+                    }
+
                     let trigger_theme = theme.clone();
                     let trigger_dot = conn_dot.clone();
                     let trigger_name = conn_name.clone();
                     let trigger_addr = conn_addr.clone();
                     let trigger_jump = jump_tip.clone();
                     let panel_theme = theme.clone();
-                    let ws = workspace.clone();
+                    let ws = cx.weak_entity();
                     let search = self.port_forwards.conn_search.clone();
                     let reset_search = search.clone();
                     let search_focus = search.read(cx).focus_handle(cx);
-                    let list = connections.clone();
                     let selected_id = conn.id.clone();
-                    let active_pane_id = active_pane_conn_id.clone();
-                    let live_set = live_ids.clone();
-                    let counts_map = rule_counts.clone();
                     let viewport = window.viewport_size();
                     let titlebar = if cfg!(target_os = "macos") && !window.is_fullscreen() {
                         38.0
@@ -2298,6 +2276,7 @@ impl TerminalWorkspace {
                         .trigger_with(move |open, _, _| {
                             div()
                                 .id("pf-conn-trigger")
+                                .test_support()
                                 .w_full()
                                 .min_h(px(36.0))
                                 .px(px(10.0))
@@ -2384,7 +2363,6 @@ impl TerminalWorkspace {
                             let query = search.read(cx).value().trim().to_owned();
                             let items = build_connection_picker_items(
                                 &list,
-                                active_pane_id.as_deref(),
                                 &live_set,
                                 &counts_map,
                                 &query,
@@ -2451,7 +2429,6 @@ impl TerminalWorkspace {
                                     let row_id = item.id.clone();
                                     let pop_click = popover.clone();
                                     let ws_click = ws.clone();
-                                    let active_pane_click = active_pane_id.clone();
                                     let row_dot = if item.is_live {
                                         PortForwardStatus::Running
                                     } else {
@@ -2469,6 +2446,7 @@ impl TerminalWorkspace {
                                                 "pf-conn-opt-{}",
                                                 item.id
                                             )))
+                                            .test_support()
                                             .px(px(8.0))
                                             .py(px(6.0))
                                             .rounded(px(6.0))
@@ -2490,44 +2468,16 @@ impl TerminalWorkspace {
                                                     .gap(px(1.0))
                                                     .child(
                                                         div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(5.0))
                                                             .min_w_0()
-                                                            .child(
-                                                                div()
-                                                                    .min_w_0()
-                                                                    .truncate()
-                                                                    .text_xs()
-                                                                    .font_weight(
-                                                                        FontWeight::SEMIBOLD,
-                                                                    )
-                                                                    .text_color(if is_selected {
-                                                                        panel_theme.accent_text()
-                                                                    } else {
-                                                                        panel_theme.text
-                                                                    })
-                                                                    .child(item.name),
-                                                            )
-                                                            .when(item.is_active_pane, |el| {
-                                                                el.child(
-                                                                    div()
-                                                                        .flex_shrink_0()
-                                                                        .px(px(4.0))
-                                                                        .rounded(px(3.0))
-                                                                        .bg(panel_theme
-                                                                            .primary_soft)
-                                                                        .text_size(px(10.0))
-                                                                        .font_weight(
-                                                                            FontWeight::MEDIUM,
-                                                                        )
-                                                                        .text_color(
-                                                                            panel_theme
-                                                                                .accent_text(),
-                                                                        )
-                                                                        .child(tr("当前")),
-                                                                )
-                                                            }),
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(if is_selected {
+                                                                panel_theme.accent_text()
+                                                            } else {
+                                                                panel_theme.text
+                                                            })
+                                                            .child(item.name),
                                                     )
                                                     .child(
                                                         div()
@@ -2591,16 +2541,9 @@ impl TerminalWorkspace {
                                                 cx.stop_propagation();
                                                 let _ = pop_click
                                                     .update(cx, |pop, cx| pop.dismiss(window, cx));
-                                                let next_selected = if active_pane_click.as_deref()
-                                                    == Some(row_id.as_str())
-                                                {
-                                                    None
-                                                } else {
-                                                    Some(row_id.clone())
-                                                };
                                                 let _ = ws_click.update(cx, |this, cx| {
-                                                    this.port_forwards.selected_connection_id =
-                                                        next_selected;
+                                                    this.port_forwards.local_selection =
+                                                        Some(row_id.clone());
                                                     this.port_forwards.pending_delete = None;
                                                     this.sync_port_forward_ticker(cx);
                                                     cx.notify();
@@ -2717,7 +2660,10 @@ impl TerminalWorkspace {
                         .into_any_element()
                 } else {
                     div()
+                        .id("pf-conn-static")
+                        .test_support()
                         .flex_shrink_0()
+                        .min_h(px(36.0))
                         .mx(px(12.0))
                         .mt(px(10.0))
                         .mb(px(2.0))
@@ -2772,27 +2718,42 @@ impl TerminalWorkspace {
                             )
                         })
                         .into_any_element()
-                }
+                };
+                (Some(conn), strip)
             }
-            None => div()
-                .flex_shrink_0()
-                .mx(px(12.0))
-                .mt(px(10.0))
-                .mb(px(2.0))
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(8.0))
-                .bg(theme.canvas)
-                .border_1()
-                .border_color(theme.line_soft)
-                .text_xs()
-                .text_color(theme.secondary_text())
-                .child(tr("请先在连接管理中添加 SSH 服务器"))
-                .into_any_element(),
+            Err(message) => (
+                None,
+                div()
+                    .flex_shrink_0()
+                    .mx(px(12.0))
+                    .mt(px(10.0))
+                    .mb(px(2.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(theme.canvas)
+                    .border_1()
+                    .border_color(theme.line_soft)
+                    .text_xs()
+                    .text_color(theme.secondary_text())
+                    .child(tr(message))
+                    .into_any_element(),
+            ),
         };
 
+        let target = target.as_ref();
+        let resolved_rules = target
+            .map(|conn| resolve_rules_for_connection(&self.port_forwards.rules, conn))
+            .unwrap_or_default();
+        let detected_entries = target
+            .and_then(|conn| self.port_forwards.detected.get(&conn.id))
+            .map(|entries| entries.services.as_slice())
+            .unwrap_or_default();
+
+        let rule_count = resolved_rules.len();
+
         let detected_section = (!detected_entries.is_empty()).then(|| {
-            let conn = target.as_ref().map(|(c, _, _)| c.clone());
+            let conn = target.cloned();
             div()
                 .flex_shrink_0()
                 // Keep room for the rules and their actions on short windows.
@@ -3006,7 +2967,7 @@ impl TerminalWorkspace {
                 )
         });
 
-        let new_rule_conn = target.as_ref().map(|(c, _, _)| c.clone());
+        let new_rule_conn = target.cloned();
 
         let panel = div()
             .id("port-forward-workspace")
@@ -3092,7 +3053,7 @@ impl TerminalWorkspace {
                         .pb(px(16.0))
                         .flex()
                         .flex_col()
-                        .when(resolved_rules.is_empty(), |el| {
+                        .when(target.is_some() && resolved_rules.is_empty(), |el| {
                             el.child(
                             div()
                                 .py(px(26.0))
@@ -3139,7 +3100,7 @@ impl TerminalWorkspace {
                         )
                         })
                         .children(resolved_rules.into_iter().map(|resolved| {
-                            let target_conn = target.as_ref().map(|(c, _, _)| c.clone());
+                            let target_conn = target.cloned();
                             let target_conn_id = target_conn
                                 .as_ref()
                                 .map(|c| c.id.as_str())
@@ -5509,18 +5470,19 @@ mod tests {
         assert!(!is_loopback_forward_host("0.0.0.0"));
     }
 
-    #[gpui_kit::test]
-    fn last_forward_delete_reveals_both_actions_and_cancel_restores_the_row(
+    fn with_forward_panel(
         cx: &mut TestAppContext,
+        profiles: impl IntoIterator<Item = Connection>,
+        test: impl FnOnce(Entity<TerminalWorkspace>, &mut gpui_kit::VisualTestContext),
     ) {
         use crate::app::{KunTerminalApp, ai_settings::AiProviders};
-        use gpui_kit::{base::Root, test::TestWindowExt};
+        use gpui_kit::base::Root;
 
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::at(dir.path().join("config.json"));
-        store
-            .save_connection(ssh_conn("test", "Server", "test.invalid", 22, "team"))
-            .unwrap();
+        for profile in profiles {
+            store.save_connection(profile).unwrap();
+        }
         cx.update(|cx| {
             cx.set_global(DesktopRuntime::with_config(store));
             cx.set_global(AiProviders::default());
@@ -5543,6 +5505,133 @@ mod tests {
                     cx,
                 );
                 ws.drawer = Some(super::super::Drawer::Forwards);
+                ws
+            });
+            fixture = Some((app, ws.clone()));
+            Root::new(ws, window, cx)
+        });
+        let (_app, ws) = fixture.unwrap();
+        test(ws, cx);
+    }
+
+    #[gpui_kit::test]
+    fn only_local_panes_can_pick_a_forward_target(cx: &mut TestAppContext) {
+        use crate::terminal_workspace::{DetachedTerminal, SplitEdge};
+        use gpui_kit::test::TestWindowExt;
+        use kun_proto::SessionInfo;
+        use std::sync::Arc;
+
+        let a = ssh_conn("a", "Alpha", "alpha.invalid", 22, "team");
+        let b = ssh_conn("b", "Beta", "beta.invalid", 22, "team");
+        with_forward_panel(cx, [a.clone(), b.clone()], |ws, cx| {
+            cx.simulate_resize(size(px(1100.), px(700.)));
+            let local_tab = cx.update(|window, cx| {
+                ws.update(cx, |ws, cx| {
+                    let local = ws.mount_pane(
+                        "local".into(),
+                        SessionInfo::default(),
+                        Arc::new(DetachedTerminal),
+                        None,
+                        cx,
+                    );
+                    ws.insert_tab("local".into(), local, "Local".into(), window, cx);
+                    ws.active_tab_id.clone().unwrap()
+                })
+            });
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.click("pf-conn-trigger", cx);
+                window.render_frame(cx);
+                window.click("pf-conn-opt-b", cx);
+                let current = |cx: &App| {
+                    ws.read(cx)
+                        .active_target_connection(cx)
+                        .unwrap()
+                        .connection
+                        .id
+                };
+                assert_eq!(current(cx), "b");
+
+                let (pane_a, tab_a) = ws.update(cx, |ws, cx| {
+                    let pane = ws.open_batch_ssh(&a, None, window, cx);
+                    (pane, ws.active_tab_id.clone().unwrap())
+                });
+                window.render_frame(cx);
+                assert!(window.try_find("pf-conn-trigger").is_none());
+                assert!(window.try_find("pf-conn-static").is_some());
+                assert_eq!(current(cx), "a");
+                window.click("pf-new-rule", cx);
+                ws.update(cx, |ws, _| {
+                    assert_eq!(ws.port_forwards.modal.take().unwrap().connection.id, "a");
+                });
+
+                let pane_b = ws.update(cx, |ws, cx| {
+                    let pane = ws.open_batch_ssh(&b, None, window, cx);
+                    assert!(ws.merge_tab_into_active_split(
+                        &tab_a,
+                        None,
+                        SplitEdge::Right,
+                        window,
+                        cx
+                    ));
+                    pane
+                });
+                assert_eq!(current(cx), "a");
+                ws.update(cx, |ws, cx| ws.focus_pane_selection_only(&pane_b, cx));
+                assert_eq!(current(cx), "b");
+                ws.update(cx, |ws, cx| ws.focus_pane_selection_only(&pane_a, cx));
+                assert_eq!(current(cx), "a");
+                ws.update(cx, |ws, cx| ws.select_tab(Some(local_tab), cx));
+                window.render_frame(cx);
+                assert!(window.try_find("pf-conn-trigger").is_some());
+                assert_eq!(current(cx), "b");
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn missing_or_retargeted_ssh_profile_never_falls_back_to_another_server(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt;
+        use kun_proto::SessionInfo;
+
+        let saved = ssh_conn("saved", "Server", "new.invalid", 22, "team");
+        let missing = ssh_conn("removed", "Other", "other.invalid", 22, "team");
+        with_forward_panel(cx, [saved.clone()], |ws, cx| {
+            cx.update(|window, cx| {
+                for profile in [&missing, &saved] {
+                    ws.update(cx, |ws, cx| {
+                        let id = ws.open_batch_ssh(profile, None, window, cx);
+                        ws.recovery.attached(
+                            &id,
+                            &SessionInfo {
+                                id: "original".into(),
+                                connection_id: profile.id.clone(),
+                                username: profile.username.clone(),
+                                host: "old.invalid".into(),
+                                ssh_port: 22,
+                                ..Default::default()
+                            },
+                        );
+                    });
+                    window.render_frame(cx);
+                    assert!(ws.read(cx).active_target_connection(cx).is_err());
+                    assert!(window.try_find("pf-conn-trigger").is_none());
+                    assert_eq!(window.find("pf-new-rule").disabled(), Some(true));
+                }
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn last_forward_delete_reveals_both_actions_and_cancel_restores_the_row(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt;
+        let profile = ssh_conn("test", "Server", "test.invalid", 22, "team");
+        with_forward_panel(cx, [profile], |ws, cx| {
+            ws.update(cx, |ws, cx| {
                 for i in 0..8 {
                     ws.record_detected_port(&detected_port(3000 + i), cx);
                     ws.port_forwards.rules.push(PortForwardRule {
@@ -5555,60 +5644,53 @@ mod tests {
                         ..Default::default()
                     });
                 }
-                ws
             });
-            fixture = Some((app, ws.clone()));
-            Root::new(ws, window, cx)
-        });
-        let (_app, ws) = fixture.unwrap();
-        cx.update(|window, cx| {
-            window.resize(size(px(790.), px(400.)));
-            window.bounds_changed(cx);
-            let handle = ws.read(cx).port_forwards.rules_scroll.handle.clone();
-            handle.scroll_to_bottom();
-            window.render_frame(cx);
-            let before = handle.offset();
-            assert!(before.y < px(0.));
-            assert!(handle.bounds().size.height >= px(80.));
-            window.click("pf-menu-7", cx);
-            window.render_frame(cx);
-            window.click("pf-menu-del-7", cx);
-            window.render_frame(cx);
-            window.render_frame(cx);
-            assert!(handle.offset().y < before.y);
-            for id in ["pf-confirm-del-7", "pf-cancel-del-7"] {
-                let button = window.find(id).bounds();
-                assert!(button.bottom() <= handle.bounds().bottom());
-                assert!(button.top() >= handle.bounds().top());
-            }
-            window.click("pf-cancel-del-7", cx);
-            window.render_frame(cx);
-            assert_eq!(handle.offset(), before);
-            assert!(window.find_all("pf-confirm-del-7").is_empty());
+            cx.update(|window, cx| {
+                window.resize(size(px(790.), px(400.)));
+                window.bounds_changed(cx);
+                let handle = ws.read(cx).port_forwards.rules_scroll.handle.clone();
+                handle.scroll_to_bottom();
+                window.render_frame(cx);
+                let before = handle.offset();
+                assert!(before.y < px(0.));
+                assert!(handle.bounds().size.height >= px(80.));
+                window.click("pf-menu-7", cx);
+                window.render_frame(cx);
+                window.click("pf-menu-del-7", cx);
+                window.render_frame(cx);
+                window.render_frame(cx);
+                assert!(handle.offset().y < before.y);
+                for id in ["pf-confirm-del-7", "pf-cancel-del-7"] {
+                    let button = window.find(id).bounds();
+                    assert!(button.bottom() <= handle.bounds().bottom());
+                    assert!(button.top() >= handle.bounds().top());
+                }
+                window.click("pf-cancel-del-7", cx);
+                window.render_frame(cx);
+                assert_eq!(handle.offset(), before);
+                assert!(window.find_all("pf-confirm-del-7").is_empty());
+            });
         });
     }
 
     #[test]
-    fn connection_picker_sorts_active_then_live_then_rules_and_formats_addresses() {
+    fn connection_picker_sorts_live_then_rules_and_formats_addresses() {
         let connections = vec![
             ssh_conn("idle", "Idle Box", "10.0.0.4", 22, ""),
             ssh_conn("rules", "", "fe80::1", 0, "Infra"),
             ssh_conn("live", "Live API", "10.0.0.2", 2222, "Prod"),
-            ssh_conn("pane", "Focused Pane", "10.0.0.1", 22, "Prod"),
         ];
-        let live_ids = HashSet::from(["live".to_string(), "pane".to_string()]);
+        let live_ids = HashSet::from(["live".to_string()]);
         let rule_counts =
             HashMap::from([("rules".to_string(), (2, 0)), ("live".to_string(), (3, 1))]);
 
-        let items =
-            build_connection_picker_items(&connections, Some("pane"), &live_ids, &rule_counts, "");
+        let items = build_connection_picker_items(&connections, &live_ids, &rule_counts, "");
 
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, vec!["pane", "live", "rules", "idle"]);
-        assert!(items[0].is_active_pane);
-        assert!(items[1].is_live);
-        assert_eq!(items[2].name, "fe80::1");
-        assert_eq!(items[2].address, "deploy@[fe80::1]:22");
+        assert_eq!(ids, vec!["live", "rules", "idle"]);
+        assert!(items[0].is_live);
+        assert_eq!(items[1].name, "fe80::1");
+        assert_eq!(items[1].address, "deploy@[fe80::1]:22");
     }
 
     #[test]
@@ -5629,7 +5711,7 @@ mod tests {
             with_meta("never-b", false, false, ""),
         ];
         let items =
-            build_connection_picker_items(&connections, None, &HashSet::new(), &HashMap::new(), "");
+            build_connection_picker_items(&connections, &HashSet::new(), &HashMap::new(), "");
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -5654,23 +5736,18 @@ mod tests {
         let empty_counts = HashMap::new();
 
         let by_group =
-            build_connection_picker_items(&connections, None, &empty_live, &empty_counts, "cloud");
+            build_connection_picker_items(&connections, &empty_live, &empty_counts, "cloud");
         assert_eq!(by_group.len(), 1);
         assert_eq!(by_group[0].id, "a");
 
-        let by_host = build_connection_picker_items(
-            &connections,
-            None,
-            &empty_live,
-            &empty_counts,
-            "192.168.11",
-        );
+        let by_host =
+            build_connection_picker_items(&connections, &empty_live, &empty_counts, "192.168.11");
         assert_eq!(by_host.len(), 1);
         assert_eq!(by_host[0].id, "b");
         assert_eq!(by_host[0].address, "deploy@192.168.11.131:2222");
 
         let by_user =
-            build_connection_picker_items(&connections, None, &empty_live, &empty_counts, "DEPLOY");
+            build_connection_picker_items(&connections, &empty_live, &empty_counts, "DEPLOY");
         assert_eq!(by_user.len(), 2);
     }
 

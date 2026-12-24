@@ -378,6 +378,10 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         }
         "技能与模板" => "Skills & templates",
         "通道与审计" => "Channel & audit",
+        "通道与策略" => "Channel & policy",
+        "AI 运维调用日志" => "AI ops call logs",
+        "AI 运维操作日志已独立落盘至 logs/ai/，并统一收口至「设置 / 诊断中心 / AI 运维日志」。每条记录以「链路 ID」关联当轮对话任务，支持按主机筛选与时间线回放。" => "AI ops logs are stored separately under logs/ai/ in Settings / Diagnostics / AI ops logs. Each entry uses a Trace ID mapped to its conversation task for host filtering and timeline replay.",
+        "前往诊断中心 · AI 运维日志" => "Open Diagnostics · AI ops logs",
         "只读问答" => "Read-only Q&A",
         "严格代理" => "Strict agent",
         "标准代理" => "Standard agent",
