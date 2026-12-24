@@ -137,13 +137,14 @@ fn main() {
         .detach();
         cx.on_window_closed(|cx, window| {
             let keep = cx.windows().is_empty();
-            let (in_process, run_dir, quitting) = {
+            let in_process = !cx
+                .global::<persistence::DesktopRuntime>()
+                .backend
+                .is_daemon();
+            #[cfg(not(target_os = "macos"))]
+            let (run_dir, quitting) = {
                 let runtime = cx.global::<persistence::DesktopRuntime>();
-                (
-                    !runtime.backend.is_daemon(),
-                    runtime.config.config_dir().join("run"),
-                    runtime.quitting,
-                )
+                (runtime.config.config_dir().join("run"), runtime.quitting)
             };
             cx.global_mut::<persistence::DesktopRuntime>()
                 .closed(window, keep);
