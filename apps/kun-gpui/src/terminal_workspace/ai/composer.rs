@@ -28,8 +28,8 @@ use crate::app::ai_settings::AiProviders;
 use crate::i18n::tr;
 use crate::theme::KunTheme;
 use crate::views::controls::{
-    Button, enter_feedback, enter_floating_popover_above, icon_button, micro_button,
-    small_icon_button, toggle_button,
+    Button, enter_feedback, enter_floating_popover_above, icon_button, small_icon_button,
+    toggle_button,
 };
 
 impl AiPanel {
@@ -89,6 +89,7 @@ impl AiPanel {
         let entries = std::rc::Rc::new(entries);
         let tab_entries = entries.clone();
         let panel = cx.weak_entity();
+        let preview = panel.clone();
         div()
             .w_full()
             .min_w_0()
@@ -116,9 +117,17 @@ impl AiPanel {
                 Textarea::new(&self.copilot.input)
                     .appearance(false)
                     .aria_label(tr("AI 消息"))
-                    .on_paste(move |item, _, cx| {
+                    .token(|token, _, _| {
+                        input::InputToken::new(token).icon(Icon::new(IconName::Image))
+                    })
+                    .on_token_click(move |event, window, cx| {
+                        let _ = preview.update(cx, |ws, cx| {
+                            ws.preview_draft_image(event.token().id(), window, cx);
+                        });
+                    })
+                    .on_paste(move |item, window, cx| {
                         panel
-                            .update(cx, |ws, cx| ws.paste_ai_images(item, cx))
+                            .update(cx, |ws, cx| ws.paste_ai_images(item, window, cx))
                             .unwrap_or(false)
                     })
                     .text_size(px(13.0)),
@@ -350,15 +359,15 @@ impl AiPanel {
                 move |mut menu, _, _| {
                     if images_enabled {
                         let ws_img = ws.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(tr("添加图片")).on_click(move |_, _, cx| {
-                                let _ = ws_img.update(cx, |v, cx| v.attach_ai_image(cx));
-                            }),
-                        );
+                        menu = menu.item(PopupMenuItem::new(tr("添加图片")).on_click(
+                            move |_, window, cx| {
+                                let _ = ws_img.update(cx, |v, cx| v.attach_ai_image(window, cx));
+                            },
+                        ));
                     }
                     let ws_sel = ws.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(tr("附带终端选中文本")).on_click(move |_, _, cx| {
+                    menu = menu.item(PopupMenuItem::new(tr("附带终端选中文本")).on_click(
+                        move |_, _, cx| {
                             let _ = ws_sel.update(cx, |v, cx| v.attach_terminal_selection(cx));
                         }),
                     );
@@ -541,17 +550,20 @@ impl AiPanel {
                                     ),
                             )
                             .child(
-                                micro_button("ai-policy-reset", tr("恢复默认"))
-                                    .ghost()
-                                    .text_color(t.accent_text())
-                                    .on_click({
-                                        let ws = shield_ws.clone();
-                                        let scope = policy_scope.clone();
-                                        move |_, _, cx| {
-                                            let _ =
-                                                ws.update(cx, |v, cx| v.reset_policy(&scope, cx));
-                                        }
-                                    }),
+                                small_icon_button(
+                                    "ai-policy-reset",
+                                    IconName::RotateCcw,
+                                    tr("恢复默认"),
+                                )
+                                .ghost()
+                                .text_color(t.accent_text())
+                                .on_click({
+                                    let ws = shield_ws.clone();
+                                    let scope = policy_scope.clone();
+                                    move |_, _, cx| {
+                                        let _ = ws.update(cx, |v, cx| v.reset_policy(&scope, cx));
+                                    }
+                                }),
                             ),
                     )
                     .child(
@@ -705,12 +717,16 @@ impl AiPanel {
                     let ws = shield_ws.clone();
                     let scope = policy_scope.clone();
                     card.child(
-                        micro_button("ai-revoke-task-grants", tr("撤销本次任务授权"))
-                            .ghost()
-                            .text_color(t.accent_text())
-                            .on_click(move |_, _, cx| {
-                                let _ = ws.update(cx, |v, cx| v.revoke_task_grants(&scope, id, cx));
-                            }),
+                        small_icon_button(
+                            "ai-revoke-task-grants",
+                            IconName::ShieldMinus,
+                            tr("撤销本次任务授权"),
+                        )
+                        .ghost()
+                        .text_color(t.accent_text())
+                        .on_click(move |_, _, cx| {
+                            let _ = ws.update(cx, |v, cx| v.revoke_task_grants(&scope, id, cx));
+                        }),
                     )
                 });
                 enter_floating_popover_above(card, "ai-shield-popover-card", cx)
@@ -953,6 +969,7 @@ impl AiPanel {
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
+                    .children(self.quote_strips(&state.quotes, true, theme, cx))
                     .when(has_chips, |el| {
                         el.child(
                             div()
@@ -1074,52 +1091,7 @@ impl AiPanel {
                                     )
                                 })
                                 .children(state.attachments.iter().enumerate().map(
-                                    |(index, attachment)| {
-                                        div()
-                                            .max_w(px(160.0))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.0))
-                                            .pl(px(6.0))
-                                            .pr(px(2.0))
-                                            .bg(theme.surface)
-                                            .rounded_full()
-                                            .border_1()
-                                            .border_color(theme.line)
-                                            .child(
-                                                Icon::new(IconName::Image)
-                                                    .size(px(11.0))
-                                                    .text_color(theme.accent_text()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .flex_1()
-                                                    .text_size(px(10.0))
-                                                    .truncate()
-                                                    .child(attachment.name.clone()),
-                                            )
-                                            .child(
-                                                small_icon_button(
-                                                    SharedString::from(format!("ai-remove-{index}")),
-                                                    IconName::X,
-                                                    tr("移除图片"),
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |workspace, _, _, cx| {
-                                                        if index
-                                                            < workspace.copilot.attachments.len()
-                                                        {
-                                                            workspace
-                                                                .copilot
-                                                                .attachments
-                                                                .remove(index);
-                                                            cx.notify();
-                                                        }
-                                                    },
-                                                )),
-                                            )
-                                    },
+                                    |(index, image)| self.draft_thumbnail(index, image, theme, cx),
                                 )),
                         )
                     })

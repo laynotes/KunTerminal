@@ -35,7 +35,7 @@ impl Matches {
 fn contains(turns: &[Turn], query: &str) -> bool {
     let found = |text: &str| text.to_lowercase().contains(query);
     turns.iter().any(|t| {
-        found(&t.user_prompt)
+        found(&t.model_prompt())
             || t.final_answer.as_deref().is_some_and(found)
             || found(&t.streaming_text)
             || t.attached_snippet.as_deref().is_some_and(found)

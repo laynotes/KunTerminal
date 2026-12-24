@@ -303,15 +303,16 @@ pub(crate) fn toolbar_icon(button: Button, theme: &KunTheme, highlight: Hsla) ->
 pub(crate) fn small_icon_button(
     id: impl Into<ElementId>,
     icon: impl Into<UiIcon>,
-    label: &'static str,
+    label: impl Into<SharedString>,
 ) -> Button {
+    let label = label.into();
     Button::new(
         NativeButton::new(id)
             .xsmall()
             .w(px(24.0))
             .h(px(24.0))
             .rounded(px(5.0))
-            .tooltip(label)
+            .tooltip(label.clone())
             .tooltip_show_delay(Duration::from_millis(300))
             .accessibility_label(label),
     )

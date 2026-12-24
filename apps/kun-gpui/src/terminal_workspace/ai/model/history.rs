@@ -15,6 +15,10 @@ const COMPACT_QUESTION: usize = 512;
 const COMPACT_ANSWER: usize = 600;
 const COMPACT_SNIPPET: usize = 240;
 
+fn exit_label(code: Option<i32>) -> String {
+    code.map_or_else(|| "unavailable".into(), |value| value.to_string())
+}
+
 pub(super) fn clip(text: &str, limit: usize) -> String {
     const MARK: &str = "\n… [truncated] …\n";
     if text.len() <= limit || text.chars().nth(limit).is_none() {
@@ -115,7 +119,11 @@ impl Projection {
             {
                 let command = clip(&self.clean(&run.command_or_target), 100);
                 if !add(
-                    format!("- [{:?}] {command} (exit={:?})", run.state, run.exit_code),
+                    format!(
+                        "- [{:?}] {command} (exit={})",
+                        run.state,
+                        exit_label(run.exit_code)
+                    ),
                     &run.output,
                     run.compacted || compact && run.output.chars().nth(COMPACT_OUTPUT).is_some(),
                 ) {
@@ -141,12 +149,14 @@ impl Projection {
     }
 
     fn user(self, turn: &Turn, active: bool, compact: bool) -> Message {
-        let mut content = self.clean(&turn.user_prompt).into_owned();
+        let mut content = self.clean(&turn.model_prompt()).into_owned();
         if compact {
             content = clip(&content, COMPACT_QUESTION);
         }
-        if !active && let Some(file) = &turn.file_context {
-            content.push_str(&format!("\nCloud IDE: {}", self.clean(&file.chip_label())));
+        if !active {
+            for file in turn.files() {
+                content.push_str(&format!("\nCloud IDE: {}", self.clean(&file.chip_label())));
+            }
         }
         if let Some(snippet) = &turn.attached_snippet {
             let snippet = self.clean(snippet);
@@ -204,8 +214,11 @@ impl Projection {
                     };
                     let command = clip(&self.clean(&run.command_or_target), 512.min(remaining / 3));
                     let header = format!(
-                        "Tool `{}` ({command}) [state={:?}, exit_code={:?}, switched_user={:?}]:\n",
-                        run.tool_name, run.state, run.exit_code, run.switched_user,
+                        "Tool `{}` ({command}) [state={:?}, exit_code={}, switched_user={:?}]:\n",
+                        run.tool_name,
+                        run.state,
+                        exit_label(run.exit_code),
+                        run.switched_user,
                     );
                     let space = remaining.saturating_sub(header.chars().count());
                     if space < 32 && recent > 1 {
@@ -290,7 +303,7 @@ fn can_compact(turn: &Turn, active: bool) -> bool {
                 && run.output.chars().nth(COMPACT_OUTPUT).is_some())
     }) || (!active
         && !turn.compacted
-        && (turn.user_prompt.chars().nth(COMPACT_QUESTION).is_some()
+        && (turn.model_prompt().chars().nth(COMPACT_QUESTION).is_some()
             || turn
                 .final_answer
                 .as_deref()
@@ -341,7 +354,7 @@ fn compact(turn: &mut Turn, preserve_outputs: bool, active: bool) -> usize {
             }
         }
         let saved = |text: &str, cap| text.chars().count().saturating_sub(cap);
-        freed += saved(&turn.user_prompt, COMPACT_QUESTION)
+        freed += saved(&turn.model_prompt(), COMPACT_QUESTION)
             + saved(
                 turn.final_answer.as_deref().unwrap_or_default(),
                 COMPACT_ANSWER,
@@ -426,7 +439,7 @@ fn projected_history(
     // until trimming is complete, without counting its tokens twice.
     let duplicate = request.zip(window.active).is_some_and(|(request, index)| {
         !request.prompt.trim().is_empty()
-            && request.prompt.trim() == turns[index].user_prompt.trim()
+            && request.prompt.trim() == turns[index].model_prompt().trim()
             && messages.last().is_some_and(|m| m.role == "user")
             && turns[index]
                 .attached_snippet

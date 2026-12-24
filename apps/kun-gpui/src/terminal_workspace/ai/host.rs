@@ -231,7 +231,8 @@ impl AiPanel {
                 pending_action: state.pending_action.take(),
                 pending_turn_id: state.pending_turn_id.take(),
                 ide_attachment: state.ide_attachment.take(),
-                draft: state.input.read(cx).value().to_string(),
+                draft: Some(state.input.read(cx).content()),
+                quotes: std::mem::take(&mut state.quotes),
                 attached_snippet: state.attached_snippet.take(),
                 skill: state.skill.take(),
                 context_chips: std::mem::take(&mut state.context_chips),
@@ -258,9 +259,11 @@ impl AiPanel {
         state.context_chips = restored.context_chips;
         state.manual_knowledge_refs = restored.manual_knowledge_refs;
         state.attachments = restored.attachments;
-        state
-            .input
-            .update(cx, |input, cx| input.set_value(restored.draft, window, cx));
+        state.quotes = restored.quotes;
+        state.image_dialog = None;
+        state.input.update(cx, |input, cx| {
+            input.set_value(restored.draft.unwrap_or_else(|| "".into()), window, cx);
+        });
         state.autocomplete = None;
         state.autocomplete_index = 0;
         state.sub_drawer = None;

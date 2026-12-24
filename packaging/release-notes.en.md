@@ -1,3 +1,12 @@
+### v1.0.20 re-release
+
+If you installed the earlier v1.0.20 build, download the installer here and install it over your current copy. The updater only offers newer version numbers.
+
+- Click the send icon on a queued message to add instructions to the current task with its context intact. A running command finishes first. Pending approvals and unexecuted steps from the old plan are withdrawn.
+- Right-click selected text to copy it or add it to the chat. Quotes follow the theme and display up to two lines while retaining the full text. Hover over action icons for tooltips.
+- Pasted images are numbered in order. Click to preview them in the composer or sent messages. Chats restored from disk retain only filenames.
+- Command approval preserves line breaks in scripts. The assistant continues analyzing available results after an ordinary script exits with a nonzero code or a local background command times out. Failed high-risk operations and uncertain outcomes still pause the task.
+
 ### Continue AI chats after a restart
 
 - AI Copilot now saves chats automatically and restores the latest chat when you reopen it. Click the clock icon in the upper right to search titles, messages and tool output, rename or delete chats, or reopen a conversation and ask a follow-up.

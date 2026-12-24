@@ -3,7 +3,6 @@
 use gpui_kit::Anchor;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{SelectableText, TestSupportExt};
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Icon, tooltip::Tooltip};
 use gpui_kit::{AnyElement, App, Context, Window, div, prelude::*, px};
@@ -14,7 +13,7 @@ use super::{AiHost, AiPanel, ai_error, ai_notice};
 use crate::app::ide::IdeState;
 use crate::i18n::tr;
 use crate::theme::KunTheme;
-use crate::views::controls::{micro_button, small_icon_button};
+use crate::views::controls::small_icon_button;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FileTarget {
@@ -143,7 +142,8 @@ impl AiPanel {
                 if draft.trim().is_empty() {
                     input.set_value(prompt.to_owned(), window, cx);
                 } else if !draft.trim_end().ends_with(prompt) {
-                    input.set_value(format!("{draft}\n{prompt}"), window, cx);
+                    input.set_selected_range(draft.len()..draft.len(), cx);
+                    input.insert(format!("\n{prompt}"), window, cx);
                 }
             });
         }
@@ -188,11 +188,7 @@ impl AiPanel {
             let text = excerpt.clone();
             let caption = file.label.clone();
             let theme = theme.clone();
-            let trigger = micro_button("ai-preview-file", file.chip_label())
-                .ghost()
-                .icon(IconName::FileCode)
-                .px(px(5.))
-                .max_w(px(chip_width - 26.))
+            let trigger = small_icon_button("ai-preview-file", IconName::FileCode, tr("预览附件"))
                 .text_color(theme.accent_text())
                 .tooltip(format!(
                     "{} · {}\n{}",
@@ -282,6 +278,9 @@ impl AiPanel {
                 .text_color(theme.accent_text())
                 .text_size(px(10.5))
                 .child(contents)
+                .when(file.has_excerpt(), |el| {
+                    el.child(div().min_w_0().truncate().child(file.chip_label()))
+                })
                 .child(
                     small_icon_button("ai-clear-file", IconName::X, tr("移除文件引用")).on_click(
                         cx.listener(|panel, _, _, cx| {

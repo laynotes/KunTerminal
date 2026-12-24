@@ -1,7 +1,7 @@
 //! Inline approval, privilege-escalation, unified diff preview, and host memory proposal cards.
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::Textarea;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon};
 use gpui_kit::{Anchor, AnyElement, Context, FontWeight, div, prelude::*, px};
@@ -12,7 +12,7 @@ use super::AiPanel;
 use super::file_tools::WritePreview;
 use crate::i18n::tr;
 use crate::theme::KunTheme;
-use crate::views::controls::{compact_button, micro_button};
+use crate::views::controls::small_icon_button;
 
 impl AiPanel {
     pub(super) fn render_pending_tool_card(
@@ -89,57 +89,59 @@ impl AiPanel {
                 .unwrap_or_else(|| tr("普通权限（不提权）").to_owned());
             let switches = pending.available_switches.clone();
             let selected_id = pending.selected_switch_id.clone();
-            let switch_menu = compact_button("ai-switch-picker", current_switch_label)
-                .icon(IconName::KeyRound)
-                .dropdown_caret(true)
-                .dropdown_menu_with_anchor(Anchor::BottomRight, {
-                    let ws = cx.weak_entity();
-                    move |menu, _, _| {
-                        let ws0 = ws.clone();
-                        let menu = menu.item(
-                            PopupMenuItem::new(tr("普通权限（不提权）"))
-                                .checked(selected_id.is_none())
-                                .on_click(move |_, _, cx| {
-                                    let _ = ws0.update(cx, |view, cx| {
-                                        if let Some(p) = view
-                                            .copilot
-                                            .pending_action
-                                            .as_mut()
-                                            .filter(|p| p.id == pending_id)
-                                        {
-                                            p.selected_switch_id = None;
-                                            cx.notify();
-                                        }
-                                    });
-                                }),
-                        );
-                        switches.iter().fold(menu, |menu, item| {
-                            let ws1 = ws.clone();
-                            let id = item.id.clone();
-                            let checked = selected_id.as_deref() == Some(id.as_str());
-                            menu.item(
-                                PopupMenuItem::new(format!(
-                                    "{} · {}",
-                                    item.name, item.strategy_display
-                                ))
-                                .checked(checked)
-                                .on_click(move |_, _, cx| {
-                                    let _ = ws1.update(cx, |view, cx| {
-                                        if let Some(p) = view
-                                            .copilot
-                                            .pending_action
-                                            .as_mut()
-                                            .filter(|p| p.id == pending_id)
-                                        {
-                                            p.selected_switch_id = Some(id.clone());
-                                            cx.notify();
-                                        }
-                                    });
-                                }),
-                            )
-                        })
-                    }
-                });
+            let switch_menu = small_icon_button(
+                "ai-switch-picker",
+                IconName::KeyRound,
+                current_switch_label.clone(),
+            )
+            .dropdown_menu_with_anchor(Anchor::BottomRight, {
+                let ws = cx.weak_entity();
+                move |menu, _, _| {
+                    let ws0 = ws.clone();
+                    let menu = menu.item(
+                        PopupMenuItem::new(tr("普通权限（不提权）"))
+                            .checked(selected_id.is_none())
+                            .on_click(move |_, _, cx| {
+                                let _ = ws0.update(cx, |view, cx| {
+                                    if let Some(p) = view
+                                        .copilot
+                                        .pending_action
+                                        .as_mut()
+                                        .filter(|p| p.id == pending_id)
+                                    {
+                                        p.selected_switch_id = None;
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                    switches.iter().fold(menu, |menu, item| {
+                        let ws1 = ws.clone();
+                        let id = item.id.clone();
+                        let checked = selected_id.as_deref() == Some(id.as_str());
+                        menu.item(
+                            PopupMenuItem::new(format!(
+                                "{} · {}",
+                                item.name, item.strategy_display
+                            ))
+                            .checked(checked)
+                            .on_click(move |_, _, cx| {
+                                let _ = ws1.update(cx, |view, cx| {
+                                    if let Some(p) = view
+                                        .copilot
+                                        .pending_action
+                                        .as_mut()
+                                        .filter(|p| p.id == pending_id)
+                                    {
+                                        p.selected_switch_id = Some(id.clone());
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                        )
+                    })
+                }
+            });
             body = body.child(
                 div()
                     .flex()
@@ -165,6 +167,12 @@ impl AiPanel {
                             )
                             .child(
                                 div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.accent_text())
+                                    .child(current_switch_label),
+                            )
+                            .child(
+                                div()
                                     .text_size(px(10.0))
                                     .text_color(theme.secondary_text())
                                     .child(tr("密码由桌面端安全注入，模型不可见")),
@@ -176,7 +184,7 @@ impl AiPanel {
 
         if let Some(cmd_input) = &pending.command_input {
             body = body.child(
-                Input::new(cmd_input)
+                Textarea::new(cmd_input)
                     .font_family("monospace")
                     .aria_label(tr("待执行命令")),
             );
@@ -267,7 +275,7 @@ impl AiPanel {
             .flex_wrap()
             .gap(px(5.0))
             .child(
-                compact_button("ai-tool-reject", tr("拒绝"))
+                small_icon_button("ai-tool-reject", IconName::X, tr("拒绝"))
                     .ghost()
                     .tint(theme.danger_soft, theme.error_text())
                     .text_color(theme.error_text())
@@ -289,7 +297,7 @@ impl AiPanel {
                 );
             }
             actions = actions.child(
-                compact_button("ai-tool-allow-session", label).on_click(
+                small_icon_button("ai-tool-allow-session", IconName::ShieldCheck, label).on_click(
                     cx.listener(move |ws, _, window, cx| {
                         ws.approve_pending_tool(pending_id, Some(grant.clone()), window, cx)
                     }),
@@ -299,7 +307,7 @@ impl AiPanel {
         if request_preview {
             let scope = self.copilot.active_scope.clone();
             actions = actions.child(
-                compact_button("ai-tool-preview", tr("读取并预览 Diff"))
+                small_icon_button("ai-tool-preview", IconName::FileDiff, tr("读取并预览 Diff"))
                     .primary()
                     .on_click(cx.listener(move |panel, _, _, cx| {
                         panel.request_file_preview(&scope, turn_id, pending_id, cx);
@@ -313,9 +321,11 @@ impl AiPanel {
                 _ => tr("批准执行"),
             };
             actions = actions.child(
-                compact_button("ai-tool-approve", label)
+                small_icon_button("ai-tool-approve", IconName::Check, label)
                     .primary()
-                    .disabled(empty || (is_write && !matches!(pending.preview, WritePreview::Ready(_))))
+                    .disabled(
+                        empty || (is_write && !matches!(pending.preview, WritePreview::Ready(_))),
+                    )
                     .on_click(cx.listener(move |ws, _, window, cx| {
                         ws.approve_pending_tool(pending_id, None, window, cx)
                     })),
@@ -417,19 +427,19 @@ impl AiPanel {
                     .items_center()
                     .gap(px(4.0))
                     .child(
-                        micro_button("ai-mem-ignore", tr("忽略")).on_click(cx.listener(
-                            move |ws, _, _, cx| {
+                        small_icon_button("ai-mem-ignore", IconName::X, tr("忽略")).on_click(
+                            cx.listener(move |ws, _, _, cx| {
                                 if let Some(turn) =
                                     ws.copilot.turns.iter_mut().find(|t| t.id == turn_id)
                                 {
                                     turn.memory_proposal = None;
                                     cx.notify();
                                 }
-                            },
-                        )),
+                            }),
+                        ),
                     )
                     .child(
-                        compact_button("ai-mem-save", tr("记住"))
+                        small_icon_button("ai-mem-save", IconName::Bookmark, tr("记住"))
                             .primary()
                             .on_click(cx.listener(move |ws, _, _, cx| {
                                 ws.accept_memory_proposal(turn_id, cx);

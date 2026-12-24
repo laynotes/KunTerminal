@@ -8,14 +8,16 @@ mod engine;
 mod file_tools;
 mod grants;
 mod header;
-mod host;
 mod history;
+mod host;
 mod ide;
 mod model;
 mod model_picker;
+mod pictures;
 mod plan_card;
 mod policy;
 mod queue;
+mod quote;
 mod route;
 mod timeline;
 mod waiting;
@@ -30,9 +32,7 @@ use gpui_kit::{
     prelude::*, px,
 };
 use kun_core::ConfigStore;
-use kun_core::ai::{
-    AiExecutionChannel, AiPolicyMode, Attachment, Message, available_switch_actions,
-};
+use kun_core::ai::{AiExecutionChannel, AiPolicyMode, Message, available_switch_actions};
 use uuid::Uuid;
 
 use super::PanelScroll;
@@ -41,7 +41,7 @@ use crate::feedback::Timed;
 use crate::i18n::tr;
 use crate::terminal_view::TerminalSessionStatus;
 use crate::theme::KunTheme;
-use crate::views::controls::{enter_panel, micro_button};
+use crate::views::controls::{enter_panel, small_icon_button};
 pub(crate) use host::{AiHost, AiPanel, PanelEvent};
 use model::{
     ActiveExecution, ArchivedChat, AutocompleteKind, ContextChip, KnowledgeRef, PendingToolAction,
@@ -70,10 +70,11 @@ struct Copilot {
     attached_snippet: Option<String>,
     context_chips: Vec<ContextChip>,
     manual_knowledge_refs: Vec<KnowledgeRef>,
+    quotes: Vec<String>,
     autocomplete: Option<AutocompleteKind>,
     autocomplete_index: usize,
     autocomplete_scroll: gpui_kit::ScrollHandle,
-    image_jobs: HashMap<Uuid, (String, usize)>,
+    image_dialog: Option<Uuid>,
     turns: Vec<Turn>,
     outbox: queue::Outbox,
     rollback_job: Option<file_tools::RollbackJob>,
@@ -88,7 +89,7 @@ struct Copilot {
     history: history::History,
     sub_drawer: Option<SubDrawer>,
     extensions: MarkdownExtensions,
-    attachments: Vec<Attachment>,
+    attachments: Vec<pictures::DraftImage>,
     auto_follow_bottom: bool,
     unread_below: bool,
     notice: Option<Timed<String>>,
@@ -166,6 +167,7 @@ impl Copilot {
                     }
                 }
                 InputEvent::Change => {
+                    workspace.sync_image_tokens(window, cx);
                     workspace.sync_ai_autocomplete(cx);
                     cx.notify();
                 }
@@ -190,10 +192,11 @@ impl Copilot {
             attached_snippet: None,
             context_chips: Vec::new(),
             manual_knowledge_refs: Vec::new(),
+            quotes: Vec::new(),
             autocomplete: None,
             autocomplete_index: 0,
             autocomplete_scroll: Default::default(),
-            image_jobs: HashMap::new(),
+            image_dialog: None,
             turns: Vec::new(),
             outbox: Default::default(),
             rollback_job: None,
@@ -280,7 +283,8 @@ impl AiPanel {
     }
 
     fn reset_chat_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.copilot.reset_images();
+        self.reset_images(window, cx);
+        self.copilot.quotes.clear();
         self.copilot.pending_action = None;
         self.copilot.pending_turn_id = None;
         self.copilot.ide_attachment = None;
@@ -294,7 +298,7 @@ impl AiPanel {
         cx.notify();
     }
 
-    fn restore_archived_chat(&mut self, id: Uuid, cx: &mut Context<Self>) {
+    fn restore_archived_chat(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let scope = self.copilot.active_scope.clone();
         let Some(found) = self.copilot.archives.get_mut(&scope).and_then(|list| {
             let index = list.iter().position(|a| a.id == id)?;
@@ -316,12 +320,13 @@ impl AiPanel {
         // A restored queue only runs after an explicit resume.
         self.copilot.outbox = found.outbox;
         self.copilot.turns = found.turns;
-        self.after_chat_restore();
+        self.after_chat_restore(window, cx);
         cx.notify();
     }
 
-    fn after_chat_restore(&mut self) {
-        self.copilot.reset_images();
+    fn after_chat_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_images(window, cx);
+        self.copilot.quotes.clear();
         self.copilot.pending_action = None;
         self.copilot.pending_turn_id = None;
         self.copilot.sub_drawer = None;
@@ -453,7 +458,12 @@ impl AiPanel {
                                         .child(format!("{} · {session_title}", tr("主机记忆"))),
                                 )
                                 .child(
-                                    micro_button("ai-open-mem-settings", tr("去设置")).on_click(
+                                    small_icon_button(
+                                        "ai-open-mem-settings",
+                                        gpui_kit::assets::IconName::Settings,
+                                        tr("去设置"),
+                                    )
+                                    .on_click(
                                         move |_, window, cx| {
                                             let _ = app.update(cx, |app, cx| {
                                                 app.open_ai_memory_settings(window, cx);

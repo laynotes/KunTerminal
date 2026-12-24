@@ -1,6 +1,6 @@
 use super::*;
 use crate::theme::KunTheme;
-use crate::views::controls::{micro_button, small_icon_button};
+use crate::views::controls::small_icon_button;
 use gpui_kit::{
     AnyElement, FontWeight,
     assets::IconName,
@@ -131,7 +131,7 @@ impl AiPanel {
                             )),
                     )
                     .child(
-                        micro_button("ai-chat-cancel-delete", tr("取消"))
+                        small_icon_button("ai-chat-cancel-delete", IconName::X, tr("取消"))
                             .ghost()
                             .on_click(cx.listener(|panel, _, _, cx| {
                                 panel.copilot.history.deleting = None;
@@ -139,7 +139,7 @@ impl AiPanel {
                             })),
                     )
                     .child(
-                        micro_button("ai-chat-confirm-delete", tr("删除"))
+                        small_icon_button("ai-chat-confirm-delete", IconName::Trash, tr("删除"))
                             .text_color(theme.error_text())
                             .on_click(
                                 cx.listener(move |panel, _, _, cx| panel.delete_chat(id, cx)),
@@ -171,11 +171,9 @@ impl AiPanel {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .on_click(
-                                cx.listener(move |panel, _, _, cx| {
-                                    panel.open_chat(item.clone(), cx)
-                                }),
-                            )
+                            .on_click(cx.listener(move |panel, _, window, cx| {
+                                panel.open_chat(item.clone(), window, cx)
+                            }))
                             .child(
                                 div()
                                     .text_xs()

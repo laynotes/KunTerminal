@@ -13,7 +13,8 @@ use kun_core::ai::{
 use super::super::model::{ToolRunState, Turn, TurnStatus, TurnStep};
 use super::*;
 use crate::theme::KunTheme;
-use crate::views::controls::micro_button;
+use crate::views::controls::small_icon_button;
+use gpui_kit::assets::IconName;
 
 #[derive(Clone, Debug)]
 pub(in crate::terminal_workspace::ai) struct Rollback {
@@ -440,7 +441,7 @@ impl RestoreCard<'_> {
                                 .child(self.backup.to_owned()),
                         )
                         .child(
-                            micro_button(key("preview"), tr("预览回滚"))
+                            small_icon_button(key("preview"), IconName::FileClock, tr("预览回滚"))
                                 .disabled(self.busy)
                                 .on_click(move |_, _, cx| dispatch(Action::Preview, cx)),
                         ),
@@ -471,12 +472,12 @@ impl RestoreCard<'_> {
                         .gap(px(6.))
                         .justify_end()
                         .child(
-                            micro_button(key("cancel"), tr("取消"))
+                            small_icon_button(key("cancel"), IconName::X, tr("取消"))
                                 .ghost()
                                 .on_click(move |_, _, cx| cancel(Action::Cancel(nonce), cx)),
                         )
                         .child(
-                            micro_button(key("apply"), tr("确认回滚"))
+                            small_icon_button(key("apply"), IconName::Undo2, tr("确认回滚"))
                                 .disabled(self.busy)
                                 .primary()
                                 .on_click(move |_, _, cx| dispatch(Action::Apply(nonce), cx)),

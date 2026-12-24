@@ -19,6 +19,10 @@ pub(super) struct Transcript {
 struct Record {
     id: Uuid,
     prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    quotes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    supplements: Vec<super::super::quote::Supplement>,
     sent_at: String,
     answer: Option<String>,
     partial: String,
@@ -54,6 +58,8 @@ impl Transcript {
             .map(|t| Record {
                 id: t.id,
                 prompt: t.user_prompt.clone(),
+                quotes: t.quotes.clone(),
+                supplements: t.supplements.clone(),
                 sent_at: t.sent_at.clone(),
                 answer: t.final_answer.clone(),
                 partial: t.streaming_text.clone(),
@@ -84,7 +90,7 @@ impl Transcript {
                 image_names: t.attached_images.clone(),
                 needs_reattachment: t.needs_reattachment
                     || !t.images.is_empty()
-                    || t.file_context.is_some(),
+                    || t.files().next().is_some(),
                 chips: t.context_chips.clone(),
                 skill: t.skill_badge.clone(),
                 refs: t.knowledge_refs.clone(),
@@ -132,6 +138,8 @@ impl Record {
             self.channel,
         );
         turn.id = self.id;
+        turn.quotes = self.quotes;
+        turn.supplements = self.supplements;
         turn.needs_reattachment = self.needs_reattachment;
         turn.sent_at = self.sent_at;
         turn.final_answer = self.answer;
@@ -144,7 +152,7 @@ impl Record {
         turn.process_expanded = false;
         turn.status = match self.status {
             TurnStatus::Completed | TurnStatus::Failed | TurnStatus::Cancelled => self.status,
-            _ => TurnStatus::Cancelled,
+            _ => TurnStatus::Interrupted,
         };
         turn.steps = self.steps;
         for step in &mut turn.steps {

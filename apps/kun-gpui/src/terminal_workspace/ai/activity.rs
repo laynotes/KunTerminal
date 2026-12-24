@@ -55,6 +55,8 @@ pub(super) struct RunInfo {
     pub task_authorized: bool,
     pub read_only: bool,
     #[serde(skip)]
+    pub ordinary_script: bool,
+    #[serde(skip)]
     pub live: String,
     #[serde(skip)]
     pub hint: Option<&'static str>,
@@ -105,8 +107,19 @@ impl RunInfo {
     }
 
     pub(super) fn failed(&mut self, output: &str, transport_error: bool) -> Option<Hold> {
-        self.hint = Some(failure_hint(output));
-        if self.read_only {
+        let timed_out = self.local_bg && transport_error && output == "后台命令执行超时，已终止。";
+        self.hint = Some(if timed_out {
+            "后台命令超过 120 秒，已停止该命令。"
+        } else {
+            failure_hint(output)
+        });
+        // A script can report a missing utility or no matches with exit 1.
+        // This affects recovery only, never whether a command may run.
+        if self.read_only
+            || (self.ordinary_script
+                && (!transport_error || timed_out)
+                && !output.contains("ACTION_RESULT_UNKNOWN"))
+        {
             None
         } else if transport_error || output.contains("ACTION_RESULT_UNKNOWN") {
             Some(Hold::Unknown)
@@ -123,6 +136,8 @@ fn failure_hint(output: &str) -> &'static str {
         || lower.contains("权限")
     {
         "请核对执行用户、文件权限和已保存的切换动作。"
+    } else if lower.contains("parse error near") || lower.contains("syntax error") {
+        "命令有语法错误，请检查换行、引号和语句分隔符。"
     } else if lower.contains("command not found") || lower.contains("not installed") {
         "请检查命令是否已安装以及 PATH 设置。"
     } else if lower.contains("no such file") || lower.contains("不存在") {
@@ -154,7 +169,7 @@ impl AiPanel {
         };
         let login = turn.workflow.login.clone();
         let pty = turn.channel == AiExecutionChannel::ForegroundPty;
-        self.account_info(
+        let mut info = self.account_info(
             scope,
             turn_id,
             login,
@@ -163,7 +178,14 @@ impl AiPanel {
             approved,
             call.is_read_only(),
             cx,
-        )
+        );
+        info.ordinary_script = matches!(call, AiToolCall::ExecCommand { command, switch_action_id: None, .. }
+            if !kun_core::ai::dangerous_command(command))
+            && !self
+                .copilot
+                .execution(scope, turn_id)
+                .is_some_and(|exec| exec.production);
+        info
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -293,12 +315,21 @@ impl AiPanel {
     }
 
     pub(super) fn stop_dependent_steps(&mut self, scope: &str, id: Uuid, hold: Option<Hold>) {
+        let review_changes = hold.is_none() && self.find_turn_mut(scope, id).is_some_and(|turn|
+            matches!(turn.steps.last(), Some(super::model::TurnStep::Tool(run)) if !run.info.read_only));
         if let Some(exec) = self.copilot.execution_mut(scope, id) {
             // Don't run the rest of a tool batch after a prerequisite failed.
             exec.tool_queue.clear();
             if hold.is_some() {
                 exec.advance_queue = false;
+            }
+            if hold.is_some() || review_changes {
                 exec.grants.clear();
+            }
+            // An unclassified script may have partially changed state. Keep
+            // analyzing, but ask before any new unverified change this turn.
+            if review_changes && exec.policy.mode == AiPolicyMode::Open {
+                exec.policy.mode = AiPolicyMode::Standard;
             }
         }
         if let Some(turn) = self.find_turn_mut(scope, id) {

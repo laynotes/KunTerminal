@@ -132,10 +132,12 @@ impl History {
                     });
                     return None;
                 };
-                cx.spawn(async move |this, cx| {
+                cx.spawn_in(window, async move |this, cx| {
                     while let Ok(reply) = rx.recv().await {
                         if this
-                            .update(cx, |panel, cx| panel.history_reply(reply, cx))
+                            .update_in(cx, |panel, window, cx| {
+                                panel.history_reply(reply, window, cx)
+                            })
                             .is_err()
                         {
                             break;
@@ -360,7 +362,7 @@ impl AiPanel {
         );
     }
 
-    fn history_reply(&mut self, reply: Reply, cx: &mut Context<Self>) {
+    fn history_reply(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
         let Reply {
             scope,
             generation,
@@ -457,7 +459,7 @@ impl AiPanel {
                 self.archive_active_chat();
                 self.copilot.turns = chat.restore();
                 self.copilot.history.activate(&scope, summary);
-                self.after_chat_restore();
+                self.after_chat_restore(window, cx);
                 self.checkpoint_chat(&scope, cx);
             }
             Event::Saved => {}
@@ -486,7 +488,7 @@ impl AiPanel {
         }
     }
 
-    fn open_chat(&mut self, item: ChatSummary, cx: &mut Context<Self>) {
+    fn open_chat(&mut self, item: ChatSummary, window: &mut Window, cx: &mut Context<Self>) {
         let scope = self.copilot.active_scope.clone();
         if self.queue_busy() {
             self.copilot.error = Some(ai_error(tr("请先结束当前任务，再切换会话。"), cx));
@@ -507,7 +509,7 @@ impl AiPanel {
             .get(&scope)
             .is_some_and(|items| items.iter().any(|c| c.id == item.id))
         {
-            self.restore_archived_chat(item.id, cx);
+            self.restore_archived_chat(item.id, window, cx);
             self.checkpoint_chat(&scope, cx);
         } else {
             state.changed();

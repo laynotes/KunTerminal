@@ -25,6 +25,7 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "终端用户未报告" => "Terminal user unknown",
         "请核对执行用户、文件权限和已保存的切换动作。" => "Check the account, file permissions and saved switch actions.",
         "请检查命令是否已安装以及 PATH 设置。" => "Check that the command is installed and available in PATH.",
+        "命令有语法错误，请检查换行、引号和语句分隔符。" => "Command syntax error. Check line breaks, quotes and statement separators.",
         "请核对路径、工作目录和当前用户。" => "Check the path, working directory and account.",
         "请检查连接、远端进程和目标文件后再决定是否重试。" => "Check the connection, remote process and target files before retrying.",
         "请检查退出码和命令输出。" => "Check the exit code and output.",
@@ -48,8 +49,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "复制消息" => "Copy message",
         "已复制消息" => "Message copied",
         "引用回复" => "Quote in reply",
-        "从这条消息创建分支" => "Branch from this message",
-        "请先结束当前任务，再创建分支" => "Finish the current task before branching",
+        "移除引用" => "Remove quote",
+        "添加到聊天" => "Add to chat",
+        "已复制选中内容" => "Selection copied",
         "重发" => "Resend",
         "加入队列，待当前任务结束后发送" => {
             "Queue this message to send after the current task"
@@ -58,10 +60,11 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "排队中" => "Queued",
         "等待继续" => "Paused",
         "继续发送" => "Resume sending",
+        "立即发送" => "Send now",
+        "立即发送，补充到当前任务" => "Send now as additional instructions for the current task",
+        "已补充指令，当前命令结束后将按新要求继续。" => "Instructions added. The task will use them after the current command finishes.",
+        "已补充到当前任务。" => "Instructions added to the current task.",
         "移除排队消息" => "Remove queued message",
-        "已创建分支，原对话保留在历史会话中。" => {
-            "Branch created. Find the original conversation in history."
-        }
         "请先选择可用的 AI 模型。" => "Select an available model first.",
         "连接或文件身份已变化，请切回原会话后继续。" => {
             "The session or file account changed. Switch back before continuing."
@@ -77,10 +80,13 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "当前模型未开启图片输入，请启用多模态或切换模型。" => {
             "Enable image input for this model or switch models."
         }
+        "图片" => "Image",
+        "无法插入图片引用，请重试。" => "Could not insert the image reference. Try again.",
         "剪贴板图片" => "Clipboard image",
         "无法读取剪贴板图片，请换用 PNG 或 JPEG。" => {
             "Could not read the clipboard image. Try PNG or JPEG."
         }
+        "图片预览失败" => "Could not preview image",
         "正在处理图片…" => "Processing images…",
         "只读问答不调用执行工具。" => "Read-only Q&A does not run tools.",
         "当前通道或权限不支持切换用户，命令未执行。" => "The current channel or policy does not allow switching users. The command was not run.",
@@ -114,6 +120,7 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "已取消执行。" => "Execution cancelled.",
         "后台命令启动失败" => "Failed to start background command",
         "后台命令等待失败" => "Failed while waiting for background command",
+        "后台命令超过 120 秒，已停止该命令。" => "The background command exceeded 120 seconds and was stopped.",
         "后台命令执行超时，已终止。" => "Background command timed out and was terminated.",
         "内置工具通过独立的 SSH/SFTP 通道执行，无需开启 MCP 服务。" => "Built-in tools use a separate SSH/SFTP connection. The MCP service is optional.",
         "本地 CLI 生成回答和工具请求。KunTerminal 按 AI 面板的权限和通道执行，无需配置 MCP。" => "The local CLI writes replies and proposes tool calls. KunTerminal runs them under the policy and channel in the AI panel. No MCP setup is required.",
@@ -494,6 +501,7 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "正在汇总阶段性结论…" => "Summarizing findings…",
         "已用完本轮排查步数" => "Step budget reached",
         "已阻止第三次相似调用" => "Blocked a third similar call",
+        "上次任务未完成，恢复会话时未自动执行。" => "Previous task incomplete. Restoring the conversation did not resume execution.",
         "已中止本轮排查与后台命令。" => "Turn and background commands cancelled.",
         "重试本轮" => "Retry turn",
         "重试" => "Retry",
@@ -508,6 +516,7 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "忽略此篇" => "Ignore",
         "排查中" => "Inspecting",
         "排查过程" => "Inspection",
+        "未完成" => "Incomplete",
         "已中止" => "Cancelled",
         "思考过程" => "Thinking",
         "复制命令" => "Copy command",

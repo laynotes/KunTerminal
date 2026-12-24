@@ -116,7 +116,7 @@ fn a_queue_can_be_cancelled_and_a_chat_restored_without_sending(cx: &mut gpui_ki
             panel.start_new_ai_chat(window, cx);
             let archive = panel.copilot.archives[&panel.copilot.active_scope][0].id;
             assert!(panel.copilot.outbox.is_empty());
-            panel.restore_archived_chat(archive, cx);
+            panel.restore_archived_chat(archive, window, cx);
             assert_eq!(panel.copilot.outbox.len(), 1);
             assert!(panel.copilot.executions.is_empty());
             assert_eq!(panel.copilot.turns[0].status, TurnStatus::Failed);
@@ -165,5 +165,87 @@ fn switching_hosts_suspends_auto_advance_even_when_returning_before_completion(
             assert_eq!(panel.copilot.outbox.len(), 1);
             assert!(!panel.copilot.is_active_turn_running());
         });
+    });
+}
+
+#[gpui_kit::test]
+fn image_preview_works_before_and_after_queuing_the_message(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::{ClipboardItem, Image, ImageFormat};
+    cx.update(|app| {
+        gpui_kit::init(app);
+        let mut providers = AiProviders::default();
+        providers.current.mode = "openai".into();
+        providers.current.openai_multi_modal = true;
+        app.set_global(providers);
+        app.set_reduce_motion(true);
+    });
+    let mut handle = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let panel = cx.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+        handle = Some(panel.clone());
+        Root::new(panel, window, cx)
+    });
+    let panel = handle.unwrap();
+    cx.update(|window, app| {
+        panel.update(app, |panel, cx| {
+            panel.copilot.turns.push(turn("busy"));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(100, 150)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            let clipboard =
+                ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes.into_inner()));
+            cx.write_to_clipboard(clipboard);
+            panel.focus_ai_input(window, cx);
+        });
+        window.render_frame(app);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-v"
+            } else {
+                "ctrl-v"
+            },
+            app,
+        );
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        window.render_frame(app);
+        window.click(("ai-draft-image", 0usize), app);
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        window.render_frame(app);
+        assert!(window.find("ai-image-preview").visible());
+        assert!(window.find("ai-preview-ready").bounds().size.height > gpui_kit::px(80.));
+        window.press("escape", app);
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        window.render_frame(app);
+        assert!(window.find_all("ai-image-preview").is_empty());
+        panel.update(app, |panel, cx| {
+            panel.send_ai_message(window, cx);
+            panel.copilot.turns[0].status = TurnStatus::Completed;
+            let mut sent = panel.next_queued_message(true, cx).unwrap();
+            assert_eq!(sent.user_prompt, tr("请分析附图。"));
+            assert_eq!(sent.images.len(), 1);
+            assert_eq!(sent.thumbnails.len(), 1);
+            sent.status = TurnStatus::Completed;
+            panel.copilot.turns.push(sent);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        window.render_frame(app);
+        window.click("ai-sent-image-1-0", app);
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        window.render_frame(app);
+        assert!(window.find("ai-image-preview").visible());
+        assert!(window.find("ai-preview-ready").bounds().size.height > gpui_kit::px(80.));
+        window.press("escape", app);
     });
 }

@@ -3,9 +3,15 @@
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use super::super::pictures::{self, DraftImage, Picture};
 use base64::Engine;
-use gpui_kit::{ClipboardEntry, ClipboardItem, Context, ImageFormat, PathPromptOptions};
+use gpui_kit::component::input::{InlineToken, InputContent};
+use gpui_kit::{
+    ClipboardEntry, ClipboardItem, Context, ImageFormat, PathPromptOptions, RenderImage,
+    SharedString, Window,
+};
 use kun_core::ai::Attachment;
 use uuid::Uuid;
 
@@ -24,52 +30,126 @@ enum Source {
 }
 
 impl Copilot {
-    fn pending_image_count(&self) -> usize {
-        self.image_jobs
-            .values()
-            .filter(|(scope, _)| scope == &self.active_scope)
-            .map(|(_, count)| count)
-            .sum()
-    }
-
     pub(in crate::terminal_workspace::ai) fn loading_images(&self) -> bool {
-        self.pending_image_count() != 0
-    }
-
-    // Old dialogs or decoder jobs may finish after a new chat on the same host.
-    pub(in crate::terminal_workspace::ai) fn reset_images(&mut self) {
-        self.image_jobs
-            .retain(|_, (scope, _)| scope != &self.active_scope);
-        self.attachments.clear();
+        self.attachments.iter().any(|image| image.loaded.is_none())
     }
 }
 
+fn token(id: SharedString, index: usize) -> InlineToken {
+    let label = pictures::label(index);
+    InlineToken::new(id, format!("[{label}]")).with_label(label)
+}
+
+// Edit only real tokens, never lookalike text typed or quoted by the user.
+fn renumber(content: InputContent, images: &[DraftImage], cursor: usize) -> (InputContent, usize) {
+    let mut new_cursor = cursor;
+    let mut text = String::new();
+    let mut tokens = vec![];
+    let mut start = 0;
+    for span in content.tokens() {
+        let range = span.range();
+        text.push_str(&content.text()[start..range.start]);
+        if let Some(index) = images
+            .iter()
+            .position(|image| &image.id == span.token().id())
+        {
+            let replacement = token(images[index].id.clone(), index);
+            let offset = text.len();
+            text.push_str(replacement.text());
+            tokens.push((offset..text.len(), replacement));
+        }
+        if range.end <= cursor {
+            // Account for removals before the caret.
+            new_cursor = cursor - range.end + text.len();
+        }
+        start = range.end;
+    }
+    text.push_str(&content.text()[start..]);
+    let mut updated = InputContent::new(text);
+    for (range, token) in tokens {
+        // A combining mark typed next to a token may have joined its last
+        // character. Keep the text if the editor can no longer mark that span.
+        if let Ok(next) = updated.clone().with_token(range, token) {
+            updated = next;
+        }
+    }
+    (updated, new_cursor)
+}
+
 impl AiPanel {
-    pub(super) fn attach_ai_image(&mut self, cx: &mut Context<Self>) {
-        let scope = self.copilot.active_scope.clone();
+    pub(in crate::terminal_workspace::ai) fn reset_images(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copilot.image_dialog = None;
+        self.copilot.attachments.clear();
+        self.sync_image_tokens(window, cx);
+    }
+
+    pub(in crate::terminal_workspace::ai) fn remove_image(
+        &mut self,
+        id: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copilot.attachments.retain(|image| &image.id != id);
+        self.sync_image_tokens(window, cx);
+        self.focus_ai_input(window, cx);
+        cx.notify();
+    }
+
+    pub(in crate::terminal_workspace::ai) fn sync_image_tokens(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.copilot;
+        let tokens = state.input.read(cx).tokens();
+        let before = state.attachments.len();
+        state
+            .attachments
+            .retain(|image| tokens.iter().any(|span| span.token().id() == &image.id));
+        if before == state.attachments.len() && tokens.len() == before {
+            return;
+        }
+        state.input.update(cx, |input, cx| {
+            let (content, cursor) = renumber(input.content(), &state.attachments, input.cursor());
+            input.set_value(content, window, cx);
+            input.set_selected_range(cursor..cursor, cx);
+        });
+    }
+
+    pub(super) fn attach_ai_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = Uuid::new_v4();
-        self.copilot.image_jobs.insert(dialog, (scope.clone(), 0));
+        self.copilot.image_dialog = Some(dialog);
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
             prompt: Some(tr("选择 PNG、JPEG、GIF 或 WebP 图片").into()),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let selected = selection.await;
-            let _ = this.update(cx, |panel, cx| {
-                if panel.copilot.image_jobs.remove(&dialog).is_some()
-                    && panel.copilot.active_scope == scope
-                    && let Ok(Ok(Some(paths))) = selected
-                {
-                    panel.add_images(paths.into_iter().map(Source::File).collect(), cx);
+            let _ = this.update_in(cx, |panel, window, cx| {
+                if panel.copilot.image_dialog != Some(dialog) {
+                    return;
+                }
+                panel.copilot.image_dialog = None;
+                if let Ok(Ok(Some(paths))) = selected {
+                    panel.add_images(paths.into_iter().map(Source::File).collect(), window, cx);
                 }
             });
         })
         .detach();
     }
 
-    pub(super) fn paste_ai_images(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+    pub(super) fn paste_ai_images(
+        &mut self,
+        item: &ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let mut images = Vec::new();
         for entry in &item.entries {
             match entry {
@@ -112,63 +192,99 @@ impl AiPanel {
         if images.is_empty() {
             return false;
         }
-        self.add_images(images, cx);
+        self.add_images(images, window, cx);
         true
     }
 
-    fn add_images(&mut self, sources: Vec<Source>, cx: &mut Context<Self>) {
-        let scope = self.copilot.active_scope.clone();
-        let pending = self.copilot.pending_image_count();
-        let count = sources.len();
+    fn add_images(&mut self, sources: Vec<Source>, window: &mut Window, cx: &mut Context<Self>) {
         if !cx.global::<AiProviders>().supports_images() {
             self.copilot.error = Some(ai_error(
                 tr("当前模型未开启图片输入，请启用多模态或切换模型。"),
                 cx,
             ));
-        } else if self.copilot.attachments.len() + pending + count > MAX_IMAGES {
+        } else if self.copilot.attachments.len() + sources.len() > MAX_IMAGES {
             self.copilot.error = Some(ai_error(tr("每条消息最多附加 4 张图片。"), cx));
-        } else if count > 0 {
-            let job = Uuid::new_v4();
-            self.copilot.image_jobs.insert(job, (scope, count));
-            // Language is UI-thread local.
+        } else {
+            // Reserve each number at the paste caret, before decoders can finish out of order.
             let basename = tr("剪贴板图片");
-            let images = cx.background_executor().spawn(async move {
-                sources
-                    .into_iter()
-                    .map(|source| source.read(basename))
-                    .collect::<Result<Vec<_>, String>>()
-            });
-            cx.spawn(async move |this, cx| {
-                let result = images.await;
-                let _ = this.update(cx, |panel, cx| {
-                    let Some((scope, _)) = panel.copilot.image_jobs.remove(&job) else {
-                        return;
-                    };
-                    if panel.copilot.active_scope != scope {
-                        if let Ok(images) = result
-                            && let Some(draft) = panel.copilot.saved_scopes.get_mut(&scope)
-                        {
-                            draft.attachments.extend(images);
-                        }
-                        return;
-                    }
-                    match result {
-                        Ok(images) => panel.copilot.attachments.extend(images),
-                        Err(err) => {
-                            panel.copilot.error = Some(ai_error(crate::i18n::error(&err), cx))
-                        }
-                    }
-                    cx.notify();
+            for source in sources {
+                let id = SharedString::from(Uuid::new_v4().to_string());
+                let reference = token(id.clone(), self.copilot.attachments.len());
+                if self
+                    .copilot
+                    .input
+                    .update(cx, |input, cx| {
+                        input.replace_with_token(reference, window, cx)
+                    })
+                    .is_err()
+                {
+                    self.copilot.error = Some(ai_error(tr("无法插入图片引用，请重试。"), cx));
+                    break;
+                }
+                self.copilot.attachments.push(DraftImage {
+                    id: id.clone(),
+                    loaded: None,
                 });
-            })
-            .detach();
+                let scope = self.copilot.active_scope.clone();
+                let image = cx
+                    .background_executor()
+                    .spawn(async move { source.read(basename) });
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = image.await;
+                    let _ = this.update_in(cx, |panel, window, cx| {
+                        panel.finish_image(&scope, &id, result, window, cx);
+                    });
+                })
+                .detach();
+            }
+            self.focus_ai_input(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn finish_image(
+        &mut self,
+        scope: &str,
+        id: &SharedString,
+        result: Result<(Attachment, Arc<RenderImage>), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.copilot;
+        let active = state.active_scope == scope;
+        let images = if active {
+            &mut state.attachments
+        } else if let Some(saved) = state.saved_scopes.get_mut(scope) {
+            &mut saved.attachments
+        } else {
+            return;
+        };
+        let Some(index) = images.iter().position(|image| &image.id == id) else {
+            return;
+        };
+        match result {
+            Ok((attachment, thumb)) => {
+                images[index].loaded = Some((attachment, Picture::Ready(thumb).into_view(cx)));
+            }
+            Err(err) => {
+                images.remove(index);
+                if active {
+                    self.sync_image_tokens(window, cx);
+                    self.copilot.error = Some(ai_error(crate::i18n::error(&err), cx));
+                } else if let Some(saved) = state.saved_scopes.get_mut(scope) {
+                    saved.draft = saved
+                        .draft
+                        .take()
+                        .map(|content| renumber(content, &saved.attachments, 0).0);
+                }
+            }
         }
         cx.notify();
     }
 }
 
 impl Source {
-    fn read(self, basename: &str) -> Result<Attachment, String> {
+    fn read(self, basename: &str) -> Result<(Attachment, Arc<RenderImage>), String> {
         let (name, bytes) = match self {
             Source::File(path) => {
                 if !path.is_file() {
@@ -208,11 +324,15 @@ impl Source {
         } else {
             return Err("请选择 PNG、JPEG、GIF 或 WebP 图片。".into());
         };
+        let thumb = pictures::decode(&bytes, 144).ok_or(INVALID)?;
         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-        Ok(Attachment {
-            name: name.unwrap_or_else(|| format!("{basename}.{suffix}")),
-            data_url: format!("data:image/{suffix};base64,{encoded}"),
-        })
+        Ok((
+            Attachment {
+                name: name.unwrap_or_else(|| format!("{basename}.{suffix}")),
+                data_url: format!("data:image/{suffix};base64,{encoded}"),
+            },
+            thumb,
+        ))
     }
 }
 

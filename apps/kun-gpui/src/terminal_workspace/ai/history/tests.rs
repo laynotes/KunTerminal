@@ -54,6 +54,12 @@ fn setup(cx: &mut TestAppContext) -> (tempfile::TempDir, ConfigStore) {
 fn transcript_keeps_the_redacted_record_and_never_rearms_work() {
     let mut t = turn("password=demo999");
     t.status = TurnStatus::WaitingApproval;
+    t.quotes.push("hello".into());
+    t.supplements.push(super::super::quote::Supplement {
+        text: "only inspect".into(),
+        file: None,
+        quotes: vec!["first".into()],
+    });
     t.images = vec![Attachment {
         name: "test.png".into(),
         data_url: "raw-image-never-save".into(),
@@ -103,7 +109,10 @@ fn transcript_keeps_the_redacted_record_and_never_rearms_work() {
     let t = Transcript::decode(json).unwrap().restore().pop().unwrap();
     assert!(t.compacted && !t.has_running_tool() && t.images.is_empty());
     assert!(t.needs_reattachment);
-    assert_eq!(t.status, TurnStatus::Cancelled);
+    assert_eq!(t.status, TurnStatus::Interrupted);
+    assert_eq!(t.quotes, ["hello"]);
+    assert_eq!(t.supplements[0].text, "only inspect");
+    assert_eq!(t.supplements[0].quotes, ["first"]);
     let plan = t.inline_plan.unwrap();
     assert_eq!(plan.phase, PlanPhase::Cancelled);
     assert!(plan.running_terminal.is_none() && !plan.pending());

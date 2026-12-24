@@ -3,6 +3,7 @@ mod budget;
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button as NativeButton, ButtonVariants};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::switch::Switch;
@@ -19,7 +20,7 @@ use super::model::{ContextChipKind, Turn, estimate_history};
 use crate::app::ai_settings::{AiProviders, context_settings};
 use crate::i18n::tr;
 use crate::theme::KunTheme;
-use crate::views::controls::{Button, compact_button, enter_floating_popover_above, micro_button};
+use crate::views::controls::{Button, enter_floating_popover_above, small_icon_button};
 pub(super) use budget::{Budget, Costs, message_tokens};
 use budget::{WindowSource, text_tokens};
 
@@ -149,7 +150,7 @@ fn estimate_panel(
         cwd.append_context(&mut context);
     }
     let references = if let Some(turn) = active {
-        if let Some(file) = &turn.file_context {
+        for file in turn.files() {
             file.append_to(&mut context);
         }
         &turn.knowledge_refs
@@ -168,6 +169,9 @@ fn estimate_panel(
                     environment += text_tokens(text);
                 }
             }
+        }
+        for quote in &state.quotes {
+            environment += text_tokens(quote) + 2;
         }
         &state.manual_knowledge_refs
     };
@@ -478,7 +482,7 @@ pub(super) fn render_context_popover(
                 .child(caption().child(limits))
                 .child(
                     row().flex_wrap().child(caption().child(compression)).child(
-                        compact_button("ai-compact", tr("压缩历史上下文"))
+                        small_icon_button("ai-compact", IconName::Shrink, tr("压缩历史上下文"))
                             .disabled(!info.can_compact)
                             .on_click({
                                 let ws = ws.clone();
@@ -496,8 +500,9 @@ pub(super) fn render_context_popover(
                 })
                 .child(
                     row().child(
-                        micro_button(
+                        small_icon_button(
                             "ai-context-settings",
+                            IconName::Settings,
                             t("上下文与会话设置", "Context & chat settings"),
                         )
                         .ghost()

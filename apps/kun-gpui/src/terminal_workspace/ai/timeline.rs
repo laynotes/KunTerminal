@@ -1,9 +1,9 @@
 //! Chronological Turn timeline renderer with collapsible process groups,
 //! full-width borderless assistant replies, message action bars, and smart scrolling.
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{SelectableText, TestSupportExt};
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::{Disableable, Icon};
+use gpui_kit::base::{ElementExt as _, SelectableText, TestSupportExt, TextSelection};
+use gpui_kit::component::Icon;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*, px};
 use kun_core::ai::{AiExecutionChannel, Message};
 use uuid::Uuid;
@@ -14,7 +14,7 @@ use super::model::{
 use super::{AiPanel, ai_notice, render_message, waiting};
 use crate::i18n::tr;
 use crate::theme::KunTheme;
-use crate::views::controls::{icon_tile, micro_button, small_icon_button};
+use crate::views::controls::{icon_tile, small_icon_button};
 
 impl Turn {
     fn continue_label(&self) -> String {
@@ -70,7 +70,8 @@ impl AiPanel {
                     .iter()
                     .enumerate()
                     .map(|(idx, turn)| self.render_turn(idx, turn, busy, theme, cx)),
-            );
+            )
+            .contain_text_selection("ai-messages");
 
         div()
             .relative()
@@ -80,40 +81,50 @@ impl AiPanel {
             .flex_col()
             .child(state.scroll.viewport("ai-transcript", body))
             .when(scrolled_up, |el| {
+                let unread = state.unread_below && running;
                 el.child(
                     div()
-                        .id("ai-scroll-bottom")
                         .absolute()
-                        .right(px(14.0))
-                        .bottom(px(10.0))
-                        .px(px(10.0))
-                        .py(px(5.0))
+                        .right(px(14.))
+                        .bottom(px(10.))
                         .rounded_full()
                         .border_1()
                         .border_color(theme.line)
                         .bg(theme.surface)
                         .shadow_md()
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(theme.primary))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .on_click(cx.listener(|ws, _, _, cx| {
-                            ws.copilot.auto_follow_bottom = true;
-                            ws.copilot.unread_below = false;
-                            ws.copilot.scroll.handle.scroll_to_bottom();
-                            cx.notify();
-                        }))
-                        .when(state.unread_below && running, |pill| {
-                            pill.child(div().size(px(6.0)).rounded_full().bg(theme.primary))
-                        })
-                        .child(if state.unread_below && running {
-                            tr("有新输出 ↓")
-                        } else {
-                            tr("↓ 回到底部")
+                        .child(
+                            small_icon_button(
+                                "ai-scroll-bottom",
+                                IconName::ArrowDown,
+                                if unread {
+                                    tr("有新输出 ↓")
+                                } else {
+                                    tr("↓ 回到底部")
+                                },
+                            )
+                            .rounded_full()
+                            .text_color(if unread {
+                                theme.accent_text()
+                            } else {
+                                theme.text
+                            })
+                            .on_click(cx.listener(|ws, _, _, cx| {
+                                ws.copilot.auto_follow_bottom = true;
+                                ws.copilot.unread_below = false;
+                                ws.copilot.scroll.handle.scroll_to_bottom();
+                                cx.notify();
+                            })),
+                        )
+                        .when(unread, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .right_0()
+                                    .top_0()
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(theme.primary),
+                            )
                         }),
                 )
             })
@@ -157,11 +168,12 @@ impl AiPanel {
                     .w_full()
                     .mt(px(6.0))
                     .flex()
-                    .flex_col()
+                    .justify_center()
                     .gap(px(6.0))
                     .when(has_selection, |s| {
                         s.child(starter_chip(
                             "ai-starter-selection",
+                            IconName::TextSearch,
                             tr("诊断终端选中的报错内容"),
                             theme,
                             cx.listener(|ws, _, window, cx| {
@@ -177,6 +189,7 @@ impl AiPanel {
                     .when(self.host.connection_id.is_some(), |s| {
                         s.child(starter_chip(
                             "ai-starter-health",
+                            IconName::Activity,
                             tr("一键后台只读体检（CPU / 内存 / 磁盘）"),
                             theme,
                             cx.listener(|ws, _, window, cx| {
@@ -189,6 +202,7 @@ impl AiPanel {
                         ))
                         .child(starter_chip(
                             "ai-starter-nginx",
+                            IconName::Globe,
                             tr("使用 /nginx502 排查网关与上游故障"),
                             theme,
                             cx.listener(|ws, _, window, cx| {
@@ -203,6 +217,7 @@ impl AiPanel {
                     .when(session_active, |s| {
                         s.child(starter_chip(
                             "ai-starter-logs",
+                            IconName::ScrollText,
                             tr("分析当前终端最近报错与日志"),
                             theme,
                             cx.listener(|ws, _, window, cx| {
@@ -264,6 +279,7 @@ impl AiPanel {
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
+                        .children(self.quote_strips(&turn.quotes, false, theme, cx))
                         .child(
                             div()
                                 .flex()
@@ -311,11 +327,18 @@ impl AiPanel {
                                                 theme,
                                             ))
                                         })
-                                        .children(
-                                            turn.attached_images
-                                                .iter()
-                                                .map(|name| user_meta_chip(name.clone(), theme)),
-                                        ),
+                                        .children(turn.attached_images.iter().enumerate().map(
+                                            |(index, name)| {
+                                                if let Some(thumb) = turn.thumbnails.get(index) {
+                                                    self.sent_thumbnail(
+                                                        turn_idx, turn_id, index, thumb, theme, cx,
+                                                    )
+                                                } else {
+                                                    user_meta_chip(name.clone(), theme)
+                                                        .into_any_element()
+                                                }
+                                            },
+                                        )),
                                 )
                             },
                         ),
@@ -421,10 +444,11 @@ impl AiPanel {
                                                 ),
                                         )
                                         .child(
-                                            micro_button(
+                                            small_icon_button(
                                                 SharedString::from(format!(
                                                     "ai-ignore-ref-{turn_idx}-{ri}"
                                                 )),
+                                                IconName::X,
                                                 tr("忽略此篇"),
                                             )
                                             .on_click(cx.listener(move |ws, _, _, cx| {
@@ -454,6 +478,28 @@ impl AiPanel {
             col = col.child(self.render_process_group(turn_idx, turn, theme, cx));
         }
 
+        for (index, note) in turn.supplements.iter().enumerate() {
+            col = col.child(
+                div().flex().w_full().justify_end().child(
+                    div()
+                        .id(("ai-supplement", index))
+                        .test_support()
+                        .min_w_0()
+                        .max_w_full()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .rounded(px(10.))
+                        .bg(theme.primary_soft)
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .text_size(px(12.5))
+                        .text_color(theme.text)
+                        .children(self.quote_strips(&note.quotes, false, theme, cx))
+                        .child(SelectableText::new("prompt", note.text.clone())),
+                ),
+            );
+        }
         col = col.children(self.render_workflow(turn_idx, turn, theme, cx));
         col = col.children(self.render_rollbacks(turn, theme, cx));
 
@@ -534,7 +580,7 @@ impl AiPanel {
         }
 
         // 7. Cancelled / Error banner with retry
-        if turn.status == TurnStatus::Cancelled {
+        if matches!(turn.status, TurnStatus::Cancelled | TurnStatus::Interrupted) {
             col = col.child(
                 div()
                     .px(px(9.0))
@@ -549,14 +595,25 @@ impl AiPanel {
                     .gap(px(8.0))
                     .child(
                         div()
+                            .min_w_0()
+                            .flex_1()
                             .text_xs()
                             .text_color(theme.secondary_text())
-                            .child(tr("已中止本轮排查与后台命令。")),
+                            .child(if turn.status == TurnStatus::Interrupted {
+                                tr("上次任务未完成，恢复会话时未自动执行。")
+                            } else {
+                                tr("已中止本轮排查与后台命令。")
+                            }),
                     )
                     .child(
-                        micro_button(
+                        small_icon_button(
                             SharedString::from(format!("ai-retry-{turn_idx}")),
-                            if turn.retry_answer_only() {tr("重试回答")} else {tr("重试本轮")},
+                            IconName::RotateCw,
+                            if turn.retry_answer_only() {
+                                tr("重试回答")
+                            } else {
+                                tr("重试本轮")
+                            },
                         )
                         .on_click(cx.listener(move |ws, _, window, cx| {
                             ws.retry_turn(turn_id, window, cx);
@@ -590,8 +647,9 @@ impl AiPanel {
                             .child(msg),
                     )
                     .child(
-                        micro_button(
+                        small_icon_button(
                             SharedString::from(format!("ai-retry-err-{turn_idx}")),
+                            IconName::RotateCw,
                             if turn.retry_answer_only() {
                                 tr("重试回答")
                             } else {
@@ -636,8 +694,9 @@ impl AiPanel {
                     )
                     .when(turn.status == TurnStatus::Paused, |bar| {
                         bar.child(
-                            micro_button(
+                            small_icon_button(
                                 SharedString::from(format!("ai-continue-{turn_idx}")),
+                                IconName::Play,
                                 turn.continue_label(),
                             )
                             .bg(theme.primary_soft)
@@ -657,6 +716,11 @@ impl AiPanel {
             && matches!(turn.status, TurnStatus::Completed | TurnStatus::Paused)
         {
             let copy_payload = answer.clone();
+            let action = |id: &str, icon: IconName, label: &'static str| {
+                small_icon_button(SharedString::from(format!("{id}-{turn_idx}")), icon, label)
+                    .text_color(theme.secondary_text())
+                    .tint(theme.surface_hover, theme.accent_text())
+            };
             col = col.child(
                 div()
                     .flex()
@@ -665,44 +729,74 @@ impl AiPanel {
                     .gap(px(4.0))
                     .pt(px(2.0))
                     .child(
-                        micro_button(
-                            SharedString::from(format!("ai-copy-answer-{turn_idx}")),
-                            tr("复制全文"),
-                        )
-                        .icon(IconName::Copy)
-                        .ghost()
-                        .on_click(cx.listener(move |ws, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy_payload.clone()));
-                            ws.copilot.notice = Some(ai_notice(tr("已复制完整结论"), cx));
-                            cx.notify();
-                        })),
+                        action("ai-copy-answer", IconName::Copy, tr("复制全文")).on_click(
+                            cx.listener(move |ws, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copy_payload.clone(),
+                                ));
+                                ws.copilot.notice = Some(ai_notice(tr("已复制完整结论"), cx));
+                                cx.notify();
+                            }),
+                        ),
                     )
                     .child(
-                        micro_button(
-                            SharedString::from(format!("ai-regen-{turn_idx}")),
-                            tr("重新生成"),
-                        )
-                        .icon(IconName::RotateCw)
-                        .ghost()
-                        .on_click(cx.listener(move |ws, _, window, cx| {
-                            ws.regenerate_turn(turn_id, window, cx);
-                        })),
+                        action("ai-regen", IconName::RotateCw, tr("重新生成")).on_click(
+                            cx.listener(move |ws, _, window, cx| {
+                                ws.regenerate_turn(turn_id, window, cx);
+                            }),
+                        ),
                     )
                     .child(
-                        micro_button(
-                            SharedString::from(format!("ai-save-mem-{turn_idx}")),
-                            tr("存入主机记忆"),
-                        )
-                        .icon(IconName::Bookmark)
-                        .ghost()
-                        .on_click(cx.listener(move |ws, _, _, cx| {
-                            ws.save_turn_to_memory(turn_id, cx);
-                        })),
+                        action("ai-save-mem", IconName::Bookmark, tr("存入主机记忆")).on_click(
+                            cx.listener(move |ws, _, _, cx| {
+                                ws.save_turn_to_memory(turn_id, cx);
+                            }),
+                        ),
                     ),
             );
         }
 
-        col.into_any_element()
+        let panel = cx.weak_entity();
+        col.context_menu(move |menu, window, cx| {
+            if !TextSelection::is_selectable_at(window.mouse_position(), window, cx) {
+                return menu;
+            }
+            // Clicking a menu item can clear the selection. Snapshot the rendered
+            // text now, before focus moves, without reading the clipboard.
+            let text = TextSelection::selected_text(window, cx);
+            // Markdown adds a block separator even for a partial paragraph.
+            let selected = text.trim_end_matches('\n');
+            if selected.is_empty() {
+                return menu;
+            }
+            let selected = SharedString::from(selected.to_owned());
+            let copy = selected.clone();
+            let owner = panel.clone();
+            let composer = panel.clone();
+            menu.item(
+                PopupMenuItem::new(tr("复制"))
+                    .icon(Icon::new(IconName::Copy))
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
+                        let _ = owner.update(cx, |ws, cx| {
+                            ws.copilot.notice = Some(ai_notice(tr("已复制选中内容"), cx));
+                            cx.notify();
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(tr("添加到聊天"))
+                    .icon(Icon::new(IconName::Reply))
+                    .on_click(move |_, window, cx| {
+                        let _ = composer.update(cx, |ws, cx| {
+                            if ws.copilot.turns.iter().any(|t| t.id == turn_id) {
+                                ws.quote_text(&selected, window, cx);
+                            }
+                        });
+                    }),
+            )
+        })
+        .into_any_element()
     }
 
     fn user_message_actions(
@@ -743,20 +837,6 @@ impl AiPanel {
                         ws.quote_user_turn(turn_id, window, cx);
                     },
                 )),
-            )
-            .child(
-                action(
-                    "ai-branch-user",
-                    IconName::GitFork,
-                    tr("从这条消息创建分支"),
-                )
-                .disabled(busy)
-                .when(busy, |button| {
-                    button.tooltip(tr("请先结束当前任务，再创建分支"))
-                })
-                .on_click(cx.listener(move |ws, _, window, cx| {
-                    ws.branch_user_turn(turn_id, window, cx);
-                })),
             )
             .child(
                 action("ai-resend-user", IconName::ArrowUp, tr("重发"))
@@ -802,6 +882,8 @@ impl AiPanel {
             .find(|s| matches!(s, TurnStep::Tool(r) if r.state == ToolRunState::Running))
         {
             format!("{} · {}", tr("排查中"), run.title)
+        } else if turn.status == TurnStatus::Interrupted {
+            format!("{} · {}", tr("排查过程"), tr("未完成"))
         } else if turn.status == TurnStatus::Cancelled {
             format!("{} · {}", tr("排查过程"), tr("已中止"))
         } else if tool_count == 0 {
@@ -1098,10 +1180,11 @@ impl AiPanel {
                                 .flex_wrap()
                                 .gap(px(4.0))
                                 .child(
-                                    micro_button(
+                                    small_icon_button(
                                         SharedString::from(format!(
                                             "ai-copy-cmd-{turn_idx}-{step_idx}"
                                         )),
+                                        IconName::Copy,
                                         tr("复制命令"),
                                     )
                                     .on_click(cx.listener(move |ws, _, _, cx| {
@@ -1115,10 +1198,11 @@ impl AiPanel {
                                 )
                                 .when(!run.output.is_empty(), |row| {
                                     row.child(
-                                        micro_button(
+                                        small_icon_button(
                                             SharedString::from(format!(
                                                 "ai-copy-out-{turn_idx}-{step_idx}"
                                             )),
+                                            IconName::FileText,
                                             tr("复制输出"),
                                         )
                                         .on_click(cx.listener(move |ws, _, _, cx| {
@@ -1133,10 +1217,11 @@ impl AiPanel {
                                 })
                                 .when(is_exec_cmd, |row| {
                                     row.child(
-                                        micro_button(
+                                        small_icon_button(
                                             SharedString::from(format!(
                                                 "ai-rerun-{turn_idx}-{step_idx}"
                                             )),
+                                            IconName::SquareTerminal,
                                             tr("在终端重跑"),
                                         )
                                         .on_click(cx.listener(move |ws, _, window, cx| {
@@ -1178,24 +1263,14 @@ impl AiPanel {
 
 fn starter_chip(
     id: &'static str,
+    icon: IconName,
     label: &'static str,
     theme: &KunTheme,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .id(id)
-        .w_full()
-        .px(px(10.0))
-        .py(px(7.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(theme.line)
-        .bg(theme.canvas)
-        .cursor_pointer()
-        .hover(|s| s.bg(theme.primary_soft).border_color(theme.primary))
-        .text_xs()
-        .text_color(theme.text)
-        .child(label)
+    small_icon_button(id, icon, label)
+        .text_color(theme.secondary_text())
+        .tint(theme.surface_hover, theme.accent_text())
         .on_click(on_click)
 }
 
@@ -1323,18 +1398,17 @@ mod tests {
             let bubble = window.find(("ai-user-bubble", 0usize)).bounds();
             let copy = window.find(("ai-copy-user", 0usize)).bounds();
             let quote = window.find(("ai-quote-user", 0usize)).bounds();
-            let branch = window.find(("ai-branch-user", 0usize));
+            assert!(window.find_all(("ai-branch-user", 0usize)).is_empty());
             let resend = window.find(("ai-resend-user", 0usize));
             let time = window.find(("ai-user-time", 0usize)).bounds();
             assert!(bubble.bottom() <= copy.top() && copy.top() - bubble.bottom() <= px(5.));
             assert!(copy.bottom() <= refs.top());
             assert!((time.right() - bubble.right()).abs() <= px(1.));
             assert!(time.right() <= window.viewport_size().width);
-            for pair in [copy, quote, branch.bounds(), resend.bounds(), time].windows(2) {
+            for pair in [copy, quote, resend.bounds(), time].windows(2) {
                 assert!(pair[0].right() <= pair[1].left());
                 assert!((pair[0].center().y - pair[1].center().y).abs() <= px(1.));
             }
-            assert_eq!(branch.disabled(), Some(true));
             assert_ne!(resend.disabled(), Some(true));
             window.click(("ai-copy-user", 0usize), app);
             assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), QUESTION);
@@ -1350,25 +1424,129 @@ mod tests {
             assert!(!panel.read(app).copilot.turns[0].refs_expanded);
             window.render_frame(app);
             window.click(("ai-quote-user", 0usize), app);
-            assert_eq!(
-                panel.read(app).copilot.input.read(app).value().as_ref(),
-                "> 请参考文档\n> 检查服务\n\n"
-            );
-            let original = panel.read(app).copilot.turns[0].id;
+            assert!(panel.read(app).copilot.input.read(app).value().is_empty());
+            assert_eq!(panel.read(app).copilot.quotes, [QUESTION]);
+            window.render_frame(app);
+            assert!(window.find(("ai-draft-quote", 0usize)).visible());
+            window.click(("ai-remove-quote", 0usize), app);
+            assert!(panel.read(app).copilot.quotes.is_empty());
             panel.update(app, |panel, cx| {
                 panel.copilot.turns[0].status = TurnStatus::Completed;
+                panel.copilot.turns[0].final_answer = Some("**完成**".into());
                 cx.notify();
             });
             window.render_frame(app);
-            assert_ne!(
-                window.find(("ai-branch-user", 0usize)).disabled(),
-                Some(true)
+            assert!(window.find_all(("ai-branch-user", 0usize)).is_empty());
+            for (id, label) in [
+                ("ai-copy-answer-0", tr("复制全文")),
+                ("ai-regen-0", tr("重新生成")),
+                ("ai-save-mem-0", tr("存入主机记忆")),
+            ] {
+                let button = window.find(id);
+                assert_eq!(button.label(), Some(label));
+                assert_eq!(button.bounds().size.width, px(24.));
+            }
+            window.click("ai-copy-answer-0", app);
+            assert_eq!(
+                app.read_from_clipboard().unwrap().text().unwrap(),
+                "**完成**"
             );
-            window.click(("ai-branch-user", 0usize), app);
-            let state = &panel.read(app).copilot;
-            assert_ne!(state.turns[0].id, original);
-            assert_eq!(state.archives[&state.active_scope][0].turns[0].id, original);
         });
+    }
+
+    #[gpui_kit::test]
+    fn answer_selection_menu_copies_and_quotes_only_the_selection(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{Focusable, MouseButton, point, test::ClickOptions};
+        cx.update(|app| {
+            gpui_kit::init(app);
+            app.set_global(AiProviders::default());
+            app.set_reduce_motion(true);
+        });
+        let mut holder = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let panel = cx.new(|cx| {
+                let mut panel = AiPanel::new(WeakEntity::new_invalid(), window, cx);
+                let mut turn = Turn::new_user_turn(
+                    "inspect".into(),
+                    None,
+                    vec![],
+                    None,
+                    None,
+                    vec![],
+                    AiExecutionChannel::BackgroundSsh,
+                );
+                turn.status = TurnStatus::Completed;
+                turn.final_answer = Some("Report **selected** `text` and other details".into());
+                panel.copilot.turns.push(turn);
+                panel
+                    .copilot
+                    .input
+                    .update(cx, |input, cx| input.set_value("draft", window, cx));
+                panel
+            });
+            holder = Some(panel.clone());
+            Root::new(panel, window, cx)
+        });
+        let panel = holder.unwrap();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, app| window.right_click(("ai-user-bubble", 0usize), app));
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.render_frame(app);
+            assert!(window.find_all("popup-menu").is_empty());
+        });
+        for item in 1..=2 {
+            let selected = cx.update(|window, app| {
+                window.render_frame(app);
+                let turn = window.find(("ai-turn", 0usize)).bounds();
+                let top = window.find(("ai-copy-user", 0usize)).bounds().bottom();
+                let bottom = window.find("ai-copy-answer-0").bounds().top();
+                let y = (top + bottom) / 2.;
+                window.drag(
+                    point(turn.left() + px(32.), y),
+                    point(turn.left() + px(145.), y),
+                    app,
+                );
+                let selected = TextSelection::selected_text(window, app);
+                assert!(
+                    selected.contains("selected") && !selected.contains("details"),
+                    "{selected:?}"
+                );
+                assert!(!selected.contains(['*', '`']));
+                window.click_with_options(
+                    ("ai-turn", 0usize),
+                    ClickOptions::new()
+                        .with_button(MouseButton::Right)
+                        .with_offset(point(px(70.), y - turn.top())),
+                    app,
+                );
+                selected.trim_end_matches('\n').to_owned()
+            });
+            cx.run_until_parked();
+            cx.update(|window, app| {
+                for _ in 0..item {
+                    window.press("down", app);
+                }
+                window.press("enter", app);
+            });
+            cx.run_until_parked();
+            cx.update(|window, app| {
+                let state = &panel.read(app).copilot;
+                assert_eq!(state.turns.len(), 1);
+                let draft = state.input.read(app).value();
+                if item == 1 {
+                    assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), selected);
+                    assert_eq!(draft.as_ref(), "draft");
+                } else {
+                    assert_eq!(draft.as_ref(), "draft");
+                    assert_eq!(state.quotes, [selected]);
+                    assert!(state.input.read(app).focus_handle(app).is_focused(window));
+                }
+            });
+        }
     }
 
     #[gpui_kit::test]
@@ -1449,8 +1627,13 @@ mod tests {
                     AiExecutionChannel::BackgroundSsh,
                 );
                 turn1.status = TurnStatus::Completed;
-                turn1.process_expanded = false;
-                turn1.steps.push(successful_check());
+                let TurnStep::Tool(mut run) = successful_check() else {
+                    unreachable!()
+                };
+                run.tool_name = "exec_command".into();
+                run.command_or_target = "pwd".into();
+                run.expanded = true;
+                turn1.steps.push(TurnStep::Tool(run));
                 turn1.final_answer = Some("结论 1".into());
 
                 let mut turn2 = Turn::new_user_turn(
@@ -1473,6 +1656,15 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, app| {
             window.render_frame(app);
+            for (id, label) in [
+                ("ai-copy-cmd-0-0", tr("复制命令")),
+                ("ai-copy-out-0-0", tr("复制输出")),
+                ("ai-rerun-0-0", tr("在终端重跑")),
+            ] {
+                let button = window.find(id);
+                assert_eq!(button.label(), Some(label));
+                assert_eq!(button.bounds().size.width, px(24.));
+            }
             let round1_proc = window.find(("ai-proc-head", 0usize)).bounds();
             let round2_turn = window.find(("ai-turn", 1usize)).bounds();
             assert!(

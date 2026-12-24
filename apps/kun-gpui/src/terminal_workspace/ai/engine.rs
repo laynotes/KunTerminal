@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use gpui_kit::component::input::{InputEvent, InputState};
-use kun_core::ai::tools::TaskGrant;
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{AppContext, Context, Window, px};
 use kun_core::ConfigStore;
+use kun_core::ai::tools::TaskGrant;
 use kun_core::ai::{
     AiExecutionChannel, AiFilePreview, AiPolicyMode, AiToolCall, AiToolResult, Attachment,
     BUILTIN_SKILLS, ChatRequest, Reply, StreamEvent, SwitchActionInfo, ToolApprovalDecision,
@@ -19,7 +19,6 @@ use kun_core::config::AiCollection;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::app::ai_settings::context_settings;
 use super::file_tools::{WritePreview, may_preview, write_notification};
 use super::host::TerminalTarget;
 use super::model::{
@@ -30,6 +29,7 @@ use super::model::{
 use super::{AiPanel, ai_error, ai_notice};
 #[cfg(test)]
 use crate::app::ai_settings::AiProviders;
+use crate::app::ai_settings::context_settings;
 use crate::i18n::tr;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +38,78 @@ enum Approval {
     Once,
     Task,
     Reused,
+}
+
+impl Turn {
+    pub(super) fn include_references(
+        &mut self,
+        config: &kun_core::ConfigLoadResult,
+        prompt: &str,
+        connection_id: Option<&str>,
+        host_name: &str,
+        include_memory: bool,
+    ) {
+        let conn_group = connection_id
+            .and_then(|id| config.state.connections.iter().find(|c| c.id == id))
+            .map(|c| c.group.as_str());
+        if include_memory {
+            if let Some(conn_id) = connection_id
+                && let Some(memory) = config
+                    .state
+                    .ai_server_memories
+                    .iter()
+                    .find(|v| v["connectionId"].as_str() == Some(conn_id))
+            {
+                let mem_id = format!("mem:{conn_id}");
+                if !self.knowledge_refs.iter().any(|r| r.id == mem_id) {
+                    let notes = memory["facts"]["notes"].as_str().unwrap_or_default();
+                    let os = memory["facts"]["os"].as_str().unwrap_or_default();
+                    let content = if os.is_empty() {
+                        notes.to_owned()
+                    } else if notes.is_empty() {
+                        format!("OS: {os}")
+                    } else {
+                        format!("OS: {os}\n{notes}")
+                    };
+                    if !content.trim().is_empty() {
+                        let preview: String = content.chars().take(120).collect();
+                        self.knowledge_refs.push(KnowledgeRef {
+                            id: mem_id,
+                            kind: KnowledgeRefKind::Memory,
+                            title: format!("{} ({host_name})", tr("主机记忆")),
+                            preview,
+                            content,
+                            ignored: false,
+                        });
+                    }
+                }
+            }
+        }
+        let hits = match_knowledge_docs_relevant(
+            prompt,
+            connection_id,
+            conn_group,
+            &config.state.ai_knowledge_documents,
+        );
+        for hit in hits.into_iter().take(3) {
+            let doc_id = if hit.id.is_empty() {
+                format!("kb:{}", hit.title)
+            } else {
+                format!("kb:{}", hit.id)
+            };
+            if !self.knowledge_refs.iter().any(|r| r.id == doc_id) {
+                let preview: String = hit.content.chars().take(120).collect();
+                self.knowledge_refs.push(KnowledgeRef {
+                    id: doc_id,
+                    kind: KnowledgeRefKind::Document,
+                    title: hit.title.to_owned(),
+                    preview,
+                    content: hit.content.chars().take(1200).collect(),
+                    ignored: false,
+                });
+            }
+        }
+    }
 }
 
 impl AiPanel {
@@ -92,10 +164,23 @@ impl AiPanel {
         if self.copilot.loading_images() {
             return;
         }
-        let mut prompt = self.copilot.input.read(cx).value().trim().to_owned();
-        if prompt.is_empty() && !self.copilot.attachments.is_empty() {
-            prompt = tr("请分析附图。").to_owned();
-        }
+        let input = self.copilot.input.read(cx);
+        let draft = input.value();
+        // Preserve the default analysis prompt for image-only messages.
+        let mut start = 0;
+        let only_images = !self.copilot.attachments.is_empty()
+            && input.tokens().iter().all(|span| {
+                let range = span.range();
+                let blank = draft[start..range.start].trim().is_empty();
+                start = range.end;
+                blank
+            })
+            && draft[start..].trim().is_empty();
+        let prompt = if only_images {
+            tr("请分析附图。").to_owned()
+        } else {
+            draft.trim().to_owned()
+        };
         if prompt.is_empty() || !self.can_submit_message(!self.copilot.attachments.is_empty(), cx) {
             return;
         }
@@ -124,7 +209,11 @@ impl AiPanel {
         }
 
         let skill_id = self.copilot.skill.clone();
-        let attachments = std::mem::take(&mut self.copilot.attachments);
+        let (attachments, thumbnails): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.copilot.attachments)
+                .into_iter()
+                .filter_map(|slot| slot.loaded)
+                .unzip();
         let attachment_names: Vec<String> = attachments.iter().map(|a| a.name.clone()).collect();
         let mut snippet = self.copilot.attached_snippet.take();
         let context_chips = std::mem::take(&mut self.copilot.context_chips);
@@ -175,7 +264,9 @@ impl AiPanel {
             .or_else(|| self.host.files.clone());
         turn.file_context = file_context;
         turn.knowledge_refs = manual_refs;
+        turn.quotes = self.copilot.quotes.drain(..).map(|q| redact(&q)).collect();
         turn.images = attachments.into();
+        turn.thumbnails = thumbnails;
         turn.force_terminal_tail = force_terminal_tail;
         turn.force_memory = force_memory;
         self.submit_message(turn, window, cx);
@@ -260,7 +351,7 @@ impl AiPanel {
                 turn.process_expanded = true;
                 turn.status = TurnStatus::Thinking;
                 (
-                    turn.user_prompt.clone(),
+                    turn.model_prompt().into_owned(),
                     turn.attached_snippet.clone(),
                     turn.images.to_vec(),
                     turn.force_terminal_tail,
@@ -390,7 +481,6 @@ impl AiPanel {
             .as_deref()
             .and_then(|id| config.state.connections.iter().find(|c| c.id == id));
         let production = self.host.production || conn_info.is_some_and(|c| c.marks.production);
-        let conn_group = conn_info.map(|c| c.group.as_str());
         let switches: Vec<SwitchActionInfo> = connection_id
             .as_deref()
             .map(|id| available_switch_actions(&config, id))
@@ -414,63 +504,13 @@ impl AiPanel {
             if allow_tools && turn.react_steps == 0 {
                 turn.investigation = config.state.settings.ai_investigation;
             }
-            if include_memory || force_memory {
-                if let Some(conn_id) = connection_id.as_deref()
-                    && let Some(memory) = config
-                        .state
-                        .ai_server_memories
-                        .iter()
-                        .find(|v| v["connectionId"].as_str() == Some(conn_id))
-                {
-                    let mem_id = format!("mem:{conn_id}");
-                    if !turn.knowledge_refs.iter().any(|r| r.id == mem_id) {
-                        let notes = memory["facts"]["notes"].as_str().unwrap_or_default();
-                        let os = memory["facts"]["os"].as_str().unwrap_or_default();
-                        let content = if os.is_empty() {
-                            notes.to_owned()
-                        } else if notes.is_empty() {
-                            format!("OS: {os}")
-                        } else {
-                            format!("OS: {os}\n{notes}")
-                        };
-                        if !content.trim().is_empty() {
-                            let preview: String = content.chars().take(120).collect();
-                            turn.knowledge_refs.push(KnowledgeRef {
-                                id: mem_id,
-                                kind: KnowledgeRefKind::Memory,
-                                title: format!("{} ({host_name})", tr("主机记忆")),
-                                preview,
-                                content,
-                                ignored: false,
-                            });
-                        }
-                    }
-                }
-            }
-            let hits = match_knowledge_docs_relevant(
+            turn.include_references(
+                &config,
                 &prompt,
                 connection_id.as_deref(),
-                conn_group,
-                &config.state.ai_knowledge_documents,
+                &host_name,
+                include_memory || force_memory,
             );
-            for hit in hits.into_iter().take(3) {
-                let doc_id = if hit.id.is_empty() {
-                    format!("kb:{}", hit.title)
-                } else {
-                    format!("kb:{}", hit.id)
-                };
-                if !turn.knowledge_refs.iter().any(|r| r.id == doc_id) {
-                    let preview: String = hit.content.chars().take(120).collect();
-                    turn.knowledge_refs.push(KnowledgeRef {
-                        id: doc_id,
-                        kind: KnowledgeRefKind::Document,
-                        title: hit.title.to_owned(),
-                        preview,
-                        content: hit.content.chars().take(1200).collect(),
-                        ignored: false,
-                    });
-                }
-            }
         }
 
         let Some(turn) = self.find_turn_mut(&scope, turn_id) else {
@@ -633,13 +673,13 @@ impl AiPanel {
 
         // Build context from terminal output + non-ignored per-turn knowledge refs.
         if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
-            if let Some(file) = &turn.file_context {
+            for file in turn.files() {
                 file.append_to(&mut context);
-                if file.has_excerpt() {
-                    instructions.push_str(
-                        "Focus on the attached editor excerpt and its line numbers. For explanation or diagnosis, use the provided lines first. Do not fetch the rest simply because an excerpt is truncated. If more context is essential, identify the specific gap. ",
-                    );
-                }
+            }
+            if turn.files().any(|file| file.has_excerpt()) {
+                instructions.push_str(
+                    "Focus on the attached editor excerpt and its line numbers. For explanation or diagnosis, use the provided lines first. Do not fetch the rest simply because an excerpt is truncated. If more context is essential, identify the specific gap. ",
+                );
             }
             if agent_enabled
                 && background
@@ -695,10 +735,25 @@ impl AiPanel {
             &request,
         );
         self.checkpoint_chat(&scope, cx);
-        let result = provider.and_then(|provider| start_chat_stream(provider, request));
-        match result {
+        let start = |request| provider.and_then(|provider| start_chat_stream(provider, request));
+        #[cfg(test)]
+        let start = |request| match cx.try_global::<steering_tests::Streams>() {
+            Some(streams) => Ok(streams.open(request)),
+            None => start(request),
+        };
+        match start(request) {
             Ok((abort, rx)) => {
+                // Steering replaces an in-flight request without changing its turn ID.
+                // Ignore already buffered events from the superseded stream.
+                let request_id = abort.id();
+                let current = move |ws: &Self, scope: &str| {
+                    ws.copilot
+                        .execution(scope, turn_id)
+                        .and_then(|exec| exec.llm_abort.as_ref())
+                        .is_some_and(|handle| handle.id() == request_id)
+                };
                 if let Some(exec) = self.copilot.execution_mut(&scope, turn_id) {
+                    exec.steering_pending = false;
                     exec.llm_abort = Some(abort);
                 }
                 if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
@@ -714,8 +769,7 @@ impl AiPanel {
                         match event {
                             StreamEvent::Delta(chunk) => {
                                 let _ = this.update(cx, |ws, cx| {
-                                    let is_active = ws.copilot.execution(&scope, turn_id).is_some();
-                                    if !is_active {
+                                    if !current(ws, &scope) {
                                         return;
                                     }
                                     ws.update_follow_state_before_append(&scope);
@@ -729,6 +783,9 @@ impl AiPanel {
                             }
                             StreamEvent::Done(reply) => {
                                 let _ = this.update_in(cx, |ws, window, cx| {
+                                    if !current(ws, &scope) {
+                                        return;
+                                    }
                                     ws.finish_llm_response(
                                         &scope,
                                         turn_id,
@@ -748,8 +805,7 @@ impl AiPanel {
                             }
                             StreamEvent::Error(err) => {
                                 let _ = this.update(cx, |ws, cx| {
-                                    let is_active = ws.copilot.execution(&scope, turn_id).is_some();
-                                    if !is_active {
+                                    if !current(ws, &scope) {
                                         return;
                                     }
                                     ws.copilot.executions.remove(&scope);
@@ -1013,6 +1069,15 @@ impl AiPanel {
             return;
         }
 
+        if self
+            .copilot
+            .execution(&scope, turn_id)
+            .is_some_and(|exec| exec.steering_pending)
+        {
+            self.dispatch_steering(scope, turn_id, window, cx);
+            return;
+        }
+
         let terminal_ctx = if self.is_scope_visible(&scope) {
             self.copilot
                 .execution(&scope, turn_id)
@@ -1029,7 +1094,7 @@ impl AiPanel {
         self.dispatch_turn_llm(
             scope,
             turn_id,
-            "Use the latest observations to answer the original request. If a read failed, remaining calls in that batch did not run. Verify the path or service with a bounded read-only check. For permission errors request only an available saved identity via the desktop. Never assume failure means a change was not applied. Do not repeat an operation or work around denial. Otherwise summarize the findings.".to_owned(),
+            "Use the latest observations to answer the original request. A nonzero exit or command timeout is a tool observation, not cancellation of the task. After a failure the remaining calls in that batch were skipped. Use any partial output, verify state with bounded read-only checks, and narrow slow scans instead of repeating them. For permission errors request only an available saved identity via the desktop. Never assume failure means a change was not applied. Do not repeat an operation or work around denial. Otherwise summarize the findings.".to_owned(),
             Vec::new(),
             None,
             terminal_ctx,
@@ -1130,13 +1195,19 @@ impl AiPanel {
                 let id = Uuid::new_v4();
                 let command_input = match &call {
                     AiToolCall::ExecCommand { command, .. } => {
-                        let initial = command.clone();
-                        let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+                        // Approval runs the editor value. Single-line inputs strip shell
+                        // statement separators and tabs even when the user makes no edits.
+                        let input = cx.new(|cx| {
+                            TextareaState::new(window, cx)
+                                .auto_grow(1, 8)
+                                .default_value(command.clone())
+                        });
                         cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
                             if matches!(event, InputEvent::Change) {
                                 cx.notify();
                             }
-                        }).detach();
+                        })
+                        .detach();
                         Some(input)
                     }
                     _ => None,
@@ -1712,7 +1783,7 @@ impl AiPanel {
                         redact(&err)
                     };
                     run.duration_ms = Some(run.running_elapsed_ms());
-                    hold = run.info.failed(&run.output, true);
+                    hold = run.info.failed(&err, true);
                     if !run.info.live.is_empty() {
                         run.output
                             .push_str(&format!("\n{}", std::mem::take(&mut run.info.live)));
@@ -2043,11 +2114,12 @@ mod tests {
                     );
                     // Changes to controls on another surface cannot weaken this turn.
                     panel.copilot.production_guard = false;
+                    let script = "items='a b'\nfor item in $items; do\n  echo\t\"$item\"\ndone";
                     panel.begin_tool_call(
                         scope,
                         id,
                         AiToolCall::ExecCommand {
-                            command: "whoami".into(),
+                            command: script.into(),
                             switch_action_id: Some("switch".into()),
                             reason: String::new(),
                         },
@@ -2060,6 +2132,16 @@ mod tests {
                     );
                     let pending = panel.copilot.pending_action.as_ref().unwrap();
                     assert!(pending.production && pending.elevated);
+                    assert_eq!(pending.effective_call(cx).summary(), script);
+                    let edited = "echo before\n\techo after";
+                    pending
+                        .command_input
+                        .as_ref()
+                        .unwrap()
+                        .update(cx, |input, cx| {
+                            input.set_value(edited, window, cx);
+                        });
+                    assert_eq!(pending.effective_call(cx).summary(), edited);
                     if let Some(previous) = first {
                         let current = pending.id;
                         assert!(panel.take_pending_tool(previous).is_none());
@@ -2377,3 +2459,6 @@ mod local_background_tests {
 
 #[cfg(test)]
 mod task_grant_tests;
+
+#[cfg(test)]
+mod steering_tests;

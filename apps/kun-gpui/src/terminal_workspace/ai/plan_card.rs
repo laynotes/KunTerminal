@@ -15,7 +15,7 @@ use super::{AiPanel, ai_error, ai_notice};
 use crate::i18n::tr;
 use crate::terminal_view::CapturedCommand;
 use crate::theme::KunTheme;
-use crate::views::controls::{compact_button, icon_button, icon_tile, micro_button};
+use crate::views::controls::{icon_button, icon_tile, small_icon_button};
 
 const TASK_ACTIONS: &str = "ai-task-actions";
 
@@ -97,14 +97,23 @@ impl AiPanel {
         }
     }
 
-    fn run_plan_command(&mut self, turn_id: Uuid, plan_id: Uuid, index: usize, cx: &mut Context<Self>) {
+    fn run_plan_command(
+        &mut self,
+        turn_id: Uuid,
+        plan_id: Uuid,
+        index: usize,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((pane_id, session, command)) = self
             .copilot
             .turns
             .iter_mut()
             .find(|t| t.id == turn_id)
             .and_then(|t| t.inline_plan.as_mut())
-            .filter(|plan| plan.id == plan_id && plan.index == index && plan.phase == PlanPhase::Waiting)
+            .filter(|plan| {
+                plan.id == plan_id && plan.index == index && plan.phase == PlanPhase::Waiting
+            })
             .map(|plan| {
                 plan.confirming = false;
                 (
@@ -134,7 +143,9 @@ impl AiPanel {
         match terminal.update(cx, |view, cx| view.run_confirmed_command(&command, cx)) {
             Ok(output) => {
                 if self.host.ide {
-                    cx.emit(super::PanelEvent::RevealIdeTerminal(terminal.read(cx).session_id.clone()));
+                    cx.emit(super::PanelEvent::RevealIdeTerminal(
+                        terminal.read(cx).session_id.clone(),
+                    ));
                 }
                 if let Some(plan) = self
                     .copilot
@@ -148,13 +159,14 @@ impl AiPanel {
                 }
                 self.copilot.error = None;
                 self.save_inline_plan(turn_id, cx);
-                cx.spawn(async move |this, cx| {
+                cx.spawn_in(window, async move |this, cx| {
                     let result = output
                         .recv()
                         .await
                         .unwrap_or_else(|_| Err("终端连接已关闭。".into()));
-                    let _ = this.update(cx, |workspace, cx| {
+                    let _ = this.update_in(cx, |workspace, window, cx| {
                         workspace.finish_plan_command(&scope, turn_id, plan_id, index, result, cx);
+                        workspace.dispatch_steering(scope, turn_id, window, cx);
                     });
                 })
                 .detach();
@@ -174,24 +186,33 @@ impl AiPanel {
         result: Result<CapturedCommand, String>,
         cx: &mut Context<Self>,
     ) {
+        let steering = self
+            .copilot
+            .execution(scope, turn_id)
+            .is_some_and(|exec| exec.steering_pending);
         let Some(turn) = self.find_turn_mut(scope, turn_id) else {
             return;
         };
-        let Some(plan) = turn
-            .inline_plan
-            .as_mut()
-            .filter(|plan| plan.id == plan_id && plan.index == index && plan.phase == PlanPhase::Running)
-        else {
+        let Some(plan) = turn.inline_plan.as_mut().filter(|plan| {
+            plan.id == plan_id && plan.index == index && plan.phase == PlanPhase::Running
+        }) else {
             return;
         };
         let output = match result {
-            Ok(capture) => format!("Exit {}\n{}", capture.exit_code, kun_core::ai::AiCommandProgress::sanitize_terminal(&capture.output)),
+            Ok(capture) => format!(
+                "Exit {}\n{}",
+                capture.exit_code,
+                kun_core::ai::AiCommandProgress::sanitize_terminal(&capture.output)
+            ),
             Err(err) => redact(&err),
         };
         let cmd = plan.steps[index].proposal.command.clone();
         let session = plan.session.clone();
         plan.steps[index].result = Some(output.clone());
         plan.advance();
+        if steering && plan.pending() {
+            plan.phase = PlanPhase::Cancelled;
+        }
         let still_pending = plan.pending();
 
         let record = json!({
@@ -413,11 +434,7 @@ impl AiPanel {
                                     .size(px(17.0))
                                     .rounded_full()
                                     .border_1()
-                                    .border_color(if ok_done {
-                                        theme.primary
-                                    } else {
-                                        theme.line
-                                    })
+                                    .border_color(if ok_done { theme.primary } else { theme.line })
                                     .bg(if ok_done {
                                         theme.primary_soft
                                     } else {
@@ -456,35 +473,42 @@ impl AiPanel {
                     })
                     .when_some(step.result.as_ref(), |el, output| {
                         let expanded = step.expanded;
-                        let toggle = micro_button(
+                        let toggle = small_icon_button(
                             SharedString::from(format!("ai-output-{index}")),
+                            if expanded {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            },
                             if expanded {
                                 tr("收起输出")
                             } else {
                                 tr("查看输出")
                             },
                         )
-                        .on_click(cx.listener(move |workspace, _, _, cx| {
-                            if let Some(plan) = workspace
-                                .copilot
-                                .turns
-                                .iter_mut()
-                                .find(|t| t.id == turn_id)
-                                .and_then(|t| t.inline_plan.as_mut())
-                            {
-                                if expanded {
-                                    workspace.copilot.scroll.restore();
-                                    plan.steps[index].expanded = false;
-                                } else {
-                                    workspace
-                                        .copilot
-                                        .scroll
-                                        .request(format!("ai-output-{index}"));
-                                    plan.steps[index].expanded = true;
+                        .on_click(cx.listener(
+                            move |workspace, _, _, cx| {
+                                if let Some(plan) = workspace
+                                    .copilot
+                                    .turns
+                                    .iter_mut()
+                                    .find(|t| t.id == turn_id)
+                                    .and_then(|t| t.inline_plan.as_mut())
+                                {
+                                    if expanded {
+                                        workspace.copilot.scroll.restore();
+                                        plan.steps[index].expanded = false;
+                                    } else {
+                                        workspace
+                                            .copilot
+                                            .scroll
+                                            .request(format!("ai-output-{index}"));
+                                        plan.steps[index].expanded = true;
+                                    }
+                                    cx.notify();
                                 }
-                                cx.notify();
-                            }
-                        }));
+                            },
+                        ));
                         let detail = div()
                             .ml(px(23.0))
                             .flex()
@@ -570,9 +594,11 @@ impl AiPanel {
                                 IconName::Download,
                                 tr("导出 Markdown 报告"),
                             )
-                            .on_click(cx.listener(move |workspace, _, _, cx| {
-                                workspace.export_inline_plan(turn_id, cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |workspace, _, _, cx| {
+                                    workspace.export_inline_plan(turn_id, cx);
+                                },
+                            )),
                         ),
                 )
                 .child(step_list)
@@ -621,18 +647,32 @@ impl AiPanel {
                                     .justify_end()
                                     .gap(px(5.0))
                                     .child(
-                                        compact_button("ai-step-confirm-cancel", tr("取消"))
-                                            .ghost()
-                                            .on_click(cx.listener(move |ws, _, _, cx| {
+                                        small_icon_button(
+                                            "ai-step-confirm-cancel",
+                                            IconName::X,
+                                            tr("取消"),
+                                        )
+                                        .ghost()
+                                        .on_click(
+                                            cx.listener(move |ws, _, _, cx| {
                                                 ws.cancel_plan_confirm(turn_id, cx);
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
-                                        compact_button("ai-step-confirm-run", tr("执行"))
-                                            .primary()
-                                            .on_click(cx.listener(move |ws, _, _, cx| {
-                                                ws.run_plan_command(turn_id, plan_id, run_idx, cx);
-                                            })),
+                                        small_icon_button(
+                                            "ai-step-confirm-run",
+                                            IconName::Play,
+                                            tr("执行"),
+                                        )
+                                        .primary()
+                                        .on_click(
+                                            cx.listener(move |ws, _, window, cx| {
+                                                ws.run_plan_command(
+                                                    turn_id, plan_id, run_idx, window, cx,
+                                                );
+                                            }),
+                                        ),
                                     ),
                             ),
                     )
@@ -646,28 +686,37 @@ impl AiPanel {
                         .flex_wrap()
                         .when(hidden_count > 0 || plan.show_all, |row| {
                             row.child(
-                                micro_button(
+                                small_icon_button(
                                     "ai-plan-toggle-all",
+                                    if plan.show_all {
+                                        IconName::ChevronsUp
+                                    } else {
+                                        IconName::ChevronsDown
+                                    },
                                     if plan.show_all {
                                         tr("收起已完成步骤").to_owned()
                                     } else if crate::i18n::english() {
                                         format!("Show all {step_count} steps")
                                     } else {
-                                        format!("展开全部 {step_count} 步（含前 {hidden_count} 步）")
+                                        format!(
+                                            "展开全部 {step_count} 步（含前 {hidden_count} 步）"
+                                        )
                                     },
                                 )
-                                .on_click(cx.listener(move |ws, _, _, cx| {
-                                    if let Some(p) = ws
-                                        .copilot
-                                        .turns
-                                        .iter_mut()
-                                        .find(|t| t.id == turn_id)
-                                        .and_then(|t| t.inline_plan.as_mut())
-                                    {
-                                        p.show_all = !p.show_all;
-                                        cx.notify();
-                                    }
-                                })),
+                                .on_click(cx.listener(
+                                    move |ws, _, _, cx| {
+                                        if let Some(p) = ws
+                                            .copilot
+                                            .turns
+                                            .iter_mut()
+                                            .find(|t| t.id == turn_id)
+                                            .and_then(|t| t.inline_plan.as_mut())
+                                        {
+                                            p.show_all = !p.show_all;
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
                             )
                         })
                         .child(div().flex_1().min_w(px(2.0)))
@@ -679,46 +728,74 @@ impl AiPanel {
                                     .gap(px(5.0))
                                     .flex_wrap()
                                     .child(
-                                        compact_button("ai-task-cancel", tr("取消"))
-                                            .ghost()
-                                            .tint(theme.danger_soft, theme.error_text())
-                                            .text_color(theme.error_text())
-                                            .on_click(cx.listener(move |ws, _, _, cx| {
+                                        small_icon_button(
+                                            "ai-task-cancel",
+                                            IconName::Square,
+                                            tr("取消"),
+                                        )
+                                        .ghost()
+                                        .tint(theme.danger_soft, theme.error_text())
+                                        .text_color(theme.error_text())
+                                        .on_click(
+                                            cx.listener(move |ws, _, _, cx| {
                                                 ws.cancel_inline_plan(turn_id, cx);
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
-                                        compact_button(
+                                        small_icon_button(
                                             "ai-task-pause",
+                                            if resume {
+                                                IconName::Play
+                                            } else {
+                                                IconName::Pause
+                                            },
                                             if resume { tr("继续") } else { tr("暂停") },
                                         )
-                                        .on_click(cx.listener(move |ws, _, _, cx| {
-                                            ws.pause_inline_plan(turn_id, cx);
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |ws, _, _, cx| {
+                                                ws.pause_inline_plan(turn_id, cx);
+                                            }),
+                                        ),
                                     )
                                     .when(waiting, |el| {
                                         el.child(
-                                            compact_button("ai-step-skip", tr("跳过"))
-                                                .ghost()
-                                                .on_click(cx.listener(move |ws, _, _, cx| {
+                                            small_icon_button(
+                                                "ai-step-skip",
+                                                IconName::SkipForward,
+                                                tr("跳过"),
+                                            )
+                                            .ghost()
+                                            .on_click(
+                                                cx.listener(move |ws, _, _, cx| {
                                                     ws.skip_plan_command(turn_id, cx);
-                                                })),
+                                                }),
+                                            ),
                                         )
                                         .child(
-                                            compact_button("ai-step-run", tr("确认执行"))
-                                                .primary()
-                                                .on_click(cx.listener(move |ws, _, _, cx| {
+                                            small_icon_button(
+                                                "ai-step-run",
+                                                IconName::Check,
+                                                tr("确认执行"),
+                                            )
+                                            .primary()
+                                            .on_click(
+                                                cx.listener(move |ws, _, _, cx| {
                                                     ws.request_plan_confirm(turn_id, cx);
-                                                })),
+                                                }),
+                                            ),
                                         )
                                     })
-                                    .map(|actions| self.copilot.scroll.reveal(TASK_ACTIONS, actions)),
+                                    .map(|actions| {
+                                        self.copilot.scroll.reveal(TASK_ACTIONS, actions)
+                                    }),
                             )
                         })
                         .when(!plan.pending() && has_any_result, |row| {
                             row.child(
-                                compact_button(
+                                small_icon_button(
                                     "ai-plan-summarize",
+                                    IconName::Sparkles,
                                     if plan.ai_summarized {
                                         tr("已生成 AI 总结")
                                     } else {
@@ -726,10 +803,14 @@ impl AiPanel {
                                     },
                                 )
                                 .primary()
-                                .disabled(plan.ai_summarized || self.copilot.is_active_turn_running())
-                                .on_click(cx.listener(move |ws, _, window, cx| {
-                                    ws.summarize_inline_plan(turn_id, window, cx);
-                                })),
+                                .disabled(
+                                    plan.ai_summarized || self.copilot.is_active_turn_running(),
+                                )
+                                .on_click(cx.listener(
+                                    move |ws, _, window, cx| {
+                                        ws.summarize_inline_plan(turn_id, window, cx);
+                                    },
+                                )),
                             )
                         }),
                 )
@@ -826,7 +907,7 @@ mod tests {
             let scroll = workspace.read(app).copilot.scroll.handle.clone();
             let old_bottom = scroll.bounds().bottom();
             workspace.update(app, |ws, cx| {
-                ws.run_plan_command(turn_id, plan_id, 0, cx);
+                ws.run_plan_command(turn_id, plan_id, 0, window, cx);
             });
             window.render_frame(app);
             window.render_frame(app);

@@ -186,6 +186,14 @@ fn distinguish_read_failures_from_failed_and_unconfirmed_mutations() {
     let mut info = RunInfo::default();
     assert_eq!(info.failed("error", false), Some(Hold::Failed));
     assert_eq!(
+        info.failed("zsh:1: parse error near 'do'", false),
+        Some(Hold::Failed)
+    );
+    assert_eq!(
+        info.hint,
+        Some("命令有语法错误，请检查换行、引号和语句分隔符。")
+    );
+    assert_eq!(
         info.failed("ACTION_RESULT_UNKNOWN", true),
         Some(Hold::Unknown)
     );
@@ -195,4 +203,65 @@ fn distinguish_read_failures_from_failed_and_unconfirmed_mutations() {
         info.hint,
         Some("请核对执行用户、文件权限和已保存的切换动作。")
     );
+}
+
+#[gpui_kit::test]
+fn ordinary_script_failures_return_to_the_model_and_skip_the_batch(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        gpui_kit::init(app);
+        app.set_global(AiProviders::default());
+    });
+    cx.add_empty_window().update(|window, app| {
+        let panel = app.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+        panel.update(app, |panel, cx| {
+            let id = fixture(panel, cx);
+            let scope = panel.copilot.active_scope.clone();
+            let exec = panel.copilot.execution_mut(&scope, id).unwrap();
+            exec.policy.mode = AiPolicyMode::Open;
+            exec.grants.fixture();
+            let describe = |cmd: &str| AiToolCall::ExecCommand {
+                command: cmd.to_owned(),
+                switch_action_id: None,
+                reason: String::new(),
+            };
+            let mut info = panel.describe_run(
+                &scope,
+                id,
+                &describe("echo probe; command -v timeout gtimeout"),
+                true,
+                cx,
+            );
+            assert!(info.ordinary_script && !info.read_only);
+            let hold = info.failed("not found", false);
+            assert_eq!(hold, None);
+            let TurnStep::Tool(run) = &mut panel.copilot.turns[0].steps[0] else {
+                unreachable!()
+            };
+            run.info = info;
+            run.exit_code = Some(1);
+            run.state = ToolRunState::Failed;
+            panel.stop_dependent_steps(&scope, id, hold);
+            assert!(!panel.pause_at_boundary(&scope, id, cx));
+            let exec = panel.copilot.execution(&scope, id).unwrap();
+            assert!(exec.tool_queue.is_empty() && exec.grants.is_empty());
+            assert_eq!(exec.policy.mode, AiPolicyMode::Standard);
+            let mut scan = panel.describe_run(
+                &scope,
+                id,
+                &describe("du -sm \"$HOME\"/* | sort -rn | head -18"),
+                true,
+                cx,
+            );
+            scan.local_bg = true;
+            assert_eq!(scan.failed("后台命令执行超时，已终止。", true), None);
+            assert_eq!(
+                scan.failed("ACTION_RESULT_UNKNOWN", false),
+                Some(Hold::Unknown)
+            );
+            assert_eq!(scan.failed("ssh_failed", true), Some(Hold::Unknown));
+            let mut risky =
+                panel.describe_run(&scope, id, &describe("rm -rf /tmp/example"), true, cx);
+            assert_eq!(risky.failed("failure", false), Some(Hold::Failed));
+        });
+    });
 }

@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use gpui_kit::Entity;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::TextareaState;
 use kun_core::ai::{
     AiExecutionChannel, AiToolCall, SuggestedCommand, SwitchActionInfo, TokenUsage, redact,
 };
@@ -31,6 +31,7 @@ pub(super) enum TurnStatus {
     Completed,
     Paused,
     Cancelled,
+    Interrupted,
     Failed,
 }
 
@@ -284,7 +285,7 @@ pub(super) fn display_plan_result(result: &str) -> String {
 pub(super) struct PendingToolAction {
     pub id: Uuid,
     pub call: AiToolCall,
-    pub command_input: Option<Entity<InputState>>,
+    pub command_input: Option<Entity<TextareaState>>,
     pub selected_switch_id: Option<String>,
     pub available_switches: Vec<SwitchActionInfo>,
     pub preview: super::file_tools::WritePreview,
@@ -299,10 +300,13 @@ pub(super) struct PendingToolAction {
 pub(super) struct Turn {
     pub id: Uuid,
     pub user_prompt: String,
+    pub quotes: Vec<String>,
+    pub supplements: Vec<super::quote::Supplement>,
     pub workflow: super::activity::Workflow,
     pub sent_at: String,
     pub attached_snippet: Option<String>,
     pub attached_images: Vec<String>,
+    pub thumbnails: Vec<Entity<super::pictures::Picture>>,
     pub needs_reattachment: bool,
     pub images: Arc<[kun_core::ai::Attachment]>,
     pub force_terminal_tail: bool,
@@ -344,10 +348,13 @@ impl Turn {
         Self {
             id: Uuid::new_v4(),
             user_prompt: prompt,
+            quotes: vec![],
+            supplements: vec![],
             workflow: Default::default(),
             sent_at: jiff::ZonedDateTime::now().strftime("%H:%M").to_string(),
             attached_snippet,
             attached_images,
+            thumbnails: Vec::new(),
             needs_reattachment: false,
             images: Arc::default(),
             force_terminal_tail: false,
@@ -395,7 +402,10 @@ impl Turn {
         self.streaming_text.clear();
         self.final_answer = None;
         self.error = None;
-        Some((self.user_prompt.clone(), self.attached_snippet.clone()))
+        Some((
+            self.model_prompt().into_owned(),
+            self.attached_snippet.clone(),
+        ))
     }
 
     pub(super) fn retry_answer_only(&self) -> bool {
@@ -488,12 +498,13 @@ pub(super) struct SavedScopeState {
     pub pending_action: Option<PendingToolAction>,
     pub pending_turn_id: Option<Uuid>,
     pub ide_attachment: Option<super::ide::FileContext>,
-    pub draft: String,
+    pub draft: Option<gpui_kit::component::input::InputContent>,
     pub skill: Option<String>,
     pub attached_snippet: Option<String>,
     pub context_chips: Vec<ContextChip>,
     pub manual_knowledge_refs: Vec<KnowledgeRef>,
-    pub attachments: Vec<kun_core::ai::Attachment>,
+    pub quotes: Vec<String>,
+    pub attachments: Vec<super::pictures::DraftImage>,
 }
 
 // Capture the initiating host's policy before switching views. Changing
@@ -565,6 +576,7 @@ pub(super) struct ActiveExecution {
     pub grant_host: Option<kun_core::config::HostToolPolicy>,
     pub grants: super::grants::TaskGrants,
     pub advance_queue: bool,
+    pub steering_pending: bool,
 }
 
 impl ActiveExecution {
@@ -598,6 +610,7 @@ impl ActiveExecution {
             grant_host: None,
             grants: Default::default(),
             advance_queue: false,
+            steering_pending: false,
         }
     }
 }

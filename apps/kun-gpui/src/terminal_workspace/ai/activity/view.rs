@@ -1,6 +1,6 @@
 use super::super::model::{ToolRun, Turn};
 use super::*;
-use crate::{theme::KunTheme, views::controls::micro_button};
+use crate::{theme::KunTheme, views::controls::small_icon_button};
 use gpui_kit::{
     AnyElement, FontWeight,
     assets::IconName,
@@ -91,8 +91,13 @@ impl AiPanel {
                     )
                     .when(can_pause && hold.is_none(), |row| {
                         row.child(
-                            micro_button(
+                            small_icon_button(
                                 ("ai-pause-after", idx),
+                                if turn.workflow.pause_requested {
+                                    IconName::Play
+                                } else {
+                                    IconName::Pause
+                                },
                                 if turn.workflow.pause_requested {
                                     tr("取消暂停")
                                 } else {
@@ -142,8 +147,13 @@ impl AiPanel {
                         .flex_wrap()
                         .gap(px(4.))
                         .child(
-                            micro_button(
+                            small_icon_button(
                                 ("ai-task-resume", idx),
+                                if manual {
+                                    IconName::Play
+                                } else {
+                                    IconName::RefreshCw
+                                },
                                 if manual {
                                     tr("继续执行")
                                 } else {
@@ -159,19 +169,29 @@ impl AiPanel {
                         )
                         .when(manual && !exec.tool_queue.is_empty(), |row| {
                             row.child(
-                                micro_button(("ai-task-skip", idx), tr("跳过下一步")).on_click(
-                                    cx.listener(move |panel, _, window, cx| {
+                                small_icon_button(
+                                    ("ai-task-skip", idx),
+                                    IconName::SkipForward,
+                                    tr("跳过下一步"),
+                                )
+                                .on_click(cx.listener(
+                                    move |panel, _, window, cx| {
                                         panel.skip_next_tool(id, window, cx)
-                                    }),
-                                ),
+                                    },
+                                )),
                             )
                         })
                         .child(
-                            micro_button(("ai-task-summary", idx), tr("只总结")).on_click(
-                                cx.listener(move |panel, _, window, cx| {
+                            small_icon_button(
+                                ("ai-task-summary", idx),
+                                IconName::FileText,
+                                tr("只总结"),
+                            )
+                            .on_click(cx.listener(
+                                move |panel, _, window, cx| {
                                     panel.resume_workflow(id, true, window, cx)
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 );
         }
@@ -206,8 +226,13 @@ impl AiPanel {
                 )
                 .when(known.len() > 3, |el| {
                     el.child(
-                        micro_button(
+                        small_icon_button(
                             ("ai-task-expand", idx),
+                            if expanded {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            },
                             if expanded {
                                 tr("收起计划")
                             } else {
