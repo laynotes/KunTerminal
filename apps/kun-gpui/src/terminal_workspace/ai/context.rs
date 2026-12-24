@@ -1,220 +1,215 @@
-//! Model context window estimation, dynamic circular progress ring, and context popover.
+//! Context estimates for the next request and the provider's latest usage.
+mod budget;
+
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use gpui_kit::component::button::{Button as NativeButton, ButtonVariants};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::{
-    Anchor, AnyElement, Context, FontWeight, PathBuilder, canvas, div, point, prelude::*, px,
+    Anchor, AnyElement, App, Context, FontWeight, PathBuilder, canvas, div, point, prelude::*, px,
 };
+use kun_core::ai::{AiExecutionChannel, AiPolicyMode, TokenUsage};
+use kun_proto::AiContextSettings;
+use uuid::Uuid;
 
 use super::AiPanel;
-use super::model::{Turn, TurnStep};
-use crate::app::ai_settings::AiProviders;
+use super::model::{ContextChipKind, Turn, estimate_history};
+use crate::app::ai_settings::{AiProviders, context_settings};
 use crate::i18n::tr;
 use crate::theme::KunTheme;
-use crate::views::controls::{Button, compact_button, enter_floating_popover_above, toggle_button};
+use crate::views::controls::{Button, compact_button, enter_floating_popover_above, micro_button};
+pub(super) use budget::{Budget, Costs, message_tokens};
+use budget::{WindowSource, text_tokens};
 
-const SYSTEM_BASELINE_TOKENS: u64 = 4_200;
-const TERMINAL_CONTEXT_TOKENS: u64 = 2_800;
-const HOST_MEMORY_TOKENS: u64 = 1_100;
+fn t(zh: &'static str, en: &'static str) -> &'static str {
+    if crate::i18n::english() { en } else { zh }
+}
+
+// Use the raw model ID for overrides, even if a local CLI displays a separate
+// human-readable label. Its discovered default is used only if none was selected.
+pub(super) fn model_name(cx: &App) -> String {
+    cx.try_global::<AiProviders>()
+        .map(AiProviders::context_model_name)
+        .unwrap_or_default()
+}
+
+pub(super) fn tool_budget(cx: &App) -> usize {
+    Budget::new(&model_name(cx), &context_settings(cx)).tool_chars
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum UsageLevel {
+enum UsageLevel {
     Normal,
     Warn,
     Danger,
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct ContextUsage {
-    pub used: u64,
-    pub window_label: &'static str,
-    pub pct: u8,
-    pub level: UsageLevel,
-    pub measured: bool,
-    pub system_tokens: u64,
-    pub chat_tokens: u64,
-    pub tool_tokens: u64,
-    pub env_tokens: u64,
-    pub can_compact: bool,
-    pub model_label: String,
+struct ContextUsage {
+    costs: Costs,
+    ratio: f32,
+    level: UsageLevel,
+    measured: Option<TokenUsage>,
+    can_compact: bool,
 }
 
-pub(super) fn model_context_window(model_name: &str) -> (u64, &'static str) {
-    let lower = model_name.to_ascii_lowercase();
-    if lower.contains("gemini") {
-        (1_000_000, "1M")
-    } else if lower.contains("gpt-5")
-        || lower.contains("gpt-4.1")
-        || lower.contains("gpt-4-1")
-    {
-        (400_000, "400k")
-    } else if lower.contains("claude")
-        || lower.contains("sonnet")
-        || lower.contains("opus")
-        || lower.contains("haiku")
-        || lower.starts_with("o1")
-        || lower.starts_with("o3")
-        || lower.starts_with("o4")
-    {
-        (200_000, "200k")
+impl ContextUsage {
+    fn estimate(
+        turns: &[Turn],
+        active: Option<Uuid>,
+        budget: Budget,
+        settings: &AiContextSettings,
+        base: Costs,
+    ) -> Self {
+        let (costs, can_compact) = estimate_history(turns, active, budget, settings, base);
+        let ratio = costs.total() as f32 / budget.window as f32;
+        let level = if ratio >= 0.85 {
+            UsageLevel::Danger
+        } else if ratio >= 0.65 {
+            UsageLevel::Warn
+        } else {
+            UsageLevel::Normal
+        };
+        let measured = turns.iter().rev().find_map(|turn| {
+            turn.last_usage
+                .filter(|u| u.prompt_tokens != 0 || u.completion_tokens != 0 || u.total_tokens != 0)
+        });
+        Self {
+            costs,
+            ratio,
+            level,
+            measured,
+            can_compact,
+        }
+    }
+
+    fn percent(&self) -> String {
+        let percent = self.ratio * 100.;
+        if percent > 0. && percent < 0.1 {
+            "<0.1%".into()
+        } else {
+            format!("{percent:.1}%")
+        }
+    }
+}
+
+fn count(n: u64) -> String {
+    let raw = n.to_string();
+    let mut label = String::new();
+    for (i, ch) in raw.chars().enumerate() {
+        if i != 0 && (raw.len() - i).is_multiple_of(3) {
+            label.push(',');
+        }
+        label.push(ch);
+    }
+    label
+}
+
+fn window_label(n: u64) -> String {
+    if n.is_multiple_of(1_000_000) {
+        format!("{}M", n / 1_000_000)
+    } else if n.is_multiple_of(1_000) {
+        format!("{}k", n / 1_000)
     } else {
-        (128_000, "128k")
+        count(n)
     }
 }
 
-pub(super) fn format_tokens(n: u64) -> String {
-    if n >= 1_000_000 {
-        if n.is_multiple_of(1_000_000) {
-            format!("{}M", n / 1_000_000)
-        } else {
-            format!("{:.1}M", n as f64 / 1_000_000.0)
-        }
-    } else if n >= 1_000 {
-        let k = n as f64 / 1_000.0;
-        if k >= 100.0 {
-            format!("{k:.0}k")
-        } else {
-            format!("{k:.1}k")
-        }
-    } else {
-        n.to_string()
-    }
-}
-
-pub(super) fn estimate_text_tokens(text: &str) -> u64 {
-    if text.is_empty() {
-        return 0;
-    }
-    let mut cjk = 0u64;
-    let mut other = 0u64;
-    for ch in text.chars() {
-        if ch as u32 > 0x7f {
-            cjk += 1;
-        } else {
-            other += 1;
-        }
-    }
-    ((cjk as f64 * 1.15) + (other as f64 * 0.34)).round() as u64
-}
-
-pub(super) fn estimate_context_usage(
-    turns: &[Turn],
-    include_terminal: bool,
-    include_memory: bool,
-    model_name: &str,
+// Count the outgoing payload, not every archived turn, old attachment, or
+// chunk of a partially streamed answer. Never put raw input into a tooltip.
+fn estimate_panel(
+    panel: &AiPanel,
+    settings: &AiContextSettings,
+    budget: Budget,
+    host_memory: Option<&serde_json::Value>,
+    cx: &App,
 ) -> ContextUsage {
-    let (window_tokens, window_label) = model_context_window(model_name);
-    let system_tokens = SYSTEM_BASELINE_TOKENS;
-    let mut chat_tokens = 0u64;
-    let mut tool_tokens = 0u64;
-    let mut ref_tokens = 0u64;
-    let mut measured_total: Option<u64> = None;
-
-    for turn in turns {
-        chat_tokens += estimate_text_tokens(&turn.user_prompt) + 60;
-        if let Some(snippet) = &turn.attached_snippet {
-            chat_tokens += estimate_text_tokens(snippet);
+    let state = &panel.copilot;
+    let exec = state.executions.get(&state.active_scope);
+    let active = exec.and_then(|e| state.turns.iter().find(|turn| turn.id == e.turn_id));
+    let policy = exec.map(|e| e.policy).unwrap_or_else(|| state.into());
+    let channel = active.map_or(state.channel, |turn| turn.channel);
+    let ssh = channel == AiExecutionChannel::BackgroundSsh && panel.host.connection_id.is_some();
+    let pane = match exec {
+        Some(exec) => exec.terminal.as_ref().and_then(|target| target.resolve(cx)),
+        None => panel.focused_pane_entity(),
+    };
+    let has_chip = |kind| state.context_chips.iter().any(|chip| chip.kind == kind);
+    let terminal = policy.include_terminal
+        || active.map_or_else(
+            || has_chip(ContextChipKind::TerminalTail),
+            |turn| turn.force_terminal_tail,
+        );
+    let mut environment = pane.as_ref().filter(|_| terminal).map_or(0, |pane| {
+        text_tokens(&pane.read(cx).ai_context_lines(settings.terminal_lines))
+    });
+    let mut context = String::new();
+    if let Some(cwd) = exec.and_then(|e| e.local_cwd.as_ref()) {
+        cwd.append_context(&mut context);
+    }
+    let references = if let Some(turn) = active {
+        if let Some(file) = &turn.file_context {
+            file.append_to(&mut context);
         }
-        if let Some(answer) = &turn.final_answer {
-            chat_tokens += estimate_text_tokens(answer) + 60;
+        &turn.knowledge_refs
+    } else {
+        if let Some(file) = panel.current_file_context() {
+            file.append_to(&mut context);
         }
-        if !turn.streaming_text.is_empty() {
-            chat_tokens += estimate_text_tokens(&turn.streaming_text);
+        if let Some(snippet) = &state.attached_snippet {
+            environment += text_tokens(snippet);
         }
-        for step in &turn.steps {
-            match step {
-                TurnStep::Thought { text, .. } => {
-                    chat_tokens += estimate_text_tokens(text) + 20;
-                }
-                TurnStep::Tool(run) => {
-                    tool_tokens += estimate_text_tokens(&run.command_or_target)
-                        + estimate_text_tokens(&run.output)
-                        + 90;
-                }
-            }
-        }
-        if let Some(plan) = &turn.inline_plan {
-            for step in &plan.steps {
-                tool_tokens += estimate_text_tokens(&step.proposal.command)
-                    + step.result.as_deref().map(estimate_text_tokens).unwrap_or(0)
-                    + 50;
-            }
-        }
-        for r in &turn.knowledge_refs {
-            if !r.ignored {
-                ref_tokens += estimate_text_tokens(&r.content).min(800) + 120;
-            }
-        }
-        if let Some(usage) = turn.last_usage
-            && usage.total_tokens > 0
+        if (state.include_memory || has_chip(ContextChipKind::HostMemory))
+            && let Some(memory) = host_memory
         {
-            measured_total = Some(usage.total_tokens);
+            for key in ["os", "notes"] {
+                if let Some(text) = memory["facts"][key].as_str() {
+                    environment += text_tokens(text);
+                }
+            }
         }
+        &state.manual_knowledge_refs
+    };
+    environment += text_tokens(&context);
+    for reference in references.iter().filter(|item| !item.ignored) {
+        environment += text_tokens(&reference.content) + text_tokens(&reference.title) + 6;
     }
-
-    let term_tokens = if include_terminal {
-        TERMINAL_CONTEXT_TOKENS
-    } else {
-        0
-    };
-    let mem_tokens = if include_memory {
-        HOST_MEMORY_TOKENS
-    } else {
-        0
-    };
-    let env_tokens = term_tokens + mem_tokens + ref_tokens;
-    let estimated_sum = system_tokens + chat_tokens + tool_tokens + env_tokens;
-    let (used, measured) = match measured_total {
-        Some(real) => (real.max(estimated_sum / 2).min(window_tokens), true),
-        None => (estimated_sum.min(window_tokens), false),
-    };
-    let pct = ((used as f64 / window_tokens.max(1) as f64) * 100.0)
-        .round()
-        .clamp(0.0, 100.0) as u8;
-    let level = if pct >= 85 {
-        UsageLevel::Danger
-    } else if pct >= 65 {
-        UsageLevel::Warn
-    } else {
-        UsageLevel::Normal
-    };
-    let can_compact = turns.iter().any(Turn::first_compactable_tool);
-
-    ContextUsage {
-        used,
-        window_label,
-        pct,
-        level,
-        measured,
-        system_tokens,
-        chat_tokens,
-        tool_tokens,
-        env_tokens,
-        can_compact,
-        model_label: model_name.to_owned(),
-    }
+    let tools = policy.mode != AiPolicyMode::ReadOnly && (ssh || pane.is_some());
+    let draft = state.input.read(cx).value();
+    let base = Costs::new(
+        if tools { 380 } else { 45 },
+        tools,
+        ssh,
+        policy.allow_privilege,
+        if active.is_none() { draft.trim() } else { "" },
+        active.map_or(state.attachments.len(), |turn| turn.images.len()),
+        environment,
+    );
+    ContextUsage::estimate(
+        &state.turns,
+        active.map(|turn| turn.id),
+        budget,
+        settings,
+        base,
+    )
 }
 
-fn ring_element(pct: u8, level: UsageLevel, theme: &KunTheme) -> impl IntoElement + use<> {
+fn ring_element(ratio: f32, level: UsageLevel, theme: &KunTheme) -> impl IntoElement + use<> {
     let track = theme.line;
     let active = match level {
         UsageLevel::Danger => theme.danger,
         UsageLevel::Warn => theme.warning,
         UsageLevel::Normal => theme.accent_text(),
     };
-    let clamped = if pct > 0 {
-        (pct as f32).clamp(4.0, 100.0) / 100.0
-    } else {
-        0.0
-    };
+    let clamped = ratio.clamp(0., 1.);
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let cx = f32::from(bounds.origin.x + bounds.size.width * 0.5);
             let cy = f32::from(bounds.origin.y + bounds.size.height * 0.5);
-            let radius = (f32::from(bounds.size.width.min(bounds.size.height)) * 0.5 - 2.0).max(4.0);
+            let radius =
+                (f32::from(bounds.size.width.min(bounds.size.height)) * 0.5 - 2.0).max(4.0);
             let segments = 40usize;
 
             let mut bg = PathBuilder::stroke(px(2.2));
@@ -254,36 +249,39 @@ fn ring_element(pct: u8, level: UsageLevel, theme: &KunTheme) -> impl IntoElemen
     .flex_shrink_0()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_context_popover(
-    turns: &[Turn],
+    panel: &AiPanel,
     include_terminal: bool,
     include_memory: bool,
+    host_memory: Option<&serde_json::Value>,
     default_switch_summary: Option<String>,
     drawer_width: f32,
     theme: &KunTheme,
     cx: &Context<AiPanel>,
 ) -> AnyElement {
-    let model_name = {
-        let providers = cx.global::<AiProviders>();
-        let raw = if providers.using_openai() {
-            providers.current.openai_model.trim()
-        } else {
-            providers.current.local_model.trim()
-        };
-        if raw.is_empty() {
-            providers.label()
-        } else {
-            raw.to_owned()
-        }
+    let settings = context_settings(cx);
+    let model = model_name(cx);
+    let budget = Budget::new(&model, &settings);
+    let info = estimate_panel(panel, &settings, budget, host_memory, cx);
+    let source = match budget.source {
+        WindowSource::Override => t("手动指定", "Manual"),
+        WindowSource::Model => t("按模型识别", "Detected by model"),
+        WindowSource::Estimate => t("估算窗口", "Estimated window"),
     };
-    let info = estimate_context_usage(turns, include_terminal, include_memory, &model_name);
-    let tooltip = format!(
-        "{} {} / {} ({}%)",
-        tr("上下文"),
-        format_tokens(info.used),
-        info.window_label,
-        info.pct
+    let model = if model.is_empty() {
+        t("未识别模型", "Unknown model").to_owned()
+    } else {
+        model
+    };
+    let heading = t("预计上下文", "Estimated context");
+    let summary = format!(
+        "{} / {} ({})",
+        count(info.costs.total()),
+        window_label(budget.window),
+        info.percent()
     );
+    let tooltip = format!("{heading}  {summary}\n{model} · {source}");
     let bar_color = match info.level {
         UsageLevel::Danger => theme.danger,
         UsageLevel::Warn => theme.warning,
@@ -294,230 +292,224 @@ pub(super) fn render_context_popover(
         UsageLevel::Warn => theme.warning_text(),
         UsageLevel::Normal => theme.text,
     };
-    let bar_ratio = if info.used > 0 {
-        (info.pct as f32 / 100.0).clamp(0.02, 1.0)
-    } else {
-        0.0
-    };
-    let ctx_theme = theme.clone();
-    let ctx_ws = cx.weak_entity();
-    let pop_w = (drawer_width - 24.0).clamp(268.0, 348.0);
-    let bar_fill_w = ((pop_w - 28.0) * bar_ratio).max(0.0);
-
+    let pop_w = (drawer_width - 24.).clamp(278., 356.);
+    let bar_width = (pop_w - 30.) * info.ratio.min(1.);
+    let theme = theme.clone();
+    let ws = cx.weak_entity();
+    let app = panel.app.clone();
     let ring_trigger = Button::new(
         NativeButton::new("ai-context-ring")
             .xsmall()
-            .w(px(28.0))
-            .h(px(28.0))
-            .rounded(px(6.0))
+            .w(px(28.))
+            .h(px(28.))
+            .rounded(px(6.))
             .accessibility_label(tooltip.clone())
-            .child(ring_element(info.pct, info.level, theme)),
+            .child(ring_element(info.ratio, info.level, &theme)),
     )
     .ghost()
     .tooltip(tooltip);
     Popover::new("ai-context-popover")
         .appearance(false)
         .anchor(Anchor::BottomRight)
-        .offset(px(8.0))
+        .offset(px(8.))
         .trigger(ring_trigger)
-        .content(move |_, _, cx| {
-            let t = &ctx_theme;
-            let meta_note = if info.measured {
-                tr("根据上一次响应实测值")
-            } else {
-                tr("根据上一次响应的估算值")
+        .content(move |_, window, cx| {
+            let row = || {
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
             };
-            let card = div()
+            let rule = || div().flex_shrink_0().h(px(1.)).bg(theme.line_soft);
+            let caption = || div().text_size(px(11.)).text_color(theme.secondary_text());
+            let mut card = div()
+                .id("ai-context-body")
                 .w(px(pop_w))
-                .px(px(14.0))
-                .py(px(12.0))
-                .rounded(px(11.0))
-                .bg(t.surface)
+                .max_h((window.viewport_size().height - px(60.)).max(px(150.)))
+                .overflow_y_scroll()
+                .px(px(14.))
+                .py(px(12.))
+                .rounded(px(11.))
+                .bg(theme.surface)
                 .border_1()
-                .border_color(t.line)
+                .border_color(theme.line_soft)
                 .shadow_lg()
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .gap(px(8.))
+                .text_color(theme.text)
                 .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_baseline()
-                        .justify_between()
-                        .gap(px(8.0))
+                    row()
+                        .flex_wrap()
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(13.))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(t.text)
-                                .child(tr("上下文")),
+                                .child(heading),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(stat_color)
-                                .child(format!(
-                                    "{} / {} ({}%)",
-                                    format_tokens(info.used),
-                                    info.window_label,
-                                    info.pct
-                                )),
+                                .child(summary.clone()),
                         ),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
                         .w_full()
-                        .h(px(7.0))
+                        .h(px(6.))
                         .rounded_full()
-                        .bg(t.line_soft)
+                        .bg(theme.line_soft)
                         .overflow_hidden()
-                        .when(bar_ratio > 0.0, |track| {
-                            track.child(
-                                div()
-                                    .h_full()
-                                    .w(px(bar_fill_w))
-                                    .rounded_full()
-                                    .bg(bar_color),
-                            )
-                        }),
+                        .child(div().h_full().w(px(bar_width)).rounded_full().bg(bar_color)),
                 )
                 .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
+                    row()
+                        .child(caption().min_w_0().flex_1().truncate().child(model.clone()))
+                        .child(caption().flex_shrink_0().child(source)),
+                );
+            for (label, value) in [
+                (tr("系统"), info.costs.system),
+                (tr("对话"), info.costs.chat),
+                (tr("工具输出"), info.costs.tools),
+                (
+                    t("终端、记忆与引用", "Terminal, memory & references"),
+                    info.costs.environment,
+                ),
+            ] {
+                card = card.child(
+                    row().child(caption().child(label)).child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family("monospace")
+                            .child(count(value)),
+                    ),
+                );
+            }
+            if let Some(usage) = info.measured {
+                let total = if usage.total_tokens > 0 {
+                    usage.total_tokens
+                } else {
+                    usage.prompt_tokens.saturating_add(usage.completion_tokens)
+                };
+                card = card.child(
+                    row()
+                        .flex_wrap()
                         .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(t.secondary_text())
-                                .child(format!("{meta_note} · {}", info.model_label)),
+                            caption()
+                                .child(t("上次响应实测（含输出）", "Last response incl. output")),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .text_size(px(10.5))
-                                .text_color(t.secondary_text())
-                                .child(format!("{} {}", tr("系统"), format_tokens(info.system_tokens)))
-                                .child(format!("{} {}", tr("对话"), format_tokens(info.chat_tokens)))
-                                .child(format!(
-                                    "{} {}",
-                                    tr("工具输出"),
-                                    format_tokens(info.tool_tokens)
-                                ))
-                                .child(format!(
-                                    "{} {}",
-                                    tr("终端/记忆"),
-                                    format_tokens(info.env_tokens)
-                                )),
-                        ),
-                )
-                .child(div().flex_shrink_0().h(px(1.0)).bg(t.line_soft))
+                        .child(caption().child(format!("{} tokens", count(total)))),
+                );
+            }
+            let lines = settings.terminal_lines;
+            let terminal_label = if crate::i18n::english() {
+                format!("Include last {lines} terminal lines")
+            } else {
+                format!("附带终端最近 {lines} 行输出")
+            };
+            let memory_label = tr("自动注入当前主机记忆");
+            let tools = count(budget.tool_chars as u64);
+            let turns = budget.history_turns;
+            let limits = if crate::i18n::english() {
+                format!("{tools} tool characters per turn · {turns} past turns")
+            } else {
+                format!("每轮工具预算 {tools} 字符 · 携带最近 {turns} 轮")
+            };
+            let compression = if settings.auto_compact {
+                if crate::i18n::english() {
+                    format!("Auto-compact at {}%", settings.compact_percent)
+                } else {
+                    format!("达到 {}% 自动压缩", settings.compact_percent)
+                }
+            } else {
+                t("自动压缩已关闭", "Auto-compaction off").to_owned()
+            };
+            let card = card
+                .child(rule())
                 .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(div().text_xs().child(tr("附带终端最近 120 行输出")))
+                    row()
+                        .child(div().min_w_0().text_xs().child(terminal_label.clone()))
                         .child(
-                            toggle_button(
-                                "ai-ctx-term",
-                                if include_terminal {
-                                    tr("开启")
-                                } else {
-                                    tr("关闭")
-                                },
-                                include_terminal,
-                                t,
-                            )
-                            .on_click({
-                                let ws = ctx_ws.clone();
-                                move |_, _, cx| {
-                                    let _ = ws.update(cx, |v, cx| {
-                                        v.copilot.include_terminal = !v.copilot.include_terminal;
-                                        cx.notify();
-                                    });
-                                }
-                            }),
+                            Switch::new("ai-ctx-term")
+                                .small()
+                                .flex_shrink_0()
+                                .accessibility_label(terminal_label)
+                                .checked(include_terminal)
+                                .on_change({
+                                    let ws = ws.clone();
+                                    move |checked, _, cx| {
+                                        let _ = ws.update(cx, |v, cx| {
+                                            v.copilot.include_terminal = *checked;
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
                         ),
                 )
                 .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(div().text_xs().child(tr("自动注入当前主机记忆")))
+                    row()
+                        .child(div().min_w_0().text_xs().child(memory_label))
                         .child(
-                            toggle_button(
-                                "ai-ctx-mem",
-                                if include_memory {
-                                    tr("开启")
-                                } else {
-                                    tr("关闭")
-                                },
-                                include_memory,
-                                t,
-                            )
-                            .on_click({
-                                let ws = ctx_ws.clone();
-                                move |_, _, cx| {
-                                    let _ = ws.update(cx, |v, cx| {
-                                        v.copilot.include_memory = !v.copilot.include_memory;
-                                        cx.notify();
-                                    });
-                                }
-                            }),
+                            Switch::new("ai-ctx-mem")
+                                .small()
+                                .flex_shrink_0()
+                                .accessibility_label(memory_label)
+                                .checked(include_memory)
+                                .on_change({
+                                    let ws = ws.clone();
+                                    move |checked, _, cx| {
+                                        let _ = ws.update(cx, |v, cx| {
+                                            v.copilot.include_memory = *checked;
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
                         ),
                 )
                 .when_some(default_switch_summary.clone(), |el, sw| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.0))
-                            .text_color(t.secondary_text())
-                            .child(format!("{}：{sw}", tr("默认提权动作"))),
-                    )
+                    el.child(caption().child(format!("{} · {sw}", tr("默认提权动作"))))
                 })
+                .child(rule())
+                .child(caption().child(limits))
                 .child(
-                    div()
-                        .flex_shrink_0()
-                        .pt(px(2.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(t.secondary_text())
-                                .child(tr("单轮工具预算 24k 字符")),
-                        )
-                        .child(
-                            compact_button(
-                                "ai-compact",
-                                if info.can_compact {
-                                    tr("压缩历史上下文")
-                                } else {
-                                    tr("已压缩历史")
-                                },
-                            )
+                    row().flex_wrap().child(caption().child(compression)).child(
+                        compact_button("ai-compact", tr("压缩历史上下文"))
                             .disabled(!info.can_compact)
                             .on_click({
-                                let ws = ctx_ws.clone();
+                                let ws = ws.clone();
                                 move |_, _, cx| {
                                     let _ = ws.update(cx, |v, cx| v.compact_ai_history(cx));
                                 }
                             }),
-                        ),
+                    ),
+                )
+                .when(!settings.preserve_outputs, |el| {
+                    el.child(caption().text_color(theme.warning_text()).child(t(
+                        "压缩后仅保留工具输出摘要",
+                        "Compaction keeps only tool summaries",
+                    )))
+                })
+                .child(
+                    row().child(
+                        micro_button(
+                            "ai-context-settings",
+                            t("上下文与会话设置", "Context & chat settings"),
+                        )
+                        .ghost()
+                        .text_color(theme.accent_text())
+                        .on_click({
+                            let app = app.clone();
+                            move |_, window, cx| {
+                                let _ = app
+                                    .update(cx, |app, cx| app.open_ai_context_settings(window, cx));
+                            }
+                        }),
+                    ),
                 );
             enter_floating_popover_above(card, "ai-context-popover-card", cx)
         })
@@ -525,52 +517,4 @@ pub(super) fn render_context_popover(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::terminal_workspace::ai::model::{ToolRun, ToolRunState};
-    use kun_core::ai::AiExecutionChannel;
-    use uuid::Uuid;
-
-    #[test]
-    fn context_usage_scales_across_models_and_drops_after_compaction() {
-        let mut turn = Turn::new_user_turn(
-            "对当前主机做一次只读健康体检".into(),
-            None,
-            vec![],
-            None,
-            None,
-            vec![],
-            AiExecutionChannel::BackgroundSsh,
-        );
-        turn.steps.push(TurnStep::Tool(ToolRun {
-            info: Default::default(),
-            native_call: None,
-            id: Uuid::new_v4(),
-            tool_name: "exec_command".into(),
-            title: "日志".into(),
-            command_or_target: "journalctl".into(),
-            switched_user: None,
-            state: ToolRunState::Succeeded,
-            started_at: None,
-            exit_code: Some(0),
-            duration_ms: Some(200),
-            output: "error line repeated\n".repeat(400),
-            backup_path: None,
-            expanded: false,
-            compacted: false,
-        }));
-        let u_gpt5 = estimate_context_usage(&[turn.clone()], true, true, "gpt-5.4");
-        let u_ds = estimate_context_usage(&[turn.clone()], true, true, "deepseek-chat");
-        let u_gemini = estimate_context_usage(&[turn.clone()], true, true, "gemini-2.5-pro");
-        assert_eq!(u_gpt5.window_label, "400k");
-        assert_eq!(u_ds.window_label, "128k");
-        assert_eq!(u_gemini.window_label, "1M");
-        assert!(u_ds.pct > u_gpt5.pct);
-        assert!(u_gpt5.pct >= u_gemini.pct);
-        assert!(u_ds.can_compact);
-
-        super::super::model::compact_turns_outputs(std::slice::from_mut(&mut turn));
-        let after = estimate_context_usage(&[turn], true, true, "deepseek-chat");
-        assert!(after.used < u_ds.used);
-    }
-}
+mod tests;

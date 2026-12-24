@@ -560,3 +560,96 @@ fn investigation_controls_persist_validate_custom_and_refresh_other_windows(
         assert_eq!(other.load_ai_investigation().continuation_steps, 20);
     });
 }
+
+#[gpui_kit::test]
+fn context_settings_load_and_persist_limits_and_model_overrides(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.json"));
+    store.update_ai_context(|s| s.history_limit = 50).unwrap();
+    let (app, cx) = open_ai_settings(cx, &store, 1050., 980.);
+    cx.update(|window, cx| {
+        assert_eq!(context_settings(cx).history_limit, 50);
+        draw(window, cx);
+        window.click("ai-settings-context", cx);
+        for id in [
+            "ai-context-auto-save",
+            "ai-context-restore",
+            "ai-context-Saved-200",
+            "ai-context-Window-200000",
+            "ai-context-Tools-48000",
+            "ai-context-Turns-12",
+            "ai-context-Lines-240",
+        ] {
+            draw(window, cx);
+            window.click(id, cx);
+        }
+        assert_eq!(
+            context_settings(cx),
+            kun_proto::AiContextSettings {
+                auto_save: false,
+                restore_last: false,
+                history_limit: 200,
+                window_tokens: Some(200_000),
+                tool_budget_chars: Some(48_000),
+                history_turns: Some(12),
+                terminal_lines: 240,
+                ..Default::default()
+            }
+        );
+        draw(window, cx);
+        window.click("ai-context-Window-custom", cx);
+        let custom = app.read(cx).ai_settings.context.custom.clone();
+        for (raw, expected) in [("0", 200_000), ("65536", 65_536)] {
+            custom.update(cx, |input, cx| input.set_value(raw, window, cx));
+            draw(window, cx);
+            window.click("ai-context-apply", cx);
+            assert_eq!(context_settings(cx).window_tokens, Some(expected));
+        }
+        let model = app.read(cx).ai_settings.context.model.clone();
+        let tokens = app.read(cx).ai_settings.context.tokens.clone();
+        model.update(cx, |input, cx| input.set_value("Model-A", window, cx));
+        tokens.update(cx, |input, cx| input.set_value("32000", window, cx));
+        draw(window, cx);
+        window.click("ai-context-save-model", cx);
+        assert_eq!(
+            context_settings(cx).window_override("model-a"),
+            Some(32_000)
+        );
+        assert_eq!(store.load_ai_context(), context_settings(cx));
+        draw(window, cx);
+        window.click("ai-context-remove-0", cx);
+        assert_eq!(
+            context_settings(cx).window_override("MODEL-A"),
+            Some(65_536)
+        );
+        assert_eq!(store.load_ai_context(), context_settings(cx));
+    });
+}
+
+#[gpui_kit::test]
+fn context_navigation_fits_both_languages_and_preserves_other_tabs(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.json"));
+    let (app, cx) = open_ai_settings(cx, &store, 900., 600.);
+    for lang in ["en", "zh"] {
+        cx.update(|window, cx| {
+            crate::i18n::set_language(lang, cx);
+            app.update(cx, |app, cx| app.open_ai_context_settings(window, cx));
+            draw(window, cx);
+            let tabs = window.find("ai-settings-tabs").bounds();
+            for id in [
+                "ai-settings-provider",
+                "ai-settings-context",
+                "ai-settings-audit",
+            ] {
+                assert_inside(tabs, window.find(id).bounds(), id);
+            }
+            assert!(window.find("ai-context-auto-save").visible());
+            assert!(window.find("ai-context-Window-custom").visible());
+            app.update(cx, |app, cx| app.open_ai_settings(window, cx));
+            draw(window, cx);
+            assert!(window.find("ai-provider-card").visible());
+            assert!(window.try_find("ai-context-auto-save").is_none());
+        });
+    }
+}

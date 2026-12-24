@@ -148,13 +148,8 @@ fn progress_has_no_budget_and_pauses_before_the_next_approval(cx: &mut TestAppCo
         window.click(("ai-task-resume", 0usize), app);
         let state = &panel.read(app).copilot;
         assert!(state.pending_action.is_some());
-        assert!(
-            !state
-                .pending_action
-                .as_ref()
-                .unwrap()
-                .can_session_allow_ro_priv
-        );
+        assert!(state.execution(&state.active_scope, state.pending_turn_id.unwrap())
+            .unwrap().grant_for(&state.pending_action.as_ref().unwrap().call).is_none());
         assert_eq!(state.turns[0].status, TurnStatus::WaitingApproval);
         assert_eq!(state.turns[0].tool_count(), 1);
     });
@@ -172,12 +167,12 @@ fn failed_prerequisites_clear_the_batch_and_drop_temporary_grants(cx: &mut TestA
             let id = fixture(panel, cx);
             let scope = panel.copilot.active_scope.clone();
             let exec = panel.copilot.execution_mut(&scope, id).unwrap();
-            exec.read_grant = Some("ops".into());
+            exec.grants.fixture();
             exec.advance_queue = true;
             panel.stop_dependent_steps(&scope, id, Some(Hold::Unknown));
             assert!(panel.pause_at_boundary(&scope, id, cx));
             let exec = panel.copilot.execution(&scope, id).unwrap();
-            assert!(exec.tool_queue.is_empty() && !exec.advance_queue && exec.read_grant.is_none());
+            assert!(exec.tool_queue.is_empty() && !exec.advance_queue && exec.grants.is_empty());
             assert_eq!(panel.copilot.turns[0].status, TurnStatus::Paused);
             assert!(panel.copilot.turns[0].workflow.planned.is_empty());
             assert!(panel.abort_active_turn(cx));

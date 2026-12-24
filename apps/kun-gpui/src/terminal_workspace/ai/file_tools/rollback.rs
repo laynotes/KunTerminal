@@ -123,6 +123,7 @@ impl AiPanel {
                 turn.rollbacks.push(Rollback::new(trace, receipt.clone()));
             }
         });
+        self.checkpoint_late_write(scope, turn_id, cx);
         cx.notify();
     }
 

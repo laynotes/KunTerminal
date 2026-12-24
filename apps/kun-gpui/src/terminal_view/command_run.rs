@@ -619,6 +619,7 @@ impl TerminalView {
             None
         };
         step.send.push('\r');
+        self.terminal_input_generation = self.terminal_input_generation.wrapping_add(1);
         if self.transport.write(step.send.as_bytes()).is_err() {
             self.notice(tr("发送失败，快捷命令已停止"), cx);
         } else {

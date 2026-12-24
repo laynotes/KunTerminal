@@ -389,7 +389,7 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         }
         "内置工具与执行通道" => "Built-in tools and execution channel",
         "允许请求已保存的自主提权动作" => "Allow saved switch-user escalation",
-        "生产主机变更 / 提权强制确认" => "Always confirm production changes & escalation",
+        "生产主机变更 / 提权强制确认" => "Confirm production changes and elevation",
         "已开启" => "On",
         "已关闭" => "Off",
         "开启" => "On",
@@ -426,7 +426,19 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "拒绝" => "Reject",
         "批准执行" => "Approve & run",
         "批准备份并应用" => "Backup & apply",
-        "本轮允许只读提权" => "Allow read-only escalation for session",
+        "本任务允许只读提权" => "Allow elevated reads for this task",
+        "本任务允许相同命令" => "Allow this command for this task",
+        "本任务允许普通命令" => "Allow routine commands for this task",
+        "授权后，本任务在此主机上使用同一身份执行其他普通命令（含变更）时将不再询问。" => {
+            "This also allows other routine commands, including changes, on this host with the same account for the rest of this task."
+        }
+        "本任务授权" => "Task approval",
+        "任务已授权" => "Task approved",
+        "撤销本次任务授权" => "Revoke task approvals",
+        "仅允许这次" => "Allow once",
+        "命令或执行身份已变化，请重新核对本次任务授权。" => {
+            "The command or account changed. Review the task approval again."
+        }
         "建议沉淀到主机记忆" => "Save to host memory",
         "忽略" => "Dismiss",
         "记住" => "Save",
@@ -435,8 +447,8 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "内置模板（可复制为自定义）" => "Built-in templates (copy to customize)",
         "复制为自定义技能" => "Copy as custom skill",
         "内置工具的执行通道与提权策略" => "Built-in tool execution and elevation policy",
-        "内置 AI 独立审批和审计，不继承外部 MCP 权限。提权口令仅在桌面端注入。启用生产保护后，生产主机的变更和提权均需确认。" => {
-            "Built-in AI has its own approvals and audit log, independent of external MCP grants. Only the desktop supplies elevation passwords. Production protection requires confirmation for changes and elevation."
+        "内置 AI 独立审批和审计，不继承外部 MCP 权限。生产保护在标准模式下默认开启，放开模式下默认关闭。开启后，生产主机变更和提权需先确认，可按审批卡提示授权本次任务。" => {
+            "Built-in AI approvals and auditing are independent of MCP. Production protection defaults to on in Standard and off in Open. When enabled, production changes and elevation require initial approval. Eligible requests offer approval for this task."
         }
         "常规只读探测（df / ps / read_file）" => "Read-only checks (df, ps, read_file)",
         "自主提权只读（sudo / su 查日志）" => "Elevated reads (sudo, su)",
@@ -445,7 +457,7 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "逐次确认" => "Confirm",
         "强制确认" => "Required",
         "自动执行" => "Automatic",
-        "首轮确认 / 本轮免扰" => "Session approval",
+        "可按任务授权" => "Task approval",
         "暂无审计记录。AI 通过后台通道或终端执行的操作将自动汇总于此。" => "No audit records yet. AI operations from both execution channels appear here.",
         "最近 AI 运维审计记录" => "Recent AI audit log",
         "一键主机体检" => "System health check",

@@ -1,3 +1,4 @@
+mod ai_context;
 mod ai_investigation;
 mod ai_provider;
 mod ai_tool_policy;
@@ -1488,6 +1489,7 @@ pub fn normalize_settings(mut settings: Settings) -> Settings {
     ai_provider::migrate_default_api_key(&mut settings.ai);
     settings.ssh_reconnect = settings.ssh_reconnect.normalized();
     settings.ai_investigation = settings.ai_investigation.normalized();
+    settings.ai_context = settings.ai_context.normalized();
     if !matches!(settings.theme.as_str(), "light" | "dark" | "system") {
         settings.theme = "dark".to_string();
     }

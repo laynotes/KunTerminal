@@ -199,6 +199,10 @@ impl AiPanel {
         let Some(original) = self.copilot.turns.iter().find(|t| t.id == id) else {
             return;
         };
+        if original.needs_reattachment {
+            self.message_error("原图或编辑器附件未保存，请重新附加后提问。", cx);
+            return;
+        }
         if original.file_target.is_some() && original.file_target != self.host.files {
             self.message_error("连接或文件身份已变化，请切回原会话后继续。", cx);
             return;
@@ -255,6 +259,7 @@ impl AiPanel {
             turn.id = Uuid::new_v4();
         }
         self.copilot.turns = branch;
+        self.checkpoint_chat(&self.copilot.active_scope.clone(), cx);
         self.copilot.sub_drawer = None;
         self.copilot.auto_follow_bottom = true;
         self.copilot.scroll.handle.scroll_to_bottom();

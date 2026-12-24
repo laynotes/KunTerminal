@@ -19,9 +19,12 @@ impl AiPanel {
         icon_button(id, icon, label)
             .selected(open)
             .aria_expanded(open)
-            .on_click(cx.listener(move |panel, _, _, cx| {
+            .on_click(cx.listener(move |panel, _, window, cx| {
                 panel.copilot.sub_drawer =
                     (panel.copilot.sub_drawer != Some(drawer)).then_some(drawer);
+                if panel.copilot.sub_drawer == Some(SubDrawer::History) {
+                    panel.open_history(window, cx);
+                }
                 cx.notify();
             }))
     }

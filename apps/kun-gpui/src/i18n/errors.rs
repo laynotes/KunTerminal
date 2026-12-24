@@ -81,6 +81,11 @@ fn translated_message(message: &str) -> Option<String> {
     {
         let label = tr(prefix);
         if prefix != label {
+            let detail = if prefix == "AI 会话历史读写失败" {
+                tr(detail)
+            } else {
+                detail
+            };
             return Some(format!("{label}: {detail}"));
         }
     }

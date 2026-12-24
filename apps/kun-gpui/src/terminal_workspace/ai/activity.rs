@@ -42,7 +42,8 @@ impl Hold {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct RunInfo {
     pub login: String,
     pub account: Option<String>,
@@ -51,8 +52,11 @@ pub(super) struct RunInfo {
     pub local_bg: bool,
     pub cwd_fallback: bool,
     pub approved: bool,
+    pub task_authorized: bool,
     pub read_only: bool,
+    #[serde(skip)]
     pub live: String,
+    #[serde(skip)]
     pub hint: Option<&'static str>,
 }
 
@@ -283,6 +287,7 @@ impl AiPanel {
         }
         turn.status = TurnStatus::Paused;
         turn.process_expanded = true;
+        self.checkpoint_chat(scope, cx);
         cx.notify();
         true
     }
@@ -293,7 +298,7 @@ impl AiPanel {
             exec.tool_queue.clear();
             if hold.is_some() {
                 exec.advance_queue = false;
-                exec.read_grant = None;
+                exec.grants.clear();
             }
         }
         if let Some(turn) = self.find_turn_mut(scope, id) {
@@ -374,7 +379,7 @@ impl AiPanel {
         turn.workflow.planned.clear();
         if let Some(exec) = self.copilot.execution_mut(&scope, id) {
             exec.tool_queue.clear();
-            exec.read_grant = None;
+            exec.grants.clear();
             exec.advance_queue = false;
             // Recovery may only propose new actions for explicit approval.
             exec.policy.mode = AiPolicyMode::Strict;

@@ -39,25 +39,31 @@ impl WritePreview {
     }
 }
 
-pub(super) fn may_preview(
-    call: &AiToolCall,
-    policy: TurnPolicy,
-    production: bool,
-    granted: bool,
-) -> bool {
+pub(super) fn preview_read(call: &AiToolCall) -> Option<AiToolCall> {
     let AiToolCall::WriteFile {
         remote_path,
         switch_action_id,
         ..
     } = call
     else {
-        return false;
+        return None;
     };
-    let read = AiToolCall::ReadFile {
+    Some(AiToolCall::ReadFile {
         remote_path: remote_path.clone(),
         max_bytes: None,
         switch_action_id: switch_action_id.clone(),
         reason: String::new(),
+    })
+}
+
+pub(super) fn may_preview(
+    call: &AiToolCall,
+    policy: TurnPolicy,
+    production: bool,
+    granted: bool,
+) -> bool {
+    let Some(read) = preview_read(call) else {
+        return false;
     };
     matches!(
         evaluate_tool_policy(

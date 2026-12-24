@@ -16,7 +16,11 @@ pub struct AiToolPolicy {
     pub mode: AiPolicyMode,
     pub channel: AiExecutionChannel,
     pub allow_privilege: bool,
+    // Keep the active value under its original key for older clients. A
+    // legacy Open profile's saved choice applies to Open alone.
     pub guard_production: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    other_mode_guard_production: Option<bool>,
 }
 
 impl Default for AiToolPolicy {
@@ -26,6 +30,35 @@ impl Default for AiToolPolicy {
             channel: AiExecutionChannel::BackgroundSsh,
             allow_privilege: true,
             guard_production: true,
+            other_mode_guard_production: None,
+        }
+    }
+}
+
+impl AiToolPolicy {
+    /// Open defaults to no production override. All other modes share a
+    /// separate preference that defaults to requiring confirmation.
+    pub fn set_mode(&mut self, mode: AiPolicyMode) {
+        let previous = self.mode;
+        self.mode = mode;
+        if (previous == AiPolicyMode::Open) != (mode == AiPolicyMode::Open) {
+            let previous_guard = self.guard_production;
+            self.guard_production = self
+                .other_mode_guard_production
+                .take()
+                .unwrap_or(mode != AiPolicyMode::Open);
+            self.set_production_guard(previous, previous_guard);
+        }
+    }
+
+    /// A switch click from a stale window must affect the mode the user saw,
+    /// even if another window has since switched this connection's mode.
+    pub fn set_production_guard(&mut self, mode: AiPolicyMode, enabled: bool) {
+        if (mode == AiPolicyMode::Open) == (self.mode == AiPolicyMode::Open) {
+            self.guard_production = enabled;
+        } else {
+            let default = mode != AiPolicyMode::Open;
+            self.other_mode_guard_production = (enabled != default).then_some(enabled);
         }
     }
 }
@@ -128,6 +161,71 @@ mod tests {
     }
 
     #[test]
+    fn legacy_guard_applies_to_its_original_mode_only() {
+        for mode in [AiPolicyMode::Open, AiPolicyMode::Standard] {
+            for enabled in [false, true] {
+                let legacy = json!({
+                    "mode": mode,
+                    "channel": "background_ssh",
+                    "allowPrivilege": true,
+                    "guardProduction": enabled,
+                });
+                let mut policy: AiToolPolicy = serde_json::from_value(legacy.clone()).unwrap();
+                assert_eq!(policy.guard_production, enabled);
+                assert_eq!(json!(policy), legacy);
+                let next = if mode == AiPolicyMode::Open {
+                    AiPolicyMode::Strict
+                } else {
+                    AiPolicyMode::Open
+                };
+                policy.set_mode(next);
+                assert_eq!(policy.guard_production, next != AiPolicyMode::Open);
+                let mut reloaded: AiToolPolicy = serde_json::from_value(json!(policy)).unwrap();
+                reloaded.set_mode(mode);
+                assert_eq!(json!(reloaded), legacy);
+            }
+        }
+    }
+
+    #[test]
+    fn guard_preferences_follow_the_visible_mode_across_windows_and_reset() {
+        let (_dir, store) = fixture();
+        let get = || store.load_ai_tool_policy("a").unwrap().unwrap();
+        let initial = get();
+        let open = store
+            .edit_ai_tool_policy(&initial, |s| s.set_mode(AiPolicyMode::Open))
+            .unwrap();
+        assert!(!open.settings.guard_production);
+        store
+            .edit_ai_tool_policy(&open, |s| s.set_production_guard(AiPolicyMode::Open, true))
+            .unwrap();
+        // A window still showing Standard changes only its own guard.
+        store
+            .edit_ai_tool_policy(&initial, |s| {
+                s.set_production_guard(AiPolicyMode::Standard, false)
+            })
+            .unwrap();
+        assert!(get().settings.guard_production);
+        for mode in [
+            AiPolicyMode::Strict,
+            AiPolicyMode::Standard,
+            AiPolicyMode::Open,
+        ] {
+            store
+                .edit_ai_tool_policy(&get(), |s| s.set_mode(mode))
+                .unwrap();
+            assert_eq!(get().settings.guard_production, mode == AiPolicyMode::Open);
+        }
+        store
+            .edit_ai_tool_policy(&get(), |s| *s = AiToolPolicy::default())
+            .unwrap();
+        let mut reset = get().settings;
+        assert!(reset.guard_production);
+        reset.set_mode(AiPolicyMode::Open);
+        assert!(!reset.guard_production);
+    }
+
+    #[test]
     fn independent_windows_patch_only_their_changed_fields_and_reset_just_one_host() {
         let (_dir, store) = fixture();
         let initial = store.read_raw_state_or_default().unwrap();
@@ -138,7 +236,7 @@ mod tests {
         }
         let other = ConfigStore::at(store.path());
         store
-            .edit_ai_tool_policy(&a, |s| s.mode = AiPolicyMode::Open)
+            .edit_ai_tool_policy(&a, |s| s.set_mode(AiPolicyMode::Open))
             .unwrap();
         other
             .edit_ai_tool_policy(&a, |s| s.channel = AiExecutionChannel::ForegroundPty)

@@ -42,6 +42,9 @@ pub(super) struct ProviderDraft {
     last_address: String,
     key: Entity<InputState>,
     model: Entity<InputState>,
+    window_tokens: Entity<InputState>,
+    window_model: String,
+    original_window: Option<u64>,
     timeout: Entity<InputState>,
     headers: Vec<HeaderInput>,
     models: Vec<String>,
@@ -60,6 +63,7 @@ pub(super) struct ProviderDraft {
 #[derive(Clone, Copy)]
 enum Field {
     Display,
+    Model,
     Endpoint,
     Request,
     Secret,
@@ -84,6 +88,7 @@ fn input(
         {
             match field {
                 Field::Display => (),
+                Field::Model => draft.sync_model_window(window, cx),
                 Field::Endpoint => {
                     let url = draft.base_url.read(cx).value();
                     if draft.last_address != url.trim().trim_end_matches('/') {
@@ -138,6 +143,7 @@ impl ProviderDraft {
             entry.base_url = "https://api.openai.com".into();
         }
         let model = entry.models.first().cloned().unwrap_or_default();
+        let original_window = context_settings(cx).model_window(&model);
         let items = SearchableVec::new(entry.models.clone());
         let select = cx.new(|cx| {
             let mut state = SelectState::new(items, None, window, cx).searchable(true);
@@ -154,6 +160,8 @@ impl ProviderDraft {
                     draft
                         .model
                         .update(cx, |input, cx| input.set_value(value.clone(), window, cx));
+                    // set_value does not emit InputEvent::Change.
+                    draft.sync_model_window(window, cx);
                     cx.notify();
                 }
             },
@@ -185,7 +193,16 @@ impl ProviderDraft {
             ),
             key: Self::key_input(editing && entry.has_api_key, window, cx),
             timeout: input(timeout, "留空使用默认超时", Field::Request, window, cx),
-            model: input(model, "输入模型名称", Field::Display, window, cx),
+            window_tokens: input(
+                original_window.map(|n| n.to_string()).unwrap_or_default(),
+                "留空使用默认窗口",
+                Field::Display,
+                window,
+                cx,
+            ),
+            window_model: model.trim().to_lowercase(),
+            original_window,
+            model: input(model, "输入模型名称", Field::Model, window, cx),
             headers,
             manual: entry.models.is_empty(),
             models: entry.models,
@@ -217,6 +234,48 @@ impl ProviderDraft {
     fn invalidate_request(&mut self) {
         self.request = None;
         self.feedback = None;
+    }
+
+    pub(super) fn sync_model_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<KunTerminalApp>,
+    ) {
+        let model = self.model.read(cx).value().trim().to_lowercase();
+        let saved = context_settings(cx).model_window(&model);
+        if model == self.window_model {
+            let old = self
+                .original_window
+                .map(|n| n.to_string())
+                .unwrap_or_default();
+            if saved == self.original_window || self.window_tokens.read(cx).value().trim() != old {
+                return;
+            }
+        }
+        self.window_model = model;
+        self.original_window = saved;
+        let text = saved.map(|n| n.to_string()).unwrap_or_default();
+        self.window_tokens
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+    }
+
+    fn window_edit(&self, cx: &App) -> Result<Option<(String, Option<u64>)>, String> {
+        let model = self.model.read(cx).value().trim().to_lowercase();
+        let text = self.window_tokens.read(cx).value();
+        let tokens = if text.trim().is_empty() {
+            None
+        } else {
+            Some(context::parse_window(&text)?)
+        };
+        if tokens == self.original_window {
+            return Ok(None);
+        }
+        if model != self.window_model
+            || context_settings(cx).model_window(&model) != self.original_window
+        {
+            return Err(tr("模型窗口已更改，请重新打开编辑器。").to_owned());
+        }
+        Ok(Some((model, tokens)))
     }
 
     fn stale(&self, cx: &App) -> bool {
@@ -270,6 +329,7 @@ impl ProviderDraft {
         self.images = false;
         self.model
             .update(cx, |field, cx| field.set_value("", window, cx));
+        self.sync_model_window(window, cx);
         self.select.update(cx, |state, cx| {
             state.set_items(SearchableVec::new(Vec::new()), window, cx)
         });
@@ -337,6 +397,7 @@ impl ProviderDraft {
 
     fn validation_error(&self, cx: &App) -> Option<String> {
         self.entry(cx, true)
+            .and_then(|_| self.window_edit(cx))
             .err()
             .map(|error| crate::i18n::error(&error))
     }
@@ -385,6 +446,7 @@ impl ProviderDraft {
             current = first.clone();
             self.model
                 .update(cx, |input, cx| input.set_value(current.clone(), window, cx));
+            self.sync_model_window(window, cx);
         }
         self.models = models_with_default(&models, &current);
         self.manual = self.models.is_empty();
@@ -662,15 +724,17 @@ impl KunTerminalApp {
         if catalog.saving || draft.saving || draft.request.is_some() {
             return;
         }
-        let result = draft
-            .entry(cx, true)
-            .and_then(|entry| save_entry(catalog, draft.original.as_ref(), entry, draft.active));
+        let result = draft.entry(cx, true).and_then(|entry| {
+            let window_edit = draft.window_edit(cx)?;
+            save_entry(catalog, draft.original.as_ref(), entry, draft.active)
+                .map(|next| (next, window_edit))
+        });
         match result {
-            Ok(next) => {
+            Ok((next, window_edit)) => {
                 draft.saving = true;
                 draft.feedback = None;
                 let id = draft.id.clone();
-                self.persist_provider(next, Some(id), window, cx);
+                self.persist_provider(next, Some(id), window_edit, window, cx);
             }
             Err(message) => draft.feedback = Some(AiFeedback::Error(message)),
         }
@@ -716,7 +780,7 @@ impl KunTerminalApp {
                     if catalog.provider_by_id(&id).as_ref() == Some(&entry)
                         && let Some(next) = remove_entry(catalog, &id)
                     {
-                        app.persist_provider(next, None, window, cx);
+                        app.persist_provider(next, None, None, window, cx);
                     }
                 });
             }

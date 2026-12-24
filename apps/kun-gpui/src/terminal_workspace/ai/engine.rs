@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
+use kun_core::ai::tools::TaskGrant;
 use gpui_kit::{AppContext, Context, Window, px};
 use kun_core::ConfigStore;
 use kun_core::ai::{
@@ -18,6 +19,7 @@ use kun_core::config::AiCollection;
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::app::ai_settings::context_settings;
 use super::file_tools::{WritePreview, may_preview, write_notification};
 use super::host::TerminalTarget;
 use super::model::{
@@ -29,6 +31,14 @@ use super::{AiPanel, ai_error, ai_notice};
 #[cfg(test)]
 use crate::app::ai_settings::AiProviders;
 use crate::i18n::tr;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Approval {
+    Automatic,
+    Once,
+    Task,
+    Reused,
+}
 
 impl AiPanel {
     /// Resolve a turn in either the active scope or a background saved scope
@@ -191,14 +201,20 @@ impl AiPanel {
         }
         let scope = self.copilot.active_scope.clone();
         if let Some(turn) = self.copilot.turns.iter().find(|t| t.id == turn_id) {
+            if !turn.retry_answer_only() && turn.needs_reattachment {
+                self.copilot.error = Some(ai_error(tr("原图或编辑器附件未保存，请重新附加后提问。"), cx));
+                cx.notify();
+                return;
+            }
             if !turn.retry_answer_only() && !self.can_submit_message(!turn.images.is_empty(), cx) {
                 return;
             }
         }
         // Retrying a failed answer must not repeat commands or writes that
         // already completed. Keep the observations and request text only.
+        let tool_budget = super::context::tool_budget(cx);
         if let Some(turn) = self.find_turn_mut(&scope, turn_id)
-            && let Some(prompt) = turn.begin_answer_retry()
+            && let Some(prompt) = turn.begin_answer_retry(tool_budget)
         {
             let file_target = turn.file_target.clone();
             let mut execution = ActiveExecution::new(
@@ -308,6 +324,7 @@ impl AiPanel {
             return;
         }
         let scope = self.copilot.active_scope.clone();
+        let tool_budget = super::context::tool_budget(cx);
         let Some(prompt) = self
             .copilot
             .turns
@@ -321,7 +338,7 @@ impl AiPanel {
                 plan.ai_summarized = true;
                 turn.status = TurnStatus::Summarizing;
                 turn.streaming_text.clear();
-                Some(plan.summary_prompt())
+                Some(plan.summary_prompt(tool_budget))
             })
         else {
             return;
@@ -365,7 +382,7 @@ impl AiPanel {
         let connection_id = self.host.connection_id.clone();
         let terminal_ctx = pane
             .filter(|_| self.copilot.include_terminal || force_terminal_tail)
-            .map(|pane| pane.read(cx).ai_context())
+            .map(|pane| pane.read(cx).ai_context_lines(context_settings(cx).terminal_lines))
             .unwrap_or_default();
         let store = ConfigStore::default_store();
         let config = store.load_readonly();
@@ -471,6 +488,9 @@ impl AiPanel {
             terminal,
         );
         execution.file_target = file_target;
+        if background && execution.connection_id.is_some() {
+            execution.grant_host = self.copilot.policy_memory.saved.clone();
+        }
         if allow_tools
             && execution.policy.mode != AiPolicyMode::ReadOnly
             && background
@@ -646,19 +666,9 @@ impl AiPanel {
             context.push_str(&format!("\nUser-selected terminal snippet:\n{s}"));
         }
 
-        let turns_snapshot = if self.is_scope_visible(&scope) {
-            self.copilot.turns.as_slice()
-        } else {
-            self.copilot
-                .saved_scopes
-                .get(&scope)
-                .map(|s| s.turns.as_slice())
-                .unwrap_or(&[])
-        };
-        let history = build_llm_history(turns_snapshot, turn_id, true);
         let goal = redact(&prompt);
-        let request = ChatRequest {
-            history,
+        let mut request = ChatRequest {
+            history: Vec::new(),
             prompt,
             context: redact(&context),
             instructions,
@@ -670,6 +680,21 @@ impl AiPanel {
             has_ssh_connection: background,
         };
 
+        let turns = if self.is_scope_visible(&scope) {
+            self.copilot.turns.as_mut_slice()
+        } else if let Some(saved) = self.copilot.saved_scopes.get_mut(&scope) {
+            saved.turns.as_mut_slice()
+        } else {
+            return;
+        };
+        request.history = build_llm_history(
+            turns,
+            turn_id,
+            &context_settings(cx),
+            &super::context::model_name(cx),
+            &request,
+        );
+        self.checkpoint_chat(&scope, cx);
         let result = provider.and_then(|provider| start_chat_stream(provider, request));
         match result {
             Ok((abort, rx)) => {
@@ -697,6 +722,7 @@ impl AiPanel {
                                     if let Some(turn) = ws.find_turn_mut(&scope, turn_id) {
                                         turn.streaming_text.push_str(&chunk);
                                     }
+                                    ws.checkpoint_stream(&scope, cx);
                                     ws.follow_if_near_bottom(&scope);
                                     cx.notify();
                                 });
@@ -730,6 +756,7 @@ impl AiPanel {
                                     if let Some(turn) = ws.find_turn_mut(&scope, turn_id) {
                                         turn.fail_request(err);
                                     }
+                                    ws.checkpoint_chat(&scope, cx);
                                     cx.notify();
                                 });
                                 break;
@@ -744,6 +771,7 @@ impl AiPanel {
                 if let Some(turn) = self.find_turn_mut(&scope, turn_id) {
                     turn.fail_request(err.to_string());
                 }
+                self.checkpoint_chat(&scope, cx);
             }
         }
         cx.notify();
@@ -850,6 +878,7 @@ impl AiPanel {
             self.save_inline_plan(turn_id, cx);
         }
 
+        self.checkpoint_chat(scope, cx);
         if has_tools {
             if let Some(exec) = self.copilot.execution_mut(scope, turn_id) {
                 exec.connection_id = connection_id;
@@ -990,7 +1019,7 @@ impl AiPanel {
                 .filter(|exec| exec.policy.include_terminal)
                 .and_then(|exec| exec.terminal.as_ref())
                 .and_then(|target| target.resolve(cx))
-                .map(|pane| pane.read(cx).ai_context())
+                .map(|pane| pane.read(cx).ai_context_lines(context_settings(cx).terminal_lines))
                 .unwrap_or_default()
         } else {
             String::new()
@@ -1033,8 +1062,9 @@ impl AiPanel {
         let Some(turn) = self.find_turn_mut(&scope, turn_id) else {
             return;
         };
+        let channel = turn.channel;
         let background =
-            turn.channel == AiExecutionChannel::BackgroundSsh && connection_id.is_some();
+            channel == AiExecutionChannel::BackgroundSsh && connection_id.is_some();
         let can_switch = background && policy.allow_privilege;
         let failure = if matches!(call, AiToolCall::ExecCommand { .. })
             && call.switch_action_id().is_some()
@@ -1063,22 +1093,20 @@ impl AiPanel {
             turn.status = TurnStatus::Failed;
             turn.error = Some(error);
             self.copilot.executions.remove(&scope);
+            self.checkpoint_chat(&scope, cx);
             cx.notify();
             return;
         }
-        let grant = self
-            .copilot
-            .execution(&scope, turn_id)
-            .and_then(|e| e.read_grant.as_deref());
-        let session_allow = !(production && policy.guard_production)
-            && grant.is_some()
-            && grant == call.switch_action_id();
-        let decision = evaluate_tool_policy(
-            &call,
-            policy.mode,
-            production && policy.guard_production,
-            session_allow,
-        );
+        let Some(exec) = self.copilot.execution_mut(&scope, turn_id) else {
+            return;
+        };
+        let reused = exec.task_allows(channel, &call, cx);
+        let protected = production && policy.guard_production;
+        let decision = if reused {
+            ToolApprovalDecision::AutoApprove
+        } else {
+            evaluate_tool_policy(&call, policy.mode, protected, false)
+        };
         match decision {
             ToolApprovalDecision::AutoApprove => {
                 self.execute_agent_tool(
@@ -1088,8 +1116,7 @@ impl AiPanel {
                     connection_id,
                     host_name,
                     None,
-                    false,
-                    false,
+                    if reused { Approval::Reused } else { Approval::Automatic },
                     window,
                     cx,
                 );
@@ -1098,13 +1125,19 @@ impl AiPanel {
                 risky,
                 elevated,
                 production,
-                can_session_allow_ro_priv,
+                ..
             } => {
                 let id = Uuid::new_v4();
                 let command_input = match &call {
                     AiToolCall::ExecCommand { command, .. } => {
                         let initial = command.clone();
-                        Some(cx.new(|cx| InputState::new(window, cx).default_value(initial)))
+                        let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+                        cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                            if matches!(event, InputEvent::Change) {
+                                cx.notify();
+                            }
+                        }).detach();
+                        Some(input)
                     }
                     _ => None,
                 };
@@ -1115,7 +1148,9 @@ impl AiPanel {
                         None
                     }
                 });
-                let auto_preview = may_preview(&call, policy, production, session_allow);
+                let granted_read = super::file_tools::preview_read(&call)
+                    .is_some_and(|read| exec.task_allows(channel, &read, cx));
+                let auto_preview = granted_read || may_preview(&call, policy, production, false);
                 let pending = PendingToolAction {
                     id,
                     call,
@@ -1130,9 +1165,6 @@ impl AiPanel {
                     risky,
                     elevated,
                     production,
-                    can_session_allow_ro_priv: can_session_allow_ro_priv
-                        && !production
-                        && policy.mode == AiPolicyMode::Standard,
                     connection_id,
                     host_name,
                 };
@@ -1150,6 +1182,7 @@ impl AiPanel {
                 if auto_preview {
                     self.request_file_preview(&scope, turn_id, id, cx);
                 }
+                self.checkpoint_chat(&scope, cx);
                 self.follow_if_near_bottom(&scope);
                 cx.notify();
             }
@@ -1173,7 +1206,7 @@ impl AiPanel {
     pub(super) fn approve_pending_tool(
         &mut self,
         id: Uuid,
-        allow_ro_priv_session: bool,
+        grant: Option<TaskGrant>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1181,33 +1214,58 @@ impl AiPanel {
         if !self.can_apply_pending(id, cx) {
             return;
         }
-        let Some((turn_id, mut pending)) = self.take_pending_tool(id) else {
+        let Some(turn_id) = self.copilot.pending_turn_id else {
             return;
         };
-        if let (
-            AiToolCall::ExecCommand {
-                command,
-                switch_action_id,
-                ..
-            },
-            Some(input),
-        ) = (&mut pending.call, &pending.command_input)
-        {
-            let edited = input.read(cx).value().trim().to_owned();
-            if !edited.is_empty() {
-                *command = edited;
-            }
-            *switch_action_id = pending.selected_switch_id.clone();
+        let Some(pending) = self.copilot.pending_action.as_ref().filter(|p| p.id == id) else {
+            return;
+        };
+        let call = pending.effective_call(cx);
+        if matches!(&*call, AiToolCall::ExecCommand { command, .. } if command.is_empty()) {
+            return;
         }
+        let approval = if let Some(expected) = grant {
+            let Some(turn) = self.copilot.turns.iter().find(|turn| turn.id == turn_id) else {
+                return;
+            };
+            let channel = turn.channel;
+            let Some(exec) = self.copilot.execution(&scope, turn_id)
+                .filter(|exec| exec.connection_id == pending.connection_id)
+            else {
+                return;
+            };
+            if let Err(error) = self.check_file_access(exec, &call, cx) {
+                self.copilot.error = Some(ai_error(error, cx));
+                cx.notify();
+                return;
+            }
+            let Some(exec) = self.copilot.executions.get_mut(&scope) else {
+                return;
+            };
+            if !exec.authorize_task(channel, &call, &expected, cx) {
+                self.copilot.error = Some(ai_error(tr("命令或执行身份已变化，请重新核对本次任务授权。"), cx));
+                cx.notify();
+                return;
+            }
+            Approval::Task
+        } else {
+            Approval::Once
+        };
+        let edited = match call {
+            std::borrow::Cow::Owned(call) => Some(call),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
+        let Some((turn_id, pending)) = self.take_pending_tool(id) else {
+            return;
+        };
         self.execute_agent_tool(
             scope,
             turn_id,
-            pending.call,
+            edited.unwrap_or(pending.call),
             pending.connection_id,
             pending.host_name,
             pending.preview.approved(),
-            true,
-            allow_ro_priv_session && pending.can_session_allow_ro_priv,
+            approval,
             window,
             cx,
         );
@@ -1268,8 +1326,7 @@ impl AiPanel {
         connection_id: Option<String>,
         host_name: String,
         preview: Option<AiFilePreview>,
-        approved: bool,
-        grant_read_only: bool,
+        approval: Approval,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1294,14 +1351,10 @@ impl AiPanel {
             turn.channel == AiExecutionChannel::BackgroundSsh && connection_id.is_some();
         let use_local_background =
             turn.channel == AiExecutionChannel::BackgroundSsh && connection_id.is_none();
-        if let Some(exec) = self.copilot.execution_mut(&scope, turn_id)
-            && grant_read_only
-            && call.is_read_only()
-            && access.is_ok()
-        {
-            exec.read_grant = call.switch_action_id().map(str::to_owned);
-        }
-        let info = self.describe_run(&scope, turn_id, &call, approved, cx);
+        let mut info = self.describe_run(
+            &scope, turn_id, &call, matches!(approval, Approval::Once | Approval::Task), cx,
+        );
+        info.task_authorized = matches!(approval, Approval::Task | Approval::Reused);
         let trace_id = Uuid::new_v4();
         let native_call = self
             .copilot
@@ -1344,6 +1397,7 @@ impl AiPanel {
         self.follow_if_near_bottom(&scope);
         cx.notify();
 
+        self.checkpoint_chat(&scope, cx);
         let live = kun_core::ai::AiCommandProgress::default();
         self.watch_tool_output(scope.clone(), turn_id, trace_id, live.clone(), cx);
         if let Err(error) = access {
@@ -1681,6 +1735,7 @@ impl AiPanel {
             audit_ms,
         );
 
+        self.checkpoint_chat(scope, cx);
         self.follow_if_near_bottom(scope);
         self.run_next_queued_tool(scope.to_owned(), turn_id, window, cx);
     }
@@ -1760,24 +1815,27 @@ impl AiPanel {
         }
         self.copilot.pending_action = None;
         self.copilot.pending_turn_id = None;
+        self.checkpoint_chat(&scope, cx);
         self.copilot.notice = Some(ai_notice(tr("已中止当前排查与后台任务"), cx));
         cx.notify();
         true
     }
 
     pub(super) fn compact_ai_history(&mut self, cx: &mut Context<Self>) {
-        let freed_chars = compact_turns_outputs(&mut self.copilot.turns);
-        if freed_chars == 0 {
-            self.copilot.notice = Some(ai_notice(tr("当前没有可压缩的历史工具输出"), cx));
+        let settings = context_settings(cx);
+        let preserve = settings.preserve_outputs;
+        let budget = super::context::Budget::new(&super::context::model_name(cx), &settings);
+        let active = self.copilot.executions.get(&self.copilot.active_scope).map(|e| e.turn_id);
+        let freed = compact_turns_outputs(&mut self.copilot.turns, active, budget, preserve);
+        let message = if freed == 0 {
+            tr("当前没有可压缩的历史工具输出")
+        } else if preserve {
+            tr("已压缩历史上下文，原始输出已保留")
         } else {
-            let approx_tokens = (freed_chars as f64 * 0.45).round() as usize;
-            let msg = if crate::i18n::english() {
-                format!("Compacted history outputs (~{approx_tokens} tokens freed)")
-            } else {
-                format!("已压缩历史工具输出（释放约 {approx_tokens} tokens）")
-            };
-            self.copilot.notice = Some(ai_notice(msg, cx));
-        }
+            tr("已压缩历史上下文")
+        };
+        self.checkpoint_chat(&self.copilot.active_scope.clone(), cx);
+        self.copilot.notice = Some(ai_notice(message, cx));
         cx.notify();
     }
 
@@ -2316,3 +2374,6 @@ mod local_background_tests {
         assert!(context.contains(r#"/tmp/\"folder\"\nextra line"#));
     }
 }
+
+#[cfg(test)]
+mod task_grant_tests;

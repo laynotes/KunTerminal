@@ -12,7 +12,7 @@ use crate::{i18n::tr, persistence::DesktopRuntime};
 
 #[derive(Default)]
 pub(super) struct PolicyMemory {
-    saved: Option<HostToolPolicy>,
+    pub(super) saved: Option<HostToolPolicy>,
     modified: Option<SystemTime>,
     // Unsaved targets (including each local pane) live only in this panel.
     ephemeral: HashMap<String, AiToolPolicy>,

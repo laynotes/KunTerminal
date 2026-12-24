@@ -1,4 +1,5 @@
 mod ai;
+mod ai_context;
 mod errors;
 mod files;
 mod message;
@@ -557,6 +558,7 @@ pub fn tr(label: &str) -> &str {
         "删除预览未完成。" => "The deletion preview is unavailable.",
         "处理中…" => "Working…",
         _ => ai::translate(label)
+            .or_else(|| ai_context::translate(label))
             .or_else(|| files::translate(label))
             .or_else(|| terminal::translate(label))
             .or_else(|| recovery::translate(label))

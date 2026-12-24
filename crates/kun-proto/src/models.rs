@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::AiContextSettings;
 use crate::aliases::CommandAlias;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,6 +556,8 @@ pub struct Settings {
     pub ai: AIProviderSettings,
     #[serde(default)]
     pub ai_investigation: AiInvestigationSettings,
+    #[serde(default)]
+    pub ai_context: AiContextSettings,
 }
 
 impl Default for Settings {
@@ -580,6 +583,7 @@ impl Default for Settings {
             keybindings: BTreeMap::new(),
             ai: AIProviderSettings::default(),
             ai_investigation: AiInvestigationSettings::default(),
+            ai_context: AiContextSettings::default(),
         }
     }
 }

@@ -120,6 +120,13 @@ impl KunTerminalApp {
                 draft.model_control(busy, request, cx),
                 theme,
             ))
+            .child(field(
+                tr("此模型的上下文窗口（tokens）"),
+                Input::new(&draft.window_tokens)
+                    .disabled(busy || draft.model.read(cx).value().trim().is_empty())
+                    .aria_label(tr("此模型的上下文窗口（tokens）")),
+                theme,
+            ))
             .child(draft.switches(busy, theme, cx))
             .child(draft.advanced_options(busy, theme, cx));
         let feedback = draft

@@ -1433,6 +1433,15 @@ async fn run_cli_once(
         command.current_dir(dir);
     }
     let mut child = command.spawn().map_err(|err| {
+        // An argument-based CLI can hit the OS command-line limit well
+        // before it fills the selected model's context window.
+        if cli.arguments.iter().any(|arg| arg.starts_with("--print="))
+            && matches!((cfg!(windows), err.raw_os_error()), (true, Some(206)) | (false, Some(7)))
+        {
+            return CliRunError::Other(ai_error(
+                "本地 CLI 的命令行长度超限，请压缩历史或调低上下文与会话中的工具预算和历史轮数。",
+            ));
+        }
         CliRunError::Other(ai_error(format!(
             "无法启动本地 CLI「{}」：{err}",
             cli.executable.display()

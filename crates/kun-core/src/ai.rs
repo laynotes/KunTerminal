@@ -1,6 +1,8 @@
+mod chat_store;
 mod local_cli;
 mod local_exec;
 mod progress;
+pub use chat_store::ChatSummary;
 pub use local_exec::{
     local_default_cwd, local_reported_cwd, local_username, powershell_command_script,
     start_execute_local_command, strip_ansi,

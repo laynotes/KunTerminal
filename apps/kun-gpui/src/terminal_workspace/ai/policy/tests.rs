@@ -100,6 +100,56 @@ fn saved_connections_restore_across_panels_and_local_scopes_stay_ephemeral(
 }
 
 #[gpui_kit::test]
+fn policy_switches_update_in_place_and_remember_each_guard(cx: &mut TestAppContext) {
+    let (_dir, store) = setup(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let panel = cx.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+        panel.update(cx, |p, cx| p.bind_host(remote("A", cx), window, cx));
+        Root::new(panel, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        window.render_frame(app);
+        window.click("ai-shield", app);
+    });
+    for (button, guard, privilege) in [
+        ("ai-mode-Open", false, true),
+        ("ai-toggle-prod", true, true),
+        ("ai-toggle-priv", true, false),
+        ("ai-toggle-priv", true, true),
+        ("ai-mode-Standard", true, true),
+        ("ai-toggle-prod", false, true),
+        ("ai-mode-Open", true, true),
+        ("ai-mode-Strict", false, true),
+        ("ai-policy-reset", true, true),
+        ("ai-mode-Open", false, true),
+    ] {
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.render_frame(app);
+            window.click(button, app);
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.render_frame(app);
+            assert_eq!(
+                window.find("ai-toggle-prod").checked(),
+                Some(guard),
+                "{button}"
+            );
+            assert_eq!(
+                window.find("ai-toggle-priv").checked(),
+                Some(privilege),
+                "{button}"
+            );
+            let saved = store.load_ai_tool_policy("A").unwrap().unwrap().settings;
+            assert_eq!(saved.guard_production, guard, "{button}");
+            assert_eq!(saved.allow_privilege, privilege, "{button}");
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn permission_popup_saves_to_this_host_and_updates_other_windows(cx: &mut TestAppContext) {
     let (_dir, store) = setup(cx);
     let mut views = Vec::new();

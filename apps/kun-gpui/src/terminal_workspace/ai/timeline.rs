@@ -1401,9 +1401,11 @@ mod tests {
                 turn.steps.push(successful_check());
                 assert!(turn.retry_answer_only());
                 let history = super::super::model::build_llm_history(
-                    std::slice::from_ref(&turn),
+                    &mut [turn.clone()],
                     turn.id,
-                    true,
+                    &Default::default(),
+                    "unknown",
+                    &Default::default(),
                 );
                 assert!(
                     history

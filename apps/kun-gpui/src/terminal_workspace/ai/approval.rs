@@ -5,7 +5,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon};
 use gpui_kit::{Anchor, AnyElement, Context, FontWeight, div, prelude::*, px};
-use kun_core::ai::AiToolCall;
+use kun_core::ai::{AiToolCall, dangerous_command, tools::TaskGrant};
 use uuid::Uuid;
 
 use super::AiPanel;
@@ -26,6 +26,14 @@ impl AiPanel {
         }
         let pending = self.copilot.pending_action.as_ref()?;
         let pending_id = pending.id;
+        let call = pending.effective_call(cx);
+        let grant = self.copilot.execution(&self.copilot.active_scope, turn_id)
+            .and_then(|exec| exec.grant_for(&call));
+        let empty = matches!(&*call, AiToolCall::ExecCommand { command, .. } if command.is_empty());
+        let risky = match &*call {
+            AiToolCall::ExecCommand { command, .. } => dangerous_command(command),
+            _ => pending.risky,
+        };
         let is_write = matches!(pending.call, AiToolCall::WriteFile { .. });
         let request_preview = is_write && pending.preview.can_request();
         let elevated = if matches!(pending.call, AiToolCall::ExecCommand { .. }) {
@@ -33,14 +41,14 @@ impl AiPanel {
         } else {
             pending.elevated
         };
-        let header_bg = if pending.risky || pending.production {
+        let header_bg = if risky || pending.production {
             theme.danger_soft
         } else if elevated {
             theme.warning_soft
         } else {
             theme.primary_soft
         };
-        let header_fg = if pending.risky || pending.production {
+        let header_fg = if risky || pending.production {
             theme.error_text()
         } else if elevated {
             theme.warning_text()
@@ -51,7 +59,7 @@ impl AiPanel {
             tr("请求写入配置（Diff 确认）")
         } else if elevated {
             tr("请求自主提权执行")
-        } else if pending.risky {
+        } else if risky {
             tr("高风险命令确认")
         } else {
             tr("等待确认执行")
@@ -267,11 +275,23 @@ impl AiPanel {
                         ws.reject_pending_tool(pending_id, window, cx)
                     })),
             );
-        if elevated && pending.can_session_allow_ro_priv {
+        let grant_available = grant.is_some();
+        if let Some(grant) = grant {
+            let label = match &grant {
+                TaskGrant::ElevatedReads(_) => tr("本任务允许只读提权"),
+                TaskGrant::SameCommand { .. } => tr("本任务允许相同命令"),
+                TaskGrant::ProductionCommands { .. } => tr("本任务允许普通命令"),
+            };
+            if matches!(grant, TaskGrant::ProductionCommands { .. }) {
+                body = body.child(
+                    div().text_size(px(11.)).text_color(theme.warning_text())
+                        .child(tr("授权后，本任务在此主机上使用同一身份执行其他普通命令（含变更）时将不再询问。")),
+                );
+            }
             actions = actions.child(
-                compact_button("ai-tool-allow-session", tr("本轮允许只读提权")).on_click(
+                compact_button("ai-tool-allow-session", label).on_click(
                     cx.listener(move |ws, _, window, cx| {
-                        ws.approve_pending_tool(pending_id, true, window, cx)
+                        ws.approve_pending_tool(pending_id, Some(grant.clone()), window, cx)
                     }),
                 ),
             );
@@ -289,14 +309,15 @@ impl AiPanel {
             let label = match &pending.preview {
                 WritePreview::Ready(preview) if !preview.exists => tr("批准创建文件"),
                 _ if is_write => tr("批准备份并应用"),
+                _ if grant_available => tr("仅允许这次"),
                 _ => tr("批准执行"),
             };
             actions = actions.child(
                 compact_button("ai-tool-approve", label)
                     .primary()
-                    .disabled(is_write && !matches!(pending.preview, WritePreview::Ready(_)))
+                    .disabled(empty || (is_write && !matches!(pending.preview, WritePreview::Ready(_))))
                     .on_click(cx.listener(move |ws, _, window, cx| {
-                        ws.approve_pending_tool(pending_id, false, window, cx)
+                        ws.approve_pending_tool(pending_id, None, window, cx)
                     })),
             );
         }
@@ -309,7 +330,7 @@ impl AiPanel {
                 .flex_col()
                 .rounded(px(9.0))
                 .border_1()
-                .border_color(if pending.risky || pending.production {
+                .border_color(if risky || pending.production {
                     theme.error_text().opacity(0.45)
                 } else {
                     theme.primary

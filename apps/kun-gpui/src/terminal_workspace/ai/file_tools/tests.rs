@@ -147,12 +147,11 @@ fn temporary_accounts_and_incomplete_previews_never_start_writes(cx: &mut TestAp
                     elevated: false,
                     risky: true,
                     production: false,
-                    can_session_allow_ro_priv: false,
                     connection_id: Some("id".into()),
                     host_name: "host".into(),
                 });
                 assert!(!panel.can_apply_pending(id, cx));
-                panel.approve_pending_tool(id, false, window, cx);
+                panel.approve_pending_tool(id, None, window, cx);
                 assert_eq!(panel.copilot.pending_action.as_ref().unwrap().id, id);
             }
         });
@@ -198,7 +197,6 @@ fn elevated_write_card_requires_preview_before_apply_and_supports_retry(cx: &mut
                 elevated: true,
                 risky: true,
                 production: true,
-                can_session_allow_ro_priv: false,
                 connection_id: Some("id".into()),
                 host_name: "server".to_owned(),
             });

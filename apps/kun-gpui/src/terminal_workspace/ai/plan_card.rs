@@ -51,6 +51,7 @@ impl AiPanel {
             "updatedAt": jiff::Timestamp::now().to_string(),
             "summary": plan.report(),
         });
+        self.checkpoint_chat(&self.copilot.active_scope.clone(), cx);
         if let Err(err) =
             ConfigStore::default_store().update_ai_records(AiCollection::Tasks, |records| {
                 if let Some(old) = records
@@ -212,6 +213,8 @@ impl AiPanel {
                 self.copilot.scroll.request(TASK_ACTIONS.into());
             }
             self.save_inline_plan(turn_id, cx);
+        } else {
+            self.checkpoint_chat(scope, cx);
         }
         cx.notify();
     }

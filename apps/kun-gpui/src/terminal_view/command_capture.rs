@@ -341,7 +341,12 @@ pub(in crate::terminal_view) fn compact_capture_replay(chunks: &mut [ReplayChunk
 }
 
 impl TerminalView {
+    #[cfg(test)]
     pub(crate) fn ai_context(&self) -> String {
+        self.ai_context_lines(120)
+    }
+
+    pub(crate) fn ai_context_lines(&self, lines: usize) -> String {
         let mut header = String::new();
         if !self.shell_os.is_empty() || !self.shell.is_empty() {
             header.push_str(&format!(
@@ -359,7 +364,9 @@ impl TerminalView {
                 }
             ));
         }
-        let body = self.engine.recent_text(120, 8000);
+        // Preserve the previous byte ceiling at the default line count.
+        let bytes = lines.saturating_mul(8_000).div_ceil(120).clamp(8_000, 256_000);
+        let body = self.engine.recent_text(lines, bytes);
         if header.is_empty() {
             body
         } else {
@@ -472,7 +479,7 @@ impl TerminalView {
             echo_limit: line.len() * 4 + 4096,
             displayed: 0,
         });
-        self.write_bytes(line.as_bytes(), cx);
+        self.write_terminal_input(line.as_bytes(), cx);
 
         let timer = cx.background_executor().timer(Duration::from_millis(600));
         cx.spawn(async move |this, cx| {

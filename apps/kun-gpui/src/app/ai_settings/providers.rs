@@ -20,6 +20,7 @@ pub(crate) const DEFAULT_PROVIDER_ID: &str = "default-openai";
 #[derive(Default)]
 pub(crate) struct AiProviders {
     pub current: AIProviderSettings,
+    pub(super) context: Option<kun_proto::AiContextSettings>,
     // Redacted values compare equal even after replacing a key or a header.
     pub(super) edits: std::collections::HashMap<String, u64>,
     pub local: Vec<LocalCliOption>,
@@ -180,10 +181,14 @@ impl AiProviders {
 
     pub(crate) fn init(config: &ConfigLoadResult, cx: &mut App) {
         if cx.has_global::<Self>() {
+            if cx.global::<Self>().context.is_none() {
+                cx.global_mut::<Self>().context = Some(config.state.settings.ai_context.clone());
+            }
             return;
         }
         cx.set_global(Self {
             current: config.state.settings.ai.clone(),
+            context: Some(config.state.settings.ai_context.clone()),
             skills: skill_names(config),
             ..Self::default()
         });
@@ -447,6 +452,40 @@ impl AiProviders {
         models
     }
 
+    /// The context budget and its editor must share the actual model ID.
+    /// A CLI display label may differ from the model it runs.
+    pub(crate) fn context_model_name(&self) -> String {
+        if self.using_openai() {
+            return self.current.openai_model.trim().to_owned();
+        }
+        self.local_context_model_name()
+    }
+
+    pub(super) fn local_context_model_name(&self) -> String {
+        let option = self.selected_local();
+        let command = option.map_or(self.current.local_command.trim(), |cli| cli.command);
+        let model = self.current.local_model.trim();
+        let id = if !model.is_empty() {
+            model
+        } else if is_preset(command)
+            && let Some(default) = command.strip_prefix("ollama run ")
+        {
+            // The built-in Ollama preset supplies its model on the command line.
+            default
+        } else {
+            option
+                .and_then(|cli| cli.default_model.as_deref())
+                .unwrap_or_default()
+                .trim()
+        };
+        if command == "agy" {
+            // Antigravity sends the legacy suffix as a separate effort flag.
+            strip_legacy_agy_effort_suffix(id).to_owned()
+        } else {
+            id.to_owned()
+        }
+    }
+
     pub(crate) fn label(&self) -> String {
         if self.using_openai() {
             let model = self.current.openai_model.trim();
@@ -643,13 +682,14 @@ impl KunTerminalApp {
                 }
             }
         }
-        self.persist_provider(next, None, window, cx);
+        self.persist_provider(next, None, None, window, cx);
     }
 
     pub(super) fn persist_provider(
         &mut self,
         next: AIProviderSettings,
         edited_id: Option<String>,
+        model_window: Option<(String, Option<u64>)>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -660,13 +700,21 @@ impl KunTerminalApp {
         cx.global_mut::<AiProviders>().saving = true;
         self.ai_settings.message = None;
         let store = self.config_store.clone();
-        let save = cx.background_spawn(async move { store.save_ai_provider(next) });
+        let window_edit = model_window.clone();
+        let save = cx
+            .background_spawn(async move { store.save_ai_provider_with_window(next, window_edit) });
         cx.spawn_in(window, async move |app, cx| {
             let result = save.await;
             // Finish the shared save even if the initiating window has closed.
             AsyncApp::update_global::<AiProviders, _>(cx, |providers, _| {
                 providers.saving = false;
                 if let Ok(saved) = &result {
+                    if let Some((model, tokens)) = model_window {
+                        providers
+                            .context
+                            .get_or_insert_default()
+                            .set_model_window(&model, tokens);
+                    }
                     if let Some(id) = edited_id {
                         *providers.edits.entry(id).or_default() += 1;
                     }
@@ -860,8 +908,12 @@ impl KunTerminalApp {
     }
 
     pub(in crate::app) fn sync_ai_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config_info.state.settings.ai_context = super::context_settings(cx);
         if let Some(draft) = &mut self.ai_settings.provider {
             draft.check_revision(cx);
+            if !draft.saving {
+                draft.sync_model_window(window, cx);
+            }
         }
         let saved = cx.global::<AiProviders>().current.clone();
         let old = self.config_info.state.settings.ai.clone();
@@ -1202,9 +1254,31 @@ mod tests {
 
         providers.current.local_model = "gemini-4-neon-high".into();
         assert_eq!(providers.label(), "Gemini 4 Neon");
+        assert_eq!(providers.context_model_name(), "gemini-4-neon");
+
+        providers.local[0].default_model = Some("gemini-4-neon-medium".into());
+        providers.current.local_model.clear();
+        assert_eq!(providers.context_model_name(), "gemini-4-neon");
 
         providers.current.local_command = "codex".into();
         providers.current.local_model = String::new();
         assert_eq!(providers.label(), "GPT-6.2-Sol");
+        assert_eq!(providers.context_model_name(), "gpt-6.2-sol");
+    }
+
+    #[test]
+    fn context_uses_the_builtin_ollama_model_without_parsing_custom_commands() {
+        let mut providers = AiProviders::default();
+        providers.current.mode = "local".into();
+        providers.current.local_command = "ollama run qwen2.5-coder:7b".into();
+        assert_eq!(providers.context_model_name(), "qwen2.5-coder:7b");
+        providers.current.local_model = "custom-high".into();
+        assert_eq!(providers.context_model_name(), "custom-high");
+        providers.current.local_model.clear();
+        providers.current.local_command = "ollama run custom --other-flag".into();
+        assert_eq!(providers.context_model_name(), "");
+        providers.current.mode = "openai".into();
+        providers.current.openai_model = "api-high".into();
+        assert_eq!(providers.context_model_name(), "api-high");
     }
 }

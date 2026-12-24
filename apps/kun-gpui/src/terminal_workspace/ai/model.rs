@@ -8,7 +8,7 @@ use std::time::Instant;
 use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 use kun_core::ai::{
-    AiExecutionChannel, AiToolCall, Message, SuggestedCommand, SwitchActionInfo, TokenUsage, redact,
+    AiExecutionChannel, AiToolCall, SuggestedCommand, SwitchActionInfo, TokenUsage, redact,
 };
 use kun_proto::AiInvestigationSettings;
 use uuid::Uuid;
@@ -19,11 +19,10 @@ use crate::i18n::tr;
 mod guard;
 pub(super) use guard::PauseReason;
 
-pub(super) const MAX_SINGLE_TOOL_OBS_CHARS: usize = 4_000;
-pub(super) const MAX_TURN_OBS_BUDGET_CHARS: usize = 24_000;
-pub(super) const MAX_HISTORY_TURN_SUMMARY_CHARS: usize = 1_500;
+mod history;
+pub(super) use history::{build_llm_history, compact_turns_outputs, estimate_history};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum TurnStatus {
     Thinking,
     RunningTool,
@@ -41,7 +40,7 @@ impl TurnStatus {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum ToolRunState {
     Running,
     Succeeded,
@@ -50,16 +49,18 @@ pub(super) enum ToolRunState {
     Cancelled,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct ToolRun {
     pub info: super::activity::RunInfo,
     pub id: Uuid,
+    #[serde(skip)]
     pub native_call: Option<kun_core::ai::NativeCall>,
     pub tool_name: String,
     pub title: String,
     pub command_or_target: String,
     pub switched_user: Option<String>,
     pub state: ToolRunState,
+    #[serde(skip)]
     pub started_at: Option<Instant>,
     pub exit_code: Option<i32>,
     pub duration_ms: Option<u64>,
@@ -79,19 +80,19 @@ impl ToolRun {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum TurnStep {
     Thought { text: String },
     Tool(ToolRun),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum KnowledgeRefKind {
     Memory,
     Document,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct KnowledgeRef {
     pub id: String,
     pub kind: KnowledgeRefKind,
@@ -132,7 +133,7 @@ impl PlanPhase {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct PlanStep {
     pub proposal: SuggestedCommand,
     pub result: Option<String>,
@@ -207,14 +208,20 @@ impl InlinePlan {
         self.pause_after_command = false;
     }
 
-    pub(super) fn summary_prompt(&self) -> String {
+    pub(super) fn summary_prompt(&self, tool_budget: usize) -> String {
+        let per_step = tool_budget / self.steps.len().max(1);
+        let report = self.render_report(Some(per_step));
         format!(
             "Summarize the root cause, confirmed findings, and recommended next actions in the user's language based strictly on these executed step outputs:\n\n{}",
-            redact(&self.report())
+            history::clip(&redact(&report), tool_budget)
         )
     }
 
     pub(super) fn report(&self) -> String {
+        self.render_report(None)
+    }
+
+    fn render_report(&self, per_step: Option<usize>) -> String {
         let mut report = format!(
             "# {}\n\n{}\n\n{}\n",
             tr("AI 任务"),
@@ -234,7 +241,11 @@ impl InlinePlan {
             }
             report.push('\n');
             if let Some(output) = &step.result {
-                for line in redact(&display_plan_result(output)).lines() {
+                let mut output = redact(&display_plan_result(output));
+                if let Some(limit) = per_step {
+                    output = history::clip(&output, limit);
+                }
+                for line in output.lines() {
                     report.push_str("    ");
                     report.push_str(line);
                     report.push('\n');
@@ -280,7 +291,6 @@ pub(super) struct PendingToolAction {
     pub risky: bool,
     pub elevated: bool,
     pub production: bool,
-    pub can_session_allow_ro_priv: bool,
     pub connection_id: Option<String>,
     pub host_name: String,
 }
@@ -293,6 +303,7 @@ pub(super) struct Turn {
     pub sent_at: String,
     pub attached_snippet: Option<String>,
     pub attached_images: Vec<String>,
+    pub needs_reattachment: bool,
     pub images: Arc<[kun_core::ai::Attachment]>,
     pub force_terminal_tail: bool,
     pub force_memory: bool,
@@ -337,6 +348,7 @@ impl Turn {
             sent_at: jiff::ZonedDateTime::now().strftime("%H:%M").to_string(),
             attached_snippet,
             attached_images,
+            needs_reattachment: false,
             images: Arc::default(),
             force_terminal_tail: false,
             force_memory: false,
@@ -391,7 +403,7 @@ impl Turn {
         self.tool_count() > 0 || self.inline_plan.as_ref().is_some_and(|p| p.ai_summarized)
     }
 
-    pub(super) fn begin_answer_retry(&mut self) -> Option<String> {
+    pub(super) fn begin_answer_retry(&mut self, tool_budget: usize) -> Option<String> {
         if !self.retry_answer_only() {
             return None;
         }
@@ -401,7 +413,7 @@ impl Turn {
         self.status = TurnStatus::Summarizing;
         // PTY plan step outputs live in the plan rather than TurnStep::Tool.
         Some(match &self.inline_plan {
-            Some(plan) if plan.ai_summarized => plan.summary_prompt(),
+            Some(plan) if plan.ai_summarized => plan.summary_prompt(tool_budget),
             _ => "Answer the original question in the user's language using the existing observations. Keep the answer concise and state any limitations. No further tools.".into(),
         })
     }
@@ -457,20 +469,6 @@ impl Turn {
             .any(|step| matches!(step, TurnStep::Tool(run) if run.state == ToolRunState::Running))
     }
 
-    pub(super) fn first_compactable_tool(&self) -> bool {
-        self.steps.iter().any(|step| {
-            matches!(
-                step,
-                TurnStep::Tool(run)
-                    if !run.compacted
-                        && run.state != ToolRunState::Running
-                        && run.output.chars().count() > 180
-            )
-        }) || self
-            .inline_plan
-            .as_ref()
-            .is_some_and(|plan| !self.compacted && !plan.pending())
-    }
 }
 
 #[derive(Clone)]
@@ -478,6 +476,7 @@ pub(super) struct ArchivedChat {
     pub id: Uuid,
     pub title: String,
     pub meta: String,
+    pub updated_ms: i64,
     pub turns: Vec<Turn>,
     pub outbox: super::queue::Outbox,
 }
@@ -563,7 +562,8 @@ pub(super) struct ActiveExecution {
     pub local_cwd: Option<LocalWorkingDirectory>,
     pub file_target: Option<super::ide::FileTarget>,
     pub pty_running: bool,
-    pub read_grant: Option<String>,
+    pub grant_host: Option<kun_core::config::HostToolPolicy>,
+    pub grants: super::grants::TaskGrants,
     pub advance_queue: bool,
 }
 
@@ -595,7 +595,8 @@ impl ActiveExecution {
             local_cwd: None,
             file_target: None,
             pty_running: false,
-            read_grant: None,
+            grant_host: None,
+            grants: Default::default(),
             advance_queue: false,
         }
     }
@@ -635,219 +636,6 @@ pub(super) enum AutocompleteKind {
     At,
 }
 
-/// Format a tool output cleanly with head/tail clipping so long outputs stay within budget.
-pub(super) fn truncate_middle(text: &str, max_chars: usize) -> String {
-    let total = text.chars().count();
-    if total <= max_chars || max_chars < 40 {
-        return text.to_owned();
-    }
-    let head_len = max_chars * 2 / 3;
-    let tail_len = max_chars.saturating_sub(head_len + 24);
-    let head: String = text.chars().take(head_len).collect();
-    let tail: String = text
-        .chars()
-        .rev()
-        .take(tail_len)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    format!("{head}\n… (truncated {total} -> {max_chars} chars) …\n{tail}")
-}
-
-fn summarize_completed_turn_tools(turn: &Turn) -> Option<String> {
-    let tools: Vec<&ToolRun> = turn
-        .steps
-        .iter()
-        .filter_map(|step| match step {
-            TurnStep::Tool(run) => Some(run),
-            TurnStep::Thought { .. } => None,
-        })
-        .collect();
-    if tools.is_empty() {
-        return None;
-    }
-    let mut lines = Vec::new();
-    for run in &tools[tools.len().saturating_sub(10)..] {
-        let status = match run.state {
-            ToolRunState::Succeeded => "ok",
-            ToolRunState::Failed => "failed",
-            ToolRunState::Rejected => "rejected",
-            ToolRunState::Cancelled => "cancelled",
-            ToolRunState::Running => "running",
-        };
-        let snippet: String = run
-            .output
-            .lines()
-            .take(3)
-            .collect::<Vec<_>>()
-            .join(" | ")
-            .chars()
-            .take(180)
-            .collect();
-        lines.push(format!(
-            "- [{}] {} (cmd: `{}` exit={:?}): {}",
-            status,
-            run.title,
-            run.command_or_target.chars().take(100).collect::<String>(),
-            run.exit_code,
-            redact(&snippet)
-        ));
-    }
-    Some(truncate_middle(
-        &lines.join("\n"),
-        MAX_HISTORY_TURN_SUMMARY_CHARS,
-    ))
-}
-
-/// Build token-budgeted LLM history from the unified Turn timeline.
-/// Reserve room for recent observations even after multiple continuations.
-/// Only the projected messages are shortened, leaving the timeline intact.
-pub(super) fn build_llm_history(
-    turns: &[Turn],
-    active_turn_id: Uuid,
-    include_active_steps: bool,
-) -> Vec<Message> {
-    let mut messages = Vec::new();
-    let prior_turns: Vec<&Turn> = turns
-        .iter()
-        .filter(|turn| turn.id != active_turn_id)
-        .collect();
-    let start = prior_turns.len().saturating_sub(6);
-
-    for turn in &prior_turns[start..] {
-        let mut user_content = redact(&turn.user_prompt);
-        if let Some(file) = &turn.file_context {
-            // Keep the reference, without re-sending the excerpt on every later turn.
-            user_content.push_str(&format!("\nCloud IDE: {}", redact(&file.chip_label())));
-        }
-        if let Some(snippet) = &turn.attached_snippet {
-            user_content.push_str(&format!("\n\n```\n{}\n```", redact(snippet)));
-        }
-        messages.push(Message {
-            native_call: None,
-            role: "user".into(),
-            content: user_content,
-        });
-        if let Some(tool_summary) = summarize_completed_turn_tools(turn) {
-            messages.push(Message {
-                native_call: None,
-                role: "tool".into(),
-                content: format!("Prior turn tool summary:\n{tool_summary}"),
-            });
-        }
-        if let Some(answer) = &turn.final_answer
-            && !answer.trim().is_empty()
-        {
-            messages.push(Message {
-                native_call: None,
-                role: "assistant".into(),
-                content: truncate_middle(&redact(answer), 2_000),
-            });
-        }
-    }
-
-    if include_active_steps
-        && let Some(active) = turns.iter().find(|turn| turn.id == active_turn_id)
-    {
-        let mut active_user = redact(&active.user_prompt);
-        if let Some(snippet) = &active.attached_snippet {
-            active_user.push_str(&format!("\n\n```\n{}\n```", redact(snippet)));
-        }
-        messages.push(Message {
-            native_call: None,
-            role: "user".into(),
-            content: active_user,
-        });
-
-        let start = messages.len();
-        let mut recent_tools = 0;
-        let mut remaining = MAX_TURN_OBS_BUDGET_CHARS;
-        for step in active.steps.iter().rev() {
-            let message = match step {
-                TurnStep::Thought { text } if text.trim().is_empty() => continue,
-                TurnStep::Thought { text } => Message {
-                    native_call: None,
-                    role: "assistant".into(),
-                    content: truncate_middle(
-                        &redact(text),
-                        if recent_tools <= 2 { 600 } else { 100 },
-                    ),
-                },
-                TurnStep::Tool(run) => {
-                    if run.state == ToolRunState::Running {
-                        continue;
-                    }
-                    recent_tools += 1;
-                    let cap = if run.compacted || recent_tools > 10 {
-                        220
-                    } else if recent_tools <= 2 {
-                        MAX_SINGLE_TOOL_OBS_CHARS
-                    } else {
-                        650
-                    };
-                    Message {
-                        native_call: run.native_call.clone(),
-                        role: "tool".into(),
-                        content: format!(
-                            "Tool `{}` ({}) [state={:?}, exit_code={:?}, switched_user={:?}]:\n{}",
-                            run.tool_name,
-                            truncate_middle(&run.command_or_target, 512),
-                            run.state,
-                            run.exit_code,
-                            run.switched_user,
-                            truncate_middle(&redact(&run.output), cap)
-                        ),
-                    }
-                }
-            };
-            let size = message.content.chars().count();
-            if size > remaining {
-                break;
-            }
-            remaining -= size;
-            messages.push(message);
-        }
-        messages[start..].reverse();
-    }
-    messages
-}
-
-/// Compact verbose completed tool outputs across all turns to free context tokens.
-/// Returns the approximate number of characters freed.
-pub(super) fn compact_turns_outputs(turns: &mut [Turn]) -> usize {
-    let mut freed = 0usize;
-    for turn in turns {
-        let mut changed = false;
-        for step in &mut turn.steps {
-            if let TurnStep::Tool(run) = step
-                && !run.compacted
-                && run.state != ToolRunState::Running
-            {
-                let before = run.output.chars().count();
-                if before > 200 {
-                    run.output = truncate_middle(&run.output, 180);
-                    freed += before.saturating_sub(run.output.chars().count());
-                }
-                run.compacted = true;
-                changed = true;
-            }
-        }
-        if turn
-            .inline_plan
-            .as_ref()
-            .is_some_and(|plan| !plan.pending())
-            && !turn.compacted
-        {
-            changed = true;
-        }
-        if changed {
-            turn.compacted = true;
-        }
-    }
-    freed
-}
-
 pub(super) fn format_duration_ms(ms: u64) -> String {
     if ms >= 1_000 {
         format!("{:.1}s", ms as f64 / 1_000.0)
@@ -883,12 +671,12 @@ mod tests {
         plan.steps[0].result = Some("Exit 0\nload 2.1 token=private".into());
         plan.advance();
         plan.ai_summarized = true;
-        let prompt = plan.summary_prompt();
+        let prompt = plan.summary_prompt(1_000);
         turn.inline_plan = Some(plan);
         turn.streaming_text = "unfinished".into();
         turn.fail_request("interrupted".into());
         assert_eq!(turn.tool_count(), 0);
-        assert_eq!(turn.begin_answer_retry().as_deref(), Some(prompt.as_str()));
+        assert_eq!(turn.begin_answer_retry(1_000).as_deref(), Some(prompt.as_str()));
         assert!(prompt.contains("load 2.1") && !prompt.contains("private"));
         assert!(turn.error.is_none() && turn.streaming_text.is_empty());
         assert_eq!(turn.status, TurnStatus::Summarizing);
@@ -926,7 +714,9 @@ mod tests {
             expanded: false,
             compacted: false,
         }));
-        let history = build_llm_history(&[turn.clone()], turn.id, true);
+        let history = build_llm_history(
+            &mut [turn.clone()], turn.id, &Default::default(), "unknown", &Default::default(),
+        );
         assert_eq!(history.len(), 3);
         assert_eq!(history[0].role, "user");
         assert_eq!(history[1].role, "assistant");
@@ -967,9 +757,12 @@ mod tests {
                 compacted: false,
             }));
         }
-        let history = build_llm_history(std::slice::from_ref(&turn), turn.id, true);
+        let id = turn.id;
+        let history = build_llm_history(
+            std::slice::from_mut(&mut turn), id, &Default::default(), "unknown", &Default::default(),
+        );
         let used: usize = history[1..].iter().map(|m| m.content.chars().count()).sum();
-        assert!(used <= MAX_TURN_OBS_BUDGET_CHARS);
+        assert!(used <= 24_000);
         assert_eq!(history[0].content, "check host");
         let tools: Vec<_> = history.iter().filter(|m| m.role == "tool").collect();
         assert!(tools.len() >= 20);
@@ -1020,7 +813,8 @@ mod tests {
             expanded: false,
             compacted: false,
         }));
-        let freed = compact_turns_outputs(std::slice::from_mut(&mut turn));
+        let budget = super::super::context::Budget::new("", &Default::default());
+        let freed = compact_turns_outputs(std::slice::from_mut(&mut turn), None, budget, true);
         assert!(freed > 1000);
         assert!(turn.compacted);
     }

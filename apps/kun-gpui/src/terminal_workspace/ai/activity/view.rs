@@ -259,7 +259,9 @@ pub(in crate::terminal_workspace::ai) fn run_detail(
                         } else {
                             theme.secondary_text()
                         })
-                        .child(if run.info.approved {
+                        .child(if run.info.task_authorized {
+                            tr("本任务授权")
+                        } else if run.info.approved {
                             tr("已批准")
                         } else {
                             tr("自动执行")

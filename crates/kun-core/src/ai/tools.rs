@@ -15,6 +15,8 @@ use crate::switch_user;
 
 mod files;
 mod inspection;
+mod task_grant;
+pub use task_grant::TaskGrant;
 pub use files::{
     AiFilePreview, AiFileRollback, AiRollbackPreview, start_apply_file_rollback,
     start_file_rollback_preview, start_read_file_preview, validate_ai_file_path,

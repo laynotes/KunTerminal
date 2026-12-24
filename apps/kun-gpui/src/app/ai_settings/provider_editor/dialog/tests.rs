@@ -349,3 +349,81 @@ fn provider_dialog_preserves_default_and_rejects_a_concurrent_key_edit(cx: &mut 
         assert!(draft.entry(cx, true).is_err());
     });
 }
+
+#[gpui_kit::test]
+fn model_window_commits_only_on_provider_save_and_follows_model_changes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.json"));
+    store
+        .update_ai_context(|s| s.set_model_window("Model-A", Some(64_000)))
+        .unwrap();
+    let (app, cx) = settings(cx, &store);
+    cx.update(|window, cx| {
+        assert_eq!(context_settings(cx).model_window("model-a"), Some(64_000));
+        window.render_frame(cx);
+        window.click("ai-add-provider", cx);
+        window.click("provider-preset-ollama", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let draft = app.read(cx).ai_settings.provider.as_ref().unwrap();
+        let model = draft.model.clone();
+        model.update(cx, |field, cx| field.replace_all("model-a", window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let tokens = app
+            .read(cx)
+            .ai_settings
+            .provider
+            .as_ref()
+            .unwrap()
+            .window_tokens
+            .clone();
+        window.render_frame(cx);
+        assert_eq!(tokens.read(cx).value().as_ref(), "64000");
+        tokens.update(cx, |field, cx| field.replace_all("200000", window, cx));
+        window.click("provider-cancel", cx);
+        assert_eq!(context_settings(cx).model_window("model-a"), Some(64_000));
+        window.click("ai-add-provider", cx);
+        window.click("provider-preset-ollama", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let draft = app.read(cx).ai_settings.provider.as_ref().unwrap();
+        let model = draft.model.clone();
+        model.update(cx, |field, cx| field.replace_all("model-a", window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let draft = app.read(cx).ai_settings.provider.as_ref().unwrap();
+        assert_eq!(draft.window_tokens.read(cx).value().as_ref(), "64000");
+        let model = draft.model.clone();
+        model.update(cx, |field, cx| field.replace_all("model-b", window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let tokens = app
+            .read(cx)
+            .ai_settings
+            .provider
+            .as_ref()
+            .unwrap()
+            .window_tokens
+            .clone();
+        window.render_frame(cx);
+        assert!(tokens.read(cx).value().is_empty());
+        tokens.update(cx, |field, cx| field.replace_all("-1", window, cx));
+        window.render_frame(cx);
+        assert_eq!(window.find("save-provider").disabled(), Some(true));
+        tokens.update(cx, |field, cx| field.replace_all("32000", window, cx));
+        window.render_frame(cx);
+        window.click("save-provider", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(context_settings(cx), store.load_ai_context());
+        assert_eq!(context_settings(cx).model_window("model-a"), Some(64_000));
+        assert_eq!(context_settings(cx).model_window("model-b"), Some(32_000));
+    });
+}

@@ -77,7 +77,7 @@ fn terminal_and_ide_share_only_the_same_connection(cx: &mut TestAppContext) {
                 .copilot
                 .execution_mut("conn:A", id)
                 .unwrap()
-                .read_grant = Some("switch-a".into());
+                .grants.fixture();
             panel.bind_host(AiHost::ide(Some(&a), None, cx), window, cx);
             assert!(panel.host.production);
             assert_eq!(panel.copilot.turns[0].id, id);
@@ -97,15 +97,7 @@ fn terminal_and_ide_share_only_the_same_connection(cx: &mut TestAppContext) {
             panel.bind_host(AiHost::terminal(Some(&terminal), cx), window, cx);
             assert_eq!(panel.copilot.input.read(cx).value().as_ref(), "draft A");
             assert_eq!(panel.copilot.attached_snippet.as_deref(), Some("output A"));
-            assert_eq!(
-                panel
-                    .copilot
-                    .execution("conn:A", id)
-                    .unwrap()
-                    .read_grant
-                    .as_deref(),
-                Some("switch-a")
-            );
+            assert!(!panel.copilot.execution("conn:A", id).unwrap().grants.is_empty());
             assert_eq!(panel.copilot.turns[0].id, id);
             assert!(panel.abort_active_turn(cx));
         });

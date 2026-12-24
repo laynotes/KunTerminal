@@ -11,6 +11,7 @@ use gpui_kit::component::button::{Button as NativeButton, ButtonVariants};
 use gpui_kit::component::input::{self, Textarea};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
     Anchor, AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
@@ -308,6 +309,7 @@ impl AiPanel {
         width: f32,
         production: bool,
         switches: &[SwitchActionInfo],
+        host_memory: Option<&serde_json::Value>,
         knowledge_docs: &[serde_json::Value],
         theme: &KunTheme,
         cx: &mut Context<Self>,
@@ -403,6 +405,9 @@ impl AiPanel {
             });
         let cur_priv = state.allow_privilege_escalation;
         let cur_prod_guard = state.production_guard;
+        let granted_turn = state.executions.get(&state.active_scope)
+            .filter(|exec| !exec.grants.is_empty())
+            .map(|exec| exec.turn_id);
         let mode_label = permission_capsule_label(cur_policy);
         let route_hint = if cur_policy == AiPolicyMode::ReadOnly {
             tr("只读问答不调用执行工具。")
@@ -467,6 +472,9 @@ impl AiPanel {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(mode_label),
                         )
+                        .when(granted_turn.is_some(), |row| {
+                            row.child(div().text_size(px(10.)).child(tr("任务已授权")))
+                        })
                         .child(Icon::new(IconName::ChevronDown).size(px(11.0))),
                 ),
         )
@@ -489,6 +497,8 @@ impl AiPanel {
                     (AiPolicyMode::Standard, tr("标准代理")),
                     (AiPolicyMode::Open, tr("放开代理")),
                 ];
+                let privilege_label = tr("允许请求已保存的自主提权动作");
+                let guard_label = tr("生产主机变更 / 提权强制确认");
                 let pop_w = px((width - 24.0).clamp(276.0, 360.0));
                 let card = div()
                     .id("ai-policy-card")
@@ -566,7 +576,7 @@ impl AiPanel {
                                 )
                                 .on_click(move |_, _, cx| {
                                     let _ = ws.update(cx, |v, cx| {
-                                        v.edit_policy(&scope, |s| s.mode = mode, cx);
+                                        v.edit_policy(&scope, |s| s.set_mode(mode), cx);
                                     });
                                 })
                             })),
@@ -641,27 +651,26 @@ impl AiPanel {
                             .items_center()
                             .justify_between()
                             .gap(px(6.0))
-                            .child(div().text_xs().child(tr("允许请求已保存的自主提权动作")))
+                            .child(div().min_w_0().text_xs().child(privilege_label))
                             .child(
-                                toggle_button(
-                                    "ai-toggle-priv",
-                                    if cur_priv { tr("已开启") } else { tr("已关闭") },
-                                    cur_priv,
-                                    t,
-                                )
-                                .on_click({
-                                    let ws = shield_ws.clone();
-                                    let scope = policy_scope.clone();
-                                    move |_, _, cx| {
-                                        let _ = ws.update(cx, |v, cx| {
-                                            v.edit_policy(
-                                                &scope,
-                                                |s| s.allow_privilege = !cur_priv,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
+                                Switch::new("ai-toggle-priv")
+                                    .small()
+                                    .flex_shrink_0()
+                                    .accessibility_label(privilege_label)
+                                    .checked(cur_priv)
+                                    .on_change({
+                                        let ws = shield_ws.clone();
+                                        let scope = policy_scope.clone();
+                                        move |enabled, _, cx| {
+                                            let _ = ws.update(cx, |v, cx| {
+                                                v.edit_policy(
+                                                    &scope,
+                                                    |s| s.allow_privilege = *enabled,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }),
                             ),
                     )
                     .child(
@@ -670,33 +679,40 @@ impl AiPanel {
                             .items_center()
                             .justify_between()
                             .gap(px(6.0))
-                            .child(div().text_xs().child(tr("生产主机变更 / 提权强制确认")))
+                            .child(div().min_w_0().text_xs().child(guard_label))
                             .child(
-                                toggle_button(
-                                    "ai-toggle-prod",
-                                    if cur_prod_guard {
-                                        tr("已开启")
-                                    } else {
-                                        tr("已关闭")
-                                    },
-                                    cur_prod_guard,
-                                    t,
-                                )
-                                .on_click({
-                                    let ws = shield_ws.clone();
-                                    let scope = policy_scope.clone();
-                                    move |_, _, cx| {
-                                        let _ = ws.update(cx, |v, cx| {
-                                            v.edit_policy(
-                                                &scope,
-                                                |s| s.guard_production = !cur_prod_guard,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
+                                Switch::new("ai-toggle-prod")
+                                    .small()
+                                    .flex_shrink_0()
+                                    .accessibility_label(guard_label)
+                                    .checked(cur_prod_guard)
+                                    .on_change({
+                                        let ws = shield_ws.clone();
+                                        let scope = policy_scope.clone();
+                                        move |enabled, _, cx| {
+                                            let _ = ws.update(cx, |v, cx| {
+                                                v.edit_policy(
+                                                    &scope,
+                                                    |s| s.set_production_guard(cur_policy, *enabled),
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }),
                             ),
                     );
+                let card = card.when_some(granted_turn, |card, id| {
+                    let ws = shield_ws.clone();
+                    let scope = policy_scope.clone();
+                    card.child(
+                        micro_button("ai-revoke-task-grants", tr("撤销本次任务授权"))
+                            .ghost()
+                            .text_color(t.accent_text())
+                            .on_click(move |_, _, cx| {
+                                let _ = ws.update(cx, |v, cx| v.revoke_task_grants(&scope, id, cx));
+                            }),
+                    )
+                });
                 enter_floating_popover_above(card, "ai-shield-popover-card", cx)
             });
 
@@ -704,9 +720,10 @@ impl AiPanel {
             .first()
             .map(|s| format!("{} ({})", s.name, s.strategy_display));
         let context_popover = render_context_popover(
-            &state.turns,
+            self,
             state.include_terminal,
             state.include_memory,
+            host_memory,
             default_switch_summary,
             width,
             theme,

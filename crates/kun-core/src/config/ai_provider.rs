@@ -198,7 +198,17 @@ impl ConfigStore {
 
     pub fn save_ai_provider(
         &self,
+        provider: AIProviderSettings,
+    ) -> Result<AIProviderSettings, CoreError> {
+        self.save_ai_provider_with_window(provider, None)
+    }
+
+    /// Commit the edited model's optional window and provider in one write.
+    /// A missing edit leaves all window overrides alone.
+    pub fn save_ai_provider_with_window(
+        &self,
         mut provider: AIProviderSettings,
+        model_window: Option<(String, Option<u64>)>,
     ) -> Result<AIProviderSettings, CoreError> {
         let _lock = lock_config()?;
         let mut state = self.read_raw_state_or_default()?;
@@ -232,6 +242,9 @@ impl ConfigStore {
         }
         fields.extend(encode_object(&provider)?);
         *ai = Value::Object(fields);
+        if let Some((model, tokens)) = model_window {
+            super::ai_context::edit_context(settings, |s| s.set_model_window(&model, tokens))?;
+        }
         self.write_raw_state(&state)?;
         redact_ai_settings(&mut provider);
         Ok(provider)

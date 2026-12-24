@@ -108,6 +108,9 @@ pub struct TerminalView {
     scrollbar: scrollbar::TerminalScrollbar,
     hovered_link: bool,
     capture: Option<CommandCapture>,
+    // A PTY can switch users without reporting a new account. Invalidate
+    // temporary AI authorizations whenever another source sends input.
+    pub(crate) terminal_input_generation: u64,
     command_run: Option<command_run::CommandRun>,
     switch_feedback: Option<command_run::SwitchFeedback>,
     pub(crate) pending_directory: Option<String>,
@@ -238,6 +241,7 @@ impl TerminalView {
             scrollbar: scrollbar::TerminalScrollbar::default(),
             hovered_link: false,
             capture: None,
+            terminal_input_generation: 0,
             command_run: None,
             switch_feedback: None,
             pending_directory: None,
@@ -353,6 +357,13 @@ impl TerminalView {
     }
 
     pub fn write_bytes(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        if !bytes.is_empty() {
+            self.terminal_input_generation = self.terminal_input_generation.wrapping_add(1);
+        }
+        self.write_terminal_input(bytes, cx);
+    }
+
+    fn write_terminal_input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.dismiss_selection_offer(cx);
         if let Some(pending) = &mut self.pending_local_input {
             pending.extend_from_slice(bytes);

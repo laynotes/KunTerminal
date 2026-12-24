@@ -1,3 +1,4 @@
+mod context;
 mod investigation;
 #[cfg(test)]
 mod layout_tests;
@@ -5,6 +6,7 @@ mod provider_editor;
 mod provider_list;
 mod providers;
 
+pub(crate) use context::context_settings;
 pub(crate) use providers::{
     AiProviders, ProviderChoice, local_model_display_name, strip_legacy_agy_effort_suffix,
 };
@@ -128,6 +130,8 @@ pub(crate) struct AiSettingsUi {
     detecting_cli: bool,
     asset: Asset,
     show_audit: bool,
+    show_context: bool,
+    context: context::ContextUi,
     investigation: investigation::InvestigationUi,
     entry_id: Option<String>,
     selected_builtin_skill: Option<String>,
@@ -242,6 +246,8 @@ impl AiSettingsUi {
             detecting_cli: false,
             asset: Asset::Skill,
             show_audit: false,
+            show_context: false,
+            context: context::ContextUi::new(window, cx),
             investigation: investigation::InvestigationUi::new(window, cx),
             entry_id: None,
             selected_builtin_skill: None,
@@ -262,12 +268,17 @@ impl AiSettingsUi {
     pub(super) fn select_memory_tab(&mut self) {
         self.show_provider = false;
         self.show_audit = false;
+        self.show_context = false;
         self.asset = Asset::Memory;
     }
 }
 
 impl KunTerminalApp {
     pub(crate) fn reload_ai_provider_form(&mut self, cx: &App) {
+        if self.ai_settings.show_provider {
+            self.ai_settings.show_context = false;
+            self.ai_settings.show_audit = false;
+        }
         self.ai_settings.mode_openai = cx.global::<AiProviders>().using_openai();
         self.ai_settings.message = None;
     }
@@ -327,7 +338,7 @@ impl KunTerminalApp {
             next.local_model.clear();
         }
         next.local_command = command;
-        self.persist_provider(next, None, window, cx);
+        self.persist_provider(next, None, None, window, cx);
     }
 
     fn import_knowledge_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -614,8 +625,8 @@ pub(crate) fn render_ai_settings(
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(22.0))
-                .h(px(34.0))
+                .gap_x(px(14.0))
+                .flex_wrap()
                 .border_b_1()
                 .border_color(theme.line)
                 .child(underline_tab(
@@ -627,9 +638,18 @@ pub(crate) fn render_ai_settings(
                     |app, _, cx| {
                         app.ai_settings.show_provider = true;
                         app.ai_settings.show_audit = false;
+                        app.ai_settings.show_context = false;
                         app.ai_settings.message = None;
                         cx.notify();
                     },
+                ))
+                .child(underline_tab(
+                    "ai-settings-context",
+                    tr("上下文与会话").to_owned(),
+                    form.show_context,
+                    &app,
+                    theme,
+                    |app, _, cx| app.select_ai_context(cx),
                 ))
                 .children(
                     [
@@ -642,7 +662,10 @@ pub(crate) fn render_ai_settings(
                         underline_tab(
                             asset.tab_id(),
                             label,
-                            !form.show_provider && !form.show_audit && form.asset == asset,
+                            !form.show_provider
+                                && !form.show_audit
+                                && !form.show_context
+                                && form.asset == asset,
                             &app,
                             theme,
                             move |app, window, cx| {
@@ -657,6 +680,7 @@ pub(crate) fn render_ai_settings(
                                 }
                                 app.ai_settings.show_provider = false;
                                 app.ai_settings.show_audit = false;
+                                app.ai_settings.show_context = false;
                                 app.ai_settings.message = None;
                                 cx.notify();
                             },
@@ -672,6 +696,7 @@ pub(crate) fn render_ai_settings(
                     |app, _, cx| {
                         app.ai_settings.show_provider = false;
                         app.ai_settings.show_audit = true;
+                        app.ai_settings.show_context = false;
                         app.ai_settings.investigation.show_policy = false;
                         app.refresh_ai_channel();
                         app.ai_settings.message = None;
@@ -679,7 +704,9 @@ pub(crate) fn render_ai_settings(
                     },
                 )),
         )
-        .child(if form.show_audit {
+        .child(if form.show_context {
+            context::render(&form.context, &app, theme, cx)
+        } else if form.show_audit {
             render_channel_and_audit(form, info, &app, theme)
         } else if form.show_provider {
             render_provider(form, &app, theme, cx)
@@ -872,16 +899,33 @@ fn render_local_provider(
     if let Some(option) = selected_local.cloned() {
         if !option.models.is_empty() {
             let option_command = option.command.to_owned();
+            let context_model = catalog.local_context_model_name();
             let mut model_section = div()
                 .flex()
                 .flex_col()
                 .gap(px(5.0))
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.secondary_text())
-                        .child(tr("模型")),
+                        .child(tr("模型"))
+                        .when(!context_model.is_empty(), |row| {
+                            let context_model = context_model.clone();
+                            row.child(action_button(
+                                compact_button("ai-local-model-context", tr("上下文与会话"))
+                                    .ghost()
+                                    .tooltip(context_model.clone()),
+                                app,
+                                move |app, window, cx| {
+                                    app.select_ai_context(cx);
+                                    app.edit_model_window(&context_model, window, cx);
+                                },
+                            ))
+                        }),
                 )
                 .child(
                     div()
@@ -916,7 +960,7 @@ fn render_local_provider(
                             },
                         ))
                         .children(option.models.iter().map(|model| {
-                            let selected = local_model == model.id;
+                            let selected = !local_model.is_empty() && context_model == model.id;
                             let command = option_command.clone();
                             let id = model.id.clone();
                             action_button(
@@ -1905,7 +1949,7 @@ fn render_channel_and_audit(
         (
             tr("自主提权只读（sudo / su 查日志）"),
             tr("逐次确认"),
-            tr("首轮确认 / 本轮免扰"),
+            tr("可按任务授权"),
             tr("自动执行"),
         ),
         (
@@ -1937,7 +1981,7 @@ fn render_channel_and_audit(
                 .text_xs()
                 .text_color(theme.secondary_text())
                 .child(tr(
-                    "内置 AI 独立审批和审计，不继承外部 MCP 权限。提权口令仅在桌面端注入。启用生产保护后，生产主机的变更和提权均需确认。",
+                    "内置 AI 独立审批和审计，不继承外部 MCP 权限。生产保护在标准模式下默认开启，放开模式下默认关闭。开启后，生产主机变更和提权需先确认，可按审批卡提示授权本次任务。",
                 )),
         )
         .child(
@@ -2245,7 +2289,8 @@ fn underline_tab(
         .role(Role::Tab)
         .selected(selected)
         .accessibility_label(label.clone())
-        .h_full()
+        .h(px(30.))
+        .flex_shrink_0()
         .px(px(2.0))
         .flex()
         .items_center()

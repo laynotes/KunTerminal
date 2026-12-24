@@ -218,6 +218,7 @@ impl AiPanel {
         if let Some(active) = state.executions.get_mut(&state.active_scope) {
             active.advance_queue = false;
         }
+        state.history.mount(&self.host.scope, window, cx);
         let previous = std::mem::replace(&mut state.active_scope, self.host.scope.clone());
         if previous.is_empty() {
             return;

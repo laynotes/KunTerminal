@@ -6,8 +6,10 @@ mod composer;
 mod context;
 mod engine;
 mod file_tools;
+mod grants;
 mod header;
 mod host;
+mod history;
 mod ide;
 mod model;
 mod model_picker;
@@ -83,6 +85,7 @@ struct Copilot {
     active_scope: String,
     saved_scopes: HashMap<String, SavedScopeState>,
     archives: HashMap<String, Vec<ArchivedChat>>,
+    history: history::History,
     sub_drawer: Option<SubDrawer>,
     extensions: MarkdownExtensions,
     attachments: Vec<Attachment>,
@@ -141,8 +144,11 @@ impl Copilot {
             cx.notify();
         })
         .detach();
-        cx.observe_global::<AiProviders>(|_, cx| cx.notify())
-            .detach();
+        cx.observe_global::<AiProviders>(|panel, cx| {
+            panel.history_preferences_changed(cx);
+            cx.notify();
+        })
+        .detach();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(tr("随心输入，@ 引用终端/主机，/ 使用技能"))
@@ -197,6 +203,7 @@ impl Copilot {
             active_scope: String::new(),
             saved_scopes: HashMap::new(),
             archives: HashMap::new(),
+            history: history::History::new(window, cx),
             sub_drawer: None,
             extensions: code::extensions(cx.weak_entity()),
             attachments: Vec::new(),
@@ -254,32 +261,22 @@ impl AiPanel {
     }
 
     fn archive_active_chat(&mut self) {
-        if !self.copilot.turns.is_empty() || !self.copilot.outbox.is_empty() {
-            let title = self
-                .copilot
-                .turns
-                .first()
-                .map(|t| t.user_prompt.chars().take(42).collect::<String>())
-                .unwrap_or_else(|| tr("历史对话").to_owned());
-            let steps: usize = self.copilot.turns.iter().map(Turn::tool_count).sum();
-            let meta = format!(
-                "{} · {} {}",
-                jiff::ZonedDateTime::now().strftime("%H:%M"),
-                steps,
-                tr("步")
-            );
-            let archive = ArchivedChat {
-                id: Uuid::new_v4(),
-                title,
-                meta,
-                turns: std::mem::take(&mut self.copilot.turns),
-                outbox: std::mem::take(&mut self.copilot.outbox),
-            };
-            let scope = self.copilot.active_scope.clone();
-            let list = self.copilot.archives.entry(scope).or_default();
-            list.insert(0, archive);
-            list.truncate(20);
+        let scope = self.copilot.active_scope.clone();
+        let item = self.copilot.history.archive(&scope, &self.copilot.turns);
+        if self.copilot.turns.is_empty() && self.copilot.outbox.is_empty() {
+            return;
         }
+        let archive = ArchivedChat {
+            id: item.id,
+            title: item.title,
+            meta: item.preview,
+            updated_ms: item.updated_ms,
+            turns: std::mem::take(&mut self.copilot.turns),
+            outbox: std::mem::take(&mut self.copilot.outbox),
+        };
+        let list = self.copilot.archives.entry(scope).or_default();
+        list.insert(0, archive);
+        list.truncate(self.copilot.history.limit);
     }
 
     fn reset_chat_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -307,16 +304,29 @@ impl AiPanel {
         };
         self.abort_active_turn(cx);
         self.archive_active_chat();
-        self.copilot.reset_images();
+        self.copilot.history.activate(
+            &scope,
+            kun_core::ai::ChatSummary {
+                id: found.id,
+                title: found.title,
+                preview: found.meta,
+                updated_ms: found.updated_ms,
+            },
+        );
         // A restored queue only runs after an explicit resume.
         self.copilot.outbox = found.outbox;
         self.copilot.turns = found.turns;
+        self.after_chat_restore();
+        cx.notify();
+    }
+
+    fn after_chat_restore(&mut self) {
+        self.copilot.reset_images();
         self.copilot.pending_action = None;
         self.copilot.pending_turn_id = None;
         self.copilot.sub_drawer = None;
         self.copilot.auto_follow_bottom = true;
         self.copilot.scroll.handle.scroll_to_bottom();
-        cx.notify();
     }
 
     // Bind the originating pane before changing the draft. The other surface
@@ -469,70 +479,7 @@ impl AiPanel {
                         .into_any_element(),
                 )
             }
-            Some(SubDrawer::History) => {
-                let items = state
-                    .archives
-                    .get(&state.active_scope)
-                    .cloned()
-                    .unwrap_or_default();
-                Some(
-                    div()
-                        .mx(px(10.0))
-                        .mt(px(8.0))
-                        .p(px(9.0))
-                        .rounded(px(8.0))
-                        .bg(theme.canvas)
-                        .border_1()
-                        .border_color(theme.line)
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .child(format!("{} · {session_title}", tr("历史会话"))),
-                        )
-                        .when(items.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.secondary_text())
-                                    .child(tr("当前主机暂无已归档的历史对话")),
-                            )
-                        })
-                        .children(items.into_iter().take(6).enumerate().map(|(i, item)| {
-                            let id = item.id;
-                            div()
-                                .id(("ai-hist", i))
-                                .p(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(theme.surface)
-                                .border_1()
-                                .border_color(theme.line_soft)
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |ws, _, _, cx| {
-                                    ws.restore_archived_chat(id, cx);
-                                }))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate()
-                                        .child(item.title),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(theme.secondary_text())
-                                        .child(item.meta),
-                                )
-                        }))
-                        .into_any_element(),
-                )
-            }
+            Some(SubDrawer::History) => Some(self.render_history(theme, cx)),
             None => None,
         };
 
@@ -558,6 +505,7 @@ impl AiPanel {
                 width,
                 production,
                 &switches,
+                host_memory.as_ref(),
                 &config.state.ai_knowledge_documents,
                 theme,
                 cx,
