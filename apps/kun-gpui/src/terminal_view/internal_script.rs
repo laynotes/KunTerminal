@@ -17,6 +17,68 @@ pub(super) fn login_filter() -> String {
     )
 }
 
+const PS_CONFLICT_PREFIX: &str = "Write-Output '__KUN_ALIAS_EXISTS__ ";
+pub(super) const PS_DONE_SUFFIX: &str =
+    "; [Console]::Write(\"$([char]27)]777;KunAliasDone$([char]7)\")";
+
+fn rewrite_powershell_conflicts(script: &str) -> String {
+    let mut out = String::with_capacity(script.len());
+    let mut rest = script;
+    while let Some(pos) = rest.find(PS_CONFLICT_PREFIX) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + PS_CONFLICT_PREFIX.len()..];
+        if let Some(end_quote) = after.find('\'') {
+            let name = &after[..end_quote];
+            out.push_str("[Console]::Write(\"$([char]27)]777;KunAliasExists;");
+            out.push_str(name);
+            out.push_str("$([char]7)\")");
+            rest = &after[end_quote + 1..];
+        } else {
+            out.push_str(PS_CONFLICT_PREFIX);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+pub(super) fn powershell_setup(
+    script: &str,
+    clear_screen: bool,
+    cols: usize,
+    prompt_cols: usize,
+) -> String {
+    let body = rewrite_powershell_conflicts(script);
+    if clear_screen {
+        return format!("Clear-Host; {body}{PS_DONE_SUFFIX}");
+    }
+    let cols = cols.max(1);
+    let mut rows = 1usize;
+    for _ in 0..4 {
+        let candidate = format!(
+            "[Console]::Write(\"$([char]27)[{rows}A$([char]13)$([char]27)[J\"); {body}{PS_DONE_SUFFIX}"
+        );
+        let next = (prompt_cols + candidate.chars().count())
+            .div_ceil(cols)
+            .max(1);
+        if next == rows {
+            return candidate;
+        }
+        rows = next;
+    }
+    format!(
+        "[Console]::Write(\"$([char]27)[{rows}A$([char]13)$([char]27)[J\"); {body}{PS_DONE_SUFFIX}"
+    )
+}
+
+pub(super) fn cmd_setup(script: &str, clear_screen: bool) -> String {
+    if clear_screen {
+        format!("cls & {script}")
+    } else {
+        script.to_owned()
+    }
+}
+
 pub(super) fn tagged(script: &str, id: &str) -> String {
     // Bash may have already added this line before running it. Check the
     // actual last entry for this request's unique marker and use only the
@@ -35,4 +97,31 @@ pub(super) fn tagged(script: &str, id: &str) -> String {
         ),
         id, script, ZSH_SETUP_PATTERN, BASH_SETUP_PATTERN
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn powershell_setup_rewrites_conflicts_and_wraps_cleanly() {
+        let raw = "if (Get-Command 'll' -ErrorAction SilentlyContinue) { Write-Output '__KUN_ALIAS_EXISTS__ ll' } else { function global:ll { ls @args } }";
+        let cleared = powershell_setup(raw, true, 120, 20);
+        assert!(cleared.starts_with("Clear-Host; "));
+        assert!(cleared.ends_with(PS_DONE_SUFFIX));
+        assert!(cleared.contains("[Console]::Write(\"$([char]27)]777;KunAliasExists;ll$([char]7)\")"));
+        assert!(!cleared.contains("Write-Output '__KUN_ALIAS_EXISTS__"));
+
+        let erased = powershell_setup(raw, false, 80, 20);
+        let expected_rows = (20 + erased.chars().count()).div_ceil(80);
+        assert!(
+            erased.starts_with(&format!(
+                "[Console]::Write(\"$([char]27)[{expected_rows}A$([char]13)$([char]27)[J\"); "
+            )),
+            "{erased}"
+        );
+        assert!(erased.ends_with(PS_DONE_SUFFIX));
+        assert_eq!(cmd_setup("doskey ll=dir $*", true), "cls & doskey ll=dir $*");
+        assert_eq!(cmd_setup("doskey ll=dir $*", false), "doskey ll=dir $*");
+    }
 }

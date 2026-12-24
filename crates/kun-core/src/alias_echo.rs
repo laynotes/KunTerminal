@@ -82,7 +82,11 @@ impl vte::Perform for EchoState {
     fn csi_dispatch(&mut self, params: &vte::Params, _: &[u8], _: bool, action: char) {
         match action {
             'K' if params.iter().next() == Some(&[2]) => self.line.clear(),
-            'J' if matches!(params.iter().next(), Some([2] | [3])) => self.line.clear(),
+            'J' if matches!(params.iter().next(), Some([2] | [3])) => {
+                self.line.clear();
+                self.carriage = false;
+                self.saw_newline = true;
+            }
             'H' | 'f' => {
                 self.line.clear();
                 self.carriage = false;
@@ -91,7 +95,24 @@ impl vte::Perform for EchoState {
         }
     }
 
-    fn osc_dispatch(&mut self, _: &[&[u8]], _: bool) {}
+    fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
+        match params {
+            [b"777", b"KunAliasExists", name_bytes] => {
+                if let Ok(name) = std::str::from_utf8(name_bytes) {
+                    let name = name.trim();
+                    if !name.is_empty() && !name.contains(char::is_whitespace) {
+                        self.conflicts.push(name.to_owned());
+                    }
+                }
+            }
+            [b"777", b"KunAliasDone"] => {
+                self.saw_newline = true;
+                self.line.clear();
+                self.carriage = false;
+            }
+            _ => {}
+        }
+    }
 }
 
 impl AliasEcho {
@@ -153,5 +174,140 @@ mod tests {
             echo.feed(b"pwd\r\n/home/user\r\n"),
             b"pwd\r\n/home/user\r\n"
         );
+    }
+
+    #[test]
+    fn handles_osc_777_conflicts_and_clear_screen_done() {
+        let mut echo = AliasEcho::new();
+        assert!(echo.feed(b"\x1b[2J\x1b[H").is_empty());
+        assert!(!echo.is_done());
+        assert!(echo.feed(b"\x1b]777;KunAliasExists;dir\x07").is_empty());
+        assert_eq!(echo.drain_conflicts().collect::<Vec<_>>(), ["dir"]);
+        assert!(echo.feed(b"\x1b]777;KunAliasDone\x07").is_empty());
+        assert!(!echo.is_done());
+        assert!(echo.feed(b"PS C:\\Users\\tester> ").is_empty());
+        assert!(echo.is_done());
+        assert_eq!(echo.feed(b"ok"), b"ok");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conpty_powershell_resize_does_not_repaint_hidden_alias_script() {
+        use std::time::Instant;
+        use kun_terminal::{LocalPty, PtyEvent};
+
+        if kun_terminal::default_shell_family() != "powershell" {
+            return;
+        }
+        let (pty, rx) = LocalPty::spawn_default(120, 30).unwrap();
+        let recv_for = |deadline: Instant| -> Option<PtyEvent> {
+            while Instant::now() < deadline {
+                if let Ok(ev) = rx.try_recv() {
+                    return Some(ev);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        };
+
+        // Wait for initial PowerShell prompt, answering ConPTY's CPR query
+        // (`CSI 6 n`) just like TerminalView does.
+        let prompt_deadline = Instant::now() + Duration::from_secs(12);
+        let mut boot = Vec::new();
+        let mut cpr_answered = false;
+        let mut saw_prompt = false;
+        while let Some(ev) = recv_for(prompt_deadline) {
+            if let PtyEvent::Data(bytes) = ev {
+                boot.extend_from_slice(&bytes);
+                if !cpr_answered && boot.windows(4).any(|w| w == b"\x1b[6n") {
+                    pty.write(b"\x1b[1;1R").unwrap();
+                    cpr_answered = true;
+                }
+                let text = String::from_utf8_lossy(&boot);
+                if text.contains("PS ") && text.contains('>') {
+                    saw_prompt = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            saw_prompt,
+            "timed out waiting for PowerShell prompt; boot={:?}",
+            String::from_utf8_lossy(&boot)
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        while rx.try_recv().is_ok() {}
+
+        let aliases = [
+            kun_proto::CommandAlias {
+                name: "kunaliasprobe".into(),
+                expansion: "Write-Output ok".into(),
+                shells: vec!["powershell".into()],
+                enabled: true,
+                ..Default::default()
+            },
+            kun_proto::CommandAlias {
+                name: "dir".into(),
+                expansion: "Get-ChildItem".into(),
+                shells: vec!["powershell".into()],
+                enabled: true,
+                ..Default::default()
+            },
+        ];
+        let raw = kun_proto::alias_injection(&aliases, "powershell").unwrap();
+        let rewritten = raw.line.replace(
+            "Write-Output '__KUN_ALIAS_EXISTS__ dir'",
+            "[Console]::Write(\"$([char]27)]777;KunAliasExists;dir$([char]7)\")",
+        ).replace(
+            "Write-Output '__KUN_ALIAS_EXISTS__ kunaliasprobe'",
+            "[Console]::Write(\"$([char]27)]777;KunAliasExists;kunaliasprobe$([char]7)\")",
+        );
+        let script = format!(
+            "Clear-Host; {rewritten}; [Console]::Write(\"$([char]27)]777;KunAliasDone$([char]7)\")\r"
+        );
+        pty.write(script.as_bytes()).unwrap();
+
+        let mut echo = AliasEcho::new();
+        let mut conflicts = Vec::new();
+        let mut raw_after_inject = Vec::new();
+        let inject_deadline = Instant::now() + Duration::from_secs(10);
+        while let Some(ev) = recv_for(inject_deadline) {
+            if let PtyEvent::Data(bytes) = ev {
+                raw_after_inject.extend_from_slice(&bytes);
+                let _ = echo.feed(&bytes);
+                conflicts.extend(echo.drain_conflicts());
+                if echo.is_done() {
+                    break;
+                }
+            }
+        }
+        assert!(
+            echo.is_done(),
+            "alias echo did not finish; raw={:?}",
+            String::from_utf8_lossy(&raw_after_inject)
+        );
+        assert!(
+            conflicts.iter().any(|c| c == "dir"),
+            "expected conflict 'dir', got {conflicts:?}; raw={:?}",
+            String::from_utf8_lossy(&raw_after_inject)
+        );
+
+        // Simulate opening the right-side quick commands panel (shrink width).
+        pty.resize(70, 30).unwrap();
+        let resize_deadline = Instant::now() + Duration::from_millis(800);
+        let mut repaint = Vec::new();
+        while let Some(ev) = recv_for(resize_deadline) {
+            if let PtyEvent::Data(bytes) = ev {
+                repaint.extend_from_slice(&bytes);
+            }
+        }
+        let repaint_text = String::from_utf8_lossy(&repaint);
+        for needle in ["Get-Command", "function global:", "Clear-Host", "KunAlias"] {
+            assert!(
+                !repaint_text.contains(needle),
+                "resize repaint leaked {needle:?}: {repaint_text:?}"
+            );
+        }
+        pty.kill();
     }
 }

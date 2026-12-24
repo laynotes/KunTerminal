@@ -338,6 +338,19 @@ impl TerminalView {
         }
     }
 
+    fn alias_cursor_context(&self) -> (bool, usize, usize) {
+        let snap = self.engine.snapshot(&self.palette());
+        let cols = snap.cols.max(1);
+        let prompt_cols = snap.cursor.col.min(cols);
+        let blank_above = !snap.mode_alt_screen
+            && snap.history_size == 0
+            && snap.cursor.row < snap.rows
+            && snap.cells[..snap.cursor.row * snap.cols]
+                .iter()
+                .all(|cell| cell.c == ' ' || cell.c == '\0' || cell.wide_spacer);
+        (blank_above, cols, prompt_cols)
+    }
+
     /// Every alias write uses the internal transport (including daemon replay
     /// filtering). Bind confirmation to the version that produced the script.
     fn send_alias_script(
@@ -350,6 +363,17 @@ impl TerminalView {
     ) -> Result<(), &'static str> {
         if self.shell == "posix" {
             script.line = super::internal_script::setup(&script.line);
+        } else if self.shell == "powershell" {
+            let (clear_screen, cols, prompt_cols) = self.alias_cursor_context();
+            script.line = super::internal_script::powershell_setup(
+                &script.line,
+                clear_screen,
+                cols,
+                prompt_cols,
+            );
+        } else if self.shell == "cmd" {
+            let (clear_screen, _, _) = self.alias_cursor_context();
+            script.line = super::internal_script::cmd_setup(&script.line, clear_screen);
         }
         script.line.push('\r');
         if self.transport.write_alias(script.line.as_bytes()).is_err() {

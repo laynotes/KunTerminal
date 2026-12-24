@@ -137,6 +137,7 @@ struct Writes(
     Mutex<Vec<Vec<u8>>>,
     std::sync::atomic::AtomicUsize,
     std::sync::atomic::AtomicBool,
+    Mutex<Vec<String>>,
 );
 
 impl TerminalTransport for Writes {
@@ -152,12 +153,44 @@ impl TerminalTransport for Writes {
         // Check the generated prefix separately, then keep all existing
         // byte-for-byte assertions for the actual alias definitions.
         let line = std::str::from_utf8(bytes).unwrap();
+        self.3.lock().unwrap().push(line.to_owned());
         if let Some(tagged) = line.strip_prefix(" : __KUN_INTERNAL_") {
             let (id, _) = tagged.split_once(';').unwrap();
             assert_eq!(id.len(), 32);
             assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
             let prefix = crate::terminal_view::internal_script::tagged("", id);
             return self.write(line.strip_prefix(&prefix).unwrap().as_bytes());
+        }
+        if let Some(stripped) = line.strip_suffix(&format!(
+            "{}\r",
+            crate::terminal_view::internal_script::PS_DONE_SUFFIX
+        )) {
+            let body = if let Some(rest) = stripped.strip_prefix("Clear-Host; ") {
+                rest
+            } else if let Some((_, rest)) = stripped.split_once("; ") {
+                rest
+            } else {
+                stripped
+            };
+            let mut restored = String::with_capacity(body.len());
+            let mut rest = body;
+            let osc_prefix = "[Console]::Write(\"$([char]27)]777;KunAliasExists;";
+            let osc_suffix = "$([char]7)\")";
+            while let Some(pos) = rest.find(osc_prefix) {
+                restored.push_str(&rest[..pos]);
+                let after = &rest[pos + osc_prefix.len()..];
+                let (name, tail) = after.split_once(osc_suffix).unwrap();
+                restored.push_str("Write-Output '__KUN_ALIAS_EXISTS__ ");
+                restored.push_str(name);
+                restored.push('\'');
+                rest = tail;
+            }
+            restored.push_str(rest);
+            restored.push('\r');
+            return self.write(restored.as_bytes());
+        }
+        if let Some(rest) = line.strip_prefix("cls & ") {
+            return self.write(rest.as_bytes());
         }
         self.write(bytes)
     }
@@ -1207,6 +1240,48 @@ fn hidden_alias_echo_leaves_only_the_original_prompt_on_screen(cx: &mut TestAppC
         assert!(!screen.contains("alias"), "{screen:?}");
         assert_eq!(screen.matches("user@host ~ %").count(), 1, "{screen:?}");
     });
+}
+
+#[gpui_kit::test]
+fn powershell_alias_wrapper_chooses_clear_host_or_cursor_erase(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let alias = kun_proto::CommandAlias {
+        id: "a1".into(),
+        name: "ll".into(),
+        expansion: "ls".into(),
+        shells: vec!["powershell".into()],
+        enabled: true,
+        ..Default::default()
+    };
+    s.output("PS C:\\Users\\tester> ", cx);
+    s.pane.update(cx, |view, cx| {
+        view.shell = "powershell".into();
+        view.sync_aliases(std::slice::from_ref(&alias), cx);
+    });
+    s.output("\x1b]777;KunAliasDone\x07PS C:\\Users\\tester> ", cx);
+
+    // Output above the prompt switches from Clear-Host to targeted cursor erase.
+    s.output("\r\nprevious output\r\nPS C:\\Users\\tester> ", cx);
+    let updated = kun_proto::CommandAlias {
+        expansion: "Get-ChildItem".into(),
+        ..alias
+    };
+    s.pane.update(cx, |view, cx| {
+        view.sync_aliases(&[updated], cx);
+    });
+    let raw = s.writes.3.lock().unwrap().clone();
+    assert_eq!(raw.len(), 2);
+    assert!(raw[0].starts_with("Clear-Host; "), "{:?}", raw[0]);
+    assert!(
+        raw[1].starts_with("[Console]::Write(\"$([char]27)["),
+        "{:?}",
+        raw[1]
+    );
+    assert!(
+        raw[1].contains("A$([char]13)$([char]27)[J\"); "),
+        "{:?}",
+        raw[1]
+    );
 }
 
 impl Session {
