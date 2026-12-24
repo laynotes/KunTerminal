@@ -126,6 +126,8 @@ fn main() {
                 for session in backend.list_sessions() {
                     let _ = backend.close_session(&session.id);
                 }
+                // Stop any leftover daemon sharing this profile's run directory.
+                let _ = kun_core::daemon::DaemonBackend::shutdown(&run_dir);
             }
             #[cfg(target_os = "windows")]
             tray::close(cx);
@@ -135,14 +137,27 @@ fn main() {
         .detach();
         cx.on_window_closed(|cx, window| {
             let keep = cx.windows().is_empty();
-            let in_process = !cx
-                .global::<persistence::DesktopRuntime>()
-                .backend
-                .is_daemon();
+            let (in_process, run_dir, quitting) = {
+                let runtime = cx.global::<persistence::DesktopRuntime>();
+                (
+                    !runtime.backend.is_daemon(),
+                    runtime.config.config_dir().join("run"),
+                    runtime.quitting,
+                )
+            };
             cx.global_mut::<persistence::DesktopRuntime>()
                 .closed(window, keep);
             if in_process {
                 cx.defer(|cx| app::refresh_connected_profiles(cx));
+            }
+            #[cfg(not(target_os = "macos"))]
+            if keep
+                && !in_process
+                && !quitting
+                && !kun_core::daemon::DaemonBackend::status(&run_dir).running
+            {
+                // Exit instead of staying in the tray once the daemon has stopped.
+                cx.defer(|cx| cx.quit());
             }
         })
         .detach();

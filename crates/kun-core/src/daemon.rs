@@ -183,16 +183,22 @@ impl DaemonBackend {
         let Ok(client) = Self::connect(dir) else {
             return Ok(false);
         };
+        // Exclude our own PID so in-process unit tests do not wait for themselves.
+        let daemon_pid = client
+            .endpoint
+            .pid
+            .filter(|&pid| pid != std::process::id());
         match client.rpc(Request::Shutdown) {
             Ok(Reply::Ok) => {
-                let deadline = Instant::now() + Duration::from_millis(1500);
+                let deadline = Instant::now() + Duration::from_millis(3000);
                 while Instant::now() < deadline {
-                    if TcpStream::connect_timeout(
+                    let port_closed = TcpStream::connect_timeout(
                         &client.endpoint.address,
                         Duration::from_millis(50),
                     )
-                    .is_err()
-                    {
+                    .is_err();
+                    let process_exited = daemon_pid.is_none_or(|pid| !process_alive(pid));
+                    if port_closed && process_exited {
                         break;
                     }
                     thread::sleep(Duration::from_millis(25));
@@ -1486,5 +1492,11 @@ mod tests {
         }
         handle.join().unwrap().unwrap();
         assert!(!dir.path().join("core.json").exists());
+    }
+
+    #[test]
+    fn process_alive_distinguishes_current_and_invalid_pids() {
+        assert!(process_alive(std::process::id()));
+        assert!(!process_alive(u32::MAX));
     }
 }

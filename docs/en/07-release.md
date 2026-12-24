@@ -35,12 +35,12 @@ The client reads `latest.json` and `latest.json.sig` from the latest stable GitH
 - The client verifies the raw manifest bytes with the built-in Ed25519 public key, then compares final SemVer versions, rejecting downgrades, prereleases, and unexpected repos or platforms.
 - Update packages are capped at 256 MiB; length, SHA-256, and Ed25519 signature are verified; downloads are cancellable, staged files are cleaned up on app exit, and "Install later" still allows continuing within the same run.
 - All windows are checked before installation. Active file transfers, conflicts, unsaved files, and related running tasks block restart; after confirmation, another confirmation is required if session or forward state changed. Exiting disconnects in-process sessions, file connections, and port forwards.
-- macOS and AppImage stage on the same disk and replace only after the old process exits normally; if the new process exits before signaling readiness, a helper attempts to restore the previous version; if not ready within 60 seconds, a backup is kept at `.kun-update-*/previous` beside the install directory. Windows uses the NSIS installer wizard for upgrade and restart, with no automatic rollback guarantee.
+- macOS and AppImage stage on the same disk and replace only after the old process exits normally; if the new process exits before signaling readiness, a helper attempts to restore the previous version; if not ready within 60 seconds, a backup is kept at `.kun-update-*/previous` beside the install directory. Windows in-app updates perform passive in-place overwrite and automatic restart via NSIS (`/P /R`), and manual NSIS upgrades and same-version reinstalls overwrite directly without prompting to uninstall first, with no automatic rollback guarantee.
 
 | Platform | Manual Install | In-App Update |
 | --- | --- | --- |
 | macOS Apple Silicon / Intel | DMG, PKG | Matching-architecture `.app.zip`, verifying app identifier, version, architecture, code signature, and original signing team; move the app to a writable location first |
-| Windows x64 | NSIS EXE, portable ZIP | Installed editions launch the NSIS wizard; portable editions update manually from the release page |
+| Windows x64 | NSIS EXE, portable ZIP | Installed editions overwrite and relaunch via NSIS; portable editions update manually from the release page |
 | Linux x64 / ARM64 | DEB, AppImage | AppImage v2 supports in-place updates; DEB updated via package manager or manually |
 
 ## 3. Release Credentials

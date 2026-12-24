@@ -115,24 +115,17 @@ impl Restart {
             )
         };
         if !self.sessions.is_empty() {
-            text.push_str(if self.daemon {
-                t(
-                    "后台会话将尝试恢复，请先保存工作。",
-                    " The app will try to reattach background sessions. Save your work first.",
-                )
-            } else {
-                t(
-                    "当前终端会话将断开，请先保存工作。",
-                    " Active terminals will disconnect. Save your work first.",
-                )
-            });
+            text.push_str(t(
+                "当前终端会话将断开，请先保存工作。",
+                " Active terminals will disconnect. Save your work first.",
+            ));
         }
         text
     }
 }
 
 fn check_service(running: bool, protocol: u16) -> Result<(), String> {
-    if running && (cfg!(windows) || protocol != PROTOCOL_VERSION) {
+    if running && protocol != PROTOCOL_VERSION {
         return Err(t("请先保存工作，并在「基础设置」中停止后台会话服务后重试。","Save your work and stop the background session service in General settings before retrying.").into());
     }
     Ok(())
@@ -179,14 +172,10 @@ impl Center {
                 return;
             }
         };
-        let title = if cfg!(windows) {
-            t("退出并打开更新安装程序？", "Quit and open the installer?")
-        } else {
-            t(
-                "安装更新并重启 KunTerminal？",
-                "Install and restart KunTerminal?",
-            )
-        };
+        let title = t(
+            "安装更新并重启 KunTerminal？",
+            "Install and restart KunTerminal?",
+        );
         let detail = format!("v{VERSION} → v{}\n{}", release.version, approved.warning());
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -245,8 +234,5 @@ impl Center {
 fn incompatible_service_cannot_be_replaced_silently() {
     assert!(check_service(true, 0).is_err());
     assert!(check_service(false, 0).is_ok());
-    assert_eq!(
-        check_service(true, PROTOCOL_VERSION).is_ok(),
-        !cfg!(windows)
-    );
+    assert!(check_service(true, PROTOCOL_VERSION).is_ok());
 }

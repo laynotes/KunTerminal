@@ -221,11 +221,7 @@ fn primary(state: &Center) -> Button {
             .disabled(true),
         _ if state.package.is_some() => action(
             "update-install",
-            if cfg!(windows) {
-                t("打开安装程序", "Open installer")
-            } else {
-                t("安装并重启", "Install and restart")
-            },
+            t("安装并重启", "Install and restart"),
         )
         .icon(IconName::RotateCw)
         .primary()
@@ -671,8 +667,8 @@ pub(crate) fn render_popup(
             t("可用更新", "Update available"),
             format!("KunTerminal v{version} {}", t("已准备就绪", "is ready")),
             t(
-                "更新期间您的终端会话不会中断。",
-                "Your terminal sessions keep running during the update.",
+                "点击安装后将关闭窗口并重启应用，请先保存工作。",
+                "Installing will close windows and restart the app. Save your work first.",
             )
             .to_string(),
         )
@@ -682,8 +678,8 @@ pub(crate) fn render_popup(
             format!("KunTerminal v{version} {}", t("可以更新", "is available")),
             if in_place {
                 t(
-                    "更新期间您的终端会话不会中断。",
-                    "Your terminal sessions keep running during the update.",
+                    "下载更新期间不会中断当前终端会话。",
+                    "Downloading the update will not interrupt your current terminal sessions.",
                 )
                 .to_string()
             } else {
