@@ -308,16 +308,18 @@ fn channel_policy_redirects_to_diagnostics_with_legacy_ai_records(cx: &mut TestA
             }));
         })
         .unwrap();
-    let (app, cx) = open_ai_settings(cx, &store, 1050., 700.);
+    let (app, cx) = open_ai_settings(cx, &store, 1050., 980.);
     cx.update(|window, cx| {
         draw(window, cx);
         window.click("ai-settings-audit", cx);
         draw(window, cx);
 
+        let investigation_card = window.find("ai-investigation-card").bounds();
         let policy_before = window.find("ai-channel-policy-card").bounds();
         let audit_card = window.find("ai-audit-card").bounds();
-        assert!(policy_before.bottom() <= px(700.0) + px(0.5));
-        assert!(audit_card.bottom() <= px(700.0) + px(0.5));
+        assert!(policy_before.top() >= investigation_card.bottom() - px(0.5));
+        assert!(audit_card.top() >= policy_before.bottom() - px(0.5));
+        assert!(audit_card.bottom() <= px(980.0) + px(0.5));
         assert_inside(
             audit_card,
             window.find("ai-open-call-logs").bounds(),
@@ -410,26 +412,28 @@ fn provider_list_scrolls_inside_card_without_moving_tabs(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn investigation_controls_fit_and_policy_remains_available_in_both_languages(
-    cx: &mut TestAppContext,
-) {
+fn investigation_controls_fit_and_policy_shown_below_in_both_languages(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let store = ConfigStore::at(dir.path().join("config.json"));
-    let (_, cx) = open_ai_settings(cx, &store, 900., 600.);
+    let (_, cx) = open_ai_settings(cx, &store, 900., 980.);
     for language in ["zh", "en"] {
         cx.update(|window, cx| {
             crate::i18n::set_language(language, cx);
             draw(window, cx);
             window.click("ai-settings-audit", cx);
             draw(window, cx);
-            let card = window.find("ai-channel-policy-card").bounds();
+            let card = window.find("ai-investigation-card").bounds();
+            let policy = window.find("ai-channel-policy-card").bounds();
             let audit = window.find("ai-audit-card").bounds();
-            assert!(audit.top() >= card.bottom() && audit.bottom() <= px(601.));
+            assert!(policy.top() >= card.bottom() - px(0.5));
+            assert!(audit.top() >= policy.bottom() - px(0.5));
+            assert!(audit.bottom() <= px(980.) + px(0.5));
             assert_inside(
                 audit,
                 window.find("ai-open-call-logs").bounds(),
                 "ai-open-call-logs",
             );
+            assert!(window.try_find("ai-investigation-switch-view").is_none());
             for id in [
                 "ai-investigation-limit-10",
                 "ai-investigation-limit-50",
@@ -438,22 +442,9 @@ fn investigation_controls_fit_and_policy_remains_available_in_both_languages(
                 "ai-investigation-continue-20",
                 "ai-investigation-failures-5",
                 "ai-investigation-repeats",
-                "ai-investigation-switch-view",
             ] {
                 assert_inside(card, window.find(id).bounds(), id);
             }
-            window.click("ai-investigation-switch-view", cx);
-            draw(window, cx);
-            assert!(window.try_find("ai-investigation-unlimited").is_none());
-            let policy = window.find("ai-channel-policy-card").bounds();
-            assert_inside(
-                policy,
-                window.find("ai-investigation-switch-view").bounds(),
-                "back",
-            );
-            window.click("ai-investigation-switch-view", cx);
-            draw(window, cx);
-            assert!(window.find("ai-investigation-custom").visible());
         });
     }
     cx.update(|_, cx| crate::i18n::set_language("zh", cx));

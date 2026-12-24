@@ -562,7 +562,7 @@ mod tests {
             assert!(!cx.global::<State>().enabled);
             assert!(!endpoint.exists());
             window.render_frame(cx);
-            window.click("settings-tab-5", cx);
+            window.click("settings-tab-4", cx);
             window.render_frame(cx);
             assert_eq!(
                 app.read(cx).settings_tab,
@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(access(), [false, false]);
         cx.update(|window, cx| {
             window.render_frame(cx);
-            window.click("settings-tab-5", cx);
+            window.click("settings-tab-4", cx);
             window.render_frame(cx);
             window.click("mcp-allow-all", cx);
         });
@@ -728,7 +728,7 @@ mod tests {
             .unwrap();
         other.update(|window, cx| {
             window.render_frame(cx);
-            window.click("settings-tab-5", cx);
+            window.click("settings-tab-4", cx);
             window.render_frame(cx);
             window.click("mcp-revoke-all", cx);
         });
@@ -815,8 +815,8 @@ mod tests {
             });
         };
         verify(cx, McpPolicy::Standard, false);
-        click(cx, "settings-tab-5");
-        click(&mut other, "settings-tab-5");
+        click(cx, "settings-tab-4");
+        click(&mut other, "settings-tab-4");
         click(cx, "mcp-allow-all-ssh");
         verify(cx, McpPolicy::Standard, true);
         save("added-later");

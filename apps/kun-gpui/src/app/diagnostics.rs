@@ -1016,7 +1016,7 @@ mod tests {
         let app = holder.unwrap();
         cx.update(|window, cx| {
             window.render_frame(cx);
-            window.click("settings-tab-4", cx);
+            window.click("settings-tab-5", cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -1133,7 +1133,7 @@ mod tests {
         let app = holder.unwrap();
         cx.update(|window, cx| {
             window.render_frame(cx);
-            window.click("settings-tab-4", cx);
+            window.click("settings-tab-5", cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {

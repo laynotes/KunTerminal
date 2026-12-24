@@ -696,7 +696,6 @@ pub(crate) fn render_ai_settings(
                         app.ai_settings.show_provider = false;
                         app.ai_settings.show_audit = true;
                         app.ai_settings.show_context = false;
-                        app.ai_settings.investigation.show_policy = false;
                         app.refresh_ai_channel();
                         app.ai_settings.message = None;
                         cx.notify();
@@ -1972,7 +1971,7 @@ fn render_channel_and_audit(
             tr("内置工具的执行通道与提权策略"),
             IconName::ShieldAlert,
             theme,
-        ).child(investigation::switch_view(app, false)))
+        ))
         .child(
             div()
                 .text_xs()
@@ -2046,7 +2045,7 @@ fn render_channel_and_audit(
         .gap(px(8.0))
         .child(
             section_header(tr("AI 运维调用日志"), IconName::Activity, theme).child(
-                compact_button("ai-open-call-logs", tr("前往诊断中心 · AI 运维日志"))
+                compact_button("ai-open-call-logs", tr("调用日志"))
                     .primary()
                     .icon(IconName::ArrowRight)
                     .on_click(move |_, window, cx| {
@@ -2078,17 +2077,14 @@ fn render_channel_and_audit(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .overflow_hidden()
-        .child(if form.investigation.show_policy {
-            policy_card.into_any_element()
-        } else {
-            investigation::render(
-                &form.investigation,
-                info.state.settings.ai_investigation,
-                app,
-                theme,
-            )
-        })
+        .overflow_y_scrollbar()
+        .child(investigation::render(
+            &form.investigation,
+            info.state.settings.ai_investigation,
+            app,
+            theme,
+        ))
+        .child(policy_card)
         .child(audit_card)
         .into_any_element()
 }

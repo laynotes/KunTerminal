@@ -5,7 +5,6 @@ use kun_proto::AiInvestigationSettings;
 const PRESETS: [usize; 4] = [10, 20, 30, 50];
 
 pub(super) struct InvestigationUi {
-    pub(super) show_policy: bool,
     editing: bool,
     pub(super) custom: Entity<InputState>,
 }
@@ -35,7 +34,6 @@ impl InvestigationUi {
         })
         .detach();
         Self {
-            show_policy: false,
             editing: false,
             custom,
         }
@@ -109,23 +107,6 @@ impl KunTerminalApp {
             self.ai_settings.investigation.editing = false;
         }
     }
-}
-
-pub(super) fn switch_view(app: &WeakEntity<KunTerminalApp>, show_policy: bool) -> Button {
-    let (label, icon) = if show_policy {
-        (tr("查看审批策略"), IconName::ShieldAlert)
-    } else {
-        (tr("返回排查设置"), IconName::ArrowLeft)
-    };
-    action_button(
-        compact_button("ai-investigation-switch-view", label).icon(icon),
-        app,
-        move |app, _, cx| {
-            app.ai_settings.investigation.show_policy = show_policy;
-            app.ai_settings.message = None;
-            cx.notify();
-        },
-    )
 }
 
 fn row(label: &'static str, theme: &KunTheme) -> gpui_kit::Div {
@@ -253,15 +234,16 @@ pub(super) fn render(
         theme,
     );
     card_frame(theme)
-        .id("ai-channel-policy-card")
+        .id("ai-investigation-card")
         .test_support()
         .flex_shrink_0()
         .p(px(14.0))
         .gap(px(9.0))
-        .child(
-            section_header(tr("AI 排查设置"), IconName::SlidersHorizontal, theme)
-                .child(switch_view(app, true)),
-        )
+        .child(section_header(
+            tr("AI 排查设置"),
+            IconName::SlidersHorizontal,
+            theme,
+        ))
         .child(
             div()
                 .text_xs()

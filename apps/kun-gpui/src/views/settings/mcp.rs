@@ -268,7 +268,7 @@ pub(super) fn render(theme: &KunTheme, app: WeakEntity<KunTerminalApp>, cx: &App
             div().flex().items_center().child(
                 compact_button(
                     "mcp-open-call-logs",
-                    t("前往诊断中心 · MCP 调用日志", "Open Diagnostics · MCP call logs"),
+                    t("调用日志", "Call logs"),
                 )
                 .primary()
                 .icon(IconName::ArrowRight)

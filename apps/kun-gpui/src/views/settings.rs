@@ -55,8 +55,8 @@ pub fn render_settings_view(
         SettingsTab::Terminal => 1,
         SettingsTab::QuickActions => 2,
         SettingsTab::Ai => 3,
-        SettingsTab::Diagnostics => 4,
-        SettingsTab::Mcp => 5,
+        SettingsTab::Mcp => 4,
+        SettingsTab::Diagnostics => 5,
         SettingsTab::About => 6,
     };
     let (indicator_duration, indicator_easing) = {
@@ -96,12 +96,6 @@ pub fn render_settings_view(
             IconName::Bot,
         ),
         (
-            SettingsTab::Diagnostics,
-            tr("诊断中心"),
-            tr("崩溃连接、AI 运维与 MCP 调用日志"),
-            IconName::Activity,
-        ),
-        (
             SettingsTab::Mcp,
             crate::app::mcp::t("MCP 服务", "MCP server"),
             crate::app::mcp::t(
@@ -109,6 +103,12 @@ pub fn render_settings_view(
                 "Local AI clients and activity",
             ),
             IconName::Link,
+        ),
+        (
+            SettingsTab::Diagnostics,
+            tr("诊断中心"),
+            tr("崩溃连接、AI 运维与 MCP 调用日志"),
+            IconName::Activity,
         ),
         (
             SettingsTab::About,
