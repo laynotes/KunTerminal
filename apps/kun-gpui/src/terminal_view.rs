@@ -369,8 +369,12 @@ impl TerminalView {
             return;
         }
         if bytes == b"\x03"
-            && let Some(capture) = self.capture.take()
+            && let Some(mut capture) = self.capture.take()
         {
+            let pending = capture.take_pending_display();
+            if !pending.is_empty() {
+                self.output.feed(&mut self.engine, &pending);
+            }
             capture.fail(crate::i18n::tr("已取消命令。"));
         }
         self.track_history_input(bytes, cx);
@@ -463,7 +467,11 @@ impl TerminalView {
         self.take_command_run();
         self.switch_feedback = None;
         self.clear_alias_inject();
-        if let Some(capture) = self.capture.take() {
+        if let Some(mut capture) = self.capture.take() {
+            let pending = capture.take_pending_display();
+            if !pending.is_empty() {
+                self.output.feed(&mut self.engine, &pending);
+            }
             capture.fail(crate::i18n::tr("终端连接已关闭。"));
         }
         self.status = TerminalSessionStatus::Closed;

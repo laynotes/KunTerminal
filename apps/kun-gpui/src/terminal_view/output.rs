@@ -58,7 +58,7 @@ impl TerminalOutput {
         }
     }
 
-    fn feed_live(&mut self, engine: &mut AlacrittyEngine, bytes: &[u8]) -> bool {
+    pub(super) fn feed_live(&mut self, engine: &mut AlacrittyEngine, bytes: &[u8]) -> bool {
         self.feed(engine, bytes);
         if bytes.is_empty() || self.activity != Activity::Background {
             return false;
@@ -86,6 +86,7 @@ impl TerminalOutput {
 
     fn replay(&mut self, engine: &mut AlacrittyEngine, mut chunks: Vec<ReplayChunk>) {
         super::command_run::compact_replay(&mut chunks);
+        super::command_capture::compact_capture_replay(&mut chunks);
         // The service sends replay before any live bytes. Historical resizes
         // only affect the emulator, never the running PTY.
         self.legacy_restore = None;
@@ -175,11 +176,15 @@ impl TerminalView {
                             }
                         }
                         this.update(cx, |view, cx| {
-                            if let Some(capture) = &mut view.capture
-                                && capture.feed(&bytes)
-                            {
-                                view.capture = None;
-                            }
+                            let capture_display = if let Some(capture) = &mut view.capture {
+                                let (done, display) = capture.feed(&bytes);
+                                if done {
+                                    view.capture = None;
+                                }
+                                display
+                            } else {
+                                None
+                            };
                             if let Some(connection_id) = view.connection_id.clone() {
                                 for service in view.output.port_detector.feed(&bytes) {
                                     cx.emit(DetectedPortEvent {
@@ -188,8 +193,9 @@ impl TerminalView {
                                     });
                                 }
                             }
-                            let display = view.compact_switch_echo(&bytes);
-                            let display = display.as_deref().unwrap_or(&bytes);
+                            let display = capture_display.as_deref().unwrap_or(&bytes);
+                            let compact = view.compact_switch_echo(display);
+                            let display = compact.as_deref().unwrap_or(display);
                             let hidden = view.hide_alias_echo(display);
                             let display = hidden.as_deref().unwrap_or(display);
                             if view.output.feed_live(&mut view.engine, display) {
