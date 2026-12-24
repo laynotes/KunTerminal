@@ -365,11 +365,6 @@ FunctionEnd
   !include "{{this}}"
 {{/each}}
 
-LangString mcpRunningOkKill ${LANG_ENGLISH} "An MCP stdio process (KunTerminal.exe --mcp-stdio, typically started by an external AI client) is running from this install folder.$\nClick OK to terminate it and continue."
-LangString mcpRunningOkKill ${LANG_SIMPCHINESE} "检测到当前安装目录有 MCP 服务进程（KunTerminal.exe --mcp-stdio，通常由外部 AI 客户端启动）正在运行。$\n点击确定以结束该同目录进程并继续。"
-LangString appAndMcpRunningOkKill ${LANG_ENGLISH} "${PRODUCTNAME} and its MCP stdio process (--mcp-stdio) are running from this install folder.$\nClick OK to terminate them and continue."
-LangString appAndMcpRunningOkKill ${LANG_SIMPCHINESE} "检测到当前安装目录有 ${PRODUCTNAME} 及 MCP 服务进程（--mcp-stdio）正在运行。$\n点击确定以结束这些同目录进程并继续。"
-
 !macro SetContext
   !if "${INSTALLMODE}" == "currentUser"
     SetShellVarContext current
@@ -499,13 +494,15 @@ SectionEnd
   FileWrite $R2 "    exit $$mask$\r$\n"
   FileWrite $R2 "  }$\r$\n"
   FileWrite $R2 "  if ($$action -eq 'kill') {$\r$\n"
-  FileWrite $R2 "    foreach ($$it in $$items) {$\r$\n"
-  FileWrite $R2 "      Stop-Process -Id $$it.Id -Force -ErrorAction SilentlyContinue$\r$\n"
-  FileWrite $R2 "    }$\r$\n"
   FileWrite $R2 "    for ($$i = 0; $$i -lt 25; $$i++) {$\r$\n"
+  FileWrite $R2 "      $$cur = @(Find-Matches)$\r$\n"
+  FileWrite $R2 "      if ($$cur.Count -eq 0) { exit 0 }$\r$\n"
+  FileWrite $R2 "      foreach ($$it in $$cur) {$\r$\n"
+  FileWrite $R2 "        Stop-Process -Id $$it.Id -Force -ErrorAction SilentlyContinue$\r$\n"
+  FileWrite $R2 "      }$\r$\n"
   FileWrite $R2 "      Start-Sleep -Milliseconds 200$\r$\n"
-  FileWrite $R2 "      if (@(Find-Matches).Count -eq 0) { exit 0 }$\r$\n"
   FileWrite $R2 "    }$\r$\n"
+  FileWrite $R2 "    if (@(Find-Matches).Count -eq 0) { exit 0 }$\r$\n"
   FileWrite $R2 "    exit 1$\r$\n"
   FileWrite $R2 "  }$\r$\n"
   FileWrite $R2 "  exit 99$\r$\n"
@@ -522,17 +519,12 @@ SectionEnd
 
   ${If} $R0 == "0"
     Goto app_check_done
+  ${ElseIf} $R0 == "2"
+    Goto kill_ps
   ${ElseIf} $R0 == "1"
+  ${OrIf} $R0 == "3"
     IfSilent kill_ps 0
     ${IfThen} $PassiveMode != 1 ${|} MessageBox MB_OKCANCEL "$(appRunningOkKill)" IDOK kill_ps IDCANCEL cancel ${|}
-    Goto kill_ps
-  ${ElseIf} $R0 == "2"
-    IfSilent kill_ps 0
-    ${IfThen} $PassiveMode != 1 ${|} MessageBox MB_OKCANCEL "$(mcpRunningOkKill)" IDOK kill_ps IDCANCEL cancel ${|}
-    Goto kill_ps
-  ${ElseIf} $R0 == "3"
-    IfSilent kill_ps 0
-    ${IfThen} $PassiveMode != 1 ${|} MessageBox MB_OKCANCEL "$(appAndMcpRunningOkKill)" IDOK kill_ps IDCANCEL cancel ${|}
     Goto kill_ps
   ${Else}
     Goto fallback_prompt

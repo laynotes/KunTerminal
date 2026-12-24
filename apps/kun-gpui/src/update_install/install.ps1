@@ -44,23 +44,23 @@ function Get-TargetProcesses([string]$targetExe, [string]$exeName) {
     return $matches
 }
 
-function Stop-And-Wait([object[]]$procs, [string]$targetExe, [string]$exeName, [bool]$mcpOnly) {
-    foreach ($p in $procs) {
-        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-    }
-    $targetIds = @($procs | ForEach-Object { $_.Id })
+function Stop-And-Wait([string]$targetExe, [string]$exeName, [bool]$mcpOnly) {
     for ($i = 0; $i -lt 25; $i++) {
-        Start-Sleep -Milliseconds 200
-        if ($mcpOnly) {
-            $remaining = @(Get-TargetProcesses -targetExe $targetExe -exeName $exeName | Where-Object { $_.Mcp -and ($targetIds -contains $_.Id) })
-        } else {
-            $remaining = @(Get-TargetProcesses -targetExe $targetExe -exeName $exeName | Where-Object { -not $_.Mcp })
-        }
-        if ($remaining.Count -eq 0) {
+        $current = @(Get-TargetProcesses -targetExe $targetExe -exeName $exeName | Where-Object {
+            if ($mcpOnly) { $_.Mcp } else { -not $_.Mcp }
+        })
+        if ($current.Count -eq 0) {
             return $true
         }
+        foreach ($p in $current) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        }
+        Start-Sleep -Milliseconds 200
     }
-    return $false
+    $remaining = @(Get-TargetProcesses -targetExe $targetExe -exeName $exeName | Where-Object {
+        if ($mcpOnly) { $_.Mcp } else { -not $_.Mcp }
+    })
+    return $remaining.Count -eq 0
 }
 
 try {
@@ -100,7 +100,7 @@ try {
         if (-not (Show-UpdatePrompt $msg)) {
             return
         }
-        if (-not (Stop-And-Wait -procs $appProcs -targetExe $targetExe -exeName $exeName -mcpOnly $false)) {
+        if (-not (Stop-And-Wait -targetExe $targetExe -exeName $exeName -mcpOnly $false)) {
             throw $(if ($isEn) { 'Failed to stop the remaining KunTerminal process(es) in this install folder.' } else { '无法结束当前安装目录中残留的 KunTerminal 进程，请手动关闭后重试。' })
         }
     }
@@ -108,16 +108,7 @@ try {
     $all = @(Get-TargetProcesses -targetExe $targetExe -exeName $exeName)
     $mcpProcs = @($all | Where-Object { $_.Mcp })
     if ($mcpProcs.Count -gt 0) {
-        $pids = (@($mcpProcs | ForEach-Object { "PID $($_.Id)" })) -join ', '
-        $msg = if ($isEn) {
-            "Detected $($mcpProcs.Count) MCP stdio process(es) (KunTerminal.exe --mcp-stdio, typically started by an external AI client such as Codex, Claude, or Cursor) using this install folder:`n$pids`n`nClick OK to terminate them and continue updating."
-        } else {
-            "检测到当前安装目录有 $($mcpProcs.Count) 个 MCP 服务进程（KunTerminal.exe --mcp-stdio，通常由外部 AI 客户端如 Codex、Claude 或 Cursor 启动）正在占用程序文件：`n$pids`n`n点击确定以结束这些同目录进程并继续更新。"
-        }
-        if (-not (Show-UpdatePrompt $msg)) {
-            return
-        }
-        if (-not (Stop-And-Wait -procs $mcpProcs -targetExe $targetExe -exeName $exeName -mcpOnly $true)) {
+        if (-not (Stop-And-Wait -targetExe $targetExe -exeName $exeName -mcpOnly $true)) {
             throw $(if ($isEn) { 'Failed to stop the MCP stdio process(es) in this install folder. Close the external AI client and try again.' } else { '无法结束当前安装目录中的 MCP 服务进程，请先关闭相关外部 AI 客户端后重试。' })
         }
     }
