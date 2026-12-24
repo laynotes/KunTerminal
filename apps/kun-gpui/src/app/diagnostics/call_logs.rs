@@ -254,7 +254,7 @@ fn format_duration(ms: u64) -> String {
 
 fn status_meta(status: CallLogStatus, theme: &KunTheme) -> (&'static str, IconName, gpui_kit::Hsla) {
     match status {
-        CallLogStatus::Success => (tr("成功"), IconName::CircleCheck, theme.success_text()),
+        CallLogStatus::Success => (tr("成功"), IconName::CircleCheck, theme.accent_text()),
         CallLogStatus::Failure => (tr("失败"), IconName::CircleX, theme.error_text()),
         CallLogStatus::Denied => (tr("已拒绝"), IconName::ShieldMinus, theme.warning_text()),
         CallLogStatus::Timeout => (tr("超时"), IconName::Clock, theme.warning_text()),
@@ -1524,11 +1524,6 @@ fn render_trace_row(
         content = content.child(detail);
     }
 
-    let node_color = match entry.status {
-        CallLogStatus::Success => theme.accent_text(),
-        _ => status_color,
-    };
-
     div()
         .w_full()
         .min_w_0()
@@ -1570,7 +1565,7 @@ fn render_trace_row(
                         .flex_shrink_0()
                         .rounded_full()
                         .border_2()
-                        .border_color(node_color)
+                        .border_color(status_color)
                         .bg(theme.surface),
                 )
                 .child(
