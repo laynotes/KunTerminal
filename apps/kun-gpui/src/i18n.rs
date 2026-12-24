@@ -593,6 +593,8 @@ pub fn tr(label: &str) -> &str {
         "搜索链路 ID (会话)、工具、主机或摘要" => "Search Trace ID (session), tool, host or summary",
         "内部映射：任务 ID" => "Maps to: Task ID",
         "内部映射：会话 ID" => "Maps to: Session ID",
+        "AI 运维" => "AI ops",
+        "MCP 调用" => "MCP call",
         "AI 运维 · 任务链路" => "AI ops · Task trace",
         "MCP 调用 · 会话链路" => "MCP · Session trace",
         "返回日志" => "Back to logs",

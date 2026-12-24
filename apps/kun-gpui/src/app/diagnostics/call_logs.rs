@@ -12,7 +12,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
     Anchor, AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, SharedString,
-    WeakEntity, Window, div, prelude::*, px,
+    WeakEntity, Window, div, prelude::*, px, rgb,
 };
 use kun_core::call_logs::{self, CallLogEntry, CallLogKind, CallLogStatus};
 use kun_proto::CallLogRetentionSettings;
@@ -20,7 +20,7 @@ use kun_proto::CallLogRetentionSettings;
 use super::DiagnosticsTab;
 use crate::app::{KunTerminalApp, mcp};
 use crate::i18n::tr;
-use crate::theme::KunTheme;
+use crate::theme::{KunTheme, ThemeMode};
 use crate::views::controls::compact_button;
 
 const PER_PAGE: usize = 12;
@@ -254,7 +254,7 @@ fn format_duration(ms: u64) -> String {
 
 fn status_meta(status: CallLogStatus, theme: &KunTheme) -> (&'static str, IconName, gpui_kit::Hsla) {
     match status {
-        CallLogStatus::Success => (tr("成功"), IconName::CircleCheck, theme.accent_text()),
+        CallLogStatus::Success => (tr("成功"), IconName::CircleCheck, theme.success_text()),
         CallLogStatus::Failure => (tr("失败"), IconName::CircleX, theme.error_text()),
         CallLogStatus::Denied => (tr("已拒绝"), IconName::ShieldMinus, theme.warning_text()),
         CallLogStatus::Timeout => (tr("超时"), IconName::Clock, theme.warning_text()),
@@ -855,8 +855,6 @@ pub(super) fn render(
                 kind,
                 expanded,
                 same_count,
-                false,
-                None,
                 &zone,
                 theme,
                 app.clone(),
@@ -1142,16 +1140,15 @@ fn render_trace(
         .overflow_y_scrollbar()
         .flex()
         .flex_col();
+    let total = items.len();
     for (idx, entry) in items.iter().enumerate() {
         let expanded = trace.expanded_id.as_deref() == Some(entry.id.as_str());
-        rows = rows.child(render_entry_row(
+        rows = rows.child(render_trace_row(
             idx,
+            total,
             entry,
             kind,
             expanded,
-            items.len(),
-            true,
-            Some(idx + 1),
             zone,
             theme,
             app.clone(),
@@ -1178,14 +1175,423 @@ fn render_trace(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_trace_row(
+    idx: usize,
+    total: usize,
+    entry: &CallLogEntry,
+    kind: CallLogKind,
+    expanded: bool,
+    zone: &jiff::tz::TimeZone,
+    theme: &KunTheme,
+    app: WeakEntity<KunTerminalApp>,
+) -> AnyElement {
+    let (status_text, status_icon, status_color) = status_meta(entry.status, theme);
+    let toggle_app = app.clone();
+    let toggle_id = entry.id.clone();
+    let host_text = if entry.host.is_empty() {
+        "—".to_owned()
+    } else {
+        mcp::preview(&entry.host, false)
+    };
+    let hover_bg = theme.surface_hover;
+    let action_text = if kind == CallLogKind::Ai {
+        mcp::preview(&entry.action, false)
+    } else {
+        mcp::tool_label(&entry.action).to_owned()
+    };
+    let mcp_summary = if kind == CallLogKind::Mcp {
+        mcp::preview(&entry.summary, false)
+    } else {
+        String::new()
+    };
+    let kind_label = match kind {
+        CallLogKind::Ai => tr("AI 运维"),
+        CallLogKind::Mcp => tr("MCP 调用"),
+    };
+
+    let header = div()
+        .id(SharedString::from(format!("call-log-trace-row-{idx}")))
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .pl(px(6.))
+        .pr(px(14.))
+        .pt(px(11.))
+        .pb(px(10.))
+        .flex()
+        .flex_col()
+        .cursor_pointer()
+        .when(!expanded, |el| el.hover(move |s| s.bg(hover_bg)))
+        .on_click(move |_, _, cx| {
+            let _ = toggle_app.update(cx, |app, cx| {
+                if let Some(t) = app.preferences.diagnostics.call_logs.trace.as_mut() {
+                    t.expanded_id = if t.expanded_id.as_deref() == Some(toggle_id.as_str()) {
+                        None
+                    } else {
+                        Some(toggle_id.clone())
+                    };
+                }
+                cx.notify();
+            });
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(theme.canvas)
+                                .border_1()
+                                .border_color(theme.line_soft)
+                                .font_family("monospace")
+                                .text_size(px(10.5))
+                                .text_color(theme.secondary_text())
+                                .child(format!("#{}", idx + 1)),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(theme.primary_soft)
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent_text())
+                                .child(kind_label),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(host_text),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_color(status_color)
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(Icon::new(status_icon).size(px(12.5)))
+                                .child(status_text),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(52.))
+                                .text_right()
+                                .font_family("monospace")
+                                .text_size(px(11.))
+                                .text_color(theme.secondary_text())
+                                .child(format_duration(entry.duration_ms)),
+                        )
+                        .child(
+                            Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(13.))
+                            .text_color(if expanded {
+                                theme.accent_text()
+                            } else {
+                                theme.muted_strong
+                            }),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .mt(px(4.))
+                .min_w_0()
+                .child(if kind == CallLogKind::Ai {
+                    div()
+                        .font_family("monospace")
+                        .text_xs()
+                        .text_color(theme.text)
+                        .truncate()
+                        .child(action_text)
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_xs()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .child(action_text),
+                        )
+                        .when(!mcp_summary.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family("monospace")
+                                    .text_color(theme.secondary_text())
+                                    .truncate()
+                                    .child(mcp_summary),
+                            )
+                        })
+                        .into_any_element()
+                }),
+        );
+
+    let mut content = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(header);
+
+    if expanded {
+        let meta_item = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.secondary_text())
+                        .child(tr(label)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child(value),
+                )
+        };
+        let copy_cmd_text = entry.action.clone();
+        let copy_cmd_app = app;
+
+        let mut detail = div()
+            .id(SharedString::from(format!("call-log-detail-{idx}")))
+            .test_support()
+            .pl(px(6.))
+            .pr(px(14.))
+            .pb(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(14.))
+                    .child(meta_item("本地时间", local_time_full(entry.created_at_ms, zone)))
+                    .child(meta_item(
+                        if kind == CallLogKind::Ai {
+                            "执行来源"
+                        } else {
+                            "工具名"
+                        },
+                        if kind == CallLogKind::Ai {
+                            "AI Copilot".to_owned()
+                        } else {
+                            entry.action.clone()
+                        },
+                    ))
+                    .child(meta_item("客户端", mcp::preview(&entry.client, false)))
+                    .when_some(entry.model.as_ref(), |el, model| {
+                        el.child(meta_item("模型", mcp::preview(model, false)))
+                    })
+                    .when_some(entry.switched_user.as_ref(), |el, user| {
+                        el.child(meta_item("切换用户", mcp::preview(user, false)))
+                    })
+                    .child(meta_item("耗时", format!("{} ms", entry.duration_ms)))
+                    .child(meta_item("存储位置", kind.relative_dir().to_owned())),
+            );
+
+        if kind == CallLogKind::Ai {
+            let is_light = theme.mode == ThemeMode::Light;
+            let code_bg = if is_light { rgb(0x1E2430).into() } else { theme.canvas };
+            let code_fg = if is_light { rgb(0xE8EDF5).into() } else { theme.text };
+            let prompt_fg = if is_light { rgb(0x60A5FA).into() } else { theme.accent_text() };
+            let copy_fg = if is_light { rgb(0xCBD5E1).into() } else { theme.secondary_text() };
+            detail = detail.child(
+                div()
+                    .p(px(9.))
+                    .rounded(px(6.))
+                    .bg(code_bg)
+                    .when(!is_light, |el| el.border_1().border_color(theme.line_soft))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family("monospace")
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(prompt_fg)
+                            .child("$"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family("monospace")
+                            .text_size(px(11.5))
+                            .text_color(code_fg)
+                            .whitespace_normal()
+                            .child(mcp::preview(&entry.action, true)),
+                    )
+                    .child(
+                        compact_button(SharedString::from(format!("call-log-copy-cmd-{idx}")), tr("复制"))
+                            .icon(IconName::Copy)
+                            .ghost()
+                            .text_color(copy_fg)
+                            .when(is_light, |el| {
+                                el.tint(gpui_kit::hsla(0.0, 0.0, 1.0, 0.12), rgb(0xFFFFFF).into())
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copy_cmd_text.clone(),
+                                ));
+                                let _ = copy_cmd_app.update(cx, |app, cx| {
+                                    app.preferences
+                                        .diagnostics
+                                        .call_logs
+                                        .show_notice("已复制命令", cx);
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            );
+        }
+
+        if !entry.summary.is_empty() {
+            let note_label = if kind == CallLogKind::Mcp {
+                tr("调用摘要")
+            } else if entry.status == CallLogStatus::Success {
+                tr("输出预览")
+            } else {
+                tr("错误摘要")
+            };
+            detail = detail.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .text_color(theme.secondary_text())
+                            .child(note_label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.text)
+                            .whitespace_normal()
+                            .child(mcp::preview(&entry.summary, true)),
+                    ),
+            );
+        }
+
+        content = content.child(detail);
+    }
+
+    let node_color = match entry.status {
+        CallLogStatus::Success => theme.accent_text(),
+        _ => status_color,
+    };
+
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_row()
+        .items_stretch()
+        .when(idx > 0, |el| el.border_t_1().border_color(theme.line_soft))
+        .when(expanded, |el| el.bg(theme.canvas.opacity(0.45)))
+        .child(
+            div()
+                .w(px(118.))
+                .flex_shrink_0()
+                .pl(px(14.))
+                .pr(px(4.))
+                .pt(px(13.))
+                .font_family("monospace")
+                .text_size(px(11.))
+                .text_color(theme.secondary_text())
+                .whitespace_nowrap()
+                .child(local_time_short(entry.created_at_ms, zone)),
+        )
+        .child(
+            div()
+                .w(px(24.))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    div()
+                        .w(px(1.5))
+                        .h(px(16.))
+                        .flex_shrink_0()
+                        .when(idx > 0, |el| el.bg(theme.line)),
+                )
+                .child(
+                    div()
+                        .size(px(10.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .border_2()
+                        .border_color(node_color)
+                        .bg(theme.surface),
+                )
+                .child(
+                    div()
+                        .w(px(1.5))
+                        .flex_1()
+                        .min_h(px(14.))
+                        .when(idx + 1 < total, |el| el.bg(theme.line)),
+                ),
+        )
+        .child(content)
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_entry_row(
     idx: usize,
     entry: &CallLogEntry,
     kind: CallLogKind,
     expanded: bool,
     same_count: usize,
-    in_trace: bool,
-    step_seq: Option<usize>,
     zone: &jiff::tz::TimeZone,
     theme: &KunTheme,
     app: WeakEntity<KunTerminalApp>,
@@ -1214,11 +1620,7 @@ fn render_entry_row(
     };
 
     let row_main = div()
-        .id(SharedString::from(if in_trace {
-            format!("call-log-trace-row-{idx}")
-        } else {
-            format!("call-log-row-{idx}")
-        }))
+        .id(SharedString::from(format!("call-log-row-{idx}")))
         .test_support()
         .w_full()
         .min_w_0()
@@ -1233,23 +1635,12 @@ fn render_entry_row(
         .text_xs()
         .on_click(move |_, _, cx| {
             let _ = toggle_app.update(cx, |app, cx| {
-                let logs = &mut app.preferences.diagnostics.call_logs;
-                if in_trace {
-                    if let Some(t) = logs.trace.as_mut() {
-                        t.expanded_id = if t.expanded_id.as_deref() == Some(toggle_id.as_str()) {
-                            None
-                        } else {
-                            Some(toggle_id.clone())
-                        };
-                    }
+                let v = app.preferences.diagnostics.call_logs.view_mut(kind);
+                v.expanded_id = if v.expanded_id.as_deref() == Some(toggle_id.as_str()) {
+                    None
                 } else {
-                    let v = logs.view_mut(kind);
-                    v.expanded_id = if v.expanded_id.as_deref() == Some(toggle_id.as_str()) {
-                        None
-                    } else {
-                        Some(toggle_id.clone())
-                    };
-                }
+                    Some(toggle_id.clone())
+                };
                 cx.notify();
             });
         })
@@ -1276,22 +1667,7 @@ fn render_entry_row(
                 .whitespace_nowrap()
                 .child(local_time_short(entry.created_at_ms, zone)),
         )
-        .child(if in_trace {
-            div()
-                .w(px(40.))
-                .flex_shrink_0()
-                .px(px(5.))
-                .py(px(1.))
-                .rounded(px(4.))
-                .bg(theme.canvas)
-                .border_1()
-                .border_color(theme.line_soft)
-                .font_family("monospace")
-                .text_size(px(10.5))
-                .text_color(theme.secondary_text())
-                .child(format!("#{}", step_seq.unwrap_or(idx + 1)))
-                .into_any_element()
-        } else if let Some(tid) = trace_id_opt {
+        .child(if let Some(tid) = trace_id_opt {
             compact_button(SharedString::from(format!("call-log-trace-{idx}")), tid.clone())
                 .ghost()
                 .w(px(90.))
@@ -1534,101 +1910,99 @@ fn render_entry_row(
             );
         }
 
-        if !in_trace {
-            let lineage = if let Some(tid) = entry.trace_id.clone() {
-                let tid_copy = tid.clone();
-                let open_label = if same_count > 1 {
-                    format!("{} {same_count} {}", tr("查看同链路"), tr("条记录"))
-                } else {
-                    tr("查看链路时间线").to_owned()
-                };
-                div()
-                    .pt(px(8.))
-                    .border_t_1()
-                    .border_color(theme.line_soft)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(11.))
-                            .text_color(theme.secondary_text())
-                            .child(tr("链路 ID"))
-                            .child(
-                                div()
-                                    .font_family("monospace")
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child(tid.clone()),
-                            )
-                            .child(
-                                compact_button(
-                                    SharedString::from(format!("call-log-copy-trace-{idx}")),
-                                    "",
-                                )
-                                .icon(IconName::Copy)
-                                .ghost()
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        tid_copy.clone(),
-                                    ));
-                                    let _ = copy_trace_app.update(cx, |app, cx| {
-                                        app.preferences
-                                            .diagnostics
-                                            .call_logs
-                                            .show_notice("已复制链路 ID", cx);
-                                        cx.notify();
-                                    });
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .px(px(6.))
-                                    .py(px(1.))
-                                    .rounded(px(4.))
-                                    .bg(theme.surface)
-                                    .border_1()
-                                    .border_color(theme.line_soft)
-                                    .text_size(px(10.5))
-                                    .child(map_label(kind)),
-                            ),
-                    )
-                    .child(
-                        compact_button(
-                            SharedString::from(format!("call-log-open-trace-{idx}")),
-                            open_label,
-                        )
-                        .icon(IconName::ChevronRight)
-                        .ghost()
-                        .on_click(move |_, _, cx| {
-                            let _ = open_trace_app.update(cx, |app, cx| {
-                                app.preferences.diagnostics.call_logs.trace = Some(TraceView {
-                                    kind,
-                                    trace_id: tid.clone(),
-                                    expanded_id: Some(open_trace_entry_id.clone()),
-                                    origin_id: Some(open_trace_entry_id.clone()),
-                                });
-                                cx.notify();
-                            });
-                        }),
-                    )
+        let lineage = if let Some(tid) = entry.trace_id.clone() {
+            let tid_copy = tid.clone();
+            let open_label = if same_count > 1 {
+                format!("{} {same_count} {}", tr("查看同链路"), tr("条记录"))
             } else {
-                div()
-                    .pt(px(8.))
-                    .border_t_1()
-                    .border_color(theme.line_soft)
-                    .text_size(px(11.))
-                    .text_color(theme.muted_strong)
-                    .child(tr("历史日志未记录链路 ID（无法自动关联时间线）"))
+                tr("查看链路时间线").to_owned()
             };
-            detail = detail.child(lineage);
-        }
+            div()
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(theme.line_soft)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(11.))
+                        .text_color(theme.secondary_text())
+                        .child(tr("链路 ID"))
+                        .child(
+                            div()
+                                .font_family("monospace")
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(tid.clone()),
+                        )
+                        .child(
+                            compact_button(
+                                SharedString::from(format!("call-log-copy-trace-{idx}")),
+                                "",
+                            )
+                            .icon(IconName::Copy)
+                            .ghost()
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    tid_copy.clone(),
+                                ));
+                                let _ = copy_trace_app.update(cx, |app, cx| {
+                                    app.preferences
+                                        .diagnostics
+                                        .call_logs
+                                        .show_notice("已复制链路 ID", cx);
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.line_soft)
+                                .text_size(px(10.5))
+                                .child(map_label(kind)),
+                        ),
+                )
+                .child(
+                    compact_button(
+                        SharedString::from(format!("call-log-open-trace-{idx}")),
+                        open_label,
+                    )
+                    .icon(IconName::ChevronRight)
+                    .ghost()
+                    .on_click(move |_, _, cx| {
+                        let _ = open_trace_app.update(cx, |app, cx| {
+                            app.preferences.diagnostics.call_logs.trace = Some(TraceView {
+                                kind,
+                                trace_id: tid.clone(),
+                                expanded_id: Some(open_trace_entry_id.clone()),
+                                origin_id: Some(open_trace_entry_id.clone()),
+                            });
+                            cx.notify();
+                        });
+                    }),
+                )
+        } else {
+            div()
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(theme.line_soft)
+                .text_size(px(11.))
+                .text_color(theme.muted_strong)
+                .child(tr("历史日志未记录链路 ID（无法自动关联时间线）"))
+        };
+        detail = detail.child(lineage);
 
         wrapper = wrapper.child(detail);
     }
