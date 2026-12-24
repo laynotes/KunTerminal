@@ -979,7 +979,7 @@ fn find_cli(command: &str, path: &OsStr, cwd: &Path) -> Result<(PathBuf, Vec<Str
     Ok((executable, arguments.to_vec()))
 }
 
-async fn local_cli_path(refresh: bool) -> OsString {
+pub(super) async fn local_cli_path(refresh: bool) -> OsString {
     // Cache search directories only. Recheck that executables still exist on every lookup.
     static CACHE: Mutex<Option<OsString>> = Mutex::const_new(None);
     let mut cached = CACHE.lock().await;

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 const MAX_ROWS: usize = 5;
 const MAX_BYTES: usize = 1800;
 const PTY_SCAN: usize = 16 * 1024;
-const HIDDEN: &str = "[REDACTED]";
+pub(super) const HIDDEN: &str = "[REDACTED]";
 
 #[derive(Default, Clone)]
 pub struct AiCommandProgress(Arc<Mutex<Snapshot>>);
@@ -59,15 +59,30 @@ impl AiCommandProgress {
             .iter()
             .map(|&b| if b == b'\r' { b'\n' } else { b })
             .collect::<Vec<_>>();
-        let safe = scrub(&normalized);
+        self.append_sanitized(&scrub(&normalized));
+    }
+
+    /// Local stdout and stderr are scrubbed separately before sharing a preview.
+    pub(super) fn append_sanitized(&self, safe: &str) {
         if safe.trim().is_empty() {
             return;
         }
         let Ok(mut snapshot) = self.0.lock() else {
             return;
         };
+        if snapshot.blocked {
+            return;
+        }
         snapshot.text = tail(&format!("{}\n{}", snapshot.text, safe));
         snapshot.dirty = true;
+    }
+
+    pub(super) fn hide_stream(&self) {
+        if let Ok(mut snapshot) = self.0.lock() {
+            snapshot.blocked = true;
+            snapshot.text = HIDDEN.to_string();
+            snapshot.dirty = true;
+        }
     }
 
     /// PTY output is scoped by the terminal's command start/end markers.
@@ -120,7 +135,7 @@ impl AiCommandProgress {
     }
 }
 
-fn sensitive_stream(text: &str) -> bool {
+pub(super) fn sensitive_stream(text: &str) -> bool {
     text.contains('\0') || text.contains("PRIVATE KEY")
 }
 

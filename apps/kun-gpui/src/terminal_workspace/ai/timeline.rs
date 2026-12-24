@@ -791,7 +791,7 @@ impl AiPanel {
         let total_ms = turn.total_tool_duration_ms();
         let is_running = turn.has_running_tool() || turn.status == TurnStatus::RunningTool;
         let channel_label = match turn.channel {
-            AiExecutionChannel::BackgroundSsh if self.host.connection_id.is_none() => tr("后台本地"),
+            AiExecutionChannel::BackgroundSsh if self.host.is_local_terminal() => tr("后台本地"),
             AiExecutionChannel::BackgroundSsh => tr("后台 SSH"),
             AiExecutionChannel::ForegroundPty => tr("当前终端"),
         };

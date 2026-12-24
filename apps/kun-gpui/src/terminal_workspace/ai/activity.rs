@@ -49,6 +49,7 @@ pub(super) struct RunInfo {
     pub path: Option<String>,
     pub pty: bool,
     pub local_bg: bool,
+    pub cwd_fallback: bool,
     pub approved: bool,
     pub read_only: bool,
     pub live: String,
@@ -85,7 +86,16 @@ impl RunInfo {
             fields.push(tr("终端用户未报告").into());
         }
         if let Some(path) = &self.path {
-            fields.push(path.clone());
+            if self.local_bg {
+                let label = if self.cwd_fallback {
+                    tr("终端目录不可用，使用默认目录")
+                } else {
+                    tr("执行目录")
+                };
+                fields.push(format!("{label} {path}"));
+            } else {
+                fields.push(path.clone());
+            }
         }
         fields.join(" · ")
     }
@@ -165,6 +175,7 @@ impl AiPanel {
         cx: &App,
     ) -> RunInfo {
         let exec = self.copilot.execution(scope, id);
+        let local_cwd = exec.and_then(|e| e.local_cwd.as_ref());
         let switch = switch_id.and_then(|id| exec?.switches.iter().find(|s| s.id == id));
         let account = if pty {
             exec.and_then(|e| e.terminal.as_ref())
@@ -176,8 +187,11 @@ impl AiPanel {
         RunInfo {
             login: redact(&login),
             account,
-            path: switch.map(|s| redact(&s.strategy_display)),
-            local_bg: !pty && exec.is_some_and(|e| e.connection_id.is_none()),
+            path: local_cwd
+                .map(|cwd| redact(&cwd.path.to_string_lossy()))
+                .or_else(|| switch.map(|s| redact(&s.strategy_display))),
+            local_bg: local_cwd.is_some(),
+            cwd_fallback: local_cwd.is_some_and(|cwd| cwd.fallback),
             pty,
             approved,
             read_only,

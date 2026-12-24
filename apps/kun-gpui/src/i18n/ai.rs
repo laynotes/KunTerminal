@@ -85,18 +85,36 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "只读问答不调用执行工具。" => "Read-only Q&A does not run tools.",
         "当前通道或权限不支持切换用户，命令未执行。" => "The current channel or policy does not allow switching users. The command was not run.",
         "无法隔离 Codex 的本地工具，请检查 CLI 版本或切换模型。" => "Could not isolate Codex tools. Check your CLI version or choose another model.",
-        "内置工具在当前终端执行命令，沿用终端用户和工作目录。" => "Built-in tools run commands in the current terminal with its user and working directory.",
+        "命令在当前终端的子 Shell 中执行，目录和环境变量的更改仅对本次命令生效。" => {
+            "Commands run in a child shell in the current terminal. Directory and environment changes last for one command."
+        }
+        "前台 CMD 仅支持单行命令，请分步执行。" => {
+            "Foreground CMD supports one line per command. Run each step separately."
+        }
         "内置命令在独立的后台本地进程中执行，不写入当前终端，仅支持执行命令。" => {
             "Built-in commands run in a separate local background process without writing to the current terminal; only shell commands are supported."
         }
         "此工具需要已保存的 SSH 连接；本地后台通道仅支持执行命令。" => {
             "This tool requires a saved SSH connection; the local background channel only runs shell commands."
         }
+        "此工具需要已保存的 SSH 连接；当前终端通道仅支持执行命令。" => {
+            "This tool requires a saved SSH connection; the current terminal channel only runs shell commands."
+        }
         "后台本地" => "Background local",
+        "执行目录" => "Working directory",
+        "终端目录不可用，使用默认目录" => "Terminal directory unavailable, using the default directory",
+        "当前通道没有可用的执行目标，仅支持问答。" => {
+            "No target is available on this channel. Only Q&A is available for now."
+        }
+        "后台本地通道" => "Background local",
         "后台本地通道（推荐）" => "Background local (recommended)",
         "在隐藏的后台本地进程执行命令，不占用也不污染当前终端" => {
             "Run commands in a hidden background process without touching or polluting the current terminal"
         }
+        "已取消执行。" => "Execution cancelled.",
+        "后台命令启动失败" => "Failed to start background command",
+        "后台命令等待失败" => "Failed while waiting for background command",
+        "后台命令执行超时，已终止。" => "Background command timed out and was terminated.",
         "内置工具通过独立的 SSH/SFTP 通道执行，无需开启 MCP 服务。" => "Built-in tools use a separate SSH/SFTP connection. The MCP service is optional.",
         "本地 CLI 生成回答和工具请求。KunTerminal 按 AI 面板的权限和通道执行，无需配置 MCP。" => "The local CLI writes replies and proposes tool calls. KunTerminal runs them under the policy and channel in the AI panel. No MCP setup is required.",
         "代码片段已附加，点击附件可预览。" => {
@@ -366,8 +384,8 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
             "Run commands, read/write files, and escalate privileges without polluting your terminal"
         }
         "当前前台终端通道（PTY）" => "Current foreground terminal (PTY)",
-        "复用当前终端目录与环境变量，命令直接在终端可见" => {
-            "Reuse current directory and environment directly in the live terminal"
+        "在当前终端显示命令和输出，每条命令独立执行" => {
+            "Run each command separately and show its output in the current terminal"
         }
         "内置工具与执行通道" => "Built-in tools and execution channel",
         "允许请求已保存的自主提权动作" => "Allow saved switch-user escalation",

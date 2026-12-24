@@ -392,14 +392,24 @@ impl AiPanel {
         // Permission-only capsule (no channel suffix, per approved v3 prototype)
         let cur_policy = state.policy_mode;
         let cur_channel = state.channel;
-        let is_local = self.host.connection_id.is_none();
+        let is_local = self.host.is_local_terminal();
+        let target_available = (cur_channel == AiExecutionChannel::BackgroundSsh
+            && self.host.connection_id.is_some())
+            || self.focused_pane_entity().is_some_and(|pane| {
+                let view = pane.read(cx);
+                view.status == super::TerminalSessionStatus::Active
+                    && !view.session_id.is_empty()
+                    && view.connection_id == self.host.connection_id
+            });
         let cur_priv = state.allow_privilege_escalation;
         let cur_prod_guard = state.production_guard;
         let mode_label = permission_capsule_label(cur_policy);
         let route_hint = if cur_policy == AiPolicyMode::ReadOnly {
             tr("只读问答不调用执行工具。")
+        } else if !target_available {
+            tr("当前通道没有可用的执行目标，仅支持问答。")
         } else if cur_channel == AiExecutionChannel::ForegroundPty {
-            tr("内置工具在当前终端执行命令，沿用终端用户和工作目录。")
+            tr("命令在当前终端的子 Shell 中执行，目录和环境变量的更改仅对本次命令生效。")
         } else if is_local {
             tr("内置命令在独立的后台本地进程中执行，不写入当前终端，仅支持执行命令。")
         } else {
@@ -408,7 +418,7 @@ impl AiPanel {
         let mode_tooltip = format!(
             "{} · {}（{}）\n{route_hint}",
             policy_short_label(cur_policy),
-            channel_short_label(cur_channel),
+            channel_short_label(cur_channel, is_local),
             tr("点击调整")
         );
         let is_open = cur_policy == AiPolicyMode::Open;
@@ -584,7 +594,7 @@ impl AiPanel {
                                     (
                                         AiExecutionChannel::ForegroundPty,
                                         tr("当前前台终端通道（PTY）"),
-                                        tr("复用当前终端目录与环境变量，命令直接在终端可见"),
+                                        tr("在当前终端显示命令和输出，每条命令独立执行"),
                                     ),
                                 ]
                                 .into_iter()
@@ -1160,8 +1170,9 @@ fn policy_short_label(mode: AiPolicyMode) -> &'static str {
     }
 }
 
-fn channel_short_label(ch: AiExecutionChannel) -> &'static str {
+fn channel_short_label(ch: AiExecutionChannel, is_local: bool) -> &'static str {
     match ch {
+        AiExecutionChannel::BackgroundSsh if is_local => tr("后台本地通道"),
         AiExecutionChannel::BackgroundSsh => tr("后台 SSH 通道"),
         AiExecutionChannel::ForegroundPty => tr("当前终端通道"),
     }

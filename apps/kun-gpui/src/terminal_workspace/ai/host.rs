@@ -38,6 +38,10 @@ pub(crate) struct AiHost {
 }
 
 impl AiHost {
+    pub(super) fn is_local_terminal(&self) -> bool {
+        !self.ide && self.connection_id.is_none() && self.pane.is_some()
+    }
+
     pub(super) fn matches_session(&self, session_id: &str, cx: &App) -> bool {
         self.pane
             .as_ref()

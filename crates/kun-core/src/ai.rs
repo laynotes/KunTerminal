@@ -1,7 +1,10 @@
 mod local_cli;
 mod local_exec;
 mod progress;
-pub use local_exec::{local_default_cwd, local_username, start_execute_local_command};
+pub use local_exec::{
+    local_default_cwd, local_reported_cwd, local_username, powershell_command_script,
+    start_execute_local_command, strip_ansi,
+};
 pub use progress::AiCommandProgress;
 pub use tools::start_execute_tool_with_progress;
 mod response;
