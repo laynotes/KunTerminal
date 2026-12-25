@@ -315,7 +315,7 @@ pub fn render_settings_view(
                                     ))
                                     .into_any_element(),
                                 SettingsTab::Ai | SettingsTab::Diagnostics => unreachable!(),
-                                SettingsTab::Mcp => mcp::render(theme, app, cx),
+                                SettingsTab::Mcp => mcp::render(theme, preferences, app, cx),
                                 SettingsTab::About => div()
                                     .flex()
                                     .flex_col()

@@ -1,0 +1,1481 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>KunTerminal · MCP 第一批（P1）交互原型</title>
+<style>
+html, body {
+  margin: 0;
+  padding: 0;
+  background: light-dark(#e9edf4, #0d1118);
+  padding: clamp(12px, 2.5vw, 28px);
+}
+#kt-p1 {
+  --bg: light-dark(#f2f4f8, #131720);
+  --surface: light-dark(#ffffff, #1b212c);
+  --soft: light-dark(#f6f8fc, #222a37);
+  --rail: light-dark(#eef2f8, #171c26);
+  --ink: light-dark(#1e2a3c, #e4ebf7);
+  --sub: light-dark(#5b6980, #99aac4);
+  --stroke: light-dark(#d4dce7, #333f53);
+  --line: light-dark(#e5eaf2, #293345);
+  --brand: light-dark(#244db3, #79a7ff);
+  --brand-fg: #ffffff;
+  --brand-soft: light-dark(#eaf1ff, #1f3358);
+  --brand-line: light-dark(#bfd3fb, #3b5a96);
+  --green: light-dark(#097a5a, #5be0b5);
+  --green-soft: light-dark(#e2f8ef, #16372d);
+  --amber: light-dark(#b45d06, #ffc06e);
+  --amber-solid: #e07b18;
+  --amber-soft: light-dark(#fff3df, #3d2b15);
+  --red: light-dark(#bf3339, #ff8f93);
+  --red-soft: light-dark(#fdeeee, #3c1f24);
+  --mono: "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --rad: 11px;
+  color: var(--ink);
+  font: 13px/1.5 var(--sans);
+  font-variant-numeric: tabular-nums;
+  max-width: 1120px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#kt-p1 * { box-sizing: border-box; }
+#kt-p1 [hidden] { display: none !important; }
+#kt-p1 button, #kt-p1 input, #kt-p1 select { font: inherit; color: inherit; margin: 0; }
+#kt-p1 code, #kt-p1 pre { font-family: var(--mono); }
+#kt-p1 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+#kt-p1 button {
+  cursor: pointer;
+  border: 1px solid var(--stroke);
+  background: var(--surface);
+  border-radius: 7px;
+  padding: 5px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color .14s, background .14s, color .14s;
+}
+#kt-p1 button:hover:not(:disabled) { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
+#kt-p1 button:disabled { opacity: .42; cursor: default; }
+#kt-p1 button.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-fg); }
+#kt-p1 button.primary:hover:not(:disabled) { filter: brightness(1.07); background: var(--brand); color: var(--brand-fg); }
+#kt-p1 button.danger { background: var(--red-soft); border-color: light-dark(#efc1c3, #6d333a); color: var(--red); }
+#kt-p1 button.danger:hover:not(:disabled) { border-color: var(--red); background: var(--red-soft); color: var(--red); }
+#kt-p1 button.ghost { border-color: transparent; background: transparent; color: var(--sub); }
+#kt-p1 button.ghost:hover:not(:disabled) { background: var(--soft); color: var(--ink); border-color: transparent; }
+#kt-p1 input[type="text"], #kt-p1 input[type="number"], #kt-p1 select {
+  background: var(--surface);
+  border: 1px solid var(--stroke);
+  border-radius: 7px;
+  padding: 5px 9px;
+  font-size: 12px;
+  min-height: 30px;
+  outline: none;
+}
+#kt-p1 input:focus, #kt-p1 select:focus { border-color: var(--brand); }
+
+.b {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 7px; border-radius: 99px; font-size: 10.5px; font-weight: 600;
+  line-height: 17px; white-space: nowrap;
+}
+.b.blue { background: var(--brand-soft); color: var(--brand); }
+.b.green { background: var(--green-soft); color: var(--green); }
+.b.amber { background: var(--amber-soft); color: var(--amber); }
+.b.red { background: var(--red-soft); color: var(--red); }
+.b.muted { background: var(--soft); color: var(--sub); border: 1px solid var(--line); }
+
+/* External Prototype Simulator Strip */
+.sim-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px dashed var(--stroke);
+  border-radius: 9px;
+}
+.sim-label { font-size: 11.5px; color: var(--sub); display: flex; align-items: center; gap: 6px; }
+.sim-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sim-btns button { padding: 3px 8px !important; font-size: 11px !important; }
+
+/* KunTerminal Window */
+.kt-win {
+  background: var(--bg);
+  border: 1px solid var(--stroke);
+  border-radius: var(--rad);
+  overflow: hidden;
+  position: relative;
+  box-shadow: 0 18px 48px #0000001e;
+}
+.kt-titlebar {
+  height: 38px;
+  padding: 0 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: 70px 1fr 70px;
+  align-items: center;
+}
+.lights { display: flex; gap: 7px; }
+.lights i { width: 11px; height: 11px; border-radius: 50%; display: block; background: #ff6059; }
+.lights i:nth-child(2) { background: #ffbd43; }
+.lights i:nth-child(3) { background: #2bc840; }
+.kt-title-text { text-align: center; font-size: 12px; font-weight: 600; color: var(--sub); }
+
+.kt-body {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  min-height: 600px;
+  position: relative;
+}
+
+/* 56px Sidebar */
+.rail {
+  width: 56px;
+  background: var(--rail);
+  border-right: 1px solid var(--line);
+  padding: 12px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+  z-index: 10;
+}
+.rail-top {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.rail-bottom {
+  margin-top: auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.rail-btn {
+  width: 40px !important;
+  height: 40px !important;
+  padding: 0 !important;
+  border-radius: 8px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--sub) !important;
+  position: relative;
+}
+.rail-btn:hover:not(:disabled) {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  border-color: var(--line) !important;
+}
+.rail-btn.active {
+  background: var(--brand-soft) !important;
+  color: var(--brand) !important;
+}
+.rail-btn.active::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--brand);
+}
+.icon-dot {
+  position: absolute; top: 6px; right: 6px;
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--green); box-shadow: 0 0 0 2px var(--rail);
+}
+.icon-dot.blue { background: var(--brand); }
+.icon-count {
+  position: absolute; top: 2px; right: 2px;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 99px; background: var(--amber-solid); color: #fff;
+  font-size: 10px; font-weight: 700; line-height: 16px; text-align: center;
+  box-shadow: 0 0 0 2px var(--rail);
+  animation: pulse 1.6s infinite;
+}
+.mcp-rail-btn.pop-open {
+  background: var(--brand-soft) !important;
+  border-color: var(--brand-line) !important;
+  color: var(--brand) !important;
+}
+.mcp-rail-btn.has-queue {
+  background: var(--amber-soft) !important;
+  border-color: light-dark(#f1ca93, #6d4c22) !important;
+  color: var(--amber) !important;
+}
+@keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.1); } }
+
+/* Sidebar Popover */
+.mcp-popover {
+  position: absolute;
+  left: 64px;
+  bottom: 16px;
+  width: min(368px, calc(100% - 76px));
+  background: var(--surface);
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  box-shadow: 0 16px 40px #0000002e;
+  z-index: 30;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pop-box {
+  background: var(--soft); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+}
+.pop-q-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px; border-radius: 6px;
+  background: var(--surface); border: 1px solid var(--line); cursor: pointer;
+}
+.pop-q-row:hover { border-color: var(--brand); }
+
+/* Clean Terminal Workspace */
+.term-workspace {
+  display: flex; flex-direction: column; min-width: 0;
+  background: #0e141f; color: #dce6f7;
+}
+.term-tabbar {
+  height: 36px; background: #161d2b; border-bottom: 1px solid #242f43;
+  display: flex; align-items: flex-end; padding: 0 10px; gap: 4px;
+}
+.term-tab {
+  height: 30px; padding: 0 12px !important;
+  border-radius: 7px 7px 0 0 !important;
+  border: 1px solid transparent !important; border-bottom: 0 !important;
+  background: transparent !important; color: #8ea1c0 !important; font-size: 12px !important;
+}
+.term-tab.active {
+  background: #0e141f !important; color: #eaf1ff !important; border-color: #263248 !important;
+}
+.term-tab-dot { width: 6px; height: 6px; border-radius: 50%; background: #4cd8a7; display: inline-block; }
+.term-canvas {
+  flex: 1; padding: 16px 18px; font: 12.5px/1.7 var(--mono);
+  display: flex; flex-direction: column; gap: 3px;
+}
+.t-prompt { color: #5ee0b5; }
+.t-dim { color: #8da2c6; }
+
+/* Settings Shell */
+.settings-wrap { display: flex; flex-direction: column; min-width: 0; }
+.settings-hdr {
+  height: 40px; padding: 0 16px; background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600;
+}
+.settings-hdr svg { width: 15px; height: 15px; color: var(--brand); }
+.settings-grid { flex: 1; display: grid; grid-template-columns: 184px minmax(0, 1fr); }
+@media (max-width: 760px) {
+  .settings-grid { grid-template-columns: 1fr; }
+  .settings-aside { border-right: 0 !important; border-bottom: 1px solid var(--line); flex-direction: row !important; overflow-x: auto; padding: 8px !important; }
+  .s-nav small { display: none; }
+}
+.settings-aside {
+  background: var(--soft); border-right: 1px solid var(--line);
+  padding: 10px 8px; display: flex; flex-direction: column; gap: 2px;
+}
+.s-nav {
+  width: 100%; border: 0 !important; background: transparent !important;
+  justify-content: flex-start !important; flex-direction: column;
+  align-items: flex-start !important; gap: 1px !important;
+  padding: 7px 10px !important; border-radius: 7px !important;
+  color: var(--sub) !important; text-align: left;
+}
+.s-nav.passive { opacity: .44; cursor: default; pointer-events: none; }
+.s-nav:not(.passive):hover { background: light-dark(#e8edf6, #293345) !important; color: var(--ink) !important; }
+.s-nav.active { background: var(--brand-soft) !important; color: var(--brand) !important; font-weight: 600; }
+.s-nav small { font-size: 10.5px; color: var(--sub); font-weight: 400; }
+.s-nav.active small { color: var(--brand); opacity: .82; }
+
+/* Panes & Cards */
+.pane { padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.pane-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pane-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.pane-head p { margin: 2px 0 0; font-size: 12px; color: var(--sub); }
+
+.card {
+  background: var(--surface); border: 1px solid var(--stroke); border-radius: 9px;
+  padding: 13px 15px; display: flex; flex-direction: column; gap: 10px;
+}
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.card-title { font-size: 13px; font-weight: 650; display: flex; align-items: center; gap: 6px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.row-info { flex: 1; min-width: 180px; }
+.row-label { font-size: 12.5px; font-weight: 500; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.hint { font-size: 11.5px; color: var(--sub); line-height: 1.5; margin-top: 2px; }
+.sep { height: 1px; background: var(--line); }
+.inline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.sw {
+  position: relative; width: 34px; height: 20px; border-radius: 99px !important;
+  background: light-dark(#c6cfdd, #3d4a60) !important;
+  border: 0 !important; padding: 0 !important; flex: none;
+}
+.sw::after {
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 16px; height: 16px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 2px #0003; transition: transform .14s;
+}
+.sw[aria-checked="true"] { background: var(--brand) !important; }
+.sw[aria-checked="true"]::after { transform: translateX(14px); }
+
+.subpanel {
+  background: var(--soft); border: 1px solid var(--line); border-radius: 8px;
+  padding: 11px 12px; display: flex; flex-direction: column; gap: 10px;
+}
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 680px) { .grid2 { grid-template-columns: 1fr; } }
+.field { display: flex; flex-direction: column; gap: 4px; }
+.field label { font-size: 11.5px; color: var(--sub); font-weight: 500; }
+
+.alert {
+  padding: 9px 11px; border-radius: 7px; font-size: 11.5px; line-height: 1.5;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.alert.amber { background: var(--amber-soft); color: var(--amber); border: 1px solid light-dark(#f1d09f, #5e4421); }
+.alert.red { background: var(--red-soft); color: var(--red); border: 1px solid light-dark(#f0bec0, #693138); }
+
+.seg {
+  display: inline-flex; background: var(--soft); border: 1px solid var(--line);
+  border-radius: 7px; padding: 2px; gap: 2px; flex-wrap: wrap;
+}
+.seg button {
+  border: 0 !important; background: transparent !important; color: var(--sub) !important;
+  padding: 4px 9px !important; border-radius: 5px !important; font-size: 11.5px !important;
+}
+.seg button.active {
+  background: var(--surface) !important; color: var(--brand) !important;
+  font-weight: 600; box-shadow: 0 1px 2px #0001;
+}
+
+.codebox {
+  background: light-dark(#f5f7fb, #11161f); border: 1px solid var(--line);
+  border-radius: 8px; overflow: hidden;
+}
+.codebar {
+  padding: 6px 10px; background: var(--soft); border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.codebox pre { margin: 0; padding: 10px 12px; font-size: 11.5px; line-height: 1.55; overflow-x: auto; white-space: pre; }
+
+.list { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.lrow {
+  padding: 9px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: var(--surface); flex-wrap: wrap;
+}
+.lrow + .lrow { border-top: 1px solid var(--line); }
+.bar-wrap { width: 100%; display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+.bar { flex: 1; height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--brand); border-radius: 99px; transition: width .25s; }
+
+.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+.tbl th, .tbl td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.tbl th { font-size: 11px; color: var(--sub); font-weight: 600; background: var(--soft); }
+.tbl tr:last-child td { border-bottom: 0; }
+
+/* Approval Modal */
+.modal-backdrop {
+  position: absolute; inset: 0; background: #0b122066; backdrop-filter: blur(2px);
+  z-index: 40; display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.modal {
+  width: min(560px, 100%); max-height: 92%; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--stroke); border-radius: 12px;
+  box-shadow: 0 24px 60px #00000044; display: flex; flex-direction: column;
+}
+.modal-head {
+  padding: 12px 16px; border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.modal-head h3 { margin: 0; font-size: 14px; font-weight: 650; display: flex; align-items: center; gap: 7px; }
+.q-strip {
+  padding: 8px 16px; background: var(--soft); border-bottom: 1px solid var(--line);
+  display: flex; gap: 6px; overflow-x: auto;
+}
+.q-chip {
+  padding: 5px 9px !important; border-radius: 7px !important;
+  background: var(--surface) !important; border: 1px solid var(--line) !important;
+  flex-direction: column; align-items: flex-start !important; gap: 1px !important;
+  min-width: 142px; text-align: left;
+}
+.q-chip.active { border-color: var(--brand) !important; background: var(--brand-soft) !important; }
+.modal-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.m-label { font-size: 11px; color: var(--sub); margin-bottom: 3px; }
+.m-val {
+  background: var(--soft); border: 1px solid var(--line); border-radius: 6px;
+  padding: 7px 10px; font: 12px/1.55 var(--mono); word-break: break-all;
+}
+.modal-foot {
+  padding: 11px 16px; border-top: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+
+/* External Protocol Log */
+.wire-card {
+  background: light-dark(#151c29, #0d121b); color: #dce6f7;
+  border: 1px solid light-dark(#29344a, #263144); border-radius: 9px; overflow: hidden;
+}
+.wire-head {
+  padding: 7px 12px; display: flex; align-items: center; justify-content: space-between;
+  font-size: 11.5px; color: #9db4da; cursor: pointer;
+}
+.wire-body {
+  border-top: 1px solid #243046; padding: 8px 12px; max-height: 145px; overflow-y: auto;
+  font: 11px/1.55 var(--mono); display: flex; flex-direction: column; gap: 5px;
+}
+.w-ev { padding: 4px 8px; border-radius: 5px; background: #1c2638; border-left: 3px solid #5e90f5; }
+.w-ev.ok { border-left-color: #4bd8a9; }
+.w-ev.warn { border-left-color: #f6b65e; }
+.w-ev.err { border-left-color: #f2747a; }
+
+.toast {
+  position: fixed; bottom: 14px; right: 14px; z-index: 60;
+  background: light-dark(#1c2638, #e6edf9); color: light-dark(#ffffff, #141a24);
+  padding: 8px 13px; border-radius: 8px; font-size: 12px; font-weight: 500;
+  box-shadow: 0 8px 24px #0003; opacity: 0; pointer-events: none;
+  transform: translateY(6px); transition: opacity .16s, transform .16s;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+.toast.err { background: var(--red); color: #fff; }
+</style>
+</head>
+<body>
+<div id="kt-p1">
+  <!-- External Simulator Strip -->
+  <div class="sim-strip">
+    <div class="sim-label">
+      <span class="b blue">P1 原型演练条</span>
+      <span>侧栏 MCP 图标严格仅在「已开启 且 有客户端连接（或待审批）」时显示；端口冲突仅 Toast + 设置页红条</span>
+    </div>
+    <div class="sim-btns">
+      <button id="sim-connect">模拟客户端接入</button>
+      <button id="sim-disconnect">断开全部客户端</button>
+      <button id="sim-burst" class="primary">模拟并发 2 条审批</button>
+      <button id="sim-progress">模拟文件传输进度</button>
+      <button id="sim-origin" class="danger">恶意 Origin (403)</button>
+      <button id="sim-token" class="danger">无效 Token (401)</button>
+      <button id="sim-conflict">端口冲突</button>
+    </div>
+  </div>
+
+  <!-- KunTerminal Desktop Window -->
+  <div class="kt-win">
+    <div class="kt-titlebar">
+      <div class="lights"><i></i><i></i><i></i></div>
+      <div class="kt-title-text">KunTerminal</div>
+      <div></div>
+    </div>
+
+    <div class="kt-body">
+      <nav class="rail" aria-label="主导航栏">
+        <div class="rail-top">
+          <button class="rail-btn" data-main="connections" title="连接管理">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>
+          </button>
+          <button class="rail-btn active" data-main="terminal" title="终端工作台">
+            <svg viewBox="0 0 24 24"><path d="m4 6 6 6-6 6M12 18h8"/></svg>
+            <span class="icon-dot" title="活跃终端会话"></span>
+          </button>
+          <button class="rail-btn" data-main="sftp" title="SFTP 文件管理">
+            <svg viewBox="0 0 24 24"><path d="M8 7h12m0 0-4-4m4 4-4 4M16 17H4m0 0 4 4m-4-4 4-4"/></svg>
+          </button>
+          <button class="rail-btn" data-main="settings" title="系统设置">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></svg>
+          </button>
+        </div>
+
+        <div class="rail-bottom">
+          <!-- Shown ONLY when mcpEnabled && (clients.length > 0 || queue.length > 0) -->
+          <button id="mcp-rail-btn" class="rail-btn mcp-rail-btn" title="MCP 活跃状态与审批队列" aria-expanded="false">
+            <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            <span id="mcp-rail-badge" class="icon-dot"></span>
+          </button>
+          <button class="rail-btn" id="btn-quick-open" title="快捷打开 (⌘K)">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </button>
+          <button class="rail-btn" id="btn-theme-hint" title="浅色 / 深色主题">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
+        </div>
+      </nav>
+
+      <!-- Sidebar MCP Popover -->
+      <div id="mcp-popover" class="mcp-popover" hidden>
+        <div class="row">
+          <strong style="font-size:13px">MCP 活跃连接</strong>
+          <span class="b green" id="pop-status">HTTP + stdio</span>
+        </div>
+
+        <div class="pop-box">
+          <div class="row" style="gap:6px">
+            <span style="font-size:11.5px;color:var(--sub)">Streamable HTTP</span>
+            <div class="inline">
+              <code id="pop-url" style="font-size:11px">http://127.0.0.1:39178/mcp</code>
+              <button id="pop-copy-url" style="padding:2px 6px;font-size:10.5px">复制</button>
+            </div>
+          </div>
+          <div class="row" style="gap:6px">
+            <span style="font-size:11.5px;color:var(--sub)">在线客户端 / 槽位</span>
+            <span id="pop-clients" style="font-size:11.5px;font-weight:600">2 客户端 · 2 / 16</span>
+          </div>
+        </div>
+
+        <div id="pop-prog-box" class="pop-box" hidden>
+          <div class="row">
+            <span style="font-size:11.5px;font-weight:600" id="pop-prog-title">download_file</span>
+            <span style="font-size:11px;color:var(--brand)" id="pop-prog-pct">40%</span>
+          </div>
+          <div class="bar"><i id="pop-prog-bar" style="width:40%"></i></div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:5px">
+          <div class="row">
+            <span style="font-size:11.5px;font-weight:600">待审批队列</span>
+            <span class="b amber" id="pop-q-count">2</span>
+          </div>
+          <div id="pop-q-list" style="display:flex;flex-direction:column;gap:5px"></div>
+        </div>
+
+        <div class="inline" style="justify-content:space-between;padding-top:6px;border-top:1px solid var(--line)">
+          <button id="pop-go-settings">MCP 服务设置</button>
+          <button id="pop-go-logs">调用日志</button>
+        </div>
+      </div>
+
+      <!-- VIEW 1: PURE TERMINAL WORKSPACE -->
+      <section id="view-terminal" class="term-workspace">
+        <div class="term-tabbar">
+          <button class="term-tab active"><span class="term-tab-dot"></span> 预发布网关 (10.0.4.20)</button>
+          <button class="term-tab"><span class="term-tab-dot"></span> 生产网关 (10.0.4.22)</button>
+        </div>
+        <div class="term-canvas">
+          <div class="t-dim">Last login: Fri Dec 25 09:38:14 2026 from 10.0.1.12</div>
+          <div><span class="t-prompt">ops@staging-gw:~$</span> tail -n 6 /var/log/nginx/error.log</div>
+          <div class="t-dim">2026/12/25 09:41:12 [warn] 2811#0: *482 upstream timed out (110: Connection timed out)</div>
+          <div class="t-dim">2026/12/25 09:41:19 [notice] 2811#0: signal 1 (SIGHUP) received from 2809, reconfiguring</div>
+          <div class="t-dim">2026/12/25 09:41:19 [notice] 2811#0: using the "epoll" event method</div>
+          <div><span class="t-prompt">ops@staging-gw:~$</span> systemctl status nginx --no-pager -l | head -n 4</div>
+          <div class="t-dim">● nginx.service - A high performance web server and a reverse proxy server</div>
+          <div class="t-dim">     Loaded: loaded (/lib/systemd/system/nginx.service; enabled)</div>
+          <div class="t-dim">     Active: <span style="color:#5ee0b5">active (running)</span> since Thu 2026-12-24 20:10:02 CST</div>
+          <div><span class="t-prompt">ops@staging-gw:~$</span> <span style="opacity:.7">_</span></div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: CONNECTIONS -->
+      <section id="view-connections" class="pane" hidden>
+        <div class="pane-head">
+          <div>
+            <h2>连接管理</h2>
+            <p>保持现有「MCP 访问」列与操作不变；撤销授权时立即作废该服务器在审批队列中的请求。</p>
+          </div>
+        </div>
+        <div class="card" style="padding:0;overflow:hidden">
+          <table class="tbl">
+            <thead>
+              <tr><th>名称</th><th>SSH 目标</th><th>环境</th><th>MCP 访问</th><th>快速切换</th></tr>
+            </thead>
+            <tbody id="conns-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- VIEW 3: SFTP -->
+      <section id="view-sftp" class="pane" hidden>
+        <div class="pane-head">
+          <div>
+            <h2>SFTP 文件管理</h2>
+            <p>业务页面零侵入，无额外 MCP 按钮。</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="hint">当前目录：<code>/srv/app/releases</code></div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: SETTINGS -->
+      <section id="view-settings" class="settings-wrap" hidden>
+        <div class="settings-hdr">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></svg>
+          <span>系统设置</span>
+        </div>
+        <div class="settings-grid">
+          <aside class="settings-aside">
+            <button class="s-nav passive"><span>基础设置</span><small>主题、语言与会话服务</small></button>
+            <button class="s-nav passive"><span>终端设置</span><small>字号与字体</small></button>
+            <button class="s-nav passive"><span>快捷操作</span><small>命令历史与快捷键</small></button>
+            <button class="s-nav passive"><span>AI 设置</span><small>API 提供商与本地 CLI</small></button>
+            <button class="s-nav active" data-stab="mcp"><span>MCP 服务</span><small>HTTP / stdio、客户端与访问</small></button>
+            <button class="s-nav" data-stab="diagnostics"><span>诊断中心</span><small>MCP 调用日志</small></button>
+            <button class="s-nav passive"><span>关于与更新</span><small>版本、更新与运行模式</small></button>
+          </aside>
+
+          <!-- Settings -> MCP -->
+          <div id="stab-mcp" class="pane">
+            <div id="port-conflict-alert" class="alert red" hidden>
+              <div><b>Streamable HTTP 启动失败（ADDR_IN_USE）：</b>端口 <code id="err-port">39178</code> 已被占用，<code>stdio</code> 通道不受影响。</div>
+              <button id="btn-fix-port" class="danger">切换到可用端口</button>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title">MCP 服务</div>
+                <div class="inline">
+                  <span class="b green" id="card-status-badge">运行中 · HTTP + stdio</span>
+                  <button class="sw" id="sw-mcp" role="switch" aria-checked="true" aria-label="允许 AI 客户端接入"></button>
+                </div>
+              </div>
+              <div class="hint" style="margin-top:-4px">仅在服务已开启且有客户端连入（或存在待审批请求）时，左下角侧栏会显示 MCP 状态图标。</div>
+
+              <div class="sep"></div>
+
+              <div class="row">
+                <div class="row-info">
+                  <div class="row-label">stdio 本机桥接 <span class="b muted">现有保留</span></div>
+                  <div class="hint">通过 <code>KunTerminal --mcp-stdio</code> 与 <code>run/mcp.json</code> 接入。</div>
+                </div>
+                <button class="sw" id="sw-stdio" role="switch" aria-checked="true"></button>
+              </div>
+
+              <div class="sep"></div>
+
+              <div class="row">
+                <div class="row-info">
+                  <div class="row-label">Streamable HTTP <span class="b blue">P1 新增</span> <span class="b green">推荐</span></div>
+                  <div class="hint">由桌面端提供 <code>/mcp</code> 端点（JSON + SSE 流），支持 Web/容器/WSL 客户端且不阻塞 Windows 更新。</div>
+                </div>
+                <button class="sw" id="sw-http" role="switch" aria-checked="true"></button>
+              </div>
+
+              <div id="http-panel" class="subpanel">
+                <div class="grid2">
+                  <div class="field">
+                    <label for="bind-select">监听地址</label>
+                    <select id="bind-select">
+                      <option value="127.0.0.1">127.0.0.1（仅本机 · 推荐）</option>
+                      <option value="0.0.0.0">0.0.0.0（局域网 / WSL）</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="port-input">监听端口</label>
+                    <div class="inline">
+                      <input id="port-input" type="number" value="39178" min="1024" max="65535" style="width:94px">
+                      <code id="endpoint-text" style="font-size:11.5px;color:var(--brand)">http://127.0.0.1:39178/mcp</code>
+                      <button id="btn-copy-url">复制</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="lan-alert" class="alert amber" hidden>
+                  <div><b>局域网暴露提示：</b>监听 <code>0.0.0.0</code> 后同网段持 Token 设备可发起调用，建议配合防火墙/反代 TLS 并将敏感主机设为「严格」。</div>
+                </div>
+
+                <div class="sep"></div>
+
+                <div class="row">
+                  <div class="row-info">
+                    <div class="row-label">Bearer Token 鉴权 <span class="b blue">强制</span></div>
+                    <div class="inline" style="margin-top:5px">
+                      <code id="token-box" style="padding:4px 8px;border-radius:6px;background:var(--surface);border:1px solid var(--stroke);font-size:11.5px"></code>
+                      <button id="btn-reveal">显示</button>
+                      <button id="btn-copy-tok">复制</button>
+                      <button id="btn-rotate" class="danger">轮换 Token</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="sep"></div>
+
+                <div class="row">
+                  <div class="row-info">
+                    <div class="row-label">严格 Origin / Host 校验</div>
+                    <div class="hint">拦截带非白名单 <code>Origin</code> 的跨站/DNS Rebinding 请求（返回 403 并记入日志）。</div>
+                  </div>
+                  <button class="sw" id="sw-origin" role="switch" aria-checked="true"></button>
+                </div>
+                <div id="origin-wl-box" class="inline">
+                  <input id="origin-input" type="text" placeholder="可选白名单 Origin，如 http://localhost:3000" style="flex:1;min-width:200px">
+                  <button id="btn-add-origin">添加</button>
+                  <span id="origin-tags" class="inline"></span>
+                </div>
+
+                <div class="sep"></div>
+
+                <div class="row">
+                  <div class="row-info">
+                    <div class="row-label">SSE 进度通知（<code>notifications/progress</code>）</div>
+                    <div class="hint">大文件传输、长命令及审批排队期间定时推送进度与排队位次，防止客户端超时。</div>
+                  </div>
+                  <button class="sw" id="sw-progress" role="switch" aria-checked="true"></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title">已连接客户端 <span class="b blue">P1 新增</span></div>
+                <span class="hint" style="margin:0">槽位：<b id="slots-text">2 / 16</b></span>
+              </div>
+              <div class="list" id="clients-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title">客户端配置</div>
+                <div class="seg" id="cfg-mode-seg">
+                  <button class="active" data-mode="http">Streamable HTTP</button>
+                  <button data-mode="stdio">stdio</button>
+                </div>
+              </div>
+              <div class="codebox">
+                <div class="codebar">
+                  <div class="seg" id="cfg-tpl-seg">
+                    <button class="active" data-tpl="claude">Claude / Cursor (JSON)</button>
+                    <button data-tpl="codex">Codex (TOML)</button>
+                    <button data-tpl="curl">curl 自检</button>
+                  </div>
+                  <div class="inline">
+                    <label id="inline-tok-wrap" style="font-size:11px;color:var(--sub);display:inline-flex;align-items:center;gap:4px">
+                      <input type="checkbox" id="chk-inline-token"> 内联明文 Token
+                    </label>
+                    <button id="btn-copy-cfg" class="primary">复制配置</button>
+                  </div>
+                </div>
+                <pre id="cfg-pre"></pre>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title">访问控制与调用日志 <span class="b muted">沿用现有</span></div>
+                <button id="btn-open-logs">查看 MCP 调用日志 →</button>
+              </div>
+              <div class="row">
+                <div class="row-info">
+                  <div class="row-label">全局默认模式</div>
+                  <div class="hint">单台服务器的独立模式仍在「连接管理 → MCP 访问」中配置。</div>
+                </div>
+                <div class="seg" id="policy-seg">
+                  <button data-pol="strict">严格</button>
+                  <button class="active" data-pol="standard">标准（默认）</button>
+                  <button data-pol="open">放开</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Settings -> Diagnostics -> MCP Logs -->
+          <div id="stab-diagnostics" class="pane" hidden>
+            <div class="pane-head">
+              <div>
+                <h2>诊断中心 / MCP 调用日志</h2>
+                <p>P1 新增「传输通道」「排队耗时」和 HTTP 安全拦截（401 / 403）记录。</p>
+              </div>
+              <div class="inline">
+                <select id="log-filter">
+                  <option value="all">全部通道</option>
+                  <option value="HTTP">仅 Streamable HTTP</option>
+                  <option value="stdio">仅 stdio</option>
+                </select>
+                <button id="btn-back-mcp">返回 MCP 服务</button>
+              </div>
+            </div>
+            <div class="card" style="padding:0;overflow:hidden">
+              <table class="tbl">
+                <thead>
+                  <tr><th>时间</th><th>传输 / 客户端</th><th>服务器</th><th>工具 / 拦截点</th><th>排队 / 耗时</th><th>状态</th></tr>
+                </thead>
+                <tbody id="logs-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Approval Queue Modal -->
+    <div id="approval-modal" class="modal-backdrop" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title">
+        <div class="modal-head">
+          <h3 id="m-title">MCP 审批队列</h3>
+          <div class="inline">
+            <span class="b amber" id="m-counter">待审批 1 / 2</span>
+            <button id="btn-minimize" class="ghost">收起到侧栏</button>
+          </div>
+        </div>
+        <div class="q-strip" id="m-q-strip"></div>
+        <div class="modal-body" id="m-body"></div>
+        <div class="modal-foot">
+          <span style="font-size:11.5px;color:var(--sub)" id="m-ttl"></span>
+          <div class="inline">
+            <button id="btn-deny-all" class="ghost" style="color:var(--red)">全部拒绝</button>
+            <button id="btn-m-deny" class="primary">拒绝</button>
+            <button id="btn-m-allow">批准执行</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- External Protocol Wire Log -->
+  <div class="wire-card">
+    <div class="wire-head" id="wire-toggle">
+      <span><b>协议事件监视器（开发验证用 · 非软件界面）</b>— Streamable HTTP / Origin / Token / SSE Progress</span>
+      <span id="wire-chevron">收起 ▾</span>
+    </div>
+    <div class="wire-body" id="wire-body"></div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+</div>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+
+  const state = {
+    mainTab: 'terminal',
+    settingsTab: 'mcp',
+    popoverOpen: false,
+    modalOpen: false,
+    wireOpen: true,
+    mcpEnabled: true,
+    stdioEnabled: true,
+    httpEnabled: true,
+    portConflict: false,
+    bind: '127.0.0.1',
+    port: 39178,
+    token: 'kt_mcp_9f1b4c8e2a0d7635e8c219a4f7b03d6e',
+    tokenRevealed: false,
+    originStrict: true,
+    originWhitelist: [],
+    progressEnabled: true,
+    cfgMode: 'http',
+    cfgTpl: 'claude',
+    inlineToken: false,
+    policy: 'standard',
+    logFilter: 'all',
+    clients: [
+      { id: 'c1', name: 'Claude Code', transport: 'HTTP', session: 'sess_7a3c', slots: 1, status: '等待审批 (队列 #1)', pct: 0 },
+      { id: 'c2', name: 'Codex CLI', transport: 'stdio', session: 'pid_48120', slots: 1, status: '等待审批 (队列 #2)', pct: 0 }
+    ],
+    servers: [
+      { id: 'staging', name: '预发布网关', host: 'ops@10.0.4.20:22', prod: false, mode: 'standard' },
+      { id: 'prod', name: '生产网关', host: 'ops@10.0.4.22:22', prod: true, mode: 'strict' },
+      { id: 'dev', name: '测试节点', host: 'dev@10.0.4.25:22', prod: false, mode: 'open' }
+    ],
+    queue: [
+      {
+        id: 'q1', serverId: 'staging', serverName: '预发布网关', prod: false,
+        client: 'Claude Code (HTTP · sess_7a3c)', transport: 'HTTP', tool: 'exec_command',
+        title: 'MCP 请求执行临时命令',
+        warning: '命令将以当前 SSH 账号运行。请核对完整命令，客户端将收到退出码与脱敏输出（最多 16 KiB）。',
+        fields: [
+          ['服务器', '预发布网关'],
+          ['登录目标', 'ops@10.0.4.20:22'],
+          ['调用来源', 'Claude Code · Streamable HTTP (sess_7a3c)'],
+          ['临时命令', 'systemctl reload nginx && systemctl is-active nginx']
+        ],
+        allowLabel: '仅执行一次', ttlSec: 114
+      },
+      {
+        id: 'q2', serverId: 'prod', serverName: '生产网关', prod: true,
+        client: 'Codex CLI (stdio · pid_48120)', transport: 'stdio', tool: 'write_file',
+        title: '生产环境 · MCP 请求覆盖远端文件',
+        warning: '已请求覆盖已有文件（overwrite=true）。请核对目标路径与写入内容，替换将使用原子重命名。',
+        fields: [
+          ['服务器', '生产网关（生产环境）'],
+          ['登录目标', 'ops@10.0.4.22:22'],
+          ['远端路径', '/etc/nginx/conf.d/upstream.conf（允许覆盖）']
+        ],
+        fileContent: 'upstream api_pool {\n    server 10.0.4.31:8080 max_fails=3 fail_timeout=15s;\n    server 10.0.4.32:8080 max_fails=3 fail_timeout=15s;\n    keepalive 32;\n}',
+        allowLabel: '仅覆盖一次', ttlSec: 102
+      }
+    ],
+    selectedQ: 'q1',
+    activeTransfer: null,
+    logs: [
+      { ts: '09:58:18', transport: 'HTTP', client: 'Claude Code (sess_7a3c)', server: '预发布网关', tool: 'check_server', waitMs: 0, totalMs: 640, status: 'OK' },
+      { ts: '09:58:05', transport: 'stdio', client: 'Codex CLI (pid_48120)', server: '生产网关', tool: 'list_files', waitMs: 0, totalMs: 310, status: 'OK' }
+    ],
+    wire: [
+      { kind: 'ok', ts: '09:58:30', text: 'HTTP POST /mcp [200] · Origin=<none> · Bearer=valid · session=sess_7a3c · tools/call(exec_command)' },
+      { kind: 'warn', ts: '09:58:30', text: 'SSE notifications/progress · token=pt_101 · waiting_for_approval (queue 1/2)' },
+      { kind: 'warn', ts: '09:58:34', text: 'stdio tools/call(write_file) 已入审批队列 #2（不再返回 BUSY）' }
+    ]
+  };
+
+  let toastTimer;
+  function toast(msg, isErr = false) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.className = 'toast show' + (isErr ? ' err' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+  }
+  const nowTime = () => new Date().toTimeString().slice(0, 8);
+  const fmtTtl = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  const maskToken = t => t.slice(0, 7) + '••••••••••••••••' + t.slice(-4);
+
+  function pushWire(kind, text) {
+    state.wire.unshift({ kind, ts: nowTime(), text });
+    if (state.wire.length > 20) state.wire.pop();
+    renderWire();
+  }
+  function pushLog(entry) {
+    state.logs.unshift({ ts: nowTime(), ...entry });
+    renderLogs();
+  }
+
+  function renderNav() {
+    $$('.rail-top .rail-btn').forEach(b => b.classList.toggle('active', b.dataset.main === state.mainTab));
+    $('#view-terminal').hidden = state.mainTab !== 'terminal';
+    $('#view-connections').hidden = state.mainTab !== 'connections';
+    $('#view-sftp').hidden = state.mainTab !== 'sftp';
+    $('#view-settings').hidden = state.mainTab !== 'settings';
+    if (state.mainTab === 'settings') {
+      $$('.s-nav[data-stab]').forEach(b => b.classList.toggle('active', b.dataset.stab === state.settingsTab));
+      $('#stab-mcp').hidden = state.settingsTab !== 'mcp';
+      $('#stab-diagnostics').hidden = state.settingsTab !== 'diagnostics';
+    }
+  }
+
+  function renderSidebarMcpEntry() {
+    const btn = $('#mcp-rail-btn');
+    const badge = $('#mcp-rail-badge');
+    const qn = state.queue.length;
+    const visible = state.mcpEnabled && (state.clients.length > 0 || qn > 0);
+
+    // Strictly visible only when MCP is enabled AND (active clients > 0 || pending queue > 0).
+    // Port conflict is shown via Toast + Settings red banner, never forcing the sidebar icon.
+    btn.hidden = !visible;
+    if (!visible) {
+      state.popoverOpen = false;
+      $('#mcp-popover').hidden = true;
+      return;
+    }
+
+    btn.classList.toggle('pop-open', state.popoverOpen);
+    btn.classList.toggle('has-queue', qn > 0);
+    btn.setAttribute('aria-expanded', String(state.popoverOpen));
+
+    if (qn > 0) {
+      badge.className = 'icon-count';
+      badge.textContent = String(qn);
+      btn.title = `MCP · ${qn} 条待审批（点击展开）`;
+    } else if (state.activeTransfer) {
+      badge.className = 'icon-dot blue';
+      badge.textContent = '';
+      btn.title = `MCP · 传输中 ${state.activeTransfer.pct}%`;
+    } else {
+      badge.className = 'icon-dot';
+      badge.textContent = '';
+      btn.title = `MCP · 已连接 ${state.clients.length} 个客户端`;
+    }
+
+    $('#mcp-popover').hidden = !state.popoverOpen;
+    if (!state.popoverOpen) return;
+
+    const url = `http://${state.bind}:${state.port}/mcp`;
+    $('#pop-url').textContent = state.httpEnabled ? (state.portConflict ? '端口冲突（请到设置处理）' : url) : '未启用';
+    $('#pop-copy-url').hidden = !state.httpEnabled || state.portConflict;
+    const slots = state.clients.reduce((a, c) => a + c.slots, 0);
+    $('#pop-clients').textContent = `${state.clients.length} 客户端 · ${slots} / 16`;
+
+    const st = $('#pop-status');
+    st.className = state.portConflict && state.httpEnabled ? 'b red' : 'b green';
+    st.textContent = state.portConflict && state.httpEnabled
+      ? 'HTTP 异常'
+      : ([state.httpEnabled ? 'HTTP' : null, state.stdioEnabled ? 'stdio' : null].filter(Boolean).join(' + ') || '无通道');
+
+    const pb = $('#pop-prog-box');
+    if (state.activeTransfer) {
+      pb.hidden = false;
+      $('#pop-prog-title').textContent = state.activeTransfer.title;
+      $('#pop-prog-pct').textContent = state.activeTransfer.pct + '%';
+      $('#pop-prog-bar').style.width = state.activeTransfer.pct + '%';
+    } else {
+      pb.hidden = true;
+    }
+
+    $('#pop-q-count').textContent = String(qn);
+    $('#pop-q-count').className = qn ? 'b amber' : 'b green';
+    const ql = $('#pop-q-list');
+    ql.innerHTML = '';
+    if (!qn) {
+      ql.innerHTML = '<div class="hint" style="padding:2px">暂无待审批请求</div>';
+    } else {
+      state.queue.forEach((item, idx) => {
+        const d = document.createElement('div');
+        d.className = 'pop-q-row';
+        d.innerHTML = `
+          <div>
+            <div style="font-size:12px;font-weight:600">#${idx + 1} ${item.tool} ${item.prod ? '<span class="b red">生产</span>' : ''}</div>
+            <div style="font-size:11px;color:var(--sub)">${item.serverName} · ${item.transport}</div>
+          </div>
+          <span class="b amber">${fmtTtl(item.ttlSec)}</span>
+        `;
+        d.onclick = () => { state.selectedQ = item.id; state.popoverOpen = false; state.modalOpen = true; renderAll(); };
+        ql.appendChild(d);
+      });
+    }
+  }
+
+  function renderMcpSettings() {
+    $('#sw-mcp').setAttribute('aria-checked', String(state.mcpEnabled));
+    $('#sw-stdio').setAttribute('aria-checked', String(state.stdioEnabled));
+    $('#sw-http').setAttribute('aria-checked', String(state.httpEnabled));
+    $('#sw-origin').setAttribute('aria-checked', String(state.originStrict));
+    $('#sw-progress').setAttribute('aria-checked', String(state.progressEnabled));
+
+    $('#http-panel').hidden = !state.mcpEnabled || !state.httpEnabled;
+    $('#port-conflict-alert').hidden = !(state.mcpEnabled && state.httpEnabled && state.portConflict);
+    $('#err-port').textContent = String(state.port);
+    $('#lan-alert').hidden = state.bind !== '0.0.0.0';
+    $('#origin-wl-box').hidden = !state.originStrict;
+
+    const url = `http://${state.bind}:${state.port}/mcp`;
+    $('#endpoint-text').textContent = url;
+    $('#port-input').value = String(state.port);
+    $('#bind-select').value = state.bind;
+    $('#token-box').textContent = state.tokenRevealed ? state.token : maskToken(state.token);
+    $('#btn-reveal').textContent = state.tokenRevealed ? '隐藏' : '显示';
+
+    const cb = $('#card-status-badge');
+    if (!state.mcpEnabled || (!state.stdioEnabled && !state.httpEnabled)) {
+      cb.className = 'b muted'; cb.textContent = '已关闭';
+    } else if (state.portConflict && state.httpEnabled) {
+      cb.className = 'b red'; cb.textContent = 'HTTP 端口冲突';
+    } else {
+      cb.className = 'b green';
+      cb.textContent = '运行中 · ' + [state.httpEnabled ? 'HTTP' : null, state.stdioEnabled ? 'stdio' : null].filter(Boolean).join(' + ');
+    }
+
+    const ot = $('#origin-tags');
+    ot.innerHTML = '';
+    state.originWhitelist.forEach(o => {
+      const s = document.createElement('span');
+      s.className = 'b muted';
+      s.innerHTML = `${o} <button style="border:0;padding:0 2px;background:none;font-size:11px">×</button>`;
+      s.querySelector('button').onclick = () => { state.originWhitelist = state.originWhitelist.filter(x => x !== o); renderMcpSettings(); };
+      ot.appendChild(s);
+    });
+
+    const slots = state.clients.reduce((a, c) => a + c.slots, 0);
+    $('#slots-text').textContent = `${slots} / 16`;
+    const cl = $('#clients-list');
+    cl.innerHTML = '';
+    if (!state.clients.length) {
+      cl.innerHTML = '<div class="lrow"><span class="hint">暂无已连接的客户端（此时左下角侧栏 MCP 图标自动隐藏）</span></div>';
+    } else {
+      state.clients.forEach(c => {
+        const row = document.createElement('div');
+        row.className = 'lrow';
+        row.innerHTML = `
+          <div style="flex:1;min-width:200px">
+            <div class="row-label">
+              <b>${c.name}</b>
+              <span class="b ${c.transport === 'HTTP' ? 'blue' : 'muted'}">${c.transport === 'HTTP' ? 'Streamable HTTP' : 'stdio'}</span>
+              <code style="font-size:11px;color:var(--sub)">${c.session}</code>
+            </div>
+            <div class="hint">${c.status}</div>
+            ${c.pct > 0 ? `<div class="bar-wrap"><div class="bar"><i style="width:${c.pct}%"></i></div><span style="font-size:11px;color:var(--brand)">${c.pct}%</span></div>` : ''}
+          </div>
+          <button class="danger" data-kick="${c.id}">断开会话</button>
+        `;
+        cl.appendChild(row);
+      });
+      $$('[data-kick]', cl).forEach(b => {
+        b.onclick = () => {
+          const t = state.clients.find(x => x.id === b.dataset.kick);
+          state.clients = state.clients.filter(x => x.id !== b.dataset.kick);
+          pushWire('warn', `断开客户端 ${t?.name} (${t?.session})`);
+          toast(`已断开 ${t?.name}`);
+          renderAll();
+        };
+      });
+    }
+
+    $('#inline-tok-wrap').hidden = state.cfgMode !== 'http';
+    const tok = state.inlineToken ? state.token : '${KUN_MCP_TOKEN}';
+    let txt = '';
+    if (state.cfgMode === 'http') {
+      if (state.cfgTpl === 'claude') {
+        txt = JSON.stringify({ mcpServers: { kunterminal: { type: 'http', url, headers: { Authorization: `Bearer ${tok}` } } } }, null, 2);
+      } else if (state.cfgTpl === 'codex') {
+        txt = state.inlineToken
+          ? `[mcp_servers.kunterminal]\nurl = "${url}"\nhttp_headers = { Authorization = "Bearer ${state.token}" }\ntool_timeout_sec = 300\n`
+          : `[mcp_servers.kunterminal]\nurl = "${url}"\nbearer_token_env_var = "KUN_MCP_TOKEN"\ntool_timeout_sec = 300\n`;
+      } else {
+        txt = `curl -i -X POST "${url}" \\\n  -H "Authorization: Bearer ${tok}" \\\n  -H "Content-Type: application/json" \\\n  -H "Accept: application/json, text/event-stream" \\\n  -d '{"jsonrpc":"2.0","id":1,"method":"ping"}'`;
+      }
+    } else {
+      if (state.cfgTpl === 'claude') {
+        txt = JSON.stringify({ mcpServers: { kunterminal: { command: '/Applications/KunTerminal.app/Contents/MacOS/KunTerminal', args: ['--mcp-stdio'] } } }, null, 2);
+      } else if (state.cfgTpl === 'codex') {
+        txt = `[mcp_servers.kunterminal]\ncommand = "/Applications/KunTerminal.app/Contents/MacOS/KunTerminal"\nargs = ["--mcp-stdio"]\ntool_timeout_sec = 300\n`;
+      } else {
+        txt = `# stdio 模式直接拉起本地进程：\n/Applications/KunTerminal.app/Contents/MacOS/KunTerminal --mcp-stdio`;
+      }
+    }
+    $('#cfg-pre').textContent = txt;
+  }
+
+  function renderConnections() {
+    const tb = $('#conns-tbody');
+    tb.innerHTML = '';
+    const map = { none: ['未共享', 'muted'], strict: ['严格', 'amber'], standard: ['标准', 'blue'], open: ['放开', 'green'] };
+    state.servers.forEach(s => {
+      const [txt, cls] = map[s.mode];
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><b>${s.name}</b></td>
+        <td><code>${s.host}</code></td>
+        <td>${s.prod ? '<span class="b red">生产</span>' : '<span class="b muted">非生产</span>'}</td>
+        <td><span class="b ${cls}">${txt}</span></td>
+        <td>
+          <select data-srv="${s.id}" style="min-height:26px;padding:2px 6px">
+            <option value="none" ${s.mode === 'none' ? 'selected' : ''}>禁止</option>
+            <option value="strict" ${s.mode === 'strict' ? 'selected' : ''}>严格</option>
+            <option value="standard" ${s.mode === 'standard' ? 'selected' : ''}>标准</option>
+            <option value="open" ${s.mode === 'open' ? 'selected' : ''}>放开</option>
+          </select>
+        </td>
+      `;
+      tb.appendChild(tr);
+    });
+    $$('select[data-srv]', tb).forEach(sel => {
+      sel.onchange = () => {
+        const srv = state.servers.find(x => x.id === sel.dataset.srv);
+        srv.mode = sel.value;
+        if (sel.value === 'none') {
+          const before = state.queue.length;
+          state.queue = state.queue.filter(q => q.serverId !== srv.id);
+          const dropped = before - state.queue.length;
+          if (dropped) {
+            pushWire('err', `撤销「${srv.name}」授权：自动作废 ${dropped} 条待审批并返回 AUTHORIZATION_CHANGED`);
+            pushLog({ transport: 'HTTP', client: 'System', server: srv.name, tool: 'revoke_access', waitMs: 0, totalMs: 2, status: 'AUTHORIZATION_CHANGED' });
+          }
+          toast(`已撤销「${srv.name}」授权${dropped ? `并清理 ${dropped} 条待审批` : ''}`);
+        } else {
+          toast(`已更新「${srv.name}」MCP 模式`);
+        }
+        renderAll();
+      };
+    });
+  }
+
+  function renderLogs() {
+    const tb = $('#logs-tbody');
+    const items = state.logs.filter(l => state.logFilter === 'all' || l.transport === state.logFilter);
+    tb.innerHTML = items.map(l => {
+      const cls = l.status === 'OK' ? 'green' : (l.status.includes('40') || l.status === 'DENIED' || l.status === 'AUTHORIZATION_CHANGED' ? 'red' : 'amber');
+      return `
+        <tr>
+          <td><code>${l.ts}</code></td>
+          <td><span class="b ${l.transport === 'HTTP' ? 'blue' : 'muted'}">${l.transport}</span> ${l.client}</td>
+          <td>${l.server}</td>
+          <td><code>${l.tool}</code></td>
+          <td>${l.waitMs ? `排队 ${(l.waitMs / 1000).toFixed(1)}s / ` : ''}${l.totalMs}ms</td>
+          <td><span class="b ${cls}">${l.status}</span></td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  function renderModal() {
+    $('#approval-modal').hidden = !state.modalOpen;
+    if (!state.modalOpen) return;
+    if (!state.queue.length) {
+      state.modalOpen = false;
+      $('#approval-modal').hidden = true;
+      return;
+    }
+    if (!state.queue.some(q => q.id === state.selectedQ)) state.selectedQ = state.queue[0].id;
+    const idx = state.queue.findIndex(q => q.id === state.selectedQ);
+    const cur = state.queue[idx];
+
+    $('#m-title').innerHTML = `${cur.prod ? '<span class="b red">生产环境</span> ' : ''}${cur.title}`;
+    $('#m-counter').textContent = `待审批 ${idx + 1} / ${state.queue.length}`;
+    $('#m-ttl').textContent = `剩余 ${fmtTtl(cur.ttlSec)} · 已向 ${cur.transport} 客户端持续发送排队心跳`;
+    $('#btn-m-allow').textContent = cur.allowLabel;
+
+    const strip = $('#m-q-strip');
+    strip.innerHTML = '';
+    state.queue.forEach((item, i) => {
+      const b = document.createElement('button');
+      b.className = 'q-chip' + (item.id === cur.id ? ' active' : '');
+      b.innerHTML = `
+        <div class="inline" style="justify-content:space-between;width:100%">
+          <b>#${i + 1} ${item.tool}</b>
+          <span class="b ${item.prod ? 'red' : 'blue'}">${item.transport}</span>
+        </div>
+        <span style="font-size:10.5px;color:var(--sub)">${item.serverName} · ${fmtTtl(item.ttlSec)}</span>
+      `;
+      b.onclick = () => { state.selectedQ = item.id; renderModal(); };
+      strip.appendChild(b);
+    });
+
+    const fields = cur.fields.map(([k, v]) => `<div><div class="m-label">${k}</div><div class="m-val">${v.replace(/</g, '&lt;')}</div></div>`).join('');
+    const file = cur.fileContent ? `<div><div class="m-label">完整写入内容（只读滚动）</div><pre class="m-val" style="margin:0;max-height:130px;overflow:auto;white-space:pre">${cur.fileContent.replace(/</g, '&lt;')}</pre></div>` : '';
+    $('#m-body').innerHTML = `<div style="font-size:12.5px;line-height:1.55">${cur.warning}</div>${fields}${file}`;
+  }
+
+  function resolveCurrent(allow) {
+    const cur = state.queue.find(q => q.id === state.selectedQ);
+    if (!cur) return;
+    state.queue = state.queue.filter(q => q.id !== cur.id);
+    const waitMs = (120 - cur.ttlSec) * 1000;
+    if (allow) {
+      pushWire('ok', `SSE notifications/progress (${cur.tool}) · approved → 执行完成`);
+      pushLog({ transport: cur.transport, client: cur.client.split(' (')[0], server: cur.serverName, tool: cur.tool, waitMs, totalMs: waitMs + 410, status: 'OK' });
+      toast(`已批准 ${cur.tool}`);
+    } else {
+      pushWire('err', `result (${cur.tool}) · {"isError":true,"structuredContent":{"error":"DENIED"}}`);
+      pushLog({ transport: cur.transport, client: cur.client.split(' (')[0], server: cur.serverName, tool: cur.tool, waitMs, totalMs: waitMs + 8, status: 'DENIED' });
+      toast(`已拒绝 ${cur.tool}`);
+    }
+    if (!state.queue.length) {
+      state.clients.forEach(c => { if (c.status.includes('等待审批')) c.status = '空闲（已连接）'; });
+      state.modalOpen = false;
+    }
+    renderAll();
+  }
+
+  function renderWire() {
+    $('#wire-body').hidden = !state.wireOpen;
+    $('#wire-chevron').textContent = state.wireOpen ? '收起 ▾' : '展开 ▴';
+    $('#wire-body').innerHTML = state.wire.map(w => `<div class="w-ev ${w.kind}">[${w.ts}] ${w.text.replace(/</g, '&lt;')}</div>`).join('');
+  }
+
+  function renderAll() {
+    renderNav();
+    renderSidebarMcpEntry();
+    renderMcpSettings();
+    renderConnections();
+    renderLogs();
+    renderModal();
+    renderWire();
+  }
+
+  $$('.rail-top .rail-btn').forEach(b => b.onclick = () => { state.mainTab = b.dataset.main; state.popoverOpen = false; renderAll(); });
+  $$('.s-nav[data-stab]').forEach(b => b.onclick = () => { state.settingsTab = b.dataset.stab; renderAll(); });
+  $('#mcp-rail-btn').onclick = () => { state.popoverOpen = !state.popoverOpen; renderSidebarMcpEntry(); };
+  $('#btn-quick-open').onclick = () => toast('现有按钮：快捷打开 (⌘K)');
+  $('#btn-theme-hint').onclick = () => toast('现有按钮：切换浅色 / 深色主题');
+
+  $('#pop-copy-url').onclick = () => toast(`已复制 http://${state.bind}:${state.port}/mcp`);
+  $('#pop-go-settings').onclick = () => { state.mainTab = 'settings'; state.settingsTab = 'mcp'; state.popoverOpen = false; renderAll(); };
+  $('#pop-go-logs').onclick = () => { state.mainTab = 'settings'; state.settingsTab = 'diagnostics'; state.popoverOpen = false; renderAll(); };
+
+  $('#btn-minimize').onclick = () => { state.modalOpen = false; renderAll(); toast('已收起到左下角 MCP 图标，SSE 进度心跳继续运行'); };
+  $('#btn-m-allow').onclick = () => resolveCurrent(true);
+  $('#btn-m-deny').onclick = () => resolveCurrent(false);
+  $('#btn-deny-all').onclick = () => {
+    const n = state.queue.length;
+    state.queue.forEach(cur => pushLog({ transport: cur.transport, client: cur.client.split(' (')[0], server: cur.serverName, tool: cur.tool, waitMs: 2500, totalMs: 2505, status: 'DENIED' }));
+    state.queue = []; state.modalOpen = false;
+    state.clients.forEach(c => { if (c.status.includes('等待审批')) c.status = '空闲（已连接）'; });
+    pushWire('err', `已批量拒绝 ${n} 条请求`);
+    toast(`已全部拒绝 ${n} 条审批`);
+    renderAll();
+  };
+
+  $('#sw-mcp').onclick = () => { state.mcpEnabled = !state.mcpEnabled; renderAll(); };
+  $('#sw-stdio').onclick = () => { state.stdioEnabled = !state.stdioEnabled; renderAll(); };
+  $('#sw-http').onclick = () => { state.httpEnabled = !state.httpEnabled; renderAll(); };
+  $('#sw-origin').onclick = () => { state.originStrict = !state.originStrict; renderMcpSettings(); };
+  $('#sw-progress').onclick = () => { state.progressEnabled = !state.progressEnabled; renderMcpSettings(); };
+  $('#bind-select').onchange = e => { state.bind = e.target.value; renderAll(); };
+  $('#port-input').oninput = e => { const p = Number(e.target.value); if (p >= 1024 && p <= 65535) { state.port = p; state.portConflict = false; renderAll(); } };
+  $('#btn-copy-url').onclick = () => toast(`已复制 http://${state.bind}:${state.port}/mcp`);
+  $('#btn-reveal').onclick = () => { state.tokenRevealed = !state.tokenRevealed; renderMcpSettings(); };
+  $('#btn-copy-tok').onclick = () => toast('已复制 Bearer Token');
+  $('#btn-rotate').onclick = () => {
+    const hex = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+    state.token = 'kt_mcp_' + hex;
+    state.clients = state.clients.filter(c => c.transport !== 'HTTP');
+    pushWire('warn', 'Bearer Token 已轮换，旧 HTTP 会话已断开');
+    toast('已轮换 Token');
+    renderAll();
+  };
+  $('#btn-add-origin').onclick = () => {
+    const v = $('#origin-input').value.trim();
+    if (!/^https?:\/\/[^/\s]+$/.test(v)) { toast('请输入合法 Origin，例如 http://localhost:3000'); return; }
+    if (!state.originWhitelist.includes(v)) state.originWhitelist.push(v);
+    $('#origin-input').value = '';
+    renderMcpSettings();
+  };
+  $$('#cfg-mode-seg button').forEach(b => b.onclick = () => {
+    state.cfgMode = b.dataset.mode;
+    $$('#cfg-mode-seg button').forEach(x => x.classList.toggle('active', x === b));
+    renderMcpSettings();
+  });
+  $$('#cfg-tpl-seg button').forEach(b => b.onclick = () => {
+    state.cfgTpl = b.dataset.tpl;
+    $$('#cfg-tpl-seg button').forEach(x => x.classList.toggle('active', x === b));
+    renderMcpSettings();
+  });
+  $('#chk-inline-token').onchange = e => { state.inlineToken = e.target.checked; renderMcpSettings(); };
+  $('#btn-copy-cfg').onclick = () => toast('已复制客户端配置');
+  $$('#policy-seg button').forEach(b => b.onclick = () => {
+    state.policy = b.dataset.pol;
+    $$('#policy-seg button').forEach(x => x.classList.toggle('active', x === b));
+    toast(`全局默认模式已切换为「${b.textContent}」`);
+  });
+  $('#btn-open-logs').onclick = () => { state.settingsTab = 'diagnostics'; renderAll(); };
+  $('#btn-back-mcp').onclick = () => { state.settingsTab = 'mcp'; renderAll(); };
+  $('#log-filter').onchange = e => { state.logFilter = e.target.value; renderLogs(); };
+  $('#btn-fix-port').onclick = () => {
+    state.port += 1; state.portConflict = false;
+    pushWire('ok', `Streamable HTTP 已恢复监听：http://${state.bind}:${state.port}/mcp`);
+    toast(`已切换端口至 ${state.port}`);
+    renderAll();
+  };
+  $('#wire-toggle').onclick = () => { state.wireOpen = !state.wireOpen; renderWire(); };
+
+  // Simulator controls
+  $('#sim-connect').onclick = () => {
+    if (!state.mcpEnabled) { toast('MCP 已关闭', true); return; }
+    const id = 'sess_' + Math.random().toString(16).slice(2, 6);
+    state.clients.unshift({ id, name: 'Claude Code', transport: 'HTTP', session: id, slots: 1, status: '空闲（已连接）', pct: 0 });
+    pushWire('ok', `HTTP initialize · 新建会话 ${id}，左下角 MCP 图标出现`);
+    toast('已模拟 1 个 HTTP 客户端接入，左下角 MCP 图标已显示');
+    renderAll();
+  };
+  $('#sim-disconnect').onclick = () => {
+    state.clients = [];
+    state.queue = [];
+    state.activeTransfer = null;
+    state.modalOpen = false;
+    state.popoverOpen = false;
+    pushWire('warn', '所有客户端已断开，活跃连接归 0 → 左下角 MCP 图标自动隐藏');
+    toast('已断开全部客户端，左下角 MCP 图标已隐藏');
+    renderAll();
+  };
+  $('#sim-burst').onclick = () => {
+    if (!state.mcpEnabled) { toast('MCP 已关闭', true); return; }
+    if (!state.clients.length) {
+      state.clients.push({ id: 'c_auto', name: 'Cursor', transport: 'HTTP', session: 'sess_9c02', slots: 1, status: '等待审批', pct: 0 });
+    }
+    const ts = Date.now();
+    state.queue.push(
+      {
+        id: 'q_' + ts, serverId: 'staging', serverName: '预发布网关', prod: false,
+        client: 'Cursor (HTTP · sess_9c02)', transport: 'HTTP', tool: 'upload_file',
+        title: 'MCP 请求上传文件',
+        warning: '将本机文件通过 SFTP 上传到远端新路径（overwrite=false），传输期间会推送 SSE 进度。',
+        fields: [['服务器', '预发布网关'], ['本机路径', '/Users/ops/deploy/release.tar.gz'], ['远端路径', '/srv/releases/release-1.0.22.tar.gz']],
+        allowLabel: '仅上传一次', ttlSec: 120
+      },
+      {
+        id: 'q_' + (ts + 1), serverId: 'prod', serverName: '生产网关', prod: true,
+        client: 'Claude Code (HTTP · sess_7a3c)', transport: 'HTTP', tool: 'open_terminal',
+        title: '生产环境 · MCP 请求打开交互式终端',
+        warning: '将在生产服务器上打开交互式 PTY shell，之后的每次输入均需单独确认。',
+        fields: [['服务器', '生产网关（生产环境）'], ['登录目标', 'ops@10.0.4.22:22']],
+        allowLabel: '打开终端', ttlSec: 120
+      }
+    );
+    state.selectedQ = state.queue[0].id;
+    state.popoverOpen = false;
+    state.modalOpen = true;
+    pushWire('warn', `收到 2 条并发 HTTP tools/call，已入审批队列（共 ${state.queue.length} 条）`);
+    renderAll();
+  };
+
+  let transferTimer;
+  $('#sim-progress').onclick = () => {
+    if (!state.mcpEnabled) { toast('MCP 已关闭', true); return; }
+    if (!state.clients.some(c => c.transport === 'HTTP')) {
+      state.clients.unshift({ id: 'c_http', name: 'Claude Code', transport: 'HTTP', session: 'sess_7a3c', slots: 1, status: '', pct: 0 });
+    }
+    const c = state.clients.find(x => x.transport === 'HTTP');
+    state.activeTransfer = { title: 'download_file · app.tar.gz (48 MiB)', pct: 15 };
+    c.pct = 15; c.status = 'download_file (48 MiB) · SSE 推送进度中';
+    renderAll();
+    clearInterval(transferTimer);
+    transferTimer = setInterval(() => {
+      if (!state.activeTransfer) return clearInterval(transferTimer);
+      state.activeTransfer.pct += 25;
+      if (state.activeTransfer.pct >= 100) {
+        clearInterval(transferTimer);
+        c.pct = 100; c.status = 'download_file 完成 (48 MiB)';
+        state.activeTransfer = null;
+        pushWire('ok', 'SSE notifications/progress · download_file · 100% completed');
+        pushLog({ transport: 'HTTP', client: c.name, server: '预发布网关', tool: 'download_file', waitMs: 0, totalMs: 2840, status: 'OK' });
+        toast('模拟文件传输完成，已写入 MCP 调用日志');
+        renderAll();
+        setTimeout(() => { c.pct = 0; c.status = '空闲（已连接）'; renderAll(); }, 1500);
+      } else {
+        c.pct = state.activeTransfer.pct;
+        pushWire('ok', `SSE notifications/progress · download_file · ${c.pct}%`);
+        renderAll();
+      }
+    }, 550);
+  };
+
+  $('#sim-origin').onclick = () => {
+    pushWire('err', 'HTTP POST /mcp [403 Forbidden] · Rejected Origin: https://evil.example');
+    pushLog({ transport: 'HTTP', client: 'Unknown (Origin: evil.example)', server: '-', tool: 'http_origin_guard', waitMs: 0, totalMs: 1, status: 'HTTP_403_ORIGIN' });
+    toast('已拦截非法 Origin (403)，已记入 MCP 调用日志', true);
+  };
+  $('#sim-token').onclick = () => {
+    pushWire('err', 'HTTP POST /mcp [401 Unauthorized] · Invalid or expired Bearer token');
+    pushLog({ transport: 'HTTP', client: 'Unknown (127.0.0.1)', server: '-', tool: 'http_auth_guard', waitMs: 0, totalMs: 1, status: 'HTTP_401_TOKEN' });
+    toast('已拦截无效 Token (401)，已记入 MCP 调用日志', true);
+  };
+  $('#sim-conflict').onclick = () => {
+    state.portConflict = !state.portConflict;
+    if (state.portConflict) {
+      pushWire('err', `HTTP 端口 ${state.port} 冲突 (ADDR_IN_USE)：弹出 Toast 并在设置页显示红条（侧栏不额外强制亮图标）`);
+      toast(`MCP Streamable HTTP 端口 ${state.port} 被占用，请到「设置 → MCP 服务」切换端口`, true);
+    } else {
+      pushWire('ok', `HTTP 监听恢复：http://${state.bind}:${state.port}/mcp`);
+      toast(`HTTP 端口 ${state.port} 已恢复监听`);
+    }
+    renderAll();
+  };
+
+  setInterval(() => {
+    let expired = false;
+    state.queue.forEach(q => { if (q.ttlSec > 0) q.ttlSec -= 1; else expired = true; });
+    if (expired) {
+      const dead = state.queue.filter(q => q.ttlSec <= 0);
+      state.queue = state.queue.filter(q => q.ttlSec > 0);
+      dead.forEach(d => {
+        pushWire('err', `审批超时失效 (${d.tool}) → APPROVAL_EXPIRED`);
+        pushLog({ transport: d.transport, client: d.client.split(' (')[0], server: d.serverName, tool: d.tool, waitMs: 120000, totalMs: 120000, status: 'APPROVAL_EXPIRED' });
+      });
+    }
+    if (state.queue.length || expired) {
+      renderSidebarMcpEntry();
+      if (state.modalOpen) renderModal();
+    }
+  }, 1000);
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

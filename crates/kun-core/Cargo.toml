@@ -13,7 +13,7 @@ ed25519-dalek = "3"
 kun-proto.workspace = true
 kun-terminal.workspace = true
 http-body-util = "0.1"
-hyper = "1"
+hyper = { version = "1", features = ["server", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "tokio"] }
 jiff = "1"

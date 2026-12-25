@@ -303,12 +303,7 @@ impl KunTerminalApp {
     /// A single notification for the broker and all sibling windows. The
     /// originating window either applied a mutation result or reloaded the list.
     pub(super) fn publish_route_change(cx: &mut Context<Self>) {
-        if let Some(service) = cx
-            .try_global::<crate::app::mcp::State>()
-            .and_then(|state| state.service.as_ref())
-        {
-            service.refresh_access();
-        }
+        crate::app::mcp::on_access_changed(cx);
         let origin = cx.entity_id();
         cx.set_global(ListChanged(origin));
     }

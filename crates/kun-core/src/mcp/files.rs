@@ -415,6 +415,7 @@ impl FileChannel {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn download(
     route: SavedSshRoute,
     known_hosts: &Path,
@@ -422,6 +423,18 @@ pub(super) async fn download(
     local: &str,
     overwrite: bool,
     authorized: impl Fn() -> bool,
+) -> Result<Value> {
+    download_with_progress(route, known_hosts, remote, local, overwrite, authorized, None).await
+}
+
+pub(super) async fn download_with_progress(
+    route: SavedSshRoute,
+    known_hosts: &Path,
+    remote: &str,
+    local: &str,
+    overwrite: bool,
+    authorized: impl Fn() -> bool,
+    progress: Option<&super::ProgressSink>,
 ) -> Result<Value> {
     upload::validate(local, remote)?;
     upload::validate_remote_access(remote)?;
@@ -464,6 +477,14 @@ pub(super) async fn download(
         const CHUNK: usize = 1024 * 1024;
         let mut bytes = Vec::with_capacity(CHUNK);
         let mut written = 0u64;
+        let total = meta.size;
+        if let Some(sink) = progress {
+            sink(super::ProgressUpdate {
+                progress: 0,
+                total,
+                message: "downloading".to_owned(),
+            });
+        }
         loop {
             bytes.clear();
             let count = (&mut file)
@@ -488,6 +509,13 @@ pub(super) async fn download(
             })
             .await
             .map_err(|_| LOCAL_FAILED)??;
+            if let Some(sink) = progress {
+                sink(super::ProgressUpdate {
+                    progress: written,
+                    total,
+                    message: "downloading".to_owned(),
+                });
+            }
             if count < CHUNK {
                 break;
             }

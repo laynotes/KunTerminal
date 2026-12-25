@@ -1,6 +1,6 @@
 //! Reusable SSH connections. Removing an ID invalidates all outstanding
 //! references, including requests waiting on a prompt or a terminal lock.
-use super::{ApprovalKind, Broker, Call, Grant, disconnect_ssh, ssh};
+use super::{ApprovalKind, Broker, Call, CallContext, Grant, disconnect_ssh, ssh};
 use crate::config::SavedSshRoute;
 use crate::ssh::AuthenticatedSsh;
 use serde_json::{Value, json};
@@ -121,6 +121,10 @@ impl Registry {
             return Ok(Some(entry.handle.server_name.clone()));
         }
         Ok(None)
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.entries.lock().map(|e| e.len()).unwrap_or(0)
     }
 
     #[cfg(test)]
@@ -255,6 +259,7 @@ impl Broker {
         server_id: &str,
         grant: Grant,
         switch_info: Option<(String, String)>,
+        ctx: &mut CallContext,
     ) -> Result<Value> {
         let handle = self.live.acquire(terminal_id, true)?;
         if handle.server_id != server_id {
@@ -285,7 +290,7 @@ impl Broker {
                 in_terminal: true,
             }
         };
-        self.approve(&grant, approval).await?;
+        self.approve(&grant, approval, ctx).await?;
         let mut guard = handle
             .terminal
             .as_ref()
@@ -348,6 +353,7 @@ impl Broker {
         &self,
         call: &Call,
         terminal_id: &str,
+        ctx: &mut CallContext,
         server: &mut Option<String>,
         detail: &mut Option<String>,
     ) -> Result<Value> {
@@ -368,6 +374,7 @@ impl Broker {
                     ApprovalKind::TerminalInput {
                         input: input.clone(),
                     },
+                    ctx,
                 )
                 .await?;
                 Some(input)

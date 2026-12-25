@@ -43,9 +43,9 @@ async fn presence_is_authenticated_and_the_endpoint_is_replaced_on_restart() {
     assert!(events.is_empty());
     fs::write(&path, &previous).unwrap();
     let client = open(&store, &[]).unwrap();
-    assert!(matches!(next(&events).await, Event::Clients(1)));
+    assert!(matches!(next(&events).await, Event::Clients(list) if list.len() == 1));
     drop(client);
-    assert!(matches!(next(&events).await, Event::Clients(0)));
+    assert!(matches!(next(&events).await, Event::Clients(list) if list.is_empty()));
     let result = request(&store, Call::ListServers, &AtomicBool::new(false)).unwrap();
     let item = &result["servers"][0];
     let id = item["id"].as_str().unwrap();
@@ -111,11 +111,23 @@ async fn cancellation_invalidates_pending_approval_and_never_replays_it() {
     let Event::Confirm(approval) = next(&events).await else {
         panic!("no approval")
     };
-    assert_eq!(request(&store, action(), &stop), Err("BUSY".into()));
-    assert!(matches!(next(&events).await, Event::Record(record) if record.status == "BUSY"));
+    // Concurrent requests enter the approval queue instead of immediately returning BUSY.
+    let second_stop = Arc::new(AtomicBool::new(false));
+    let second_stop_bg = second_stop.clone();
+    let second_config = store.clone();
+    let second_call = action();
+    let second_task =
+        tokio::task::spawn_blocking(move || request(&second_config, second_call, &second_stop_bg));
+    let Event::Confirm(second_approval) = next(&events).await else {
+        panic!("expected second queued approval")
+    };
+    assert_ne!(approval.id, second_approval.id);
+    second_approval.respond(false);
+    assert_eq!(second_task.await.unwrap(), Err("DENIED".into()));
+    assert!(matches!(next(&events).await, Event::Record(record) if record.status == "DENIED"));
     stop.store(true, Ordering::Release);
     assert_eq!(task.await.unwrap(), Err("CANCELLED".into()));
-    assert!(matches!(next(&events).await,Event::Record(record) if record.status == "CANCELLED"));
+    assert!(matches!(next(&events).await, Event::Record(record) if record.status == "CANCELLED"));
     assert!(!approval.pending());
     approval.respond(true);
     assert!(events.is_empty());
@@ -452,6 +464,7 @@ async fn request_with_context_persists_mcp_log_with_trace_id_and_client() {
         Some(trace_id.clone()),
         Some("Codex".into()),
         &AtomicBool::new(false),
+        None,
     )
     .unwrap();
     assert!(result["servers"].is_array());
@@ -475,4 +488,211 @@ async fn request_with_context_persists_mcp_log_with_trace_id_and_client() {
     assert_eq!(entries[0].action, "list_servers");
     assert_eq!(entries[0].status, crate::call_logs::CallLogStatus::Success);
     assert_eq!(entries[0].raw_status.as_deref(), Some("OK"));
+    assert_eq!(entries[0].transport.as_deref(), Some("stdio"));
+}
+
+#[tokio::test]
+async fn streamable_http_enforces_token_origin_host_and_session_lifecycle() {
+    use http_body_util::{BodyExt, Full};
+    use hyper::{Method, Request, StatusCode, body::Bytes, header};
+    use hyper_util::{client::legacy::Client, rt::TokioExecutor};
+
+    let (dir, store) = sample();
+    let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    store
+        .save_preferences(
+            &kun_proto::Settings {
+                mcp_enabled: true,
+                mcp_http_enabled: true,
+                mcp_http_bind: "127.0.0.1".into(),
+                mcp_http_port: port,
+                mcp_http_origin_strict: true,
+                mcp_http_allowed_origins: vec!["http://localhost:3000".into()],
+                mcp_progress_enabled: true,
+                ..Default::default()
+            },
+            &[
+                "mcpEnabled",
+                "mcpHttpEnabled",
+                "mcpHttpBind",
+                "mcpHttpPort",
+                "mcpHttpOriginStrict",
+                "mcpHttpAllowedOrigins",
+                "mcpProgressEnabled",
+            ],
+        )
+        .unwrap();
+
+    let token = store.load_or_create_mcp_http_token().unwrap();
+    assert!(token.starts_with("kt_mcp_"));
+    let (service, events) = Service::start(store.clone()).unwrap();
+
+    // Wait for Listening status
+    loop {
+        match next(&events).await {
+            Event::HttpStatus(HttpStatus::Listening { port: p, .. }) => {
+                assert_eq!(p, port);
+                break;
+            }
+            Event::HttpStatus(HttpStatus::Error { message, .. }) => {
+                panic!("http failed to bind: {message}");
+            }
+            _ => {}
+        }
+    }
+
+    let client = Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
+    let url = format!("http://127.0.0.1:{port}/mcp");
+
+    // 1. Missing/bad Bearer token -> 401
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&url)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from_static(
+            br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        )))
+        .unwrap();
+    let resp = client.request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Disallowed Origin -> 403
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&url)
+        .header(header::ORIGIN, "https://evil.example")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from_static(
+            br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        )))
+        .unwrap();
+    let resp = client.request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // 3. Invalid Host (DNS rebinding) -> 403
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&url)
+        .header(header::HOST, "attacker.example:39178")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from_static(
+            br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        )))
+        .unwrap();
+    let resp = client.request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // 4. Allowed Origin + valid token initialize -> 200 + MCP-Session-Id
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&url)
+        .header(header::ORIGIN, "http://localhost:3000")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from_static(
+            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"Claude Code"}}}"#,
+        )))
+        .unwrap();
+    let resp = client.request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let sid = resp
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(sid.starts_with("http_"));
+    assert_eq!(service.clients_snapshot().len(), 1);
+    assert_eq!(service.clients_snapshot()[0].name, "Claude Code");
+
+    // 5. tools/call(list_servers) with SSE Accept + progressToken -> text/event-stream
+    let call_body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "list_servers",
+            "arguments": {},
+            "_meta": { "progressToken": "pt_1" }
+        }
+    });
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&url)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header("mcp-session-id", &sid)
+        .body(Full::new(Bytes::from(serde_json::to_vec(&call_body).unwrap())))
+        .unwrap();
+    let resp = client.request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+    let sse_text = String::from_utf8(
+        resp.into_body().collect().await.unwrap().to_bytes().to_vec(),
+    )
+    .unwrap();
+    assert!(sse_text.contains("event: message"));
+    assert!(sse_text.contains("cluster"));
+
+    // 6. DELETE /mcp closes session and removes client from active list
+    let req = Request::builder()
+        .method(Method::DELETE)
+        .uri(&url)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("mcp-session-id", &sid)
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let resp = client.request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    assert!(service.clients_snapshot().is_empty());
+
+    // 7. Rotate token -> old token fails with 401, new token works
+    let new_token = service.rotate_http_token().unwrap();
+    assert_ne!(new_token, token);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&url)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from_static(
+            br#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+        )))
+        .unwrap();
+    assert_eq!(client.request(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&url)
+        .header(header::AUTHORIZATION, format!("Bearer {new_token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from_static(
+            br#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#,
+        )))
+        .unwrap();
+    assert_eq!(client.request(req).await.unwrap().status(), StatusCode::OK);
+
+    // 8. Verify 401 & 403 security blocks were persisted into logs/mcp/
+    let entries = crate::call_logs::load(
+        dir.path(),
+        crate::call_logs::CallLogKind::Mcp,
+        store.load_call_log_retention(),
+    )
+    .unwrap();
+    assert!(entries.iter().any(|e| e.raw_status.as_deref() == Some("HTTP_401_TOKEN")));
+    assert!(entries.iter().any(|e| e.raw_status.as_deref() == Some("HTTP_403_ORIGIN")));
 }

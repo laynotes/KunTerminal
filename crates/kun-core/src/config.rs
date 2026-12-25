@@ -376,9 +376,13 @@ impl ConfigStore {
             .ok_or_else(|| CoreError::Internal("配置中的 settings 必须为对象".to_string()))?;
         let encoded = encode_object(normalize_settings(preferences.clone()))?;
         for &field in fields {
-            // Empty values are omitted by serde; still persist clearing a map.
+            // Empty values are omitted by serde; still persist clearing a map or list.
             if field == "keybindings" && encoded.get(field).is_none() {
                 settings.insert(field.to_owned(), Value::Object(Map::new()));
+                continue;
+            }
+            if field == "mcpHttpAllowedOrigins" && encoded.get(field).is_none() {
+                settings.insert(field.to_owned(), Value::Array(Vec::new()));
                 continue;
             }
             if let Some(value) = encoded.get(field).filter(|_| field != "ai") {
@@ -389,6 +393,69 @@ impl ConfigStore {
             .map_err(|err| CoreError::Internal(format!("解析配置文件失败: {err}")))?;
         self.write_raw_state(&state)?;
         Ok(redact_settings(normalize_settings(parsed.settings)))
+    }
+
+    pub fn load_or_create_mcp_http_token(&self) -> Result<String, CoreError> {
+        let _lock = lock_config()?;
+        let config_dir = self.config_dir();
+        let path = config_dir.join(".mcp-http.token");
+        if path.exists() {
+            let raw = fs::read_to_string(&path)
+                .map_err(|err| CoreError::Internal(format!("读取 MCP HTTP 令牌失败: {err}")))?;
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                if let Ok(plain) = decrypt_secret(config_dir, trimmed) {
+                    let token = plain.trim().to_owned();
+                    if token.starts_with("kt_mcp_") && token.len() >= 24 {
+                        return Ok(token);
+                    }
+                }
+            }
+        }
+        self.write_new_mcp_http_token_locked(&path)
+    }
+
+    pub fn rotate_mcp_http_token(&self) -> Result<String, CoreError> {
+        let _lock = lock_config()?;
+        let path = self.config_dir().join(".mcp-http.token");
+        self.write_new_mcp_http_token_locked(&path)
+    }
+
+    fn write_new_mcp_http_token_locked(&self, path: &Path) -> Result<String, CoreError> {
+        use rand::{RngCore, rngs::OsRng};
+        let config_dir = self.config_dir();
+        fs::create_dir_all(config_dir)
+            .map_err(|err| CoreError::Internal(format!("创建配置目录失败: {err}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(config_dir, fs::Permissions::from_mode(0o700));
+        }
+        let mut raw = [0u8; 24];
+        OsRng.fill_bytes(&mut raw);
+        let mut token = String::with_capacity(7 + raw.len() * 2);
+        token.push_str("kt_mcp_");
+        for byte in raw {
+            use std::fmt::Write;
+            let _ = write!(&mut token, "{byte:02x}");
+        }
+        let sealed = encrypt_plaintext(config_dir, &token)
+            .map_err(|err| CoreError::Internal(format!("加密 MCP HTTP 令牌失败: {err}")))?;
+        let mut temp = tempfile::NamedTempFile::new_in(config_dir)
+            .map_err(|err| CoreError::Internal(format!("创建临时令牌文件失败: {err}")))?;
+        use std::io::Write;
+        temp.write_all(sealed.as_bytes())
+            .and_then(|_| temp.write_all(b"\n"))
+            .and_then(|_| temp.flush())
+            .map_err(|err| CoreError::Internal(format!("写入 MCP HTTP 令牌失败: {err}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o600));
+        }
+        temp.persist(path)
+            .map_err(|err| CoreError::Internal(format!("保存 MCP HTTP 令牌失败: {err}")))?;
+        Ok(token)
     }
 
     /// Only the runner should receive decrypted steps. Editors use the redacted state.
@@ -1521,6 +1588,29 @@ pub fn normalize_settings(mut settings: Settings) -> Settings {
             (!id.is_empty() && !chord.is_empty()).then(|| (id.to_owned(), chord.to_owned()))
         })
         .collect();
+    let bind = settings.mcp_http_bind.trim();
+    settings.mcp_http_bind = match bind {
+        "0.0.0.0" => "0.0.0.0".to_owned(),
+        _ => kun_proto::DEFAULT_MCP_HTTP_BIND.to_owned(),
+    };
+    if settings.mcp_http_port < 1024 {
+        settings.mcp_http_port = kun_proto::DEFAULT_MCP_HTTP_PORT;
+    }
+    let mut origins = Vec::new();
+    for raw in settings.mcp_http_allowed_origins {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.len() <= 256
+            && (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+            && !trimmed.chars().any(char::is_whitespace)
+            && !origins.iter().any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            origins.push(trimmed.to_owned());
+            if origins.len() >= 32 {
+                break;
+            }
+        }
+    }
+    settings.mcp_http_allowed_origins = origins;
     settings
 }
 

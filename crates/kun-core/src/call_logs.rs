@@ -85,6 +85,10 @@ pub struct CallLogEntry {
     pub switched_user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_wait_ms: Option<u64>,
 }
 
 pub fn format_ai_trace_id(turn_id: Uuid) -> String {
@@ -123,10 +127,13 @@ pub fn sanitize_label(raw: &str, max_chars: usize) -> Option<String> {
 pub fn status_from_mcp_code(code: &str) -> CallLogStatus {
     match code {
         "OK" => CallLogStatus::Success,
-        "DENIED" | "NOT_ALLOWED" | "NOT_AVAILABLE" | "AUTHORIZATION_CHANGED" => {
-            CallLogStatus::Denied
-        }
-        "TIMEOUT" => CallLogStatus::Timeout,
+        "DENIED"
+        | "NOT_ALLOWED"
+        | "NOT_AVAILABLE"
+        | "AUTHORIZATION_CHANGED"
+        | "HTTP_401_TOKEN"
+        | "HTTP_403_ORIGIN" => CallLogStatus::Denied,
+        "TIMEOUT" | "APPROVAL_EXPIRED" => CallLogStatus::Timeout,
         "CANCELLED" => CallLogStatus::Cancelled,
         _ => CallLogStatus::Failure,
     }
@@ -201,6 +208,8 @@ pub fn from_legacy_ai_value(value: &Value) -> Option<CallLogEntry> {
         model,
         switched_user,
         raw_status: None,
+        transport: None,
+        queue_wait_ms: None,
     })
 }
 
@@ -489,6 +498,8 @@ mod tests {
             model: Some("test-model".into()),
             switched_user: None,
             raw_status: None,
+            transport: None,
+            queue_wait_ms: None,
         }
     }
 

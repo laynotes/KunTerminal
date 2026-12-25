@@ -1,6 +1,7 @@
 //! The stdio child speaks MCP. Only the running desktop can authorize requests,
 //! read saved profiles, ask for approval, or start an SSH connection.
 pub(crate) mod files;
+mod http;
 mod ipc;
 mod live;
 pub(crate) mod policy;
@@ -24,8 +25,85 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, oneshot};
+use uuid::Uuid;
+
+pub(crate) const MAX_APPROVAL_QUEUE: usize = 16;
+pub const APPROVAL_TTL: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum McpTransport {
+    Stdio,
+    Http,
+}
+
+impl McpTransport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdio => "stdio",
+            Self::Http => "HTTP",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientSnapshot {
+    pub id: String,
+    pub name: String,
+    pub transport: McpTransport,
+    pub session: String,
+    pub status: String,
+    pub progress_pct: Option<u8>,
+    pub progress_label: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HttpStatus {
+    Disabled,
+    Listening {
+        bind: String,
+        port: u16,
+    },
+    Error {
+        bind: String,
+        port: u16,
+        message: String,
+        addr_in_use: bool,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProgressUpdate {
+    pub progress: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    pub message: String,
+}
+
+pub(crate) type ProgressSink = Arc<dyn Fn(ProgressUpdate) + Send + Sync>;
+
+pub(crate) struct CallContext {
+    pub client: String,
+    pub transport: McpTransport,
+    pub progress: Option<ProgressSink>,
+    pub queue_wait_ms: u64,
+}
+
+impl CallContext {
+    pub(crate) fn new(
+        client: Option<String>,
+        transport: McpTransport,
+        progress: Option<ProgressSink>,
+    ) -> Self {
+        Self {
+            client: client.unwrap_or_else(|| "MCP Client".to_owned()),
+            transport,
+            progress,
+            queue_wait_ms: 0,
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct JournalQuery {
@@ -138,14 +216,23 @@ fn dispatch(
     trace_id: Option<String>,
     client: Option<String>,
     cancelled: Arc<AtomicBool>,
+    progress: Option<ProgressSink>,
 ) -> Result<Value, String> {
-    ipc::request_with_context(&ConfigStore::default_store(), call, trace_id, client, &cancelled)
+    ipc::request_with_context(
+        &ConfigStore::default_store(),
+        call,
+        trace_id,
+        client,
+        &cancelled,
+        progress,
+    )
 }
 
 /// Only the desktop receives these events. The response channel is never
 /// serialized, and a late approval cannot be used for another invocation.
 pub enum Event {
-    Clients(usize),
+    Clients(Vec<ClientSnapshot>),
+    HttpStatus(HttpStatus),
     Confirm(Approval),
     Record(Record),
 }
@@ -199,9 +286,15 @@ pub enum ApprovalKind {
 }
 
 pub struct Approval {
+    pub id: String,
+    pub server_id: String,
     pub server: String,
     pub endpoint: String,
     pub production: bool,
+    pub client: String,
+    pub transport: McpTransport,
+    pub created_at: Instant,
+    pub ttl: Duration,
     pub kind: ApprovalKind,
     reply: oneshot::Sender<Result<(), &'static str>>,
 }
@@ -210,8 +303,14 @@ impl Approval {
     pub fn pending(&self) -> bool {
         !self.reply.is_closed()
     }
+    pub fn remaining(&self) -> Duration {
+        self.ttl.saturating_sub(self.created_at.elapsed())
+    }
     pub fn respond(self, allow: bool) {
         let _ = self.reply.send(if allow { Ok(()) } else { Err("DENIED") });
+    }
+    pub fn reject_with(self, code: &'static str) {
+        let _ = self.reply.send(Err(code));
     }
     pub fn busy(self) {
         let _ = self.reply.send(Err("BUSY"));
@@ -221,10 +320,12 @@ impl Approval {
 pub struct Record {
     pub trace_id: Option<String>,
     pub client: Option<String>,
+    pub transport: McpTransport,
     pub tool: &'static str,
     pub server: Option<String>,
     pub status: &'static str,
     pub duration_ms: u64,
+    pub queue_wait_ms: u64,
     pub detail: Option<String>,
 }
 
@@ -646,7 +747,12 @@ impl Broker {
         Ok(state)
     }
 
-    async fn approve(&self, grant: &Grant, kind: ApprovalKind) -> Result<(), &'static str> {
+    async fn approve(
+        &self,
+        grant: &Grant,
+        kind: ApprovalKind,
+        ctx: &mut CallContext,
+    ) -> Result<(), &'static str> {
         if !kind.requires_confirmation(grant.policy) {
             return Ok(());
         }
@@ -658,26 +764,85 @@ impl Broker {
         } else {
             host
         };
-        let (reply, decision) = oneshot::channel();
+        let (reply, mut decision) = oneshot::channel();
+        let created_at = Instant::now();
         self.events
             .try_send(Event::Confirm(Approval {
+                id: Uuid::new_v4().to_string(),
+                server_id: target.id.clone(),
                 server: target.name.clone(),
                 endpoint: format!("{}@{host}:{port}", target.username.trim()),
                 production: target.marks.production,
+                client: ctx.client.clone(),
+                transport: ctx.transport,
+                created_at,
+                ttl: APPROVAL_TTL,
                 kind,
                 reply,
             }))
             .map_err(|_| "APPROVAL_UNAVAILABLE")?;
-        match tokio::time::timeout(Duration::from_secs(120), decision).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err("APPROVAL_UNAVAILABLE"),
-            Err(_) => Err("APPROVAL_EXPIRED"),
+
+        let progress_enabled = self
+            .config
+            .ssh_snapshot()
+            .map(|s| s.settings.mcp_progress_enabled)
+            .unwrap_or(true);
+        if progress_enabled
+            && let Some(sink) = &ctx.progress
+        {
+            sink(ProgressUpdate {
+                progress: 0,
+                total: Some(APPROVAL_TTL.as_secs()),
+                message: "waiting_for_approval".to_owned(),
+            });
         }
+
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(3));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Consume immediate first tick; we already emitted the initial waiting event.
+        heartbeat.tick().await;
+        let deadline = tokio::time::sleep(APPROVAL_TTL);
+        tokio::pin!(deadline);
+
+        let result = loop {
+            tokio::select! {
+                res = &mut decision => {
+                    break match res {
+                        Ok(result) => result,
+                        Err(_) => Err("APPROVAL_UNAVAILABLE"),
+                    };
+                }
+                _ = &mut deadline => {
+                    break Err("APPROVAL_EXPIRED");
+                }
+                _ = heartbeat.tick() => {
+                    if progress_enabled
+                        && let Some(sink) = &ctx.progress
+                    {
+                        let elapsed = created_at.elapsed().as_secs().min(APPROVAL_TTL.as_secs());
+                        sink(ProgressUpdate {
+                            progress: elapsed,
+                            total: Some(APPROVAL_TTL.as_secs()),
+                            message: "waiting_for_approval".to_owned(),
+                        });
+                    }
+                }
+            }
+        };
+        ctx.queue_wait_ms = ctx
+            .queue_wait_ms
+            .saturating_add(created_at.elapsed().as_millis().min(u64::MAX as u128) as u64);
+        result
+    }
+
+    pub(crate) fn live_len(&self) -> usize {
+        self.live.count()
     }
 
     async fn invoke(
         &self,
         call: &Call,
+        ctx: &mut CallContext,
         server: &mut Option<String>,
         detail: &mut Option<String>,
     ) -> Result<Value, &'static str> {
@@ -690,7 +855,7 @@ impl Broker {
             }
             Call::SendTerminalInput { terminal_id, .. }
             | Call::ReadTerminalOutput { terminal_id } => {
-                return self.terminal_call(call, terminal_id, server, detail).await;
+                return self.terminal_call(call, terminal_id, ctx, server, detail).await;
             }
             _ => {}
         }
@@ -718,6 +883,7 @@ impl Broker {
             .as_ref()
             .and_then(|cmd| switch_summary(cmd, &state.connections));
         *detail = call.summary(&grant);
+        let progress_enabled = state.settings.mcp_progress_enabled;
         drop(state);
 
         if let Call::RunAction {
@@ -727,7 +893,7 @@ impl Broker {
         } = call
         {
             return self
-                .run_action_in_terminal(terminal_id, server_id, grant, action_switch_info)
+                .run_action_in_terminal(terminal_id, server_id, grant, action_switch_info, ctx)
                 .await;
         }
 
@@ -748,7 +914,7 @@ impl Broker {
             return Err("SESSION_LIMIT");
         }
         if let Some(kind) = approval {
-            self.approve(&grant, kind).await?;
+            self.approve(&grant, kind, ctx).await?;
         }
 
         if shared.as_ref().is_some_and(|session| !session.active()) {
@@ -775,6 +941,7 @@ impl Broker {
             let password = crate::switch_user::switch_password(&resolved)?;
             Ok((plan, password))
         };
+        let transfer_progress = progress_enabled.then(|| ctx.progress.as_ref()).flatten();
         match call {
             Call::UploadFile {
                 local_path,
@@ -782,13 +949,14 @@ impl Broker {
                 overwrite,
                 ..
             } => {
-                let result = upload::execute(
+                let result = upload::execute_with_progress(
                     route,
                     &known_hosts,
                     local_path,
                     remote_path,
                     *overwrite,
                     authorized,
+                    transfer_progress,
                 )
                 .await?;
                 return if authorized() {
@@ -851,13 +1019,14 @@ impl Broker {
                 overwrite,
                 ..
             } => {
-                let result = files::download(
+                let result = files::download_with_progress(
                     route,
                     &known_hosts,
                     remote_path,
                     local_path,
                     *overwrite,
                     authorized,
+                    transfer_progress,
                 )
                 .await?;
                 return if authorized() {

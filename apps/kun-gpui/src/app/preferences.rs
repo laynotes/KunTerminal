@@ -54,6 +54,8 @@ pub(crate) struct PreferenceInputs {
     pub max_delay: Entity<InputState>,
     pub transfers: Entity<InputState>,
     pub frequency_min: Entity<InputState>,
+    pub mcp_http_port: Entity<InputState>,
+    pub mcp_http_origin: Entity<InputState>,
     frequency_autosave: Option<Task<()>>,
     connection_autosave: Option<Task<()>>,
     pub connection_error: Option<&'static str>,
@@ -191,6 +193,42 @@ impl PreferenceInputs {
             )
             .detach();
         }
+        let mcp_http_port = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.mcp_http_port.to_string())
+                .placeholder("39178")
+                .validate(|text, _| text.len() <= 5 && text.bytes().all(|b| b.is_ascii_digit()))
+        });
+        cx.subscribe_in(&mcp_http_port, window, |app, input, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                let raw = input.read(cx).value().to_string();
+                if let Ok(port) = raw.trim().parse::<u16>()
+                    && port >= 1024
+                {
+                    app.set_mcp_http_port(port, window, cx);
+                } else {
+                    let current = cx.global::<super::mcp::State>().http_port;
+                    input.update(cx, |s, cx| s.set_value(current.to_string(), window, cx));
+                }
+            }
+        })
+        .detach();
+        let mcp_http_origin = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::app::mcp::t(
+                    "http://localhost:3000",
+                    "http://localhost:3000",
+                ))
+        });
+        cx.subscribe_in(&mcp_http_origin, window, |app, input, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let value = input.read(cx).value().to_string();
+                if app.add_mcp_http_origin(value, window, cx) {
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+            }
+        })
+        .detach();
         Self {
             diagnostics: super::diagnostics::Center::new(settings, window, cx),
             shortcuts: super::shortcuts::ShortcutsUi::new(cx),
@@ -200,6 +238,8 @@ impl PreferenceInputs {
             max_delay,
             transfers,
             frequency_min,
+            mcp_http_port,
+            mcp_http_origin,
             frequency_autosave: None,
             connection_autosave: None,
             connection_error: None,
@@ -615,6 +655,8 @@ mod tests {
                     model: None,
                     switched_user: None,
                     raw_status: Some("OK".into()),
+                    transport: Some("stdio".into()),
+                    queue_wait_ms: None,
                 },
                 store.load_call_log_retention(),
             )

@@ -1921,6 +1921,8 @@ impl AiPanel {
             model: model.and_then(|m| kun_core::call_logs::sanitize_label(&m, 96)),
             switched_user: audit_priv.and_then(|u| kun_core::call_logs::sanitize_label(u, 64)),
             raw_status: None,
+            transport: None,
+            queue_wait_ms: None,
         };
         let _ = kun_core::call_logs::append(
             store.config_dir(),

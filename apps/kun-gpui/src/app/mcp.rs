@@ -2,25 +2,35 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    App, Context, Global, PromptLevel, SharedString, Window,
+    Anchor, AnyElement, AnyWindowHandle, App, ClipboardItem, Context, FontWeight, Global,
+    PromptLevel, SharedString, WeakEntity, Window,
+    assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, WindowExt,
+        ActiveTheme, Sizable, WindowExt,
         button::ButtonVariants,
         dialog::{DialogEntrance, DialogId},
         input::{Textarea, TextareaState},
+        popover::Popover,
     },
     div,
     prelude::*,
     px,
 };
-use kun_core::mcp::{Approval, ApprovalKind, Event, Service};
-use kun_proto::{McpPolicy, Settings};
+use kun_core::mcp::{
+    Approval, ApprovalKind, ClientSnapshot, Event, HttpStatus, McpTransport, Service,
+};
+use kun_proto::{DEFAULT_MCP_HTTP_BIND, DEFAULT_MCP_HTTP_PORT, McpPolicy, Settings};
 
+use super::diagnostics::DiagnosticsTab;
 use super::{KunTerminalApp, MainTab, SettingsTab};
 use crate::{
     persistence::DesktopRuntime,
-    views::controls::{action_button, error_notification},
+    theme::KunTheme,
+    views::controls::{
+        action_button, compact_button, error_notification, icon_button, notice_notification,
+        toolbar_icon,
+    },
 };
 
 pub(crate) fn t(zh: &'static str, en: &'static str) -> &'static str {
@@ -69,41 +79,229 @@ pub(crate) fn tool_label(tool: &str) -> &'static str {
         "send_terminal_input" => t("终端输入", "Terminal input"),
         "read_terminal_output" => t("读取终端输出", "Read terminal output"),
         "close_terminal" => t("关闭终端", "Close terminal"),
+        "http_auth_guard" => t("HTTP 令牌鉴权拦截", "HTTP token guard"),
+        "http_origin_guard" => t("HTTP Origin 拦截", "HTTP origin guard"),
+        "http_host_guard" => t("HTTP Host 拦截", "HTTP host guard"),
         _ => t("其他", "Other"),
     }
 }
 
-#[derive(Default)]
+pub(crate) struct PendingApproval {
+    pub approval: Approval,
+    pub generation: u64,
+    pub access_revision: u64,
+}
+
+#[derive(Clone)]
+struct QueueEntrySummary {
+    id: String,
+    tool: &'static str,
+    server: String,
+    production: bool,
+    transport: McpTransport,
+    remaining_secs: u64,
+}
+
+#[derive(Clone)]
+struct QueueView {
+    active_id: String,
+    active_index: usize,
+    entries: Vec<QueueEntrySummary>,
+}
+
+enum QueueAction {
+    Approve,
+    Deny,
+    DenyAll,
+    Minimize,
+    Select(String),
+}
+
+fn approval_tool_name(kind: &ApprovalKind) -> &'static str {
+    match kind {
+        ApprovalKind::Action { .. } => "run_action",
+        ApprovalKind::Exec { .. } => "exec_command",
+        ApprovalKind::Upload { .. } => "upload_file",
+        ApprovalKind::ReadFile { .. } => "read_file",
+        ApprovalKind::WriteFile { .. } => "write_file",
+        ApprovalKind::Download { .. } => "download_file",
+        ApprovalKind::Journal { .. } => "check_server",
+        ApprovalKind::TerminalOpen { .. } => "open_terminal",
+        ApprovalKind::TerminalInput { .. } => "send_terminal_input",
+        ApprovalKind::SwitchUser { .. } => "switch_user",
+    }
+}
+
+pub(crate) fn format_countdown(secs: u64) -> String {
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+pub(crate) fn mask_token(token: &str) -> String {
+    if token.len() <= 12 {
+        return "••••••••".to_owned();
+    }
+    let prefix: String = token.chars().take(7).collect();
+    let suffix: String = token
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    format!("{prefix}••••••••••••••••{suffix}")
+}
+
 pub(crate) struct State {
     pub enabled: bool,
+    pub stdio_enabled: bool,
+    pub http_enabled: bool,
+    pub http_bind: String,
+    pub http_port: u16,
+    pub http_origin_strict: bool,
+    pub http_allowed_origins: Vec<String>,
+    pub progress_enabled: bool,
+    pub http_token: String,
+    pub http_token_revealed: bool,
+    pub http_status: HttpStatus,
     pub allow_all_ssh: bool,
     pub allow_all_commands: bool,
     pub policy: McpPolicy,
     access_revision: u64,
     pub logs_revision: u64,
-    pub clients: usize,
+    pub clients: Vec<ClientSnapshot>,
+    pub live_slots: usize,
+    pub pending_approvals: Vec<PendingApproval>,
+    pub active_approval_id: Option<String>,
+    pub approval_minimized: bool,
+    pub cfg_mode_http: bool,
+    pub cfg_inline_token: bool,
     pub service: Option<Service>,
     generation: u64,
     prompting: bool,
+    queue_watcher_active: bool,
+    dialog_generation: u64,
+    active_dialog: Option<(AnyWindowHandle, DialogId)>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            stdio_enabled: true,
+            http_enabled: false,
+            http_bind: DEFAULT_MCP_HTTP_BIND.to_owned(),
+            http_port: DEFAULT_MCP_HTTP_PORT,
+            http_origin_strict: true,
+            http_allowed_origins: Vec::new(),
+            progress_enabled: true,
+            http_token: String::new(),
+            http_token_revealed: false,
+            http_status: HttpStatus::Disabled,
+            allow_all_ssh: false,
+            allow_all_commands: false,
+            policy: McpPolicy::default(),
+            access_revision: 0,
+            logs_revision: 0,
+            clients: Vec::new(),
+            live_slots: 0,
+            pending_approvals: Vec::new(),
+            active_approval_id: None,
+            approval_minimized: false,
+            cfg_mode_http: true,
+            cfg_inline_token: false,
+            service: None,
+            generation: 0,
+            prompting: false,
+            queue_watcher_active: false,
+            dialog_generation: 0,
+            active_dialog: None,
+        }
+    }
 }
 
 impl Global for State {}
 
 impl State {
+    /// Strictly show the bottom-left sidebar MCP icon only when MCP is enabled
+    /// and there is at least one active client or pending approval.
+    pub(crate) fn show_sidebar_entry(&self) -> bool {
+        self.enabled && (!self.clients.is_empty() || !self.pending_approvals.is_empty())
+    }
+
+    pub(crate) fn http_endpoint_url(&self) -> String {
+        format!("http://{}:{}/mcp", self.http_bind, self.http_port)
+    }
+
     fn sync_settings(&self, settings: &mut Settings) {
         settings.mcp_enabled = self.enabled;
+        settings.mcp_stdio_enabled = self.stdio_enabled;
+        settings.mcp_http_enabled = self.http_enabled;
+        settings.mcp_http_bind = self.http_bind.clone();
+        settings.mcp_http_port = self.http_port;
+        settings.mcp_http_origin_strict = self.http_origin_strict;
+        settings.mcp_http_allowed_origins = self.http_allowed_origins.clone();
+        settings.mcp_progress_enabled = self.progress_enabled;
         settings.mcp_allow_all_ssh = self.allow_all_ssh;
         settings.mcp_allow_all_commands = self.allow_all_commands;
         settings.mcp_policy = self.policy;
+    }
+
+    fn queue_view(&self) -> Option<QueueView> {
+        if self.pending_approvals.is_empty() {
+            return None;
+        }
+        let active_id = self
+            .active_approval_id
+            .as_ref()
+            .filter(|id| self.pending_approvals.iter().any(|p| &p.approval.id == *id))
+            .cloned()
+            .unwrap_or_else(|| self.pending_approvals[0].approval.id.clone());
+        let active_index = self
+            .pending_approvals
+            .iter()
+            .position(|p| p.approval.id == active_id)
+            .unwrap_or(0);
+        let entries = self
+            .pending_approvals
+            .iter()
+            .map(|p| QueueEntrySummary {
+                id: p.approval.id.clone(),
+                tool: approval_tool_name(&p.approval.kind),
+                server: p.approval.server.clone(),
+                production: p.approval.production,
+                transport: p.approval.transport,
+                remaining_secs: p.approval.remaining().as_secs(),
+            })
+            .collect();
+        Some(QueueView {
+            active_id,
+            active_index,
+            entries,
+        })
     }
 }
 
 pub(super) fn register_window(settings: &mut Settings, cx: &mut Context<KunTerminalApp>) {
     if !cx.has_global::<State>() {
+        let token = cx
+            .global::<DesktopRuntime>()
+            .config
+            .load_or_create_mcp_http_token()
+            .unwrap_or_default();
         cx.set_global(State {
+            stdio_enabled: settings.mcp_stdio_enabled,
+            http_enabled: settings.mcp_http_enabled,
+            http_bind: settings.mcp_http_bind.clone(),
+            http_port: settings.mcp_http_port,
+            http_origin_strict: settings.mcp_http_origin_strict,
+            http_allowed_origins: settings.mcp_http_allowed_origins.clone(),
+            progress_enabled: settings.mcp_progress_enabled,
+            http_token: token,
             allow_all_ssh: settings.mcp_allow_all_ssh,
             allow_all_commands: settings.mcp_allow_all_commands,
             policy: settings.mcp_policy,
+            cfg_mode_http: settings.mcp_http_enabled,
             ..Default::default()
         });
         if settings.mcp_enabled {
@@ -117,9 +315,6 @@ pub(super) fn register_window(settings: &mut Settings, cx: &mut Context<KunTermi
         let logs_changed = state.logs_revision != seen_logs_revision;
         seen_logs_revision = state.logs_revision;
         let settings = &mut app.config_info.state.settings;
-        let access_changed = settings.mcp_allow_all_ssh != state.allow_all_ssh
-            || settings.mcp_allow_all_commands != state.allow_all_commands
-            || settings.mcp_policy != state.policy;
         state.sync_settings(settings);
         if logs_changed
             && app.current_tab == MainTab::Settings
@@ -127,32 +322,128 @@ pub(super) fn register_window(settings: &mut Settings, cx: &mut Context<KunTermi
         {
             app.refresh_call_logs(cx);
         }
-        if access_changed
-            || (app.current_tab == MainTab::Settings && app.settings_tab == SettingsTab::Mcp)
-        {
-            cx.notify();
-        }
+        cx.notify();
     })
     .detach();
 }
 
+pub(crate) fn on_access_changed(cx: &mut App) {
+    if !cx.has_global::<State>() {
+        return;
+    }
+    let config = cx.global::<DesktopRuntime>().config.clone();
+    let snapshot = config.load_readonly().state;
+    let (close_dialog, should_reopen) = {
+        let state = cx.global_mut::<State>();
+        if let Some(service) = &state.service {
+            service.refresh_access();
+            state.live_slots = service.live_slots();
+        }
+        state.access_revision += 1;
+        let new_revision = state.access_revision;
+        let mut removed = Vec::new();
+        let mut kept = Vec::new();
+        for mut item in state.pending_approvals.drain(..) {
+            let still_allowed = snapshot.settings.mcp_enabled
+                && snapshot.connections.iter().any(|c| {
+                    c.id == item.approval.server_id
+                        && kun_core::mcp::shared(c, &snapshot.settings)
+                });
+            if still_allowed && item.approval.pending() {
+                // Keep unaffected queued approvals valid; Broker::recheck still
+                // verifies the exact per-server grant before execution.
+                item.access_revision = new_revision;
+                kept.push(item);
+            } else {
+                removed.push(item);
+            }
+        }
+        state.pending_approvals = kept;
+        for item in removed {
+            item.approval.reject_with("AUTHORIZATION_CHANGED");
+        }
+        let close = state.active_dialog.take();
+        let reopen = !state.pending_approvals.is_empty() && !state.approval_minimized;
+        if state.pending_approvals.is_empty() {
+            state.active_approval_id = None;
+            state.approval_minimized = false;
+            state.prompting = false;
+        }
+        (close, reopen)
+    };
+    if let Some((handle, id)) = close_dialog {
+        let _ = handle.update(cx, |_, window, cx| window.close_dialog_by_id(id, cx));
+    }
+    if should_reopen {
+        show_approval_dialog(cx);
+    }
+}
+
 pub(crate) fn stop(cx: &mut App) {
-    if cx.has_global::<State>() {
+    if !cx.has_global::<State>() {
+        return;
+    }
+    let (close_dialog, pending) = {
         let state = cx.global_mut::<State>();
         state.generation += 1;
-        state.clients = 0;
+        state.clients.clear();
+        state.live_slots = 0;
+        state.http_status = HttpStatus::Disabled;
         state.enabled = false;
         state.service = None;
+        state.prompting = false;
+        state.queue_watcher_active = false;
+        state.approval_minimized = false;
+        state.active_approval_id = None;
+        let close = state.active_dialog.take();
+        let pending = std::mem::take(&mut state.pending_approvals);
+        (close, pending)
+    };
+    for item in pending {
+        item.approval.reject_with("MCP_DISABLED");
     }
+    if let Some((handle, id)) = close_dialog {
+        let _ = handle.update(cx, |_, window, cx| window.close_dialog_by_id(id, cx));
+    }
+}
+
+fn push_http_error_toast(bind: &str, port: u16, addr_in_use: bool, cx: &mut App) {
+    let Some(handle) = cx
+        .active_window()
+        .or_else(|| cx.windows().into_iter().next())
+    else {
+        return;
+    };
+    let message = if addr_in_use {
+        if crate::i18n::english() {
+            format!("MCP HTTP port {port} on {bind} is already in use. Switch ports in Settings → MCP server.")
+        } else {
+            format!("MCP Streamable HTTP 端口 {port}（{bind}）已被占用，请到「设置 → MCP 服务」切换端口。")
+        }
+    } else if crate::i18n::english() {
+        format!("MCP HTTP server failed to start on {bind}:{port}.")
+    } else {
+        format!("MCP Streamable HTTP 服务无法在 {bind}:{port} 启动。")
+    };
+    let _ = handle.update(cx, |_, window, cx| {
+        window.push_notification(error_notification(message, cx), cx);
+    });
 }
 
 fn start(cx: &mut App) {
     let config = cx.global::<DesktopRuntime>().config.clone();
+    let token = config.load_or_create_mcp_http_token().unwrap_or_default();
     let state = cx.global_mut::<State>();
     state.enabled = true;
+    if !token.is_empty() {
+        state.http_token = token;
+    }
     let Ok((service, events)) = Service::start(config) else {
         return;
     };
+    state.http_status = service.http_status();
+    state.clients = service.clients_snapshot();
+    state.live_slots = service.live_slots();
     state.service = Some(service);
     let generation = state.generation;
     cx.spawn(async move |cx| {
@@ -162,11 +453,35 @@ fn start(cx: &mut App) {
                     return false;
                 }
                 match event {
-                    Event::Clients(n) => cx.global_mut::<State>().clients = n,
-                    Event::Confirm(request) => confirm(request, cx),
+                    Event::Clients(clients) => {
+                        let state = cx.global_mut::<State>();
+                        state.clients = clients;
+                        if let Some(svc) = &state.service {
+                            state.live_slots = svc.live_slots();
+                        }
+                    }
+                    Event::HttpStatus(status) => {
+                        let toast_info = match &status {
+                            HttpStatus::Error {
+                                bind,
+                                port,
+                                addr_in_use,
+                                ..
+                            } => Some((bind.clone(), *port, *addr_in_use)),
+                            _ => None,
+                        };
+                        cx.global_mut::<State>().http_status = status;
+                        if let Some((bind, port, addr_in_use)) = toast_info {
+                            push_http_error_toast(&bind, port, addr_in_use, cx);
+                        }
+                    }
+                    Event::Confirm(request) => enqueue_approval(request, cx),
                     Event::Record(_) => {
                         let state = cx.global_mut::<State>();
                         state.logs_revision = state.logs_revision.wrapping_add(1);
+                        if let Some(svc) = &state.service {
+                            state.live_slots = svc.live_slots();
+                        }
                     }
                 }
                 true
@@ -511,8 +826,45 @@ impl Review {
         }
     }
 
+    #[cfg(test)]
     fn open(self, window: &mut Window, cx: &mut App) -> (DialogId, async_channel::Receiver<bool>) {
         let (send, receive) = async_channel::bounded(1);
+        let id = self.open_with_callback(
+            None,
+            std::sync::Arc::new(move |action| {
+                let _ = send.try_send(matches!(action, QueueAction::Approve));
+            }),
+            window,
+            cx,
+        );
+        (id, receive)
+    }
+
+    fn open_with_queue(
+        self,
+        queue: Option<QueueView>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (DialogId, async_channel::Receiver<QueueAction>) {
+        let (send, receive) = async_channel::bounded(1);
+        let id = self.open_with_callback(
+            queue,
+            std::sync::Arc::new(move |action| {
+                let _ = send.try_send(action);
+            }),
+            window,
+            cx,
+        );
+        (id, receive)
+    }
+
+    fn open_with_callback(
+        self,
+        queue: Option<QueueView>,
+        emit: std::sync::Arc<dyn Fn(QueueAction) + Send + Sync>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> DialogId {
         // Keep large writes in a persistent, scrollable viewport instead of
         // laying out and cloning up to 64 KiB as a new paragraph each frame.
         let content = self.file_content.map(|text| {
@@ -522,17 +874,74 @@ impl Review {
                     .default_value(text)
             })
         });
+        let queue_count = queue.as_ref().map(|q| q.entries.len()).unwrap_or(1);
+        let title_text = if let Some(q) = &queue
+            && q.entries.len() > 1
+        {
+            format!("{} ({}/{})", self.title, q.active_index + 1, q.entries.len())
+        } else {
+            self.title.clone()
+        };
         let id = window.open_dialog(cx, move |dialog, _, cx| {
             // Dialog's body scrolls independently. Wrap long lines and keep
             // both decisions outside the scroll area, including on small screens.
             let theme = cx.theme();
-            let body = div()
+            let select_tx = emit.clone();
+            let mut body = div()
                 .w_full()
                 .min_w_0()
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
+                .gap(px(10.));
+
+            if let Some(q) = &queue
+                && q.entries.len() > 1
+            {
+                let active_id = q.active_id.clone();
+                body = body.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .p(px(8.))
+                        .rounded(px(6.))
+                        .bg(theme.muted)
+                        .children(q.entries.iter().enumerate().map(|(idx, item)| {
+                            let is_active = item.id == active_id;
+                            let target_id = item.id.clone();
+                            let tx = select_tx.clone();
+                            let prod_tag = if item.production {
+                                t("[生产] ", "[PROD] ")
+                            } else {
+                                ""
+                            };
+                            let label = format!(
+                                "#{} {}{} · {} · {} ({})",
+                                idx + 1,
+                                prod_tag,
+                                item.tool,
+                                preview(&item.server, false),
+                                item.transport.as_str(),
+                                format_countdown(item.remaining_secs)
+                            );
+                            let mut btn = compact_button(
+                                SharedString::from(format!("mcp-queue-tab-{idx}")),
+                                label,
+                            );
+                            if is_active {
+                                btn = btn.primary();
+                            }
+                            btn.on_click(move |_, _, _| {
+                                tx(QueueAction::Select(target_id.clone()));
+                            })
+                        })),
+                );
+            }
+
+            body = body
                 .child(
                     div()
                         .text_sm()
@@ -595,115 +1004,1029 @@ impl Review {
                             ),
                     )
                 });
-            let no = send.clone();
-            let yes = send.clone();
-            let closed = send.clone();
-            let footer =
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(t("2 分钟内有效", "Expires in 2 minutes")),
-                    )
-                    .child(action_button("mcp-deny", self.deny).primary().on_click(
+            let no = emit.clone();
+            let yes = emit.clone();
+            let closed = emit.clone();
+            let min_tx = emit.clone();
+            let deny_all_tx = emit.clone();
+            let remaining_label = if let Some(q) = &queue {
+                let secs = q
+                    .entries
+                    .get(q.active_index)
+                    .map(|e| e.remaining_secs)
+                    .unwrap_or(120);
+                if crate::i18n::english() {
+                    format!("Expires in {}", format_countdown(secs))
+                } else {
+                    format!("剩余 {}", format_countdown(secs))
+                }
+            } else {
+                t("2 分钟内有效", "Expires in 2 minutes").to_owned()
+            };
+            let mut footer = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(remaining_label),
+                );
+            if queue.is_some() {
+                footer = footer.child(
+                    compact_button("mcp-minimize", t("收起到侧栏", "Minimize")).on_click(
                         move |_, _, _| {
-                            let _ = no.try_send(false);
+                            min_tx(QueueAction::Minimize);
                         },
-                    ))
-                    .child(
-                        action_button("mcp-allow", self.allow).on_click(move |_, _, _| {
-                            let _ = yes.try_send(true);
-                        }),
-                    );
+                    ),
+                );
+            }
+            if queue_count > 1 {
+                footer = footer.child(
+                    compact_button("mcp-deny-all", t("全部拒绝", "Deny all")).on_click(
+                        move |_, _, _| {
+                            deny_all_tx(QueueAction::DenyAll);
+                        },
+                    ),
+                );
+            }
+            footer = footer
+                .child(action_button("mcp-deny", self.deny).primary().on_click(
+                    move |_, _, _| {
+                        no(QueueAction::Deny);
+                    },
+                ))
+                .child(
+                    action_button("mcp-allow", self.allow).on_click(move |_, _, _| {
+                        yes(QueueAction::Approve);
+                    }),
+                );
             // No approval shortcut. Enter on the dialog, Escape, and closing
             // the window cannot authorize anything. Only the allow button can.
             dialog
                 .centered()
                 .entrance(DialogEntrance::None)
                 .w(px(640.))
-                .title(self.title.clone())
+                .title(title_text.clone())
                 .close_button(false)
                 .overlay_closable(false)
                 .on_ok(|_, _, _| true)
                 .on_close(move |_, _, _| {
-                    let _ = closed.try_send(false);
+                    closed(QueueAction::Deny);
                 })
                 .child(body)
                 .footer(footer)
         });
-        (id, receive)
+        id
     }
 }
 
-fn confirm(request: Approval, cx: &mut App) {
+fn enqueue_approval(request: Approval, cx: &mut App) {
     if !request.pending() {
         return;
     }
-    if cx.global::<State>().prompting {
-        request.busy();
+    let has_window = cx
+        .active_window()
+        .or_else(|| cx.windows().into_iter().next())
+        .is_some();
+    if !has_window {
+        // Fail closed while resident with no approval surface.
+        request.reject_with("APPROVAL_UNAVAILABLE");
         return;
     }
+    let (should_open, refresh_open) = {
+        let state = cx.global_mut::<State>();
+        let generation = state.generation;
+        let access_revision = state.access_revision;
+        let req_id = request.id.clone();
+        state.pending_approvals.push(PendingApproval {
+            approval: request,
+            generation,
+            access_revision,
+        });
+        if state.active_approval_id.is_none() {
+            state.active_approval_id = Some(req_id);
+        }
+        let open = !state.approval_minimized && !state.prompting;
+        let refresh = !state.approval_minimized && state.prompting;
+        (open, refresh)
+    };
+    ensure_queue_watcher(cx);
+    if should_open || refresh_open {
+        show_approval_dialog(cx);
+    }
+}
+
+fn ensure_queue_watcher(cx: &mut App) {
+    let generation = {
+        let state = cx.global_mut::<State>();
+        if state.queue_watcher_active || state.pending_approvals.is_empty() {
+            return;
+        }
+        state.queue_watcher_active = true;
+        state.generation
+    };
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let keep_going = cx.update(|cx| {
+                let state = cx.global::<State>();
+                if state.generation != generation || state.pending_approvals.is_empty() {
+                    cx.global_mut::<State>().queue_watcher_active = false;
+                    return false;
+                }
+                prune_stale_approvals(cx);
+                let state = cx.global_mut::<State>();
+                if state.pending_approvals.is_empty() {
+                    state.queue_watcher_active = false;
+                    return false;
+                }
+                true
+            });
+            if !keep_going {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+fn close_active_dialog(cx: &mut App) {
+    let dialog = cx.global_mut::<State>().active_dialog.take();
+    if let Some((handle, id)) = dialog {
+        let _ = handle.update(cx, |_, window, cx| window.close_dialog_by_id(id, cx));
+    }
+}
+
+fn prune_stale_approvals(cx: &mut App) -> bool {
+    let state = cx.global_mut::<State>();
+    let generation = state.generation;
+    let before = state.pending_approvals.len();
+    state
+        .pending_approvals
+        .retain(|item| item.generation == generation && item.approval.pending());
+    if state.pending_approvals.is_empty() {
+        state.active_approval_id = None;
+        state.approval_minimized = false;
+    } else if !state
+        .active_approval_id
+        .as_ref()
+        .is_some_and(|id| state.pending_approvals.iter().any(|p| &p.approval.id == id))
+    {
+        state.active_approval_id = Some(state.pending_approvals[0].approval.id.clone());
+    }
+    state.pending_approvals.len() != before
+}
+
+fn show_approval_dialog(cx: &mut App) {
+    prune_stale_approvals(cx);
+    close_active_dialog(cx);
+    let Some(queue_view) = cx.global::<State>().queue_view() else {
+        let state = cx.global_mut::<State>();
+        state.prompting = false;
+        state.queue_watcher_active = false;
+        state.approval_minimized = false;
+        return;
+    };
     let Some(handle) = cx
         .active_window()
         .or_else(|| cx.windows().into_iter().next())
     else {
-        return; // fail closed while resident with no approval surface
+        return;
     };
-    let review = Review::new(
-        &request.server,
-        &request.endpoint,
-        request.production,
-        &request.kind,
-    );
-    let Ok(Some((id, response))) = handle.update(cx, |_, window, cx| {
+    let active_id = queue_view.active_id.clone();
+    let review = {
+        let state = cx.global::<State>();
+        let Some(item) = state
+            .pending_approvals
+            .iter()
+            .find(|p| p.approval.id == active_id)
+        else {
+            return;
+        };
+        let mut review = Review::new(
+            &item.approval.server,
+            &item.approval.endpoint,
+            item.approval.production,
+            &item.approval.kind,
+        );
+        let source_label = format!(
+            "{} · {}",
+            preview(&item.approval.client, false),
+            item.approval.transport.as_str()
+        );
+        review
+            .fields
+            .insert(2, (t("调用来源", "Client source"), source_label));
+        review
+    };
+    let Ok(Some((dialog_id, response))) = handle.update(cx, |_, window, cx| {
         if window.has_active_dialog(cx) {
             return None;
         }
         window.activate_window();
-        Some(review.open(window, cx))
+        Some(review.open_with_queue(Some(queue_view), window, cx))
     }) else {
-        request.busy();
+        // Another modal is currently open; keep queued in sidebar instead of dropping.
+        let state = cx.global_mut::<State>();
+        state.prompting = false;
+        state.approval_minimized = true;
         return;
     };
-    let state = cx.global_mut::<State>();
-    state.prompting = true;
-    let generation = state.generation;
-    let revision = state.access_revision;
+    let dialog_gen = {
+        let state = cx.global_mut::<State>();
+        state.dialog_generation = state.dialog_generation.wrapping_add(1);
+        state.prompting = true;
+        state.approval_minimized = false;
+        state.active_approval_id = Some(active_id.clone());
+        state.active_dialog = Some((handle, dialog_id));
+        state.dialog_generation
+    };
+
     cx.spawn(async move |cx| {
-        let approved = loop {
+        let action = loop {
             tokio::select! {
-                result = response.recv() => break result.ok() == Some(true),
+                result = response.recv() => break result.ok(),
                 _ = cx.background_executor().timer(Duration::from_millis(250)) => {
-                    if !request.pending() || cx.update(|cx| {
+                    let stale = cx.update(|cx| {
                         let state = cx.global::<State>();
-                        state.generation != generation || state.access_revision != revision
-                    }) {
-                        break false;
+                        if state.dialog_generation != dialog_gen {
+                            return true;
+                        }
+                        let pruned = prune_stale_approvals(cx);
+                        let state = cx.global::<State>();
+                        pruned
+                            || !state
+                                .pending_approvals
+                                .iter()
+                                .any(|p| p.approval.id == active_id && p.approval.pending())
+                    });
+                    if stale {
+                        break None;
                     }
                 }
             }
         };
         cx.update(|cx| {
-            // Dismiss this exact dialog on client cancellation or expiration.
-            let _ = handle.update(cx, |_, window, cx| window.close_dialog_by_id(id, cx));
-            let state = cx.global_mut::<State>();
-            state.prompting = false;
-            request.respond(
-                approved && state.generation == generation && state.access_revision == revision,
-            );
+            if cx.global::<State>().dialog_generation != dialog_gen {
+                return;
+            }
+            close_active_dialog(cx);
+            let mut reopen = false;
+            match action {
+                Some(QueueAction::Approve) => {
+                    let removed = {
+                        let state = cx.global_mut::<State>();
+                        let pos = state
+                            .pending_approvals
+                            .iter()
+                            .position(|p| p.approval.id == active_id);
+                        pos.map(|idx| state.pending_approvals.remove(idx))
+                    };
+                    if let Some(item) = removed {
+                        let state = cx.global::<State>();
+                        let ok = state.generation == item.generation
+                            && state.access_revision == item.access_revision;
+                        item.approval.respond(ok);
+                    }
+                    let state = cx.global_mut::<State>();
+                    state.prompting = false;
+                    reopen = !state.pending_approvals.is_empty();
+                }
+                Some(QueueAction::Deny) => {
+                    let removed = {
+                        let state = cx.global_mut::<State>();
+                        let pos = state
+                            .pending_approvals
+                            .iter()
+                            .position(|p| p.approval.id == active_id);
+                        pos.map(|idx| state.pending_approvals.remove(idx))
+                    };
+                    if let Some(item) = removed {
+                        item.approval.respond(false);
+                    }
+                    let state = cx.global_mut::<State>();
+                    state.prompting = false;
+                    reopen = !state.pending_approvals.is_empty();
+                }
+                Some(QueueAction::DenyAll) => {
+                    let all = {
+                        let state = cx.global_mut::<State>();
+                        state.prompting = false;
+                        state.approval_minimized = false;
+                        state.active_approval_id = None;
+                        std::mem::take(&mut state.pending_approvals)
+                    };
+                    for item in all {
+                        item.approval.respond(false);
+                    }
+                }
+                Some(QueueAction::Minimize) => {
+                    let state = cx.global_mut::<State>();
+                    state.prompting = false;
+                    state.approval_minimized = true;
+                }
+                Some(QueueAction::Select(next_id)) => {
+                    let state = cx.global_mut::<State>();
+                    state.prompting = false;
+                    state.active_approval_id = Some(next_id);
+                    reopen = !state.pending_approvals.is_empty();
+                }
+                None => {
+                    prune_stale_approvals(cx);
+                    let state = cx.global_mut::<State>();
+                    state.prompting = false;
+                    reopen = !state.pending_approvals.is_empty() && !state.approval_minimized;
+                }
+            }
+            if reopen {
+                show_approval_dialog(cx);
+            }
         });
     })
     .detach();
 }
 
+pub(crate) fn render_sidebar_entry(
+    theme: &KunTheme,
+    app: WeakEntity<KunTerminalApp>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let state = cx.global::<State>();
+    if !state.show_sidebar_entry() {
+        return None;
+    }
+    let queue_len = state.pending_approvals.len();
+    let clients_len = state.clients.len();
+    let active_progress = state
+        .clients
+        .iter()
+        .find_map(|c| c.progress_pct.map(|pct| (pct, c.progress_label.clone().unwrap_or_default())));
+    let tooltip = if queue_len > 0 {
+        if crate::i18n::english() {
+            format!("MCP · {queue_len} pending approval(s)")
+        } else {
+            format!("MCP · {queue_len} 条待审批")
+        }
+    } else if let Some((pct, _)) = &active_progress {
+        if crate::i18n::english() {
+            format!("MCP · Transfer {pct}%")
+        } else {
+            format!("MCP · 传输中 {pct}%")
+        }
+    } else if crate::i18n::english() {
+        format!("MCP · {clients_len} connected client(s)")
+    } else {
+        format!("MCP · 已连接 {clients_len} 个客户端")
+    };
+
+    let trigger_color = if queue_len > 0 {
+        theme.warning_text()
+    } else {
+        theme.accent_text()
+    };
+    let trigger = toolbar_icon(
+        icon_button(
+            "sidebar-mcp-btn",
+            IconName::Link,
+            t("MCP 活跃状态与审批队列", "Active MCP clients & approvals"),
+        ),
+        theme,
+        trigger_color,
+    )
+    .tooltip(tooltip)
+    .with_size(px(22.0))
+    .w(px(40.0))
+    .h(px(40.0))
+    .rounded(px(8.0))
+    .when(queue_len > 0, |btn| btn.bg(theme.warning_soft))
+    .tooltip_placement(gpui_kit::component::Placement::Right)
+    .tooltip_show_delay(Duration::from_millis(140));
+
+    let badge = if queue_len > 0 {
+        div()
+            .absolute()
+            .top(px(2.0))
+            .right(px(2.0))
+            .min_w(px(16.0))
+            .h(px(16.0))
+            .px(px(4.0))
+            .rounded_full()
+            .bg(theme.warning_text())
+            .text_size(px(10.0))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme.surface)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(queue_len.to_string())
+            .into_any_element()
+    } else {
+        div()
+            .absolute()
+            .top(px(6.0))
+            .right(px(6.0))
+            .size(px(7.0))
+            .rounded_full()
+            .bg(if active_progress.is_some() {
+                theme.accent_text()
+            } else {
+                theme.success_text()
+            })
+            .into_any_element()
+    };
+
+    let pop_theme = theme.clone();
+    let popover = Popover::new("sidebar-mcp-popover")
+        .appearance(false)
+        .anchor(Anchor::BottomLeft)
+        .offset(px(8.0))
+        .trigger(trigger)
+        .content(move |_, _, cx| {
+            let state = cx.global::<State>();
+            let t_theme = &pop_theme;
+            let url = state.http_endpoint_url();
+            let url_copy = url.clone();
+            let http_listening = matches!(state.http_status, HttpStatus::Listening { .. });
+            let clients_count = state.clients.len();
+            let slots = state.live_slots;
+            let active_prog = state.clients.iter().find_map(|c| {
+                c.progress_pct.map(|pct| {
+                    (
+                        pct,
+                        c.progress_label
+                            .clone()
+                            .unwrap_or_else(|| c.status.clone()),
+                    )
+                })
+            });
+            let queue_items: Vec<(String, &'static str, String, bool, McpTransport, u64)> = state
+                .pending_approvals
+                .iter()
+                .map(|p| {
+                    (
+                        p.approval.id.clone(),
+                        approval_tool_name(&p.approval.kind),
+                        p.approval.server.clone(),
+                        p.approval.production,
+                        p.approval.transport,
+                        p.approval.remaining().as_secs(),
+                    )
+                })
+                .collect();
+
+            let mut card = div()
+                .id("sidebar-mcp-popover-card")
+                .w(px(330.0))
+                .p(px(12.0))
+                .rounded(px(10.0))
+                .bg(t_theme.surface)
+                .border_1()
+                .border_color(t_theme.line)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t_theme.text)
+                                .child(t("MCP 活跃连接", "Active MCP connections")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(t_theme.accent_text())
+                                .child(format!(
+                                    "{} {} · {}/16",
+                                    clients_count,
+                                    t("客户端", "clients"),
+                                    slots
+                                )),
+                        ),
+                );
+
+            if state.http_enabled && http_listening {
+                card = card.child(
+                    div()
+                        .p(px(8.0))
+                        .rounded(px(7.0))
+                        .bg(t_theme.canvas)
+                        .border_1()
+                        .border_color(t_theme.line_soft)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_family("JetBrains Mono")
+                                .text_size(px(11.0))
+                                .text_color(t_theme.text)
+                                .child(url),
+                        )
+                        .child(
+                            compact_button("mcp-pop-copy-url", t("复制", "Copy")).on_click(
+                                move |_, window, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        url_copy.clone(),
+                                    ));
+                                    window.push_notification(
+                                        notice_notification(
+                                            t("已复制 HTTP 端点", "HTTP endpoint copied"),
+                                            cx,
+                                        ),
+                                        cx,
+                                    );
+                                },
+                            ),
+                        ),
+                );
+            }
+
+            if let Some((pct, label)) = active_prog {
+                card = card.child(
+                    div()
+                        .p(px(8.0))
+                        .rounded(px(7.0))
+                        .bg(t_theme.canvas)
+                        .border_1()
+                        .border_color(t_theme.line_soft)
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(11.0))
+                                .child(div().text_color(t_theme.text).child(label))
+                                .child(
+                                    div()
+                                        .text_color(t_theme.accent_text())
+                                        .child(format!("{pct}%")),
+                                ),
+                        ),
+                );
+            }
+
+            if !queue_items.is_empty() {
+                let mut q_box = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t_theme.warning_text())
+                            .child(if crate::i18n::english() {
+                                format!("Pending approvals ({})", queue_items.len())
+                            } else {
+                                format!("待审批队列（{}）", queue_items.len())
+                            }),
+                    );
+                for (idx, (id, tool, server, prod, transport, rem)) in
+                    queue_items.into_iter().enumerate()
+                {
+                    let open_app = app.clone();
+                    q_box = q_box.child(
+                        div()
+                            .id(SharedString::from(format!("mcp-pop-q-{idx}")))
+                            .p(px(7.0))
+                            .rounded(px(6.0))
+                            .bg(t_theme.canvas)
+                            .border_1()
+                            .border_color(t_theme.line_soft)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .on_click(move |_, window, cx| {
+                                let _ = open_app.update(cx, |app, cx| {
+                                    app.open_mcp_approval_queue(Some(id.clone()), window, cx);
+                                });
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if prod {
+                                                t_theme.error_text()
+                                            } else {
+                                                t_theme.text
+                                            })
+                                            .child(format!("#{} {}", idx + 1, tool)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(t_theme.secondary_text())
+                                            .child(format!(
+                                                "{} · {}",
+                                                preview(&server, false),
+                                                transport.as_str()
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_family("JetBrains Mono")
+                                    .text_color(t_theme.warning_text())
+                                    .child(format_countdown(rem)),
+                            ),
+                    );
+                }
+                card = card.child(q_box);
+            }
+
+            let settings_app = app.clone();
+            let logs_app = app.clone();
+            card.child(
+                div()
+                    .pt(px(6.0))
+                    .border_t_1()
+                    .border_color(t_theme.line_soft)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        compact_button(
+                            "mcp-pop-settings",
+                            t("MCP 服务设置", "MCP settings"),
+                        )
+                        .on_click(move |_, window, cx| {
+                            let _ = settings_app
+                                .update(cx, |app, cx| app.open_mcp_settings(window, cx));
+                        }),
+                    )
+                    .child(
+                        compact_button("mcp-pop-logs", t("调用日志", "Call logs"))
+                            .icon(IconName::ArrowRight)
+                            .on_click(move |_, window, cx| {
+                                let _ = logs_app.update(cx, |app, cx| {
+                                    app.open_diagnostics_tab(DiagnosticsTab::McpLogs, window, cx);
+                                });
+                            }),
+                    ),
+            )
+        });
+
+    Some(
+        div()
+            .relative()
+            .child(popover)
+            .child(badge)
+            .into_any_element(),
+    )
+}
+
 impl KunTerminalApp {
+    pub(crate) fn open_mcp_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_tab = SettingsTab::Mcp;
+        self.switch_tab(MainTab::Settings, window, cx);
+    }
+
+    pub(crate) fn open_mcp_approval_queue(
+        &mut self,
+        approval_id: Option<String>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        {
+            let state = cx.global_mut::<State>();
+            if let Some(id) = approval_id {
+                state.active_approval_id = Some(id);
+            }
+            state.approval_minimized = false;
+        }
+        show_approval_dialog(cx);
+    }
+
+    pub(crate) fn set_mcp_stdio(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if enabled == cx.global::<State>().stdio_enabled {
+            return;
+        }
+        let mut settings = self.config_info.state.settings.clone();
+        settings.mcp_stdio_enabled = enabled;
+        if !self.save_preferences(settings, &["mcpStdioEnabled"], cx) {
+            window.push_notification(
+                error_notification(
+                    t("无法保存 MCP 设置。", "Could not save MCP settings."),
+                    cx,
+                ),
+                cx,
+            );
+            return;
+        }
+        cx.global_mut::<State>().stdio_enabled = enabled;
+    }
+
+    pub(crate) fn set_mcp_http(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if enabled == cx.global::<State>().http_enabled {
+            return;
+        }
+        let mut settings = self.config_info.state.settings.clone();
+        settings.mcp_http_enabled = enabled;
+        if !self.save_preferences(settings, &["mcpHttpEnabled"], cx) {
+            window.push_notification(
+                error_notification(
+                    t("无法保存 MCP HTTP 设置。", "Could not save MCP HTTP settings."),
+                    cx,
+                ),
+                cx,
+            );
+            return;
+        }
+        let token = self
+            .config_store
+            .load_or_create_mcp_http_token()
+            .unwrap_or_default();
+        let state = cx.global_mut::<State>();
+        state.http_enabled = enabled;
+        if !token.is_empty() {
+            state.http_token = token;
+        }
+        if enabled {
+            state.cfg_mode_http = true;
+        }
+        if let Some(service) = &state.service {
+            service.reload_http();
+        }
+    }
+
+    pub(crate) fn set_mcp_http_bind(
+        &mut self,
+        bind: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized = if bind == "0.0.0.0" {
+            "0.0.0.0"
+        } else {
+            DEFAULT_MCP_HTTP_BIND
+        };
+        if cx.global::<State>().http_bind == normalized {
+            return;
+        }
+        let mut settings = self.config_info.state.settings.clone();
+        settings.mcp_http_bind = normalized.to_owned();
+        if !self.save_preferences(settings, &["mcpHttpBind"], cx) {
+            window.push_notification(
+                error_notification(
+                    t("无法保存监听地址。", "Could not save bind address."),
+                    cx,
+                ),
+                cx,
+            );
+            return;
+        }
+        let state = cx.global_mut::<State>();
+        state.http_bind = normalized.to_owned();
+        if let Some(service) = &state.service {
+            service.reload_http();
+        }
+    }
+
+    pub(crate) fn set_mcp_http_port(
+        &mut self,
+        port: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if port < 1024 {
+            return;
+        }
+        if cx.global::<State>().http_port == port
+            && !matches!(cx.global::<State>().http_status, HttpStatus::Error { .. })
+        {
+            return;
+        }
+        let mut settings = self.config_info.state.settings.clone();
+        settings.mcp_http_port = port;
+        if !self.save_preferences(settings, &["mcpHttpPort"], cx) {
+            window.push_notification(
+                error_notification(
+                    t("无法保存监听端口。", "Could not save HTTP port."),
+                    cx,
+                ),
+                cx,
+            );
+            return;
+        }
+        self.preferences
+            .mcp_http_port
+            .update(cx, |input, cx| input.set_value(port.to_string(), window, cx));
+        let state = cx.global_mut::<State>();
+        state.http_port = port;
+        if let Some(service) = &state.service {
+            service.reload_http();
+        }
+    }
+
+    pub(crate) fn set_mcp_http_origin_strict(
+        &mut self,
+        strict: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cx.global::<State>().http_origin_strict == strict {
+            return;
+        }
+        let mut settings = self.config_info.state.settings.clone();
+        settings.mcp_http_origin_strict = strict;
+        if !self.save_preferences(settings, &["mcpHttpOriginStrict"], cx) {
+            window.push_notification(
+                error_notification(
+                    t("无法保存 Origin 校验设置。", "Could not save Origin setting."),
+                    cx,
+                ),
+                cx,
+            );
+            return;
+        }
+        let state = cx.global_mut::<State>();
+        state.http_origin_strict = strict;
+        if let Some(service) = &state.service {
+            service.reload_http();
+        }
+    }
+
+    pub(crate) fn add_mcp_http_origin(
+        &mut self,
+        raw: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.is_empty()
+            || trimmed.len() > 256
+            || !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+            || trimmed.chars().any(char::is_whitespace)
+        {
+            window.push_notification(
+                error_notification(
+                    t(
+                        "请输入合法的 Origin（如 http://localhost:3000）。",
+                        "Enter a valid Origin (e.g. http://localhost:3000).",
+                    ),
+                    cx,
+                ),
+                cx,
+            );
+            return false;
+        }
+        let mut origins = cx.global::<State>().http_allowed_origins.clone();
+        if origins.iter().any(|o| o.eq_ignore_ascii_case(trimmed)) {
+            return true;
+        }
+        origins.push(trimmed.to_owned());
+        let mut settings = self.config_info.state.settings.clone();
+        settings.mcp_http_allowed_origins = origins;
+        if !self.save_preferences(settings, &["mcpHttpAllowedOrigins"], cx) {
+            return false;
+        }
+        let saved = self.config_info.state.settings.mcp_http_allowed_origins.clone();
+        let state = cx.global_mut::<State>();
+        state.http_allowed_origins = saved;
+        if let Some(service) = &state.service {
+            service.reload_http();
+        }
+        true
+    }
+
+    pub(crate) fn remove_mcp_http_origin(
+        &mut self,
+        origin: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut origins = cx.global::<State>().http_allowed_origins.clone();
+        origins.retain(|o| !o.eq_ignore_ascii_case(origin));
+        let mut settings = self.config_info.state.settings.clone();
+        settings.mcp_http_allowed_origins = origins;
+        if !self.save_preferences(settings, &["mcpHttpAllowedOrigins"], cx) {
+            return;
+        }
+        let saved = self.config_info.state.settings.mcp_http_allowed_origins.clone();
+        let state = cx.global_mut::<State>();
+        state.http_allowed_origins = saved;
+        if let Some(service) = &state.service {
+            service.reload_http();
+        }
+    }
+
+    pub(crate) fn set_mcp_progress_enabled(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cx.global::<State>().progress_enabled == enabled {
+            return;
+        }
+        let mut settings = self.config_info.state.settings.clone();
+        settings.mcp_progress_enabled = enabled;
+        if !self.save_preferences(settings, &["mcpProgressEnabled"], cx) {
+            window.push_notification(
+                error_notification(
+                    t("无法保存进度通知设置。", "Could not save progress setting."),
+                    cx,
+                ),
+                cx,
+            );
+            return;
+        }
+        let state = cx.global_mut::<State>();
+        state.progress_enabled = enabled;
+        if let Some(service) = &state.service {
+            service.reload_http();
+        }
+    }
+
+    pub(crate) fn rotate_mcp_http_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rotated = if let Some(service) = cx.global::<State>().service.as_ref() {
+            service.rotate_http_token()
+        } else {
+            self.config_store.rotate_mcp_http_token()
+        };
+        match rotated {
+            Ok(token) => {
+                cx.global_mut::<State>().http_token = token;
+                window.push_notification(
+                    notice_notification(
+                        t(
+                            "已轮换 Bearer Token，旧 HTTP 会话已失效。",
+                            "Bearer token rotated. Previous HTTP sessions have been invalidated.",
+                        ),
+                        cx,
+                    ),
+                    cx,
+                );
+            }
+            Err(_) => {
+                window.push_notification(
+                    error_notification(
+                        t("轮换 Bearer Token 失败。", "Failed to rotate Bearer token."),
+                        cx,
+                    ),
+                    cx,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn disconnect_mcp_client(&mut self, client_id: String, cx: &mut Context<Self>) {
+        if let Some(service) = cx.global::<State>().service.as_ref() {
+            service.disconnect_client(&client_id);
+        }
+    }
+
+    pub(crate) fn toggle_mcp_token_revealed(&mut self, cx: &mut Context<Self>) {
+        let state = cx.global_mut::<State>();
+        state.http_token_revealed = !state.http_token_revealed;
+    }
+
+    pub(crate) fn set_mcp_cfg_mode_http(&mut self, http: bool, cx: &mut Context<Self>) {
+        cx.global_mut::<State>().cfg_mode_http = http;
+    }
+
+    pub(crate) fn set_mcp_cfg_inline_token(&mut self, inline: bool, cx: &mut Context<Self>) {
+        cx.global_mut::<State>().cfg_inline_token = inline;
+    }
+
     pub(crate) fn set_mcp(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
         if enabled == cx.global::<State>().enabled {
             return;
@@ -878,14 +2201,13 @@ impl KunTerminalApp {
             return;
         }
         let saved = &self.config_info.state.settings;
-        let state = cx.global_mut::<State>();
-        state.policy = saved.mcp_policy;
-        state.allow_all_ssh = saved.mcp_allow_all_ssh;
-        state.allow_all_commands = saved.mcp_allow_all_commands;
-        state.access_revision += 1;
-        if let Some(service) = &state.service {
-            service.refresh_access();
+        {
+            let state = cx.global_mut::<State>();
+            state.policy = saved.mcp_policy;
+            state.allow_all_ssh = saved.mcp_allow_all_ssh;
+            state.allow_all_commands = saved.mcp_allow_all_commands;
         }
+        on_access_changed(cx);
     }
 
     pub(crate) fn set_all_mcp_connections(

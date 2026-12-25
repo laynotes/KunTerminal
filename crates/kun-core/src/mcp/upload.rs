@@ -32,6 +32,7 @@ const UNKNOWN: &str = "UPLOAD_RESULT_UNKNOWN";
 const REVOKED: &str = "NOT_AVAILABLE";
 const UNSAFE: &str = "UNSAFE_DESTINATION_PERMISSIONS";
 
+#[cfg(test)]
 pub(super) async fn execute(
     route: SavedSshRoute,
     known_hosts: &Path,
@@ -39,6 +40,18 @@ pub(super) async fn execute(
     remote: &str,
     overwrite: bool,
     authorized: impl Fn() -> bool,
+) -> Result<Value> {
+    execute_with_progress(route, known_hosts, local, remote, overwrite, authorized, None).await
+}
+
+pub(super) async fn execute_with_progress(
+    route: SavedSshRoute,
+    known_hosts: &Path,
+    local: &str,
+    remote: &str,
+    overwrite: bool,
+    authorized: impl Fn() -> bool,
+    progress: Option<&super::ProgressSink>,
 ) -> Result<Value> {
     validate(local, remote)?;
     validate_remote_access(remote)?;
@@ -51,7 +64,7 @@ pub(super) async fn execute(
         if !authorized() {
             return Err(REVOKED);
         }
-        send(
+        send_with_progress(
             route,
             known_hosts,
             &bytes,
@@ -59,6 +72,7 @@ pub(super) async fn execute(
             overwrite,
             authorized,
             &mut committing,
+            progress,
         )
         .await?;
         Ok(json!({"success": true, "bytes": bytes.len()}))
@@ -75,6 +89,29 @@ pub(in crate::mcp) async fn send(
     overwrite: bool,
     authorized: impl Fn() -> bool,
     committing: &mut bool,
+) -> Result<()> {
+    send_with_progress(
+        route,
+        known_hosts,
+        bytes,
+        remote,
+        overwrite,
+        authorized,
+        committing,
+        None,
+    )
+    .await
+}
+
+async fn send_with_progress(
+    route: SavedSshRoute,
+    known_hosts: &Path,
+    bytes: &[u8],
+    remote: &str,
+    overwrite: bool,
+    authorized: impl Fn() -> bool,
+    committing: &mut bool,
+    progress: Option<&super::ProgressSink>,
 ) -> Result<()> {
     validate_remote_access(remote)?;
     let ssh = connect_authenticated_with_hops(
@@ -93,7 +130,7 @@ pub(in crate::mcp) async fn send(
     })?;
     drop(route);
     let sftp = open_session(&ssh).await?;
-    let result = transfer(
+    let result = transfer_with_progress(
         Arc::new(sftp),
         bytes,
         remote,
@@ -101,6 +138,7 @@ pub(in crate::mcp) async fn send(
         authorized,
         committing,
         None,
+        progress,
     )
     .await;
     // Do not turn a successful rename into a timeout during SSH shutdown.
@@ -290,6 +328,29 @@ pub(super) async fn transfer(
     committing: &mut bool,
     reviewed: Option<&FileRevision>,
 ) -> Result<()> {
+    transfer_with_progress(
+        session,
+        bytes,
+        remote,
+        overwrite,
+        authorized,
+        committing,
+        reviewed,
+        None,
+    )
+    .await
+}
+
+async fn transfer_with_progress(
+    session: Arc<SftpSession>,
+    bytes: &[u8],
+    remote: &str,
+    overwrite: bool,
+    authorized: impl Fn() -> bool,
+    committing: &mut bool,
+    reviewed: Option<&FileRevision>,
+    progress: Option<&super::ProgressSink>,
+) -> Result<()> {
     let (directory, _) = remote.rsplit_once('/').ok_or("INVALID_REMOTE_PATH")?;
     let parent = if directory.is_empty() { "/" } else { directory };
     let original = destination(&session, parent, remote, overwrite).await?;
@@ -324,11 +385,28 @@ pub(super) async fn transfer(
             .await
             .map_err(|_| FAILED)?;
         check_staged(&empty, original.as_ref(), 0, false)?;
+        let total = bytes.len() as u64;
+        let mut sent = 0u64;
+        if let Some(sink) = progress {
+            sink(super::ProgressUpdate {
+                progress: 0,
+                total: Some(total),
+                message: "uploading".to_owned(),
+            });
+        }
         for chunk in bytes.chunks(1024 * 1024) {
             if !authorized() {
                 return Err(REVOKED);
             }
             file.write_all(chunk).await.map_err(|_| FAILED)?;
+            sent += chunk.len() as u64;
+            if let Some(sink) = progress {
+                sink(super::ProgressUpdate {
+                    progress: sent,
+                    total: Some(total),
+                    message: "uploading".to_owned(),
+                });
+            }
         }
         file.flush().await.map_err(|_| FAILED)?;
         // Keep the temporary file private while writes are pending. Only

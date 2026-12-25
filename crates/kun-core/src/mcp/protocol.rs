@@ -14,17 +14,17 @@ use std::{
 
 const MAX_LINE: usize = 256 * 1024;
 const MAX_IN_FLIGHT: usize = 4;
-const VERSIONS: [&str; 5] = [
+pub(super) const VERSIONS: [&str; 5] = [
     "2026-07-28",
     "2025-11-25",
     "2025-06-18",
     "2025-03-26",
     "2024-11-05",
 ];
-const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
-const CAPS_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+pub(super) const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+pub(super) const CAPS_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 
-fn tools() -> Value {
+pub(super) fn tools() -> Value {
     let id = json!({"type":"string", "minLength":1, "maxLength":256});
     let path = json!({"type":"string", "minLength":1, "maxLength":1024});
     let service = json!({"type":"string","maxLength":120,
@@ -160,7 +160,7 @@ fn tools() -> Value {
     ]})
 }
 
-fn parse_call(params: &Value) -> Option<Call> {
+pub(super) fn parse_call(params: &Value) -> Option<Call> {
     if !params
         .as_object()?
         .keys()
@@ -414,8 +414,8 @@ fn parse_call(params: &Value) -> Option<Call> {
     }
 }
 
-const SERVER_RESOURCE: &str = "kunterminal://servers";
-const COMMAND_RESOURCE: &str = "kunterminal://commands";
+pub(super) const SERVER_RESOURCE: &str = "kunterminal://servers";
+pub(super) const COMMAND_RESOURCE: &str = "kunterminal://commands";
 
 fn list_snapshot() -> Result<Value, String> {
     super::dispatch(
@@ -423,10 +423,41 @@ fn list_snapshot() -> Result<Value, String> {
         None,
         None,
         Arc::new(AtomicBool::new(false)),
+        None,
     )
 }
 
-fn actions_of(list: &Value) -> Vec<Value> {
+pub(super) fn extract_progress_token(params: &Value) -> Option<Value> {
+    let token = params.get("_meta")?.get("progressToken")?;
+    if token.is_i64()
+        || token.is_u64()
+        || token
+            .as_str()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+    {
+        Some(token.clone())
+    } else {
+        None
+    }
+}
+
+pub(super) fn progress_notification(token: &Value, update: &super::ProgressUpdate) -> Value {
+    let mut params = json!({
+        "progressToken": token,
+        "progress": update.progress,
+        "message": update.message,
+    });
+    if let Some(total) = update.total {
+        params["total"] = json!(total);
+    }
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": params,
+    })
+}
+
+pub(super) fn actions_of(list: &Value) -> Vec<Value> {
     let mut actions: Vec<Value> = Vec::new();
     let mut index_by_id: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
@@ -462,7 +493,7 @@ fn actions_of(list: &Value) -> Vec<Value> {
     actions
 }
 
-fn action_for_server(list: &Value, server_id: &str, action_id: &str) -> Option<Value> {
+pub(super) fn action_for_server(list: &Value, server_id: &str, action_id: &str) -> Option<Value> {
     list["servers"]
         .as_array()?
         .iter()
@@ -473,15 +504,15 @@ fn action_for_server(list: &Value, server_id: &str, action_id: &str) -> Option<V
         .cloned()
 }
 
-fn server_info() -> Value {
+pub(super) fn server_info() -> Value {
     json!({"name":"kunterminal", "version":env!("CARGO_PKG_VERSION")})
 }
 
-fn error(id: &Value, code: i32, message: &str) -> Value {
+pub(super) fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})
 }
 
-fn success(id: &Value, mut result: Value, modern: bool) -> Value {
+pub(super) fn success(id: &Value, mut result: Value, modern: bool) -> Value {
     if modern {
         result["resultType"] = json!("complete");
         result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":server_info()});
@@ -493,7 +524,7 @@ fn success(id: &Value, mut result: Value, modern: bool) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
 
-fn tool_result(result: Result<Value, String>) -> Value {
+pub(super) fn tool_result(result: Result<Value, String>) -> Value {
     let data = match result {
         Ok(value) => value,
         Err(code) => {
@@ -516,6 +547,7 @@ fn tool_result(result: Result<Value, String>) -> Value {
 enum Event {
     Input(Vec<u8>),
     Eof(io::Result<()>),
+    Progress(Value),
     Completed {
         id: Value,
         modern: bool,
@@ -747,11 +779,20 @@ impl Session {
                 let request_id = id.clone();
                 let trace_id = self.trace_id.clone();
                 let client_name = self.client_name.clone();
+                let progress_token = extract_progress_token(params);
                 let worker = thread::Builder::new().spawn(move || {
+                    let progress: Option<super::ProgressSink> = progress_token.map(|token| {
+                        let tx_prog = tx.clone();
+                        Arc::new(move |update: super::ProgressUpdate| {
+                            let _ = tx_prog.try_send(Event::Progress(progress_notification(
+                                &token, &update,
+                            )));
+                        }) as super::ProgressSink
+                    });
                     let result = if cancelled.load(Ordering::Acquire) {
                         Err("CANCELLED".into())
                     } else {
-                        super::dispatch(call, Some(trace_id), client_name, cancelled)
+                        super::dispatch(call, Some(trace_id), client_name, cancelled, progress)
                     };
                     let _ = tx.send(Event::Completed {
                         id: request_id,
@@ -811,6 +852,7 @@ pub(super) fn serve_stdio() -> io::Result<()> {
         let reply = match event {
             Event::Eof(result) => return result,
             Event::Input(line) => session.request(&line, &tx),
+            Event::Progress(note) => Some(note),
             Event::Completed { id, modern, result } => session.completed(id, modern, result),
         };
         if let Some(message) = reply {

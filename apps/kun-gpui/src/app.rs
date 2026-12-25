@@ -1030,6 +1030,10 @@ impl KunTerminalApp {
                     )),
             )
             .child(div().flex_1())
+            .when_some(
+                mcp::render_sidebar_entry(theme, cx.weak_entity(), cx),
+                |el, entry| el.child(entry).child(div().h(px(4.0))),
+            )
             .child(self.quick_open_button(theme, window, cx))
             .child(div().h(px(4.0)))
             .child(

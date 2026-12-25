@@ -279,6 +279,8 @@ fn entry_matches(entry: &CallLogEntry, kind: CallLogKind, term: &str) -> bool {
         entry.client.as_str(),
         entry.model.as_deref().unwrap_or(""),
         entry.switched_user.as_deref().unwrap_or(""),
+        entry.transport.as_deref().unwrap_or(""),
+        entry.raw_status.as_deref().unwrap_or(""),
         tool_label,
     ]
     .iter()
@@ -1273,6 +1275,29 @@ fn render_trace_row(
                                 .text_color(theme.accent_text())
                                 .child(kind_label),
                         )
+                        .when_some(
+                            (kind == CallLogKind::Mcp).then_some(entry.transport.as_deref()).flatten(),
+                            |el, transport| {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(theme.canvas)
+                                        .border_1()
+                                        .border_color(theme.line_soft)
+                                        .font_family("monospace")
+                                        .text_size(px(10.))
+                                        .text_color(if transport == "HTTP" {
+                                            theme.accent_text()
+                                        } else {
+                                            theme.secondary_text()
+                                        })
+                                        .child(transport.to_owned()),
+                                )
+                            },
+                        )
                         .child(
                             div()
                                 .min_w_0()
@@ -1422,11 +1447,17 @@ fn render_trace_row(
                         },
                     ))
                     .child(meta_item("客户端", mcp::preview(&entry.client, false)))
+                    .when_some(entry.transport.as_ref(), |el, transport| {
+                        el.child(meta_item("传输通道", mcp::preview(transport, false)))
+                    })
                     .when_some(entry.model.as_ref(), |el, model| {
                         el.child(meta_item("模型", mcp::preview(model, false)))
                     })
                     .when_some(entry.switched_user.as_ref(), |el, user| {
                         el.child(meta_item("切换用户", mcp::preview(user, false)))
+                    })
+                    .when_some(entry.queue_wait_ms.filter(|&w| w > 0), |el, wait_ms| {
+                        el.child(meta_item("排队耗时", format_duration(wait_ms)))
                     })
                     .child(meta_item("耗时", format!("{} ms", entry.duration_ms)))
                     .child(meta_item("存储位置", kind.relative_dir().to_owned())),
@@ -1818,11 +1849,17 @@ fn render_entry_row(
                         },
                     ))
                     .child(meta_item("客户端", mcp::preview(&entry.client, false)))
+                    .when_some(entry.transport.as_ref(), |el, transport| {
+                        el.child(meta_item("传输通道", mcp::preview(transport, false)))
+                    })
                     .when_some(entry.model.as_ref(), |el, model| {
                         el.child(meta_item("模型", mcp::preview(model, false)))
                     })
                     .when_some(entry.switched_user.as_ref(), |el, user| {
                         el.child(meta_item("切换用户", mcp::preview(user, false)))
+                    })
+                    .when_some(entry.queue_wait_ms.filter(|&w| w > 0), |el, wait_ms| {
+                        el.child(meta_item("排队耗时", format_duration(wait_ms)))
                     })
                     .child(meta_item("耗时", format!("{} ms", entry.duration_ms)))
                     .child(meta_item("存储位置", kind.relative_dir().to_owned())),

@@ -1070,6 +1070,8 @@ mod tests {
             model: Some("test-model".into()),
             switched_user: None,
             raw_status: None,
+            transport: None,
+            queue_wait_ms: None,
         };
         call_logs::append(
             dir.path(),

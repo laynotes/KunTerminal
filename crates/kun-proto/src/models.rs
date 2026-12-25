@@ -596,6 +596,27 @@ pub struct Settings {
     pub background_session_service: bool,
     #[serde(default)]
     pub mcp_enabled: bool,
+    /// Enable the local stdio bridge transport (`--mcp-stdio`).
+    #[serde(default = "default_true")]
+    pub mcp_stdio_enabled: bool,
+    /// Enable the Streamable HTTP transport (`/mcp`) hosted by the desktop app.
+    #[serde(default)]
+    pub mcp_http_enabled: bool,
+    /// Bind address for Streamable HTTP (`127.0.0.1` or `0.0.0.0`).
+    #[serde(default = "default_mcp_http_bind")]
+    pub mcp_http_bind: String,
+    /// TCP port for Streamable HTTP (`1024..=65535`).
+    #[serde(default = "default_mcp_http_port")]
+    pub mcp_http_port: u16,
+    /// Strictly enforce `Origin` and `Host` checks against DNS rebinding / CSRF.
+    #[serde(default = "default_true")]
+    pub mcp_http_origin_strict: bool,
+    /// Optional explicit allowlist of browser origins when strict origin checking is enabled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_http_allowed_origins: Vec<String>,
+    /// Emit `notifications/progress` events for transfers and queued approvals.
+    #[serde(default = "default_true")]
+    pub mcp_progress_enabled: bool,
     /// A live overlay, independent of saved per-connection grants.
     #[serde(default)]
     pub mcp_allow_all_ssh: bool,
@@ -634,6 +655,13 @@ impl Default for Settings {
             language: default_language(),
             background_session_service: false,
             mcp_enabled: false,
+            mcp_stdio_enabled: true,
+            mcp_http_enabled: false,
+            mcp_http_bind: default_mcp_http_bind(),
+            mcp_http_port: default_mcp_http_port(),
+            mcp_http_origin_strict: true,
+            mcp_http_allowed_origins: Vec::new(),
+            mcp_progress_enabled: true,
             mcp_allow_all_ssh: false,
             mcp_allow_all_commands: false,
             mcp_policy: McpPolicy::default(),
@@ -708,6 +736,17 @@ fn default_true() -> bool {
 
 fn default_theme() -> String {
     "dark".to_string()
+}
+
+pub const DEFAULT_MCP_HTTP_BIND: &str = "127.0.0.1";
+pub const DEFAULT_MCP_HTTP_PORT: u16 = 39178;
+
+fn default_mcp_http_bind() -> String {
+    DEFAULT_MCP_HTTP_BIND.to_owned()
+}
+
+fn default_mcp_http_port() -> u16 {
+    DEFAULT_MCP_HTTP_PORT
 }
 
 fn default_language() -> String {
