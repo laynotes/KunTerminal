@@ -131,6 +131,7 @@ struct Accumulator {
     trailing_usage: bool,
     payload_bytes: usize,
     finished: bool,
+    tool_finished: bool,
 }
 
 impl Accumulator {
@@ -238,25 +239,31 @@ impl Accumulator {
         {
             let _ = sink.try_send(StreamEvent::Delta(redact(&self.text[start..])));
         }
-        let already_finished = self.finished;
+        let already_tool_finished = self.tool_finished;
         match reason.as_deref() {
             Some("length" | "max_tokens" | "model_length") => return Err(ai_error(LENGTH)),
             Some("content_filter" | "safety" | "recitation" | "blocklist" | "prohibited_content") => {
                 return Err(ai_error(FILTERED));
             }
             Some("error") => return Err(ai_error(PROVIDER_ERROR)),
-            Some(
-                "stop" | "end_turn" | "stop_sequence" | "eos" | "normal" | "completed"
-                | "finished" | "tool_calls" | "tool_use" | "function_call",
-            ) => self.finished = true,
+            Some("tool_calls" | "tool_use" | "function_call") => {
+                self.finished = true;
+                self.tool_finished = true;
+            }
+            Some("stop" | "end_turn" | "stop_sequence" | "eos" | "normal" | "completed" | "finished") => {
+                self.finished = true;
+            }
             Some("" | "null" | "none") | None => {}
             Some(_) => return Err(ai_error(INCOMPLETE)),
         }
 
         // The legacy function_call and the current tool_calls fields are
         // alternate protocols. Mixing them can submit the same command twice.
-        if !message["function_call"].is_null() {
-            if already_finished || (!self.tools.is_empty() && !self.legacy) {
+        // Some gateways emit a zero-value {"name":"","arguments":""} placeholder
+        // on the final summary chunk; ignore that empty stub.
+        if !message["function_call"].is_null() && !is_empty_function_call(&message["function_call"])
+        {
+            if already_tool_finished || (!self.tools.is_empty() && !self.legacy) {
                 return Err(ai_error(INVALID));
             }
             self.legacy = true;
@@ -267,14 +274,16 @@ impl Accumulator {
                 .as_array()
                 .ok_or_else(|| ai_error(INVALID))?;
             for (position, tool) in calls.iter().enumerate() {
-                if already_finished
-                    || self.legacy
-                    || (!tool["type"].is_null() && tool["type"] != "function")
-                {
+                let valid_type = match &tool["type"] {
+                    Value::Null => true,
+                    Value::String(t) => t.is_empty() || t == "function",
+                    _ => false,
+                };
+                if already_tool_finished || self.legacy || !valid_type {
                     return Err(ai_error(INVALID));
                 }
                 let index = match tool.get("index") {
-                    None => position as u64,
+                    None | Some(Value::Null) => position as u64,
                     Some(value) => value.as_u64().ok_or_else(|| ai_error(INVALID))?,
                 };
                 if !stream && self.tools.contains_key(&index) {
@@ -350,6 +359,22 @@ impl Accumulator {
         }
         Ok(reply)
     }
+}
+
+fn is_empty_function_call(value: &Value) -> bool {
+    value.as_object().is_some_and(|obj| {
+        let name_empty = match obj.get("name") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(s)) => s.is_empty(),
+            _ => false,
+        };
+        let args_empty = match obj.get("arguments") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(s)) => s.is_empty(),
+            _ => false,
+        };
+        name_empty && args_empty
+    })
 }
 
 fn string_fragment(value: &Value) -> Result<&str, CoreError> {

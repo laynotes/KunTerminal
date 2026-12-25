@@ -529,7 +529,7 @@ impl AiPanel {
 
         // 6. Full-width borderless final conclusion (or live streaming buffer)
         if !turn.streaming_text.is_empty() && turn.error.is_some() {
-            // Unfinished fences and tool fragments must not offer execution.
+            // Render partial text as read-only Markdown (default extensions omit executable code actions).
             col = col.child(
                 div()
                     .flex()
@@ -549,9 +549,16 @@ impl AiPanel {
                             .w_full()
                             .max_h(px(240.))
                             .overflow_y_scroll()
-                            .text_size(px(12.5))
-                            .text_color(theme.text)
-                            .child(SelectableText::new("partial", turn.streaming_text.clone()))
+                            .child(render_message(
+                                turn_idx * 100 + 98,
+                                &Message {
+                                    native_call: None,
+                                    role: "assistant".into(),
+                                    content: turn.streaming_text.clone(),
+                                },
+                                theme,
+                                &Default::default(),
+                            ))
                             .test_support(),
                     ),
             );

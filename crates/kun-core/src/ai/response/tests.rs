@@ -434,3 +434,78 @@ async fn accepts_compatible_gateway_finish_reasons_and_usage_eof() {
             .ends_with(INCOMPLETE)
     );
 }
+
+#[tokio::test]
+async fn tolerates_gateway_spurious_stop_and_empty_function_call_stub() {
+    // Some OpenAI-compatible proxies (e.g. Hunyuan/Go gateways) stamp
+    // finish_reason="stop" on every intermediate chunk and emit a zero-value
+    // function_call={"name":"","arguments":""} stub on the final summary chunk.
+    let text_stream = [
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"role":"assistant","content":"","reasoning_content":"思考","function_call":null,"tool_calls":[]},"finish_reason":"stop"}]})
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"content":"你好，很高兴见到你。","function_call":null,"tool_calls":[]},"finish_reason":"stop"}]})
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"role":"assistant","content":"","function_call":{"name":"","arguments":""},"tool_calls":[]},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}})
+        ),
+        "data: [DONE]\n\n".to_owned(),
+    ]
+    .concat();
+    let reply = decode(text_stream).await.unwrap();
+    assert_eq!(reply.text, "你好，很高兴见到你。");
+    assert!(reply.tool_calls.is_empty());
+    assert_eq!(reply.usage.unwrap().total_tokens, 15);
+
+    // Tool call stream with spurious finish_reason="stop" on intermediate chunks,
+    // empty type="", and a trailing zero-value function_call stub alongside finish_reason="tool_calls".
+    let tool_stream = [
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"role":"assistant","content":"","reasoning_content":"准备调用","function_call":null,"tool_calls":[]},"finish_reason":"stop"}]})
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"content":"","function_call":null,"tool_calls":[{"index":0,"id":"chatcmpl-tool-1","type":"function","function":{"name":"exec_command","arguments":""}}]},"finish_reason":"stop"}]})
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"content":"","function_call":null,"tool_calls":[{"index":0,"type":"","function":{"name":"","arguments":"{\"command\":\"pwd\",\"reason\":\"查看目录\"}"}}]},"finish_reason":"stop"}]})
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"role":"assistant","content":"","function_call":{"name":"","arguments":""},"tool_calls":[]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":20,"completion_tokens":8,"total_tokens":28}})
+        ),
+        "data: [DONE]\n\n".to_owned(),
+    ]
+    .concat();
+    let reply = decode(tool_stream).await.unwrap();
+    assert_eq!(reply.tool_calls.len(), 1);
+    assert_eq!(reply.tool_calls[0].call.summary(), "pwd");
+    assert_eq!(reply.usage.unwrap().total_tokens, 28);
+
+    // Real tool calls arriving after a terminal finish_reason="tool_calls" still fail closed.
+    let late_tool = [
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"A","type":"function","function":{"name":"exec_command","arguments":"{\"command\":\"pwd\"}"}}]},"finish_reason":"tool_calls"}]})
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"tool_calls":[{"index":1,"id":"B","type":"function","function":{"name":"exec_command","arguments":"{\"command\":\"id\"}"}}]}}]})
+        ),
+        "data: [DONE]\n\n".to_owned(),
+    ]
+    .concat();
+    assert!(
+        decode(late_tool)
+            .await
+            .unwrap_err()
+            .to_string()
+            .ends_with(INVALID)
+    );
+}
