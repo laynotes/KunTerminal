@@ -84,6 +84,7 @@ pub(crate) enum ConnectionAction {
     Filter(ConnectionFilter),
     SetDraftMark(Mark, bool),
     OpenLocal,
+    OpenGuide,
     New,
     NewInGroup(String),
     Edit(String),
@@ -321,7 +322,9 @@ impl KunTerminalApp {
         if self.connection_ui.progress.is_some()
             && !matches!(
                 action,
-                ConnectionAction::Filter(_) | ConnectionAction::OpenLocal
+                ConnectionAction::Filter(_)
+                    | ConnectionAction::OpenLocal
+                    | ConnectionAction::OpenGuide
             )
         {
             return;
@@ -346,6 +349,7 @@ impl KunTerminalApp {
                 self.terminal_workspace
                     .update(cx, |ws, cx| ws.open_new_local_tab(window, cx));
             }
+            ConnectionAction::OpenGuide => self.open_interactive_guide(window, cx),
             ConnectionAction::New => {
                 let default_group = self
                     .connection_ui

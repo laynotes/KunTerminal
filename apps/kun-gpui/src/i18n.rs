@@ -62,6 +62,13 @@ pub fn tr(label: &str) -> &str {
         "运行信息" => "Runtime details",
         "关于与更新" => "About & updates",
         "版本、软件更新与运行模式" => "Version, updates and runtime",
+        "交互式功能导览" => "Interactive Guide",
+        "打开交互式功能导览" => "Open Interactive Guide",
+        "功能导览" => "Guide",
+        "在浏览器中离线体验终端、SFTP、AI 与 MCP 完整工作流" => {
+            "Explore terminal, SFTP, AI and MCP workflows offline in your browser"
+        }
+        "无法打开交互式功能导览" => "Failed to open the interactive guide",
         "终端" => "Terminal",
         "快捷操作" => "Quick Actions",
         "命令历史、别名与键盘快捷键" => {

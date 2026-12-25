@@ -321,7 +321,12 @@ pub fn render_settings_view(
                                     .flex_col()
                                     .gap(px(12.0))
                                     .child(crate::app::updates::render(theme, window, cx))
-                                    .child(render_about_panel(theme, config_info, daemon_running))
+                                    .child(render_about_panel(
+                                        theme,
+                                        config_info,
+                                        daemon_running,
+                                        app.clone(),
+                                    ))
                                     .child(font_licenses(theme, preferences.font_license, app))
                                     .into_any_element(),
                             }),
@@ -1188,6 +1193,7 @@ fn render_about_panel(
     theme: &KunTheme,
     config_info: &ConfigLoadResult,
     daemon_running: bool,
+    app: WeakEntity<KunTerminalApp>,
 ) -> AnyElement {
     let mode = if daemon_running {
         tr("当前运行模式：独立会话服务")
@@ -1250,6 +1256,41 @@ fn render_about_panel(
                 tr("已识别旧配置命令数"),
                 config_info.state.commands.commands.len().to_string(),
             ))
+            .child(div().h(px(1.)).bg(theme.line_soft))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tr("交互式功能导览")),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.secondary_text())
+                                    .child(tr("在浏览器中离线体验终端、SFTP、AI 与 MCP 完整工作流")),
+                            ),
+                    )
+                    .child(
+                        compact_button("settings-open-guide", tr("打开交互式功能导览"))
+                            .icon(IconName::Info)
+                            .on_click(move |_, window, cx| {
+                                let _ = app.update(cx, |app, cx| {
+                                    app.open_interactive_guide(window, cx);
+                                });
+                            }),
+                    ),
+            )
             .into_any_element(),
     )
 }

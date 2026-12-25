@@ -230,6 +230,14 @@ impl KunTerminalApp {
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(
+                                    compact_button("about-modal-guide", t("功能导览", "Guide"))
+                                        .icon(IconName::Info)
+                                        .on_click(cx.listener(|app, _, window, cx| {
+                                            app.close_about_modal(window, cx);
+                                            app.open_interactive_guide(window, cx);
+                                        })),
+                                )
+                                .child(
                                     compact_button(
                                         "about-modal-copy",
                                         t("复制版本信息", "Copy info"),

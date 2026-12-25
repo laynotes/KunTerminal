@@ -45,6 +45,7 @@ gpui_kit::actions!(
         ToggleFullScreen,
         CheckUpdates,
         OpenDiagnostics,
+        OpenInteractiveGuide,
         OpenAbout,
     ]
 );
@@ -652,6 +653,7 @@ pub(crate) enum MenuCommand {
     ToggleFullScreen,
     CheckUpdates,
     OpenDiagnostics,
+    OpenInteractiveGuide,
     OpenAbout,
     Quit,
 }
@@ -689,6 +691,7 @@ impl MenuCommand {
             Self::ToggleFullScreen => Box::new(ToggleFullScreen),
             Self::CheckUpdates => Box::new(CheckUpdates),
             Self::OpenDiagnostics => Box::new(OpenDiagnostics),
+            Self::OpenInteractiveGuide => Box::new(OpenInteractiveGuide),
             Self::OpenAbout => Box::new(OpenAbout),
             Self::Quit => Box::new(crate::Quit),
         }
@@ -726,6 +729,7 @@ impl MenuCommand {
             Self::ToggleFullScreen => MenuItem::action(label, ToggleFullScreen),
             Self::CheckUpdates => MenuItem::action(label, CheckUpdates),
             Self::OpenDiagnostics => MenuItem::action(label, OpenDiagnostics),
+            Self::OpenInteractiveGuide => MenuItem::action(label, OpenInteractiveGuide),
             Self::OpenAbout => MenuItem::action(label, OpenAbout),
             Self::Quit => MenuItem::action(label, crate::Quit),
         };
@@ -1054,11 +1058,15 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
                     MenuCommand::ToggleFullScreen,
                 ),
             ]),
-            MenuSpec::new(t("帮助", "Help")).entries([MenuEntry::action(
-                t("诊断中心", "Diagnostics"),
-                MenuCommand::OpenDiagnostics,
-            )
-            .disabled(modal_blocked)]),
+            MenuSpec::new(t("帮助", "Help")).entries([
+                MenuEntry::action(
+                    t("交互式功能导览", "Interactive Guide"),
+                    MenuCommand::OpenInteractiveGuide,
+                )
+                .disabled(modal_blocked),
+                MenuEntry::action(t("诊断中心", "Diagnostics"), MenuCommand::OpenDiagnostics)
+                    .disabled(modal_blocked),
+            ]),
         ]
     }
 
@@ -1076,6 +1084,11 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
             MenuSpec::new(t("终端", "Terminal")).entries(terminal_entries),
             MenuSpec::new(t("视图", "View")).entries(view_entries),
             MenuSpec::new(t("帮助", "Help")).entries([
+                MenuEntry::action(
+                    t("交互式功能导览", "Interactive Guide"),
+                    MenuCommand::OpenInteractiveGuide,
+                )
+                .disabled(modal_blocked),
                 MenuEntry::action(t("诊断中心", "Diagnostics"), MenuCommand::OpenDiagnostics)
                     .disabled(modal_blocked),
                 MenuEntry::action(
@@ -1524,6 +1537,16 @@ impl KunTerminalApp {
         self.switch_tab(MainTab::Settings, window, cx);
     }
 
+    pub(super) fn on_open_interactive_guide(
+        &mut self,
+        _: &OpenInteractiveGuide,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.close_about_modal(window, cx);
+        self.open_interactive_guide(window, cx);
+    }
+
     pub(super) fn on_open_about(
         &mut self,
         _: &OpenAbout,
@@ -1592,7 +1615,12 @@ mod tests {
                 assert_eq!(menus[4].name, t("视图", "View"));
                 assert_eq!(menus[5].name, t("窗口", "Window"));
                 assert_eq!(menus[6].name, t("帮助", "Help"));
-                assert_eq!(counts, vec![8, 6, 7, 10, 8, 4, 1]);
+                assert_eq!(counts, vec![8, 6, 7, 10, 8, 4, 2]);
+                assert_eq!(
+                    item_name(&menus[6], 0),
+                    t("交互式功能导览", "Interactive Guide")
+                );
+                assert!(window.is_action_available(&OpenInteractiveGuide, cx));
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -1601,7 +1629,12 @@ mod tests {
                 assert_eq!(menus[1].name, t("终端", "Terminal"));
                 assert_eq!(menus[2].name, t("视图", "View"));
                 assert_eq!(menus[3].name, t("帮助", "Help"));
-                assert_eq!(counts, vec![10, 10, 8, 4]);
+                assert_eq!(counts, vec![10, 10, 8, 5]);
+                assert_eq!(
+                    item_name(&menus[3], 0),
+                    t("交互式功能导览", "Interactive Guide")
+                );
+                assert!(window.is_action_available(&OpenInteractiveGuide, cx));
                 assert!(!window.find_all("title-bar").is_empty());
             }
         });
@@ -2142,7 +2175,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
         cx.update(|window, cx| {
-            window.within("popup-menu").click(3usize, cx);
+            window.within("popup-menu").click(4usize, cx);
         });
         cx.run_until_parked();
         cx.update(|_, cx| {

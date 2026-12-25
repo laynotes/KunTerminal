@@ -4,6 +4,7 @@ pub(crate) use actions::AskWithSelection;
 pub(crate) mod ai_settings;
 pub(crate) mod connections;
 pub(crate) mod diagnostics;
+pub(crate) mod guide;
 pub(crate) mod ide;
 pub(crate) mod mcp;
 mod menu_bar;
@@ -1545,6 +1546,7 @@ impl Render for KunTerminalApp {
                 el.on_action(cx.listener(Self::on_new_local_tab))
                     .on_action(cx.listener(Self::on_open_settings))
                     .on_action(cx.listener(Self::on_open_diagnostics))
+                    .on_action(cx.listener(Self::on_open_interactive_guide))
                     .on_action(cx.listener(Self::on_open_about))
                     .on_action(cx.listener(Self::on_toggle_forwards))
                     .on_action(cx.listener(Self::on_toggle_history))

@@ -1063,11 +1063,31 @@ pub(crate) fn render_connections_view(
                                     ))
                                 })
                                 .when(empty_all, |el| {
-                                    el.child(dispatch_button(
-                                        action_button("connection-open-local", tr("打开本地终端")),
-                                        ConnectionAction::OpenLocal,
-                                        cx,
-                                    ))
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(px(8.0))
+                                            .child(dispatch_button(
+                                                action_button(
+                                                    "connection-open-local",
+                                                    tr("打开本地终端"),
+                                                ),
+                                                ConnectionAction::OpenLocal,
+                                                cx,
+                                            ))
+                                            .child(dispatch_button(
+                                                action_button(
+                                                    "connection-open-guide",
+                                                    tr("交互式功能导览"),
+                                                )
+                                                .icon(IconName::Info),
+                                                ConnectionAction::OpenGuide,
+                                                cx,
+                                            )),
+                                    )
                                 })
                                 .when(!empty_all && empty_group, |el| {
                                     el.child(
