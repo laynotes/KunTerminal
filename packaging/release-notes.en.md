@@ -1,15 +1,15 @@
-### Unified AI and MCP call logs in Diagnostics
+### MCP Streamable HTTP transport, approval queue, and active connections popover
 
-- AI ops and MCP call logs are now stored in separate rotating JSONL files (`logs/ai/*.jsonl` and `logs/mcp/*.jsonl`) with shared retention days and max file size settings, viewable under **Settings → Diagnostics**.
-- Filter by host or keyword, paginate, expand call details, and inspect single-channel trace timelines (mapped to Task ID for AI ops and Session ID for MCP calls). Timeline nodes and success statuses follow the active theme accent color.
-- MCP IPC now records client names and trace IDs, and MCP call logs moved from MCP settings into Diagnostics.
+- Added Streamable HTTP transport (`/mcp`, default port `39178`) with an independent toggle alongside `--mcp-stdio`, supporting Bearer token (`kt_mcp_`) auth and rotation, strict Origin / Host allowlist checks (returning 401/403 and logging blocked requests), and SSE progress notifications.
+- Upgraded approvals to a 16-slot concurrent queue (2-minute TTL per item) with multi-request tab switching, Deny All, a fail-closed primary Deny button, and minimize-to-sidebar into the bottom-left MCP icon (shown only while enabled with active clients or pending approvals, styled with the unified theme accent color).
+- Added a scrollable active clients list inside the sidebar MCP popover displaying transport type, session ID, live status/progress, and per-client Disconnect controls, plus a dedicated Connected Clients card and slot counter in MCP Settings.
 
-### Settings and AI approval layout
+### Diagnostics AI and MCP trace timeline improvements
 
-- Reordered Settings tabs and inlined the AI approval policy directly below the context limits for quicker configuration.
+- Switched AI ops and MCP call log trace timelines to newest-first order (`#N → #1`).
+- Added `HTTP` / `stdio` transport badges, approval queue wait times, and `HTTP_401_TOKEN` / `HTTP_403_ORIGIN` security block entries to MCP call logs.
 
-### Windows installer, updater, and shell fixes
+### Product website and online interactive guide
 
-- Windows in-app updates now overwrite in-place and relaunch automatically via NSIS progress mode (`/P /R`). Manual upgrades and same-version reinstalls overwrite directly without prompting to uninstall first, with Chinese and English installer UI.
-- Path- and command-line-aware process checks fix false "background service still running" errors, daemon shutdown races, and lingering tray icons. Same-directory `--mcp-stdio` processes are closed automatically during installation without blocking prompts, leaving instances in other folders untouched.
-- Hidden PowerShell and CMD alias setup echoes using OSC 777 markers.
+- Added **Interactive Guide** entries (Help menu, About modal, Settings → About & Updates, and empty Connections state) and **Visit Website** entries (Help menu and Settings → About & Updates), automatically passing the active language and light/dark theme to the system browser.
+- Added a bilingual product website and interactive demo configured for GitHub Pages deployment, with top-level links in both `README.md` and `README.en.md`.
