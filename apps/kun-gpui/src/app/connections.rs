@@ -349,7 +349,7 @@ impl KunTerminalApp {
                 self.terminal_workspace
                     .update(cx, |ws, cx| ws.open_new_local_tab(window, cx));
             }
-            ConnectionAction::OpenGuide => self.open_interactive_guide(window, cx),
+            ConnectionAction::OpenGuide => self.open_interactive_guide(cx),
             ConnectionAction::New => {
                 let default_group = self
                     .connection_ui

@@ -987,6 +987,19 @@ pub(super) fn render(
         .into_any_element()
 }
 
+fn sorted_trace_entries<'a>(
+    entries: &'a [CallLogEntry],
+    trace_id: &str,
+) -> Vec<&'a CallLogEntry> {
+    let mut items: Vec<&'a CallLogEntry> = entries
+        .iter()
+        .filter(|e| e.trace_id.as_deref() == Some(trace_id))
+        .collect();
+    items.sort_by_key(|e| e.created_at_ms);
+    items.reverse();
+    items
+}
+
 fn render_trace(
     ui: &CallLogsUi,
     trace: &TraceView,
@@ -996,12 +1009,7 @@ fn render_trace(
     window: &Window,
 ) -> AnyElement {
     let kind = trace.kind;
-    let mut items: Vec<&CallLogEntry> = ui
-        .entries(kind)
-        .iter()
-        .filter(|e| e.trace_id.as_deref() == Some(trace.trace_id.as_str()))
-        .collect();
-    items.sort_by_key(|e| e.created_at_ms);
+    let items = sorted_trace_entries(ui.entries(kind), &trace.trace_id);
 
     let issues = items
         .iter()
@@ -1013,7 +1021,7 @@ fn render_trace(
             items.len(),
             tr("条记录"),
             tr("全部成功"),
-            tr("按时间正序")
+            tr("按时间倒序")
         )
     } else {
         format!(
@@ -1021,7 +1029,7 @@ fn render_trace(
             items.len(),
             tr("条记录"),
             tr("条未成功"),
-            tr("按时间正序")
+            tr("按时间倒序")
         )
     };
     let badge_text = match kind {
@@ -1261,7 +1269,7 @@ fn render_trace_row(
                                 .font_family("monospace")
                                 .text_size(px(10.5))
                                 .text_color(theme.secondary_text())
-                                .child(format!("#{}", idx + 1)),
+                                .child(format!("#{}", total.saturating_sub(idx))),
                         )
                         .child(
                             div()
@@ -2040,4 +2048,44 @@ fn render_entry_row(
     }
 
     wrapper.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_entry(id: &str, trace_id: &str, created_at_ms: i64) -> CallLogEntry {
+        CallLogEntry {
+            id: id.to_owned(),
+            trace_id: Some(trace_id.to_owned()),
+            created_at_ms,
+            host: "staging".to_owned(),
+            action: "exec_command".to_owned(),
+            summary: String::new(),
+            status: CallLogStatus::Success,
+            duration_ms: 10,
+            client: "test".to_owned(),
+            model: None,
+            switched_user: None,
+            raw_status: None,
+            transport: None,
+            queue_wait_ms: None,
+        }
+    }
+
+    #[test]
+    fn sorted_trace_entries_orders_newest_first_and_reverses_ties() {
+        let entries = vec![
+            sample_entry("oldest", "T-1", 100),
+            sample_entry("tie-a", "T-1", 200),
+            sample_entry("other", "T-2", 999),
+            sample_entry("tie-b", "T-1", 200),
+            sample_entry("newest", "T-1", 300),
+        ];
+        let ids: Vec<&str> = sorted_trace_entries(&entries, "T-1")
+            .into_iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["newest", "tie-b", "tie-a", "oldest"]);
+    }
 }

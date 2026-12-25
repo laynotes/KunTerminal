@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Copilot & MCP 安全架构 · KunTerminal</title>
+<link rel="icon" type="image/png" href="../assets/appicon.png">
+<link rel="stylesheet" href="../assets/shared.css">
+</head>
+<body data-page="mcp" data-base="../">
+<header id="site-header"></header>
+
+<section class="page-hero">
+  <div class="container">
+    <span class="badge green"><span class="dot"></span><span data-i18n="mh.badge"></span></span>
+    <h1 data-i18n="mh.title"></h1>
+    <p data-i18n="mh.sub"></p>
+    <div style="margin-top:22px;display:flex;flex-wrap:wrap;gap:10px">
+      <a class="btn primary" data-site-href="../guide/?scenario=mcp" href="../guide/?scenario=mcp" data-i18n="mh.cta_mcp"></a>
+      <a class="btn" data-site-href="../guide/?scenario=ai" href="../guide/?scenario=ai" data-i18n="mh.cta_ai"></a>
+    </div>
+  </div>
+</section>
+
+<main>
+  <!-- Dual-track -->
+  <section class="section">
+    <div class="container">
+      <div class="two-col">
+        <div class="info-card">
+          <span class="badge" style="align-self:flex-start" data-i18n="dt.ai_tag"></span>
+          <h3 data-i18n="dt.ai_t"></h3>
+          <p data-i18n="dt.ai_p"></p>
+          <ul class="feat-list" style="margin-top:4px">
+            <li data-i18n="dt.ai_1"></li>
+            <li data-i18n="dt.ai_2"></li>
+            <li data-i18n="dt.ai_3"></li>
+          </ul>
+        </div>
+        <div class="info-card" style="border-color:rgba(16,185,129,.45)">
+          <span class="badge green" style="align-self:flex-start" data-i18n="dt.mcp_tag"></span>
+          <h3 data-i18n="dt.mcp_t"></h3>
+          <p data-i18n="dt.mcp_p"></p>
+          <ul class="feat-list" style="margin-top:4px">
+            <li data-i18n="dt.mcp_1"></li>
+            <li data-i18n="dt.mcp_2"></li>
+            <li data-i18n="dt.mcp_3"></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Architecture Flow -->
+  <section class="section alt">
+    <div class="container">
+      <div class="section-head left">
+        <span class="badge" data-i18n="af.tag"></span>
+        <h2 data-i18n="af.title"></h2>
+        <p data-i18n="af.sub"></p>
+      </div>
+      <div class="arch-flow">
+        <div class="arch-node">
+          <span class="step">01</span>
+          <b data-i18n="af.n1_t"></b>
+          <span data-i18n="af.n1_d"></span>
+        </div>
+        <div class="arch-node">
+          <span class="step">02</span>
+          <b data-i18n="af.n2_t"></b>
+          <span data-i18n="af.n2_d"></span>
+        </div>
+        <div class="arch-node guard">
+          <span class="step">03</span>
+          <b data-i18n="af.n3_t"></b>
+          <span data-i18n="af.n3_d"></span>
+        </div>
+        <div class="arch-node guard">
+          <span class="step">04</span>
+          <b data-i18n="af.n4_t"></b>
+          <span data-i18n="af.n4_d"></span>
+        </div>
+        <div class="arch-node safe">
+          <span class="step">05</span>
+          <b data-i18n="af.n5_t"></b>
+          <span data-i18n="af.n5_d"></span>
+        </div>
+        <div class="arch-node">
+          <span class="step">06</span>
+          <b data-i18n="af.n6_t"></b>
+          <span data-i18n="af.n6_d"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Policy Matrix -->
+  <section class="section">
+    <div class="container">
+      <div class="section-head left">
+        <span class="badge" data-i18n="pm.tag"></span>
+        <h2 data-i18n="pm.title"></h2>
+        <p data-i18n="pm.sub"></p>
+      </div>
+      <div class="table-wrap">
+        <table class="cmp-table">
+          <thead>
+            <tr>
+              <th data-i18n="pm.c0"></th>
+              <th data-i18n="pm.c1"></th>
+              <th data-i18n="pm.c2"></th>
+              <th data-i18n="pm.c3"></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td class="hl" data-i18n="pm.r1"></td><td data-i18n="pm.ask"></td><td class="cmp-yes" data-i18n="pm.auto"></td><td class="cmp-yes" data-i18n="pm.auto"></td></tr>
+            <tr><td class="hl" data-i18n="pm.r2"></td><td data-i18n="pm.ask"></td><td data-i18n="pm.ask"></td><td class="cmp-yes" data-i18n="pm.auto"></td></tr>
+            <tr><td class="hl" data-i18n="pm.r3"></td><td data-i18n="pm.ask"></td><td data-i18n="pm.ask_risk"></td><td class="cmp-yes" data-i18n="pm.auto"></td></tr>
+            <tr><td class="hl" data-i18n="pm.r4"></td><td data-i18n="pm.ask"></td><td data-i18n="pm.ask"></td><td class="cmp-yes" data-i18n="pm.auto_elev"></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Config Generator -->
+  <section class="section alt">
+    <div class="container">
+      <div class="section-head left">
+        <span class="badge green" data-i18n="cg.tag"></span>
+        <h2 data-i18n="cg.title"></h2>
+        <p data-i18n="cg.sub"></p>
+      </div>
+      <div class="code-card">
+        <div class="code-tabs">
+          <button class="code-tab on" type="button" data-code="http">Streamable HTTP (JSON)</button>
+          <button class="code-tab" type="button" data-code="toml">Codex CLI (config.toml)</button>
+          <button class="code-tab" type="button" data-code="stdio">stdio (JSON)</button>
+          <button class="code-tab" type="button" data-code="curl" data-i18n="cg.curl"></button>
+          <button class="code-copy" type="button" id="cfg-copy-btn" data-i18n="cg.copy"></button>
+        </div>
+        <pre class="code-pre" id="cfg-pre"></pre>
+      </div>
+      <p style="margin-top:12px;font-size:12.5px;color:var(--sub)" data-i18n="cg.note"></p>
+    </div>
+  </section>
+</main>
+
+<footer id="site-footer"></footer>
+
+<script>
+window.PAGE_TITLE = {
+  zh: 'AI Copilot & MCP 安全架构 · KunTerminal',
+  en: 'AI Copilot & MCP Security · KunTerminal',
+};
+window.PAGE_I18N = {
+  zh: {
+    'mh.badge': '双轨隔离 · Fail-Closed 人工审批',
+    'mh.title': '让 AI 安全连接生产服务器，绝不暴露明文密码',
+    'mh.sub': '内置 AI Copilot 开箱即用；外部客户端（Claude Code / Codex / Cursor）经 Streamable HTTP 或 stdio 接入已授权主机，每次敏感操作均留痕可审计。',
+    'mh.cta_mcp': '在导览中演练 MCP 链路 →',
+    'mh.cta_ai': '演练内置 AI Diff 回滚 →',
+    'dt.ai_tag': '内置 AI Copilot',
+    'dt.ai_t': '开箱即用，不依赖开启 MCP',
+    'dt.ai_p': '直接内嵌在终端和 Cloud IDE 右侧抽屉，与外部 MCP 授权彻底隔离。',
+    'dt.ai_1': '默认使用隔离后台通道，支持切换到当前前台 PTY。',
+    'dt.ai_2': 'write_file 预览 Diff、CAS 校验、自动 .bak 备份与原子回滚。',
+    'dt.ai_3': '审计独立落盘 logs/ai/，以 T-xxxx 链路 ID 关联整轮排查。',
+    'dt.mcp_tag': 'MCP Server（外部接入）',
+    'dt.mcp_t': '仅共享你手动授权的服务器',
+    'dt.mcp_p': '关闭状态下零监听端口；开启后外部进程也拿不到任何明文 SSH 密码或私钥。',
+    'dt.mcp_1': '支持 Streamable HTTP（:39178/mcp）与 --mcp-stdio 独立开关。',
+    'dt.mcp_2': 'Bearer Token（kt_mcp_）+ 严格 Origin/Host 403 拦截 + SSE 进度。',
+    'dt.mcp_3': '审计独立落盘 logs/mcp/，区分 HTTP/stdio、排队耗时与 401/403 拦截。',
+    'af.tag': '安全请求链路',
+    'af.title': '一次外部 MCP 调用如何经过六道边界',
+    'af.sub': '所有鉴权、防 CSRF 与审批队列均在 KunTerminal 桌面端强制执行。',
+    'af.n1_t': '外部 AI 客户端', 'af.n1_d': 'Claude Code、Codex 等发起 tools/call。',
+    'af.n2_t': '双传输通道', 'af.n2_d': 'Streamable HTTP :39178/mcp 或 --mcp-stdio。',
+    'af.n3_t': '安全校验', 'af.n3_d': '校验 Bearer Token 与 Origin/Host（失败返回 401/403）。',
+    'af.n4_t': '审批队列', 'af.n4_d': '16 槽位 / 2 分钟有效；主按钮默认「拒绝」，支持收起角标。',
+    'af.n5_t': 'SSH 会话池', 'af.n5_d': '复用桌面端加密凭据与跳板链执行已授权操作。',
+    'af.n6_t': '审计日志', 'af.n6_d': '写入 logs/mcp/，记录通道、排队耗时与 S-xxxx 链路。',
+    'pm.tag': '三档访问策略',
+    'pm.title': '全局默认 + 单台服务器独立覆盖',
+    'pm.sub': '可在「连接管理」勾选多台主机批量设置，单台模式始终优先于全局默认。',
+    'pm.c0': '操作类型', 'pm.c1': '严格 (Strict)', 'pm.c2': '标准 (Standard · 默认)', 'pm.c3': '放开 (Open)',
+    'pm.r1': '只读查询 / 新建文件', 'pm.r2': '覆盖已有文件 (write_file)',
+    'pm.r3': '执行命令 (exec_command)', 'pm.r4': '已允许的快捷命令 / 提权',
+    'pm.ask': '逐次弹窗确认', 'pm.auto': '自动放行',
+    'pm.ask_risk': '高风险或未识别命令确认', 'pm.auto_elev': '自动执行（仅限已共享范围）',
+    'cg.tag': '一键复制配置',
+    'cg.title': '接入你的外部 AI 客户端',
+    'cg.sub': '默认引用环境变量 KUN_MCP_TOKEN，避免将明文 Token 写入客户端配置文件。',
+    'cg.curl': 'curl 自检',
+    'cg.copy': '复制片段',
+    'cg.note': '提示：KunTerminal 的「MCP 服务」设置页会根据你当前的端口、监听地址与是否内联 Token 实时生成相同格式的配置。',
+  },
+  en: {
+    'mh.badge': 'Dual-Track Isolation · Fail-Closed Approvals',
+    'mh.title': 'Let AI operate servers safely without exposing passwords',
+    'mh.sub': 'The built-in AI Copilot works out of the box. External clients (Claude Code / Codex / Cursor) connect over Streamable HTTP or stdio to approved hosts with full audit trails.',
+    'mh.cta_mcp': 'Play MCP Scenario in Demo →',
+    'mh.cta_ai': 'Play AI Diff & Rollback →',
+    'dt.ai_tag': 'Built-in AI Copilot',
+    'dt.ai_t': 'Works out of the box without MCP',
+    'dt.ai_p': 'Embedded inside the terminal and Cloud IDE drawers, completely isolated from external MCP grants.',
+    'dt.ai_1': 'Runs in an isolated background channel by default, or switches to foreground PTY.',
+    'dt.ai_2': 'write_file previews Diff, performs CAS checks, saves .bak backups, and rolls back atomically.',
+    'dt.ai_3': 'Logs separately to logs/ai/ grouped by T-xxxx trace IDs.',
+    'dt.mcp_tag': 'MCP Server (External Clients)',
+    'dt.mcp_t': 'Exposes only manually authorized hosts',
+    'dt.mcp_p': 'Listens on zero ports when disabled; external processes never receive plaintext SSH passwords or keys.',
+    'dt.mcp_1': 'Independent switches for Streamable HTTP (:39178/mcp) and --mcp-stdio.',
+    'dt.mcp_2': 'Bearer token (kt_mcp_), strict Origin/Host 403 allowlist, and SSE progress events.',
+    'dt.mcp_3': 'Logs separately to logs/mcp/ with HTTP/stdio badge, queue wait time, and 401/403 blocks.',
+    'af.tag': 'Security Pipeline',
+    'af.title': 'Six boundaries every external MCP call crosses',
+    'af.sub': 'Authentication, CSRF/DNS-rebinding protection, and approval queueing are enforced inside the desktop app.',
+    'af.n1_t': 'External Client', 'af.n1_d': 'Claude Code, Codex, etc. invoke tools/call.',
+    'af.n2_t': 'Dual Transports', 'af.n2_d': 'Streamable HTTP :39178/mcp or --mcp-stdio.',
+    'af.n3_t': 'HTTP Guards', 'af.n3_d': 'Checks Bearer token and Origin/Host (401/403 on reject).',
+    'af.n4_t': 'Approval Queue', 'af.n4_d': '16 slots / 2-min TTL; primary Deny default, sidebar popover.',
+    'af.n5_t': 'SSH Session Pool', 'af.n5_d': 'Reuses encrypted credentials & ProxyJump routes in-process.',
+    'af.n6_t': 'Audit Trail', 'af.n6_d': 'Writes logs/mcp/ with transport, queue wait, and S-xxxx trace.',
+    'pm.tag': 'Three Policy Tiers',
+    'pm.title': 'Global default with per-host overrides',
+    'pm.sub': 'Select multiple hosts in Connections to apply modes in bulk; per-host overrides always take precedence.',
+    'pm.c0': 'Operation', 'pm.c1': 'Strict', 'pm.c2': 'Standard (Default)', 'pm.c3': 'Open',
+    'pm.r1': 'Read-only / Create new file', 'pm.r2': 'Overwrite existing file (write_file)',
+    'pm.r3': 'Run command (exec_command)', 'pm.r4': 'Allowed quick commands / su',
+    'pm.ask': 'Confirm every call', 'pm.auto': 'Auto-allow',
+    'pm.ask_risk': 'Confirm risky / unknown commands', 'pm.auto_elev': 'Auto-allow within shared scope',
+    'cg.tag': 'Copy-Ready Configs',
+    'cg.title': 'Connect your external AI client',
+    'cg.sub': 'Defaults to referencing the KUN_MCP_TOKEN environment variable so plaintext secrets stay out of config files.',
+    'cg.curl': 'curl check',
+    'cg.copy': 'Copy snippet',
+    'cg.note': 'Tip: KunTerminal\'s MCP Settings page generates the exact same snippets dynamically using your configured port and token preferences.',
+  },
+};
+</script>
+<script src="../assets/shared.js"></script>
+<script>
+(function () {
+  const SNIPPETS = {
+    http: `{
+  "mcpServers": {
+    "kunterminal": {
+      "type": "http",
+      "url": "http://127.0.0.1:39178/mcp",
+      "headers": {
+        "Authorization": "Bearer \${KUN_MCP_TOKEN}"
+      }
+    }
+  }
+}`,
+    toml: `[mcp_servers.kunterminal]
+url = "http://127.0.0.1:39178/mcp"
+bearer_token_env_var = "KUN_MCP_TOKEN"`,
+    stdio: `{
+  "mcpServers": {
+    "kunterminal": {
+      "command": "/Applications/KunTerminal.app/Contents/MacOS/KunTerminal",
+      "args": ["--mcp-stdio"]
+    }
+  }
+}`,
+    curl: `curl -sS -X POST "http://127.0.0.1:39178/mcp" \\
+  -H "Authorization: Bearer $KUN_MCP_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -H "Accept: application/json, text/event-stream" \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`,
+  };
+  let cur = 'http';
+  const pre = document.getElementById('cfg-pre');
+  function render() {
+    pre.textContent = SNIPPETS[cur];
+    document.querySelectorAll('.code-tab').forEach((t) => t.classList.toggle('on', t.dataset.code === cur));
+  }
+  document.querySelectorAll('.code-tab').forEach((t) => {
+    t.addEventListener('click', () => { cur = t.dataset.code; render(); });
+  });
+  document.getElementById('cfg-copy-btn').addEventListener('click', () => {
+    KT_SITE.copy(SNIPPETS[cur], '已复制 MCP 配置片段', 'Copied MCP configuration snippet');
+  });
+  render();
+})();
+</script>
+</body>
+</html>

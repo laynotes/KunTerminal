@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>功能特性与架构 · KunTerminal</title>
+<link rel="icon" type="image/png" href="../assets/appicon.png">
+<link rel="stylesheet" href="../assets/shared.css">
+</head>
+<body data-page="features" data-base="../">
+<header id="site-header"></header>
+
+<section class="page-hero">
+  <div class="container">
+    <span class="badge" data-i18n="fh.badge"></span>
+    <h1 data-i18n="fh.title"></h1>
+    <p data-i18n="fh.sub"></p>
+  </div>
+</section>
+
+<div class="subnav-bar">
+  <div class="container subnav-in">
+    <a href="#terminal" data-i18n="sn.term"></a>
+    <a href="#ssh" data-i18n="sn.ssh"></a>
+    <a href="#sftp-ide" data-i18n="sn.sftp"></a>
+    <a href="#ai" data-i18n="sn.ai"></a>
+    <a href="#mcp" data-i18n="sn.mcp"></a>
+    <a href="#security" data-i18n="sn.sec"></a>
+    <a href="#architecture" data-i18n="sn.arch"></a>
+  </div>
+</div>
+
+<main class="container">
+  <article class="feat-block" id="terminal">
+    <div>
+      <span class="badge" data-i18n="f1.tag"></span>
+      <h2 data-i18n="f1.title"></h2>
+      <p class="lead" data-i18n="f1.lead"></p>
+      <ul class="feat-list">
+        <li data-i18n="f1.l1"></li>
+        <li data-i18n="f1.l2"></li>
+        <li data-i18n="f1.l3"></li>
+        <li data-i18n="f1.l4"></li>
+      </ul>
+      <div style="margin-top:18px">
+        <a class="btn sm primary" data-site-href="../guide/?feature=t-split" href="../guide/?feature=t-split" data-i18n="f1.cta"></a>
+      </div>
+    </div>
+    <div class="feat-panel">
+      <b style="color:var(--ink-strong);font-size:13.5px" data-i18n="f1.sc_title"></b>
+      <div class="shortcut-grid">
+        <div class="sc-row"><span data-i18n="sc.new"></span><span class="kbd">⌘T / Ctrl+T</span></div>
+        <div class="sc-row"><span data-i18n="sc.quick"></span><span class="kbd">⌘P / Ctrl+P</span></div>
+        <div class="sc-row"><span data-i18n="sc.split_h"></span><span class="kbd">⌘⇧D</span></div>
+        <div class="sc-row"><span data-i18n="sc.split_v"></span><span class="kbd">⌘D</span></div>
+        <div class="sc-row"><span data-i18n="sc.reopen"></span><span class="kbd">⌘⇧T</span></div>
+        <div class="sc-row"><span data-i18n="sc.ask"></span><span class="kbd">⌘⇧L</span></div>
+      </div>
+    </div>
+  </article>
+
+  <article class="feat-block" id="ssh">
+    <div>
+      <span class="badge" data-i18n="f2.tag"></span>
+      <h2 data-i18n="f2.title"></h2>
+      <p class="lead" data-i18n="f2.lead"></p>
+      <ul class="feat-list">
+        <li data-i18n="f2.l1"></li>
+        <li data-i18n="f2.l2"></li>
+        <li data-i18n="f2.l3"></li>
+        <li data-i18n="f2.l4"></li>
+      </ul>
+      <div style="margin-top:18px;display:flex;gap:8px;flex-wrap:wrap">
+        <a class="btn sm primary" data-site-href="../guide/?scenario=ssh" href="../guide/?scenario=ssh" data-i18n="f2.cta"></a>
+        <a class="btn sm" data-site-href="../guide/?feature=s-fwd" href="../guide/?feature=s-fwd" data-i18n="f2.cta2"></a>
+      </div>
+    </div>
+    <div class="feat-panel">
+      <div class="mock-kv"><span data-i18n="f2.p1_k"></span><code class="mono">ProxyJump (Multi-hop)</code></div>
+      <div class="mock-kv"><span data-i18n="f2.p2_k"></span><code class="mono">Local / Remote / SOCKS5</code></div>
+      <div class="mock-kv"><span data-i18n="f2.p3_k"></span><code class="mono">2s → 4s → 8s → 16s → 30s</code></div>
+      <div class="mock-kv"><span data-i18n="f2.p4_k"></span><code class="mono">known_hosts SHA-256</code></div>
+      <div class="mock-kv"><span data-i18n="f2.p5_k"></span><code class="mono">su --session-command</code></div>
+    </div>
+  </article>
+
+  <article class="feat-block" id="sftp-ide">
+    <div>
+      <span class="badge" data-i18n="f3.tag"></span>
+      <h2 data-i18n="f3.title"></h2>
+      <p class="lead" data-i18n="f3.lead"></p>
+      <ul class="feat-list">
+        <li data-i18n="f3.l1"></li>
+        <li data-i18n="f3.l2"></li>
+        <li data-i18n="f3.l3"></li>
+        <li data-i18n="f3.l4"></li>
+      </ul>
+      <div style="margin-top:18px;display:flex;gap:8px;flex-wrap:wrap">
+        <a class="btn sm primary" data-site-href="../guide/?feature=i-ide" href="../guide/?feature=i-ide" data-i18n="f3.cta"></a>
+        <a class="btn sm" data-site-href="../guide/?feature=f-dual" href="../guide/?feature=f-dual" data-i18n="f3.cta2"></a>
+      </div>
+    </div>
+    <div class="feat-panel">
+      <b style="color:var(--ink-strong);font-size:13.5px" data-i18n="f3.p_title"></b>
+      <p style="font-size:13px;color:var(--sub)" data-i18n="f3.p_desc"></p>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">
+        <span class="badge gray">Rust</span><span class="badge gray">Go</span><span class="badge gray">TS/JS</span>
+        <span class="badge gray">Python</span><span class="badge gray">Shell</span><span class="badge gray">YAML</span>
+        <span class="badge gray">TOML</span><span class="badge gray">JSON</span><span class="badge gray">SQL</span>
+        <span class="badge gray">C/C++</span><span class="badge gray">Java</span><span class="badge gray">Markdown</span>
+      </div>
+    </div>
+  </article>
+
+  <article class="feat-block" id="ai">
+    <div>
+      <span class="badge green" data-i18n="f4.tag"></span>
+      <h2 data-i18n="f4.title"></h2>
+      <p class="lead" data-i18n="f4.lead"></p>
+      <ul class="feat-list">
+        <li data-i18n="f4.l1"></li>
+        <li data-i18n="f4.l2"></li>
+        <li data-i18n="f4.l3"></li>
+        <li data-i18n="f4.l4"></li>
+      </ul>
+      <div style="margin-top:18px">
+        <a class="btn sm primary" data-site-href="../guide/?scenario=ai" href="../guide/?scenario=ai" data-i18n="f4.cta"></a>
+      </div>
+    </div>
+    <div class="feat-panel">
+      <div class="mock-kv"><span data-i18n="f4.p1_k"></span><span class="cmp-yes" data-i18n="f4.p1_v"></span></div>
+      <div class="mock-kv"><span data-i18n="f4.p2_k"></span><code class="mono">Codex / Claude / Gemini / Ollama</code></div>
+      <div class="mock-kv"><span data-i18n="f4.p3_k"></span><code class="mono">CAS + .bak atomic write</code></div>
+      <div class="mock-kv"><span data-i18n="f4.p4_k"></span><code class="mono">logs/ai/ · T-xxxx</code></div>
+    </div>
+  </article>
+
+  <article class="feat-block" id="mcp">
+    <div>
+      <span class="badge green" data-i18n="f5.tag"></span>
+      <h2 data-i18n="f5.title"></h2>
+      <p class="lead" data-i18n="f5.lead"></p>
+      <ul class="feat-list">
+        <li data-i18n="f5.l1"></li>
+        <li data-i18n="f5.l2"></li>
+        <li data-i18n="f5.l3"></li>
+      </ul>
+      <div style="margin-top:18px;display:flex;gap:8px;flex-wrap:wrap">
+        <a class="btn sm primary" data-site-href="../mcp/" href="../mcp/" data-i18n="f5.cta"></a>
+        <a class="btn sm" data-site-href="../guide/?scenario=mcp" href="../guide/?scenario=mcp" data-i18n="f5.cta2"></a>
+      </div>
+    </div>
+    <div class="feat-panel">
+      <div class="mock-kv"><span>Streamable HTTP</span><code class="mono">127.0.0.1:39178/mcp</code></div>
+      <div class="mock-kv"><span>stdio Bridge</span><code class="mono">KunTerminal --mcp-stdio</code></div>
+      <div class="mock-kv"><span>Origin / Host Guard</span><span class="cmp-yes">403 Strict Allowlist</span></div>
+      <div class="mock-kv"><span>Approval Queue</span><code class="mono">16 slots · Fail-Closed Deny</code></div>
+    </div>
+  </article>
+
+  <article class="feat-block" id="security">
+    <div>
+      <span class="badge" data-i18n="f6.tag"></span>
+      <h2 data-i18n="f6.title"></h2>
+      <p class="lead" data-i18n="f6.lead"></p>
+      <ul class="feat-list">
+        <li data-i18n="f6.l1"></li>
+        <li data-i18n="f6.l2"></li>
+        <li data-i18n="f6.l3"></li>
+        <li data-i18n="f6.l4"></li>
+      </ul>
+      <div style="margin-top:18px">
+        <a class="btn sm primary" data-site-href="../guide/?feature=l-daemon" href="../guide/?feature=l-daemon" data-i18n="f6.cta"></a>
+      </div>
+    </div>
+    <div class="feat-panel">
+      <div class="mock-kv"><span data-i18n="f6.p1_k"></span><code class="mono">AES-256-GCM (enc:v1:)</code></div>
+      <div class="mock-kv"><span data-i18n="f6.p2_k"></span><code class="mono">command-history.enc</code></div>
+      <div class="mock-kv"><span data-i18n="f6.p3_k"></span><code class="mono">0x01 JSON / 0x02 Binary</code></div>
+      <div class="mock-kv"><span data-i18n="f6.p4_k"></span><code class="mono">Ed25519 + SHA-256</code></div>
+    </div>
+  </article>
+
+  <section class="section" id="architecture" style="scroll-margin-top:90px">
+    <div class="section-head left">
+      <span class="badge" data-i18n="arch.tag"></span>
+      <h2 data-i18n="arch.title"></h2>
+      <p data-i18n="arch.sub"></p>
+    </div>
+    <div class="table-wrap">
+      <table class="cmp-table">
+        <thead>
+          <tr><th data-i18n="arch.col_path"></th><th data-i18n="arch.col_role"></th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="mono hl">apps/kun-gpui</td><td data-i18n="arch.r1"></td></tr>
+          <tr><td class="mono hl">crates/kun-core</td><td data-i18n="arch.r2"></td></tr>
+          <tr><td class="mono hl">crates/kun-terminal</td><td data-i18n="arch.r3"></td></tr>
+          <tr><td class="mono hl">crates/kun-layout</td><td data-i18n="arch.r4"></td></tr>
+          <tr><td class="mono hl">crates/kun-proto</td><td data-i18n="arch.r5"></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<footer id="site-footer"></footer>
+
+<script>
+window.PAGE_TITLE = {
+  zh: '功能特性与架构 · KunTerminal',
+  en: 'Features & Architecture · KunTerminal',
+};
+window.PAGE_I18N = {
+  zh: {
+    'fh.badge': '功能全景',
+    'fh.title': '按真实运维工作流设计的六大核心模块',
+    'fh.sub': '每项能力均已落地在纯 Rust + GPUI 原生客户端中，可直接点击「在线试一下」在浏览器导览中体验。',
+    'sn.term': '终端与分屏', 'sn.ssh': 'SSH 与转发', 'sn.sftp': 'SFTP 与 Cloud IDE',
+    'sn.ai': 'AI Copilot', 'sn.mcp': 'MCP 服务', 'sn.sec': '常驻与安全', 'sn.arch': 'Workspace 架构',
+    'f1.tag': '终端与标签', 'f1.title': '原生 GPU 终端、分屏与命令分块',
+    'f1.lead': '基于 alacritty_terminal 与自绘 GPUI 画布，兼顾中文输入法体验与高频输出性能。',
+    'f1.l1': '完整中文 IME 与宽字符等宽排版，内置 Maple Mono CN 等 4 款等宽字体与 16 套皮肤。',
+    'f1.l2': '支持横向/纵向嵌套分屏、标签拖拽改名/固定/设色，以及最近关闭的 10 个标签顺序重开。',
+    'f1.l3': '会话内直接启用 OSC 7 目录联动与 OSC 133/633 命令分块，无需修改服务器启动脚本。',
+    'f1.l4': '后台输出圆点提醒、退出原因分类与可自定义的冲突检测快捷键。',
+    'f1.cta': '体验分屏终端 →', 'f1.sc_title': '常用快捷键（支持自定义重录）',
+    'sc.new': '新建标签', 'sc.quick': '快速连接', 'sc.split_h': '左右分屏', 'sc.split_v': '上下分屏',
+    'sc.reopen': '重开关闭标签', 'sc.ask': '带选区问 AI',
+    'f2.tag': 'SSH 与连接管理', 'f2.title': '多级跳板机、端口转发与安全切用户',
+    'f2.lead': '面向生产多环境设计的连接管理与隧道能力，终端、SFTP 与 Cloud IDE 共用路由。',
+    'f2.l1': '支持密码、私钥与口令认证，首次或指纹变化弹窗确认并写入 known_hosts。',
+    'f2.l2': '多级 ProxyJump 跳板链、循环引用检查与逐跳指纹确认。',
+    'f2.l3': '本地、远程与反向 SOCKS5 转发，支持按分组共享、自动启动与浏览器直达。',
+    'f2.l4': '拼音首字母/全拼快速连接（⌘P），以及无回显的受控 su --session-command 切换用户。',
+    'f2.cta': '在导览中演练 SSH 剧本 →', 'f2.cta2': '查看端口转发 →',
+    'f2.p1_k': '跳板链', 'f2.p2_k': '转发类型', 'f2.p3_k': '自动重连退避', 'f2.p4_k': '指纹校验', 'f2.p5_k': '切换用户',
+    'f3.tag': 'SFTP / FTP & Cloud IDE', 'f3.title': '双栏流式传输与远端多标签编辑器',
+    'f3.lead': '在文件管理器与轻量 IDE 之间无缝联动，直接编辑远端配置并附带选区向 AI 提问。',
+    'f3.l1': '双栏独立端点（本地↔本地、远端↔远端、SFTP/FTP），并发队列支持取消、重试与冲突三选一。',
+    'f3.l2': '快捷目录收藏、置顶工具栏与默认进入目录，支持与终端 OSC 7 双向联动。',
+    'f3.l3': 'Cloud IDE 四栏可调布局（文件树 / 编辑器 / 内嵌终端 / Copilot），支持远端变更冲突检测。',
+    'f3.l4': '选中代码一键「问 AI」附加带行号片段（≤8 KiB），支持临时 sudo 与已保存切换动作。',
+    'f3.cta': '体验 Cloud IDE →', 'f3.cta2': '体验 SFTP 传输 →',
+    'f3.p_title': '内置 14+ 种语言语法高亮', 'f3.p_desc': '覆盖日常运维配置与主流后端/前端代码编辑。',
+    'f4.tag': 'AI Copilot', 'f4.title': '带审批与原子回滚的运维助手',
+    'f4.lead': '默认使用隔离后台通道与标准权限模式，高危动作与文件写入始终经过人工确认。',
+    'f4.l1': '支持 OpenAI 兼容多 API 提供商及本机 Codex / Claude / Gemini / Ollama CLI 自动发现。',
+    'f4.l2': '标准模式自动放行安全只读管道（如 ps aux | grep nginx），其余操作需逐次或按任务审批。',
+    'f4.l3': 'write_file 写入前预览 Diff，执行 CAS 校验、.bak 完整备份与原子替换，支持一键预览回滚。',
+    'f4.l4': '上下文占用圆环、80% 自动压缩、@ 引用、/ 技能与最多 4 张截图粘贴。',
+    'f4.cta': '演练 AI 排查与回滚剧本 →',
+    'f4.p1_k': '凭据边界', 'f4.p1_v': '桌面端隔离，不发给模型',
+    'f4.p2_k': '本地 CLI', 'f4.p3_k': '写入保护', 'f4.p4_k': '独立审计',
+    'f5.tag': 'MCP Server', 'f5.title': '安全连接外部 AI 客户端的远程运维中枢',
+    'f5.lead': '让 Claude Code、Codex 等外部客户端访问你手动授权的 SSH 服务器，而不暴露明文密码。',
+    'f5.l1': '同时支持 Streamable HTTP（:39178/mcp）与 --mcp-stdio 双通道独立开关。',
+    'f5.l2': 'Bearer Token（kt_mcp_）与严格 Origin / Host 403 白名单拦截，防御 DNS Rebinding 与 CSRF。',
+    'f5.l3': '16 槽位审批队列、收起到侧栏左下角角标 Popover、SSE 进度通知与 Fail-Closed 默认「拒绝」。',
+    'f5.cta': '进入 AI & MCP 专题 →', 'f5.cta2': '演练 MCP 剧本 →',
+    'f6.tag': '常驻、诊断与安全', 'f6.title': '可选后台常驻与端到端本地加密',
+    'f6.lead': '默认零后台进程运行；需要跨窗口保留长任务会话时可按需开启独立会话服务。',
+    'f6.l1': '后台常驻采用 0x01 JSON 控制帧与 0x02 二进制终端流混合 IPC，重开自动恢复分屏布局。',
+    'f6.l2': '连接凭据与命令历史本地 AES-256-GCM 加密，日志脱敏不记录输出正文与密码。',
+    'f6.l3': '诊断中心分开管理崩溃/连接事件、logs/ai/ 与 logs/mcp/，支持链路 ID 时间线回放。',
+    'f6.l4': '应用更新强制 Ed25519 签名与 SHA-256 校验，支持国内加速镜像排序。',
+    'f6.cta': '查看后台常驻说明 →',
+    'f6.p1_k': '连接凭据', 'f6.p2_k': '命令历史', 'f6.p3_k': '混合帧 IPC', 'f6.p4_k': '更新校验',
+    'arch.tag': '工程架构', 'arch.title': '5 个职责清晰的 Cargo Workspace crate',
+    'arch.sub': 'UI 层、终端引擎、布局模型与 SSH/MCP 核心服务严格解耦，便于测试与演进。',
+    'arch.col_path': '路径', 'arch.col_role': '职责',
+    'arch.r1': 'GPUI 桌面应用：窗口外壳、自绘终端、连接管理、SFTP、Cloud IDE、设置、更新与国际化。',
+    'arch.r2': '核心服务：加密配置、SSH/跳板链、SFTP/FTP、端口转发、常驻服务、AI 与 MCP HTTP/stdio 服务。',
+    'arch.r3': '终端抽象：TerminalEngine trait、AlacrittyEngine、LocalPty、调色板与退出原因分类。',
+    'arch.r4': '强类型二叉树 Split / Tabs / Pane 布局模型与纯函数操作。',
+    'arch.r5': '混合帧编解码、IPC 消息与配置/布局共享协议模型。',
+  },
+  en: {
+    'fh.badge': 'Feature Overview',
+    'fh.title': 'Six core modules designed around real ops workflows',
+    'fh.sub': 'Every capability ships inside the pure-Rust + GPUI desktop app. Click any Try button to explore it live in your browser.',
+    'sn.term': 'Terminal & Splits', 'sn.ssh': 'SSH & Tunnels', 'sn.sftp': 'SFTP & Cloud IDE',
+    'sn.ai': 'AI Copilot', 'sn.mcp': 'MCP Server', 'sn.sec': 'Persistence & Security', 'sn.arch': 'Workspace Layout',
+    'f1.tag': 'Terminal & Tabs', 'f1.title': 'GPU-rendered terminal, splits & command blocks',
+    'f1.lead': 'Built on alacritty_terminal and a custom GPUI canvas for crisp CJK IME support and fast output rendering.',
+    'f1.l1': 'CJK wide-char monospace layout, 4 bundled fonts (including Maple Mono CN), and 16 light/dark skins.',
+    'f1.l2': 'Horizontal/vertical splits, drag/pin/color tabs, and reopen up to 10 closed tabs with layout preserved.',
+    'f1.l3': 'In-session OSC 7 cwd tracking and OSC 133/633 command blocks without editing server dotfiles.',
+    'f1.l4': 'Background output dots, exit-reason classification, and rebindable shortcuts with conflict checks.',
+    'f1.cta': 'Try Split Terminal →', 'f1.sc_title': 'Default Shortcuts (Rebindable)',
+    'sc.new': 'New Tab', 'sc.quick': 'Quick Connect', 'sc.split_h': 'Split Right', 'sc.split_v': 'Split Down',
+    'sc.reopen': 'Reopen Tab', 'sc.ask': 'Ask AI w/ Selection',
+    'f2.tag': 'SSH & Connections', 'f2.title': 'Multi-hop ProxyJump, forwarding & safe user switching',
+    'f2.lead': 'Shared routing across terminal, SFTP, and Cloud IDE with explicit trust boundaries.',
+    'f2.l1': 'Password, private key, and passphrase auth; interactive known_hosts verification on first connect or change.',
+    'f2.l2': 'Multi-hop ProxyJump chains with cycle detection and hop-by-hop fingerprint confirmation.',
+    'f2.l3': 'Local, remote, and reverse SOCKS5 forwarding with group sharing, auto-start, and browser launch.',
+    'f2.l4': 'Pinyin fuzzy quick-connect (⌘P) and echo-off su --session-command user switching.',
+    'f2.cta': 'Play SSH Scenario →', 'f2.cta2': 'Explore Port Forwarding →',
+    'f2.p1_k': 'Jump Chains', 'f2.p2_k': 'Forward Modes', 'f2.p3_k': 'Reconnect Backoff', 'f2.p4_k': 'Host Trust', 'f2.p5_k': 'User Switch',
+    'f3.tag': 'SFTP / FTP & Cloud IDE', 'f3.title': 'Dual-pane streaming transfers & remote multi-tab editor',
+    'f3.lead': 'Move files and edit remote configs seamlessly, then attach line-numbered snippets straight to AI Copilot.',
+    'f3.l1': 'Independent local/remote panes (SFTP & FTP), parallel queue with cancel/retry and conflict resolution.',
+    'f3.l2': 'Directory bookmarks pinned to the toolbar and bidirectional OSC 7 sync with the terminal.',
+    'f3.l3': 'Four-pane Cloud IDE (file tree, editor, embedded terminal, Copilot) with remote conflict checks.',
+    'f3.l4': 'One-click Ask AI selection attachments (≤8 KiB) and identity switching with saved su actions or temp sudo.',
+    'f3.cta': 'Try Cloud IDE →', 'f3.cta2': 'Try SFTP Transfers →',
+    'f3.p_title': '14+ built-in syntax highlighters', 'f3.p_desc': 'Covers everyday ops configs and mainstream backend/frontend languages.',
+    'f4.tag': 'AI Copilot', 'f4.title': 'Approval-gated ops assistant with atomic rollback',
+    'f4.lead': 'Runs over isolated background channels with standard policy defaults; writes and risky actions require human approval.',
+    'f4.l1': 'OpenAI-compatible API providers plus automatic discovery of local Codex / Claude / Gemini / Ollama CLIs.',
+    'f4.l2': 'Standard mode auto-allows safe read-only pipelines (e.g. ps aux | grep nginx); everything else asks first.',
+    'f4.l3': 'Inline Diff preview before write_file, CAS check, .bak backup, atomic replace, and rollback preview.',
+    'f4.l4': 'Context ring with 80% auto-compaction, @ references, / skills, and up to 4 pasted screenshots.',
+    'f4.cta': 'Play AI Diff & Rollback Scenario →',
+    'f4.p1_k': 'Credentials', 'f4.p1_v': 'In-process only, never sent to LLM',
+    'f4.p2_k': 'Local CLIs', 'f4.p3_k': 'Write Safety', 'f4.p4_k': 'Audit Logs',
+    'f5.tag': 'MCP Server', 'f5.title': 'Harden external AI client access to your servers',
+    'f5.lead': 'Let Claude Code, Codex, and other MCP clients reach approved SSH hosts without ever exposing plaintext passwords.',
+    'f5.l1': 'Independent toggles for Streamable HTTP (:39178/mcp) and the local --mcp-stdio bridge.',
+    'f5.l2': 'Bearer token (kt_mcp_) plus strict Origin / Host 403 allowlist blocking DNS rebinding and CSRF.',
+    'f5.l3': '16-slot approval queue, sidebar badge popover, SSE progress notifications, and fail-closed primary Deny.',
+    'f5.cta': 'Open AI & MCP Page →', 'f5.cta2': 'Play MCP Scenario →',
+    'f6.tag': 'Persistence & Security', 'f6.title': 'Opt-in background daemon & local encryption',
+    'f6.lead': 'Zero background processes by default; turn on the session daemon whenever you want persistent panes across restarts.',
+    'f6.l1': 'Hybrid-frame IPC (0x01 JSON control + 0x02 binary terminal stream) restores split layouts automatically.',
+    'f6.l2': 'AES-256-GCM encryption for credentials and history; redacted logs omit command outputs and secrets.',
+    'f6.l3': 'Diagnostics separates crash/connect events, logs/ai/, and logs/mcp/ with trace timeline replay.',
+    'f6.l4': 'Updates enforce Ed25519 signatures and SHA-256 checks with optional mirror ordering.',
+    'f6.cta': 'Inspect Session Persistence →',
+    'f6.p1_k': 'Credentials', 'f6.p2_k': 'History', 'f6.p3_k': 'Hybrid IPC', 'f6.p4_k': 'Updates',
+    'arch.tag': 'Engineering Layout', 'arch.title': 'Five focused Cargo workspace crates',
+    'arch.sub': 'Clear boundaries separate GPUI rendering, terminal emulation, layout math, and SSH/MCP services.',
+    'arch.col_path': 'Path', 'arch.col_role': 'Responsibility',
+    'arch.r1': 'GPUI desktop app: shell, terminal canvas, connections, SFTP, Cloud IDE, settings, updates, and i18n.',
+    'arch.r2': 'Core services: encrypted config, SSH/ProxyJump, SFTP/FTP, port forwarding, daemon, AI, and MCP HTTP/stdio.',
+    'arch.r3': 'Terminal abstraction: TerminalEngine trait, AlacrittyEngine, LocalPty, palettes, and exit classifier.',
+    'arch.r4': 'Strongly typed binary-tree Split / Tabs / Pane layout model and pure transformations.',
+    'arch.r5': 'Hybrid frame codec, IPC messages, and shared config/layout protocol models.',
+  },
+};
+</script>
+<script src="../assets/shared.js"></script>
+</body>
+</html>

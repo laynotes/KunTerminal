@@ -6,6 +6,8 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <a href="README.en.md">English</a></p>
 
+<p align="center"><a href="https://laynotes.github.io/KunTerminal/?lang=en">Website</a> · <a href="https://laynotes.github.io/KunTerminal/guide/">Interactive Demo (No Install)</a> · <a href="https://laynotes.github.io/KunTerminal/mcp/?lang=en">AI &amp; MCP</a> · <a href="https://laynotes.github.io/KunTerminal/download/?lang=en">Download</a></p>
+
 KunTerminal is a pure-Rust cross-platform desktop tool that combines a local terminal, SSH remote connections, SFTP / FTP file management, port forwarding, Cloud IDE, and an AI coding assistant in one native desktop app. The UI is built on GPUI with native GPU rendering and no Electron, WebView, or external sidecar processes, and supports macOS, Windows, and Linux.
 
 ## Features

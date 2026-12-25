@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>下载与安装 · KunTerminal</title>
+<link rel="icon" type="image/png" href="../assets/appicon.png">
+<link rel="stylesheet" href="../assets/shared.css">
+</head>
+<body data-page="download" data-base="../">
+<header id="site-header"></header>
+
+<section class="page-hero">
+  <div class="container">
+    <span class="badge" data-i18n="dh.badge"></span>
+    <h1 data-i18n="dh.title"></h1>
+    <p data-i18n="dh.sub"></p>
+  </div>
+</section>
+
+<main class="container section">
+  <div class="dl-banner">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <span class="badge green" id="rel-tag" data-i18n="dh.loading"></span>
+      <span id="rel-meta" style="color:var(--sub)" data-i18n="dh.rel_fallback"></span>
+    </div>
+    <a class="btn sm" id="rel-all-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="dh.all_rel"></a>
+  </div>
+
+  <div class="dl-tabs" role="tablist">
+    <button class="dl-tab" type="button" data-os="macos">macOS</button>
+    <button class="dl-tab" type="button" data-os="windows">Windows</button>
+    <button class="dl-tab" type="button" data-os="linux">Linux</button>
+  </div>
+
+  <!-- macOS -->
+  <div class="dl-panel" data-panel="macos">
+    <div class="dl-grid">
+      <div class="dl-card">
+        <h3>Apple Silicon (ARM64)</h3>
+        <div class="dl-asset" data-match="aarch64|arm64" data-ext=".dmg">
+          <div class="dl-asset-meta"><b>DMG Installer</b><span data-i18n="os.mac_dmg"></span></div>
+          <a class="btn sm primary dl-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="os.btn_dl"></a>
+        </div>
+        <div class="dl-asset" data-match="aarch64|arm64" data-ext=".pkg">
+          <div class="dl-asset-meta"><b>PKG Installer</b><span data-i18n="os.mac_pkg"></span></div>
+          <a class="btn sm dl-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="os.btn_dl"></a>
+        </div>
+        <div class="dl-asset" data-match="aarch64|arm64" data-ext=".app.zip">
+          <div class="dl-asset-meta"><b>App ZIP (In-app Update)</b><span data-i18n="os.mac_zip"></span></div>
+          <a class="btn sm dl-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="os.btn_dl"></a>
+        </div>
+      </div>
+      <div class="dl-card">
+        <h3>Intel (x64)</h3>
+        <div class="dl-asset" data-match="x86_64|x64|intel" data-ext=".dmg">
+          <div class="dl-asset-meta"><b>DMG Installer</b><span data-i18n="os.mac_dmg"></span></div>
+          <a class="btn sm primary dl-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="os.btn_dl"></a>
+        </div>
+        <div class="dl-asset" data-match="x86_64|x64|intel" data-ext=".pkg">
+          <div class="dl-asset-meta"><b>PKG Installer</b><span data-i18n="os.mac_pkg"></span></div>
+          <a class="btn sm dl-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="os.btn_dl"></a>
+        </div>
+      </div>
+    </div>
+    <div class="note-box">
+      <div data-i18n="os.mac_note"></div>
+      <code>xattr -cr /Applications/KunTerminal.app</code>
+    </div>
+  </div>
+
+  <!-- Windows -->
+  <div class="dl-panel" data-panel="windows">
+    <div class="dl-grid">
+      <div class="dl-card">
+        <h3>Windows x64 · NSIS</h3>
+        <div class="dl-asset" data-match="windows|x64|setup" data-ext=".exe">
+          <div class="dl-asset-meta"><b>NSIS Installer (.exe)</b><span data-i18n="os.win_exe"></span></div>
+          <a class="btn sm primary dl-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="os.btn_dl"></a>
+        </div>
+      </div>
+      <div class="dl-card">
+        <h3>Windows x64 · Portable</h3>
+        <div class="dl-asset" data-match="windows|portable|x64" data-ext=".zip" data-exclude=".app.zip">
+          <div class="dl-asset-meta"><b>Portable ZIP</b><span data-i18n="os.win_zip"></span></div>
+          <a class="btn sm dl-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="os.btn_dl"></a>
+        </div>
+      </div>
+    </div>
+    <div class="note-box" data-i18n="os.win_note"></div>
+  </div>
+
+  <!-- Linux -->
+  <div class="dl-panel" data-panel="linux">
+    <div class="dl-grid">
+      <div class="dl-card">
+        <h3>Linux x64</h3>
+        <div class="dl-asset" data-match="amd64|x86_64|x64" data-ext=".appimage">
+          <div class="dl-asset-meta"><b>AppImage (x64)</b><span data-i18n="os.lin_ai"></span></div>
+          <a class="btn sm primary dl-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="os.btn_dl"></a>
+        </div>
+        <div class="dl-asset" data-match="amd64|x86_64|x64" data-ext=".deb">
+          <div class="dl-asset-meta"><b>Debian / Ubuntu (.deb)</b><span data-i18n="os.lin_deb"></span></div>
+          <a class="btn sm dl-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="os.btn_dl"></a>
+        </div>
+      </div>
+      <div class="dl-card">
+        <h3>Linux ARM64</h3>
+        <div class="dl-asset" data-match="arm64|aarch64" data-ext=".appimage">
+          <div class="dl-asset-meta"><b>AppImage (ARM64)</b><span data-i18n="os.lin_ai"></span></div>
+          <a class="btn sm primary dl-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="os.btn_dl"></a>
+        </div>
+        <div class="dl-asset" data-match="arm64|aarch64" data-ext=".deb">
+          <div class="dl-asset-meta"><b>Debian / Ubuntu (.deb)</b><span data-i18n="os.lin_deb"></span></div>
+          <a class="btn sm dl-link" href="https://github.com/laynotes/KunTerminal/releases/latest" target="_blank" rel="noopener" data-i18n="os.btn_dl"></a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Security & Mirrors -->
+  <div class="two-col" style="margin-top:34px">
+    <div class="info-card">
+      <span class="badge green" style="align-self:flex-start" data-i18n="sec.tag"></span>
+      <h3 data-i18n="sec.title"></h3>
+      <ul class="feat-list">
+        <li data-i18n="sec.1"></li>
+        <li data-i18n="sec.2"></li>
+        <li data-i18n="sec.3"></li>
+      </ul>
+    </div>
+    <div class="info-card">
+      <span class="badge" style="align-self:flex-start" data-i18n="src.tag"></span>
+      <h3 data-i18n="src.title"></h3>
+      <div class="code-card" style="box-shadow:none">
+        <div class="code-tabs">
+          <span style="font-size:12px;color:#94a3b8;font-family:var(--font-mono)">Rust 1.100.1</span>
+          <button class="code-copy" type="button" id="build-copy-btn" data-i18n="src.copy"></button>
+        </div>
+        <pre class="code-pre" id="build-pre">git clone https://github.com/laynotes/KunTerminal.git
+cd KunTerminal
+cargo build --release --locked -p kun-gpui</pre>
+      </div>
+    </div>
+  </div>
+</main>
+
+<footer id="site-footer"></footer>
+
+<script>
+window.PAGE_TITLE = {
+  zh: '下载与安装 · KunTerminal',
+  en: 'Download & Install · KunTerminal',
+};
+window.PAGE_I18N = {
+  zh: {
+    'dh.badge': '原生安装包',
+    'dh.title': '下载 KunTerminal',
+    'dh.sub': '提供 macOS、Windows 与 Linux 原生构建产物；所有自动更新包均经过 Ed25519 签名与 SHA-256 校验。',
+    'dh.loading': '正在获取最新版本…',
+    'dh.rel_fallback': '也可直接前往 GitHub Releases 查看全部历史版本与校验文件。',
+    'dh.all_rel': '打开 GitHub Releases ↗',
+    'os.btn_dl': '下载',
+    'os.mac_dmg': '推荐：拖入 Applications 目录安装',
+    'os.mac_pkg': '系统安装包向导',
+    'os.mac_zip': '支持应用内原位自动更新',
+    'os.mac_note': '若当前版本为临时签名且尚未公证，首次打开被系统拦截时可在「系统设置 → 隐私与安全性」点击「仍要打开」，或执行：',
+    'os.win_exe': '推荐：支持应用内升级向导',
+    'os.win_zip': '解压即用（需手动覆盖升级）',
+    'os.win_note': 'Windows 安装版升级前会自动检测未保存的 Cloud IDE 文件与传输任务；便携版请从 Releases 页手动下载更新。',
+    'os.lin_ai': '推荐：免安装并支持应用内原位更新',
+    'os.lin_deb': '适合 Debian / Ubuntu 系通过包管理器安装',
+    'sec.tag': '更新安全与加速',
+    'sec.title': '签名校验与国内镜像',
+    'sec.1': '内置 Ed25519 公钥验证更新清单与安装包签名，拒绝降级与预发布版本。',
+    'sec.2': '下载前校验文件长度与 SHA-256，更新包上限 256 MiB。',
+    'sec.3': '内置 gh-proxy.com / gh-proxy.org 加速镜像，中文界面默认开启且可自由排序。',
+    'src.tag': '从源码构建',
+    'src.title': '本地编译发布版',
+    'src.copy': '复制命令',
+  },
+  en: {
+    'dh.badge': 'Native Builds',
+    'dh.title': 'Download KunTerminal',
+    'dh.sub': 'Native packages for macOS, Windows, and Linux. Every in-app update is verified with Ed25519 signatures and SHA-256.',
+    'dh.loading': 'Checking latest release…',
+    'dh.rel_fallback': 'You can also browse all assets and checksums directly on GitHub Releases.',
+    'dh.all_rel': 'Open GitHub Releases ↗',
+    'os.btn_dl': 'Download',
+    'os.mac_dmg': 'Recommended: drag into Applications',
+    'os.mac_pkg': 'macOS package installer wizard',
+    'os.mac_zip': 'Used for in-app replacement updates',
+    'os.mac_note': 'If a release is ad-hoc signed and unnotarized, click "Open Anyway" in System Settings → Privacy & Security, or run:',
+    'os.win_exe': 'Recommended: supports in-app upgrades',
+    'os.win_zip': 'Unzip and run (manual upgrades)',
+    'os.win_note': 'In-app upgrades check all windows for active transfers or unsaved Cloud IDE buffers before restarting.',
+    'os.lin_ai': 'Recommended: portable with in-app updates',
+    'os.lin_deb': 'Package install for Debian / Ubuntu',
+    'sec.tag': 'Update Security & Mirrors',
+    'sec.title': 'Signature checks & acceleration',
+    'sec.1': 'Verifies manifest and artifact signatures with an embedded Ed25519 key; blocks downgrades and prereleases.',
+    'sec.2': 'Checks content length and SHA-256 before install (256 MiB cap).',
+    'sec.3': 'Supports optional mirror ordering (gh-proxy.com, gh-proxy.org); every mirror must pass identical verification.',
+    'src.tag': 'Build from Source',
+    'src.title': 'Compile locally',
+    'src.copy': 'Copy commands',
+  },
+};
+</script>
+<script src="../assets/shared.js"></script>
+<script>
+(function () {
+  function fmtSize(bytes) {
+    if (!bytes) return '';
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function selectOS(os) {
+    const key = os.startsWith('macos') ? 'macos' : os;
+    document.querySelectorAll('.dl-tab').forEach((t) => t.classList.toggle('on', t.dataset.os === key));
+    document.querySelectorAll('.dl-panel').forEach((p) => p.classList.toggle('on', p.dataset.panel === key));
+  }
+
+  document.querySelectorAll('.dl-tab').forEach((t) => {
+    t.addEventListener('click', () => selectOS(t.dataset.os));
+  });
+  selectOS(KT_SITE.detectOS());
+
+  document.getElementById('build-copy-btn').addEventListener('click', () => {
+    KT_SITE.copy(document.getElementById('build-pre').textContent, '已复制编译命令', 'Copied build commands');
+  });
+
+  function applyRelease(rel) {
+    const tagEl = document.getElementById('rel-tag');
+    const metaEl = document.getElementById('rel-meta');
+    const allLink = document.getElementById('rel-all-link');
+    const isEn = KT_SITE.getLang() === 'en';
+    if (!rel || !rel.tag) {
+      tagEl.textContent = isEn ? 'Latest on GitHub' : '前往 GitHub 获取最新版';
+      metaEl.textContent = KT_SITE.t('dh.rel_fallback');
+      return;
+    }
+    tagEl.textContent = rel.tag;
+    const dateStr = rel.publishedAt ? rel.publishedAt.slice(0, 10) : '';
+    metaEl.textContent = isEn
+      ? `Latest stable release${dateStr ? ' · ' + dateStr : ''}`
+      : `最新稳定版${dateStr ? ' · 发布于 ' + dateStr : ''}`;
+    allLink.href = rel.htmlUrl;
+
+    document.querySelectorAll('.dl-asset').forEach((row) => {
+      const re = new RegExp(row.dataset.match || '.*', 'i');
+      const ext = (row.dataset.ext || '').toLowerCase();
+      const excl = (row.dataset.exclude || '').toLowerCase();
+      const hit = rel.assets.find((a) => {
+        const nm = a.name.toLowerCase();
+        return nm.endsWith(ext) && (!excl || !nm.endsWith(excl)) && re.test(nm);
+      });
+      const link = row.querySelector('.dl-link');
+      if (hit && link) {
+        link.href = hit.url;
+        link.textContent = `${KT_SITE.t('os.btn_dl')}${hit.size ? ' (' + fmtSize(hit.size) + ')' : ''}`;
+        link.title = hit.name;
+      } else if (link) {
+        link.href = rel.htmlUrl;
+        link.textContent = KT_SITE.t('os.btn_dl');
+      }
+    });
+  }
+
+  let latestRel = null;
+  KT_SITE.onChange(() => applyRelease(latestRel));
+  KT_SITE.fetchLatestRelease().then((rel) => {
+    latestRel = rel;
+    applyRelease(rel);
+  });
+})();
+</script>
+</body>
+</html>

@@ -39,20 +39,24 @@ svg.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;str
 ::-webkit-scrollbar-track{background:transparent}
 
 /* ---------- Guide chrome (outside simulated app) ---------- */
-.page{max-width:1520px;margin:0 auto;padding:12px 14px 24px}
-.gbar{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:9px 12px;margin-bottom:10px;box-shadow:0 3px 12px rgba(17,24,39,.04)}
-.gbar-top{display:flex;align-items:center;gap:10px;flex-wrap:nowrap}
-.gb-badge{display:flex;align-items:center;gap:7px;font-weight:700;font-size:12.5px;padding-right:4px;color:var(--ink-strong);white-space:nowrap}
-.gb-badge .pill{font-size:10px;font-weight:600;background:var(--blue-soft);color:var(--blue-text);padding:2px 7px;border-radius:99px}
+.page{max-width:1520px;margin:0 auto;padding:10px 14px 16px}
+.gbar{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin-bottom:10px;box-shadow:0 3px 12px rgba(17,24,39,.04);overflow:visible}
+.gbar-top{display:flex;align-items:center;gap:8px;flex-wrap:nowrap}
+.gb-back{display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:6px;font-size:11.5px;font-weight:600;color:var(--sub);text-decoration:none;white-space:nowrap}
+.gb-back:hover{background:var(--canvas);color:var(--blue-text);text-decoration:none}
+.gb-dl{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:6px;font-size:11.5px;font-weight:600;background:var(--blue);color:#fff;text-decoration:none;white-space:nowrap}
+:root[data-theme="dark"] .gb-dl{color:#0b1220}
+.gb-dl:hover{opacity:.92;text-decoration:none}
+.gb-badge{display:flex;align-items:center;gap:6px;font-weight:700;font-size:12.5px;padding-right:2px;color:var(--ink-strong);white-space:nowrap}
 .seg{display:flex;background:var(--canvas);border:1px solid var(--line-soft);border-radius:7px;padding:2px}
 .seg button{padding:4px 10px;border-radius:5px;font-size:11.5px;font-weight:600;color:var(--sub);white-space:nowrap}
 .seg button.on{background:var(--surface);color:var(--blue-text);box-shadow:0 1px 3px rgba(0,0,0,.08)}
-.gb-div{width:1px;height:20px;background:var(--line)}
+.gb-div{width:1px;height:18px;background:var(--line);flex:none}
 .gb-spacer{flex:1}
-.gb-search{position:relative;width:255px}
+.gb-search{position:relative;width:224px}
 .gb-search input{width:100%;padding:5px 10px 5px 28px;font-size:11.5px;border-radius:6px;background:var(--canvas);height:28px}
 .gb-search>svg{position:absolute;left:9px;top:50%;transform:translateY(-50%);color:var(--muted)}
-.gb-results{position:absolute;top:34px;left:0;width:380px;max-height:420px;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);z-index:800;padding:4px}
+.gb-results{position:absolute;top:34px;right:0;width:360px;max-height:420px;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);z-index:800;padding:4px}
 .gb-res-item{display:flex;width:100%;flex-direction:column;align-items:flex-start;gap:2px;padding:7px 10px;border-radius:5px;text-align:left}
 .gb-res-item:hover{background:var(--blue-wash)}
 .gb-res-item b{font-size:12px;color:var(--ink-strong)}
@@ -60,14 +64,16 @@ svg.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;str
 .gb-btn{padding:5px 9px;border-radius:6px;border:1px solid var(--line);background:var(--surface);font-size:11.5px;font-weight:600;color:var(--ink);white-space:nowrap}
 .gb-btn:hover{border-color:var(--blue);color:var(--blue-text)}
 .gb-btn.on{background:var(--blue-soft);color:var(--blue-text);border-color:var(--blue)}
-.gbar-sub{display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid var(--line-soft);flex-wrap:wrap;font-size:11.5px;color:var(--sub)}
+.gbar-sub{display:flex;align-items:center;gap:8px;margin:8px -12px -8px;padding:6px 12px;background:var(--soft);border-top:1px solid var(--line-soft);border-radius:0 0 9px 9px;min-height:36px;flex-wrap:wrap;font-size:11.5px;color:var(--sub)}
+.gb-hint{margin-left:auto;font-size:11px;color:var(--muted);white-space:nowrap}
+@media(max-width:1180px){.gb-hint{display:none}}
 .goal-tag{font-weight:600;color:var(--ink);display:flex;align-items:center;gap:6px}
 .step-dots{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .step-dot{width:21px;height:21px;border-radius:5px;font-size:10.5px;font-weight:700;background:var(--canvas);color:var(--muted);border:1px solid var(--line-soft)}
 .step-dot.done{background:var(--blue-soft);color:var(--blue-text);border-color:transparent}
 .step-dot.cur{background:var(--blue);color:#fff;border-color:var(--blue)}
 
-.scen-chip{padding:4px 9px;border-radius:6px;border:1px solid var(--line);background:var(--surface);font-size:11.5px;font-weight:600;color:var(--sub);white-space:nowrap}
+.scen-chip{padding:4px 10px;border-radius:6px;border:1px solid var(--line);background:var(--surface);font-size:11.5px;font-weight:600;color:var(--ink);white-space:nowrap}
 .scen-chip:hover{border-color:var(--blue);color:var(--blue-text)}
 .scen-chip.on{background:var(--blue-soft);border-color:var(--blue);color:var(--blue-text)}
 .pal-row{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:6px;cursor:pointer;border-bottom:0;margin-bottom:2px}
@@ -91,7 +97,7 @@ svg.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;str
 .fm-tag.soon{background:var(--canvas);color:var(--muted)}
 
 /* ---------- KunTerminal GPUI window (1:1 structure) ---------- */
-.kt-window{position:relative;background:var(--canvas);border:1px solid var(--line);border-radius:11px;box-shadow:var(--shadow);height:clamp(640px, calc(100vh - 152px), 850px);display:flex;flex-direction:column;overflow:hidden;min-width:1060px}
+.kt-window{position:relative;background:var(--canvas);border:1px solid var(--line);border-radius:11px;box-shadow:var(--shadow);height:clamp(640px, calc(100vh - 114px), 880px);display:flex;flex-direction:column;overflow:hidden;min-width:1060px}
 /* macOS native menu bar (in real app lives in system menu bar, outside window) */
 .mac-bar{height:26px;flex:none;background:var(--surface);border-bottom:1px solid var(--line-soft);display:flex;align-items:center;padding:0 12px;gap:4px;font-size:12px;user-select:none;position:relative;z-index:650}
 .mac-bar .apple{font-size:14px;margin-right:8px;font-weight:700;color:var(--ink-strong)}
@@ -122,9 +128,9 @@ svg.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;str
 .rail-btn.on::before{content:"";position:absolute;left:-8px;top:10px;width:3px;height:20px;border-radius:2px;background:var(--blue)}
 .rail-btn.moon{color:var(--amber-t)}
 .rail-btn .badge-dot{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--blue)}
-.rail-btn.mcp-pending{background:var(--amber-bg);color:var(--amber-t)}
-.rail-btn.mcp-pending:hover{background:var(--amber-bg);filter:brightness(.97)}
-.rail-badge{position:absolute;top:2px;right:2px;min-width:16px;height:16px;padding:0 4px;border-radius:99px;background:var(--amber);color:#fff;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 2px var(--rail);line-height:1}
+.rail-btn.mcp-pending{background:var(--blue-soft);color:var(--blue-text)}
+.rail-btn.mcp-pending:hover{background:var(--blue-soft);filter:brightness(.97)}
+.rail-badge{position:absolute;top:2px;right:2px;min-width:16px;height:16px;padding:0 4px;border-radius:99px;background:var(--blue);color:#fff;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 2px var(--rail);line-height:1}
 .mcp-pop{position:fixed;left:74px;bottom:52px;width:320px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);z-index:920;overflow:hidden;color:var(--ink)}
 .mcp-pop-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line-soft);font-size:12.5px;font-weight:600;color:var(--ink-strong)}
 .mcp-pop-body{padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:11.5px}
@@ -605,7 +611,7 @@ function toast(msg, iconName='check'){
   const host = $('#toast-root');
   const el = document.createElement('div');
   el.className = 'toast';
-  el.innerHTML = `${icon(iconName)}<span>${esc(msg)}</span>`;
+  el.innerHTML = `${icon(iconName)}<span>${esc(typeof trGuideStr==='function' ? trGuideStr(msg) : msg)}</span>`;
   host.appendChild(el);
   while (host.children.length > 3) host.firstChild.remove();
   setTimeout(() => el.remove(), 2800);
@@ -613,6 +619,7 @@ function toast(msg, iconName='check'){
 
 /* ---------------- Global state ---------------- */
 const S = {
+  lang: 'zh',
   theme: 'light',
   mode: 'guide',           // guide | free
   scenario: null,          // ssh | ai | mcp
@@ -908,44 +915,58 @@ function openConnEditor(preset={}){
   renderAll();
 }
 
+function isOnlineSiteMode(){
+  return window.location.protocol !== 'file:' && GUIDE_PARAMS.get('from') !== 'app';
+}
+const gt = (zh, en) => (S.lang === 'en' ? en : zh);
+
 function renderGuideBar(){
-  const scenBtns = [['ssh','① SSH 连接与终端'],['ai','② AI 排查与审批'],['mcp','③ MCP 接入与链路']].map(([k,l]) =>
+  const online = isOnlineSiteMode();
+  const th = encodeURIComponent(S.theme || 'light');
+  const lg = encodeURIComponent(S.lang || 'zh');
+  const scenBtns = [
+    ['ssh', gt('① SSH 连接与终端','① SSH & Terminal')],
+    ['ai', gt('② AI 排查与审批','② AI Diff & Approval')],
+    ['mcp', gt('③ MCP 接入与链路','③ MCP & Trace Logs')],
+  ].map(([k,l]) =>
     `<button class="scen-chip ${S.scenario===k?'on':''}" data-act="start-scen" data-k="${k}">${l}</button>`).join('');
   let sub = '';
   if (S.mode==='guide' && S.scenario && SCENARIOS[S.scenario]) {
     const sc = SCENARIOS[S.scenario];
     sub = `<div class="gbar-sub">
-      <div class="goal-tag">${icon('zap')} 当前目标：${esc(sc.goal)}</div>
-      <div class="step-dots">${sc.steps.map((s,i)=>`<button class="step-dot ${i<S.stepIdx?'done':i===S.stepIdx?'cur':''}" data-act="goto-step" data-i="${i}" title="${esc(s.title)}">${i<S.stepIdx?'✓':i+1}</button>`).join('')}</div>
+      <div class="goal-tag">${icon('zap')}<span>${esc(trGuideStr(sc.goal))}</span></div>
+      <div class="step-dots">${sc.steps.map((s,i)=>`<button class="step-dot ${i<S.stepIdx?'done':i===S.stepIdx?'cur':''}" data-act="goto-step" data-i="${i}" title="${esc(trGuideStr(s.title))}">${i<S.stepIdx?'✓':i+1}</button>`).join('')}</div>
       <div style="flex:1"></div>
-      <button class="btn sm" data-act="restart-scen">${icon('rotate')}重播本剧本</button>
-      <button class="btn sm ghost" data-act="exit-guide">退出引导</button>
+      <button class="btn sm" data-act="restart-scen">${icon('rotate')}${gt('重播','Replay')}</button>
+      <button class="btn sm ghost" data-act="exit-guide">${gt('退出引导','Exit Guide')}</button>
     </div>`;
   } else if (S.mode==='guide') {
-    sub = `<div class="gbar-sub"><span>点剧本进入手动跟练（自己点按钮或单步演示）；想看连续演示请点顶部「▶ 自动演示」，间隔 3～20 秒可调（默认 5 秒）：</span>${scenBtns}</div>`;
+    sub = `<div class="gbar-sub"><span style="font-weight:600;color:var(--ink)">${gt('选择剧本','Scenarios')}</span>${scenBtns}<span class="gb-hint">${gt('点击剧本手动跟练，或点上方「自动演示」连续播放','Pick a scenario to step through, or click Auto-play above')}</span></div>`;
   } else {
-    sub = `<div class="gbar-sub"><span>${icon('map')} 自由探索模式：界面所有入口都可以点；点击「功能地图」或上方搜索框输入「跳板机」「回滚」「链路 ID」可直达任意功能并查看说明。</span>
+    sub = `<div class="gbar-sub"><span>${icon('map')} ${gt('自由探索：界面所有入口均可点击交互','Free Explore: every control in this preview is clickable')}</span>
       <div class="gb-spacer"></div>
-      <button class="btn sm ghost" data-act="try-scen" data-k="ssh">想去试试：SSH 剧本 →</button>
-      <button class="btn sm ghost" data-act="try-scen" data-k="ai">AI 剧本 →</button>
-      <button class="btn sm ghost" data-act="try-scen" data-k="mcp">MCP 剧本 →</button></div>`;
+      <button class="btn sm ghost" data-act="try-scen" data-k="ssh">${gt('SSH 剧本 →','SSH Scenario →')}</button>
+      <button class="btn sm ghost" data-act="try-scen" data-k="ai">${gt('AI 剧本 →','AI Scenario →')}</button>
+      <button class="btn sm ghost" data-act="try-scen" data-k="mcp">${gt('MCP 剧本 →','MCP Scenario →')}</button></div>`;
   }
   $('#guide-bar').innerHTML = `<div class="gbar">
     <div class="gbar-top">
-      <div class="gb-badge">${icon('map')} KunTerminal 交互导览 <span class="pill">样板阶段 · 已开放 3 大深度剧本</span></div>
+      ${online ? `<a class="gb-back" href="../?lang=${lg}&theme=${th}">${gt('← 官网','← Home')}</a><div class="gb-div"></div>` : ''}
+      <div class="gb-badge">${icon('map')} ${gt('KunTerminal 交互导览','KunTerminal Interactive Demo')}</div>
       <div class="seg">
-        <button class="${S.mode==='guide'?'on':''}" data-act="set-mode" data-m="guide">新手任务引导</button>
-        <button class="${S.mode==='free'?'on':''}" data-act="set-mode" data-m="free">自由探索</button>
+        <button class="${S.mode==='guide'?'on':''}" data-act="set-mode" data-m="guide">${gt('新手引导','Guided Tour')}</button>
+        <button class="${S.mode==='free'?'on':''}" data-act="set-mode" data-m="free">${gt('自由探索','Free Explore')}</button>
       </div>
-      <button class="gb-btn ${S.autoPlay?'on':''}" data-act="toggle-autoplay" title="自动演示：每步 3～20 秒可调（默认 5 秒）自动执行并换下一步（按空格可暂停）">${icon(S.autoPlay?'pause':'play')}${S.autoPlay?'暂停自动演示':'自动演示'}</button>
-      <div class="gb-div"></div>
+      <button class="gb-btn ${S.autoPlay?'on':''}" data-act="toggle-autoplay" title="${gt('自动演示：每步 3～20 秒可调（默认 5 秒）自动执行并换下一步（按空格可暂停）','Auto-play: steps every 3–20s (default 5s). Press Space to pause.')}">${icon(S.autoPlay?'pause':'play')}${S.autoPlay?gt('暂停自动演示','Pause Auto-play'):gt('自动演示','Auto-play')}</button>
       <div class="gb-spacer"></div>
       <div class="gb-search">
-        ${icon('search')}<input id="gb-search-input" placeholder="搜索功能直达，如：跳板机 / 回滚 / 指纹" autocomplete="off" value="${esc(S.featureSearch)}">
+        ${icon('search')}<input id="gb-search-input" placeholder="${gt('搜索功能，如：跳板机 / 回滚 / 指纹','Search features: ProxyJump, rollback, MCP…')}" autocomplete="off" value="${esc(S.featureSearch)}">
         <div id="gb-results" class="gb-results" hidden></div>
       </div>
-      <button class="gb-btn ${S.fmOpen?'on':''}" data-act="toggle-fm">${icon('map')}功能地图</button>
-      <button class="gb-btn" data-act="open-help" title="关于这个原型">${icon('info')}说明</button>
+      <button class="gb-btn ${S.fmOpen?'on':''}" data-act="toggle-fm">${icon('map')}${gt('功能地图','Feature Map')}</button>
+      <button class="gb-btn" data-act="open-help" title="${gt('关于这个原型','About this demo')}">${icon('info')}${gt('说明','Help')}</button>
+      <button class="gb-btn" data-act="toggle-lang" title="${gt('Switch to English','切换到简体中文')}">${S.lang==='en'?'中':'EN'}</button>
+      ${online ? `<div class="gb-div"></div><a class="gb-dl" href="../download/?lang=${lg}&theme=${th}">${gt('下载客户端','Download')}</a>` : ''}
     </div>
     ${sub}
   </div>`;
@@ -967,6 +988,7 @@ function renderGbSearchResults(){
       <span>${esc(h.group)} · ${esc(h.desc.slice(0,46))}…</span></button>`).join('')
     : `<div style="padding:14px;text-align:center;color:var(--muted);font-size:12px">没有找到匹配「${esc(q)}」的功能</div>`;
   box.hidden = false;
+  if (typeof localizeGuideDom === 'function') localizeGuideDom(box);
 }
 
 function renderFeatureMap(){
@@ -976,6 +998,7 @@ function renderFeatureMap(){
   host.innerHTML = `<div class="fm-head"><b>功能地图 <span>全部 13 类功能索引</span></b><button data-act="toggle-fm">${icon('x')}</button></div>
     <div class="fm-filter">${icon('search')}<input id="fm-filter-input" placeholder="筛选功能名称或说明…" value="${esc(S.fmQuery)}" autocomplete="off"></div>
     <div class="fm-body" id="fm-body">${featureMapBodyHtml()}</div>`;
+  if (typeof localizeGuideDom === 'function') localizeGuideDom(host);
 }
 function featureMapBodyHtml(){
   const q = (S.fmQuery||'').trim().toLowerCase();
@@ -1502,6 +1525,7 @@ function renderView(){
   else if (S.mainTab==='sftp') renderSftpPreview();
   else if (S.mainTab==='ide') renderIdePreview();
   else renderSettingsView();
+  if (typeof localizeGuideDom === 'function') localizeGuideDom($('#view-host'));
 }
 /* ---------------- Settings view (settings.rs / mcp.rs / diagnostics.rs / ai_settings.rs) ---------------- */
 const SET_TABS = [
@@ -1589,7 +1613,7 @@ function settingsMainHtml(){
       ${aboutRow('已识别旧配置命令数',String((S.commands||[]).length))}
       <div style="height:1px;background:var(--line-soft)"></div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-        <div><b style="font-size:12px;color:var(--ink)">交互式功能导览</b><div style="font-size:11px;color:var(--sub);margin-top:2px">在浏览器中离线体验终端、SFTP、AI 与 MCP 完整工作流</div></div>
+        <div><b style="font-size:12px;color:var(--ink)">交互式功能导览</b><div style="font-size:11px;color:var(--sub);margin-top:2px">在浏览器中交互体验终端、SFTP、AI 与 MCP 完整工作流</div></div>
         <button class="btn sm" data-act="open-help">${icon('info')}打开交互式功能导览</button>
       </div>
     </div>
@@ -1817,7 +1841,7 @@ function policyFormHtml(){
 }
 
 function traceTimelineHtml(kind, tv){
-  const logs = (kind==='ai' ? S.aiLogs : S.mcpLogs).filter(l=>l.traceId===tv).slice().sort((a,b)=>a.time.localeCompare(b.time));
+  const logs = (kind==='ai' ? S.aiLogs : S.mcpLogs).filter(l=>l.traceId===tv).slice().sort((a,b)=>b.time.localeCompare(a.time));
   const issues = logs.filter(l=>l.status!=='success').length;
   const mapLabel = kind==='ai' ? '内部映射：任务 ID' : '内部映射：会话 ID';
   const badge = (kind==='ai' ? 'AI 运维 · 任务链路' : 'MCP 调用 · 会话链路') + ' · logs/' + kind;
@@ -1832,11 +1856,11 @@ function traceTimelineHtml(kind, tv){
         <button class="ib" style="width:22px;height:22px" title="复制链路 ID" data-act="copy-trace-id" data-tid="${esc(tv)}">${icon('copy')}</button>
         <span class="tag gray">${mapLabel}</span>
       </div>
-      <span style="font-size:11px;color:var(--sub)">${logs.length} 条记录 · ${issues?issues+' 条未成功':'全部成功'} · 按时间正序</span>
+      <span style="font-size:11px;color:var(--sub)">${logs.length} 条记录 · ${issues?issues+' 条未成功':'全部成功'} · 按时间倒序</span>
     </div>
     <div>
       ${logs.map((l,i)=>`<div class="trace-item" data-act="trace-expand" data-id="${l.id}">
-        <div class="trace-idx">${i+1}</div>
+        <div class="trace-idx">${logs.length - i}</div>
         <div style="flex:1;min-width:0">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="mono" style="font-size:11px;color:var(--muted)">${l.time}</span>
@@ -2403,6 +2427,7 @@ function mcpPopoverHtml(){
 }
 function renderModal(){
   $('#modal-root').innerHTML = (S.paletteOpen ? paletteHtml() : '') + modalHtml() + mcpPopoverHtml();
+  if (typeof localizeGuideDom === 'function') localizeGuideDom($('#modal-root'));
   if (S.paletteOpen) setTimeout(()=>{ const i=$('#palette-input'); if(i){i.focus(); i.setSelectionRange(i.value.length,i.value.length);} },0);
   if (S.modal && S.modal.kind==='keyCapture') setTimeout(()=>{ const i=$('#key-cap-input'); if(i){i.focus(); i.addEventListener('keydown',ev=>{ ev.preventDefault(); if(ev.key.length>1 && !['Shift','Control','Meta','Alt'].includes(ev.key)) return; const combo=[ev.metaKey?'⌘':'',ev.ctrlKey?'Ctrl+':'',ev.shiftKey?'⇧':'',ev.key.toUpperCase()].join(''); applyKeyCombo(combo); });} },0);
 }
@@ -2419,6 +2444,7 @@ function renderInfoPop(){
     ${p.tip?`<div class="ip-meta"><b>避坑提示：</b>${esc(p.tip)}</div>`:''}
     ${p.soon?`<div class="ip-meta" style="background:var(--amber-bg);color:var(--amber)">当前为「入口预览」状态，该模块的完整剧本将在下一轮补齐。</div>`:''}
   </div>`;
+  if (typeof localizeGuideDom === 'function') localizeGuideDom(host);
 }
 
 /* ================= Actions & business simulation ================= */
@@ -3805,7 +3831,7 @@ const SCENARIOS = {
         },
         demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="log-first-trace"]'), 40); } },
       { title:'链路时间线中展开单次调用', target:'.trace-item', on:'trace-expand',
-        text:'链路视图把同一 S- ID 的全部工具调用按时间正序串起来（被拒绝的也包含在内，顶部统计「N 条未成功」）。点击任意一条记录即可展开它的 trace_id、客户端、参数摘要等元数据（不记录输出正文）。看完后点左上「返回日志」可回到表格。',
+        text:'链路视图把同一 S- ID 的全部工具调用按时间倒序串起来（最新在最前，被拒绝的也包含在内，顶部统计「N 条未成功」）。点击任意一条记录即可展开它的 trace_id、客户端、参数摘要等元数据（不记录输出正文）。看完后点左上「返回日志」可回到表格。',
         ensure(){
           if (!S.traceView) {
             const tid = S.lastMcpTraceId || (S.mcpLogs[S.mcpLogs.length-1]||{}).traceId;
@@ -4026,18 +4052,18 @@ function syncCoachmark(){
   }
   const sc = SCENARIOS[S.scenario];
   if (S.scenarioDone) {
-    if (coachDomKey === 'done:'+S.scenario) return;
+    if (coachDomKey === 'done:'+S.scenario+':'+S.lang) return;
     layer.innerHTML = '';
-    coachDomKey = 'done:'+S.scenario;
+    coachDomKey = 'done:'+S.scenario+':'+S.lang;
     const k = sc.nextKey ? SCENARIOS[sc.nextKey] : null;
     top.innerHTML = `<div class="coach-tip" style="position:fixed;width:380px;left:50%;margin-left:-190px;top:86px;z-index:1510;border-width:2px">
-      <div class="ct-top"><span>✔ 剧本完成 · ${esc(sc.title)}</span><button data-coach="exit">关闭</button></div>
-      <h4>你已经完整走通了这条流程</h4>
-      <p>可以切到「自由探索」打开功能地图（左侧面板）随意浏览全部 13 类功能，或直接开始下一个深度剧本。</p>
+      <div class="ct-top"><span>✔ ${gt('剧本完成','Scenario Complete')} · ${esc(trGuideStr(sc.title))}</span><button data-coach="exit">${gt('关闭','Close')}</button></div>
+      <h4>${gt('你已经完整走通了这条流程','You completed this walkthrough')}</h4>
+      <p>${gt('可以切到「自由探索」打开功能地图随意浏览全部 13 类功能，或直接开始下一个深度剧本。','Switch to Free Explore to browse all 13 feature areas via the Feature Map, or launch the next scenario.')}</p>
       <div class="ct-actions">
-        ${k?`<button class="btn sm primary" data-coach-start="${sc.nextKey}" data-auto="1">自动播放 ${esc(k.title)} →</button>`:''}
-        ${k?`<button class="btn sm" data-coach-start="${sc.nextKey}">手动跟练</button>`:''}
-        <button class="btn sm ghost" data-coach="exit">进入自由探索</button>
+        ${k?`<button class="btn sm primary" data-coach-start="${sc.nextKey}" data-auto="1">${gt('自动播放','Auto-play')} ${esc(trGuideStr(k.title))} →</button>`:''}
+        ${k?`<button class="btn sm" data-coach-start="${sc.nextKey}">${gt('手动跟练','Step through')}</button>`:''}
+        <button class="btn sm ghost" data-coach="exit">${gt('进入自由探索','Free Explore')}</button>
       </div>
     </div>`;
     return;
@@ -4057,14 +4083,15 @@ function syncCoachmark(){
       try { st.ensure(); renderAll(); } catch(_) {}
       return;
     }
-    const dk = 'missing:' + key;
+    const dk = 'missing:' + key + ':' + S.lang;
     if (coachDomKey !== dk) {
       layer.innerHTML = '';
       coachDomKey = dk;
-      const cardHtml = `<div class="ct-top"><span>步骤 ${S.stepIdx+1} / ${sc.steps.length} · ${esc(st.title)}</span><button data-coach="exit">退出</button></div>
-        <p style="margin-bottom:8px">${S.ai.busy ? '正在执行上一步任务，目标按钮就绪后会自动高亮…' : '当前界面暂未显示该按钮，可点击下方「演示此步」自动带你到位，或手动切换界面。'}</p>
-        <p style="font-size:11.5px;color:var(--muted)">${esc(st.text)}</p>${tipButtonsHtml()}`;
+      const cardHtml = `<div class="ct-top"><span>${gt('步骤','Step')} ${S.stepIdx+1} / ${sc.steps.length} · ${esc(trGuideStr(st.title))}</span><button data-coach="exit">${gt('退出','Exit')}</button></div>
+        <p style="margin-bottom:8px">${S.ai.busy ? gt('正在执行上一步任务，目标按钮就绪后会自动高亮…','Running previous task, highlighting once ready…') : gt('当前界面暂未显示该按钮，可点击下方「演示此步」自动带你到位，或手动切换界面。','Target control is not visible yet. Click Demo Step below to navigate automatically.')}</p>
+        <p style="font-size:11.5px;color:var(--muted)">${esc(trGuideStr(st.text))}</p>${tipButtonsHtml()}`;
       top.innerHTML = `<div class="coach-tip" style="position:fixed;left:auto;right:24px;top:auto;bottom:56px;width:336px">${cardHtml}</div>`;
+      if (typeof localizeGuideDom === 'function') localizeGuideDom(top);
     }
     return;
   }
@@ -4074,7 +4101,7 @@ function syncCoachmark(){
   }
   const r = el.getBoundingClientRect();
   const modalStep = inOverlayModal || !!el.closest('.modal-mask') || !!el.closest('#palette-list');
-  const dk = (modalStep ? 'modal:' : 'page:') + key + ':' + (S.autoPlay ? 'a' : 'm');
+  const dk = (modalStep ? 'modal:' : 'page:') + key + ':' + (S.autoPlay ? 'a' : 'm') + ':' + S.lang;
 
   if (modalStep) {
     if (coachDomKey !== dk) {
@@ -4082,6 +4109,7 @@ function syncCoachmark(){
       coachDomKey = dk;
       top.innerHTML = `<div class="spot-ring no-dim pulse" data-ring style="position:fixed;left:0;top:0"></div>
         <div class="coach-tip" data-tip style="position:fixed;width:336px;left:0;top:0">${coachTipInner(st)}</div>`;
+      if (typeof localizeGuideDom === 'function') localizeGuideDom(top);
     }
     const ring = top.querySelector('[data-ring]'), tip = top.querySelector('[data-tip]');
     if (ring) { ring.style.left=(r.left-5)+'px'; ring.style.top=(r.top-5)+'px'; ring.style.width=(r.width+10)+'px'; ring.style.height=(r.height+10)+'px'; }
@@ -4099,6 +4127,7 @@ function syncCoachmark(){
       coachDomKey = dk;
       layer.innerHTML = `<div class="spot-ring pulse" data-ring style="left:0;top:0"></div>
         <div class="coach-tip" data-tip style="width:336px;left:0;top:0">${coachTipInner(st)}</div>`;
+      if (typeof localizeGuideDom === 'function') localizeGuideDom(layer);
     }
     const kt = $('#kt-window').getBoundingClientRect();
     const rw = kt.width, rh = kt.height;
@@ -4361,6 +4390,12 @@ Object.assign(Actions, {
   'ce-auth': (d) => { if (S.modal && S.modal.data) { syncCeFromDom(); S.modal.data.auth = d.v; renderModal(); } return 'raw'; },
   'close-info': () => { S.infoPop = null; },
   'goto-mcp-settings': () => { S.mcp.popoverOpen = false; switchSettings('mcp'); },
+  'toggle-lang': () => {
+    S.lang = S.lang === 'en' ? 'zh' : 'en';
+    try { localStorage.setItem('kt_site_lang', S.lang); } catch(_) {}
+    coachDomKey = '';
+    return 'no-guide';
+  },
   'sftp-bookmark': () => { S.sftpBookmarked = !S.sftpBookmarked; toast(S.sftpBookmarked ? '已星标收藏当前远端目录到快捷目录' : '已取消收藏该目录'); },
 });
 document.addEventListener('dblclick', e => {
@@ -4376,8 +4411,177 @@ document.addEventListener('click', e => {
   if (S.mcp.popoverOpen && !e.target.closest('#mcp-popover') && !e.target.closest('[data-act="mcp-toggle-popover"]')) { S.mcp.popoverOpen = false; renderModal(); }
 }, true);
 
+const GUIDE_EN_MAP = {
+  // Menus & global chrome
+  '会话':'Session','编辑':'Edit','终端':'Terminal','视图':'View','窗口':'Window','帮助':'Help',
+  '关于 KunTerminal':'About KunTerminal','检查更新…':'Check for Updates…','设置…':'Settings…','退出 KunTerminal':'Quit KunTerminal',
+  '新建标签':'New Tab','快速连接…':'Quick Connect…','在 SFTP 中打开':'Open in SFTP','关闭当前标签':'Close Tab','重新打开关闭的标签':'Reopen Closed Tab',
+  '撤销':'Undo','重做':'Redo','剪切':'Cut','拷贝':'Copy','粘贴':'Paste','全选':'Select All',
+  '左右分屏':'Split Right','上下分屏':'Split Down','搜索缓冲区':'Find in Terminal','清空缓冲区':'Clear Buffer','切换命令分块 / 目录联动':'Toggle Blocks / CWD Sync',
+  '端口转发':'Port Forwarding','命令历史':'Command History','快捷命令':'Quick Commands','AI 助手':'AI Copilot','深色 / 浅色主题切换':'Toggle Light / Dark Theme',
+  '最小化':'Minimize','缩放':'Zoom','切换全屏':'Toggle Full Screen','交互式功能导览':'Interactive Guide','诊断中心':'Diagnostics',
+  '交互原型 · 模拟数据':'Interactive Demo · Mock Data','12月25日 周五 09:45':'Fri Dec 25  09:45',
+  '连接管理':'Connections','SFTP 文件管理':'File Manager','Cloud IDE':'Cloud IDE','系统设置':'Settings',
+  '快速打开 / 快速连接 (⌘P)':'Quick Open / Connect (⌘P)','切换到深色主题':'Switch to dark theme','切换到浅色主题':'Switch to light theme',
+  // Console footer
+  '通信监视控制台':'Session Console','SSH 通道与 SFTP 事件 · 点击展开':'SSH & SFTP events · Click to expand','SSH 通道与 SFTP 事件 · 点击收起':'SSH & SFTP events · Click to collapse',
+  // Connections page
+  '全部连接':'All Connections','我的收藏':'Favorites','已连接':'Connected','连接分组':'Groups','新建连接':'New Connection',
+  '搜索名称、IP、用户名或分组':'Search name, host, user, or group','未勾选批量项':'No items selected','单击行选中 · 双击或点 ▶ 连接':'Click to select · Double-click or ▶ to connect',
+  '首次连接需核对主机 SHA256 指纹':'Verify SHA-256 host key on first connect','连接':'Profile','标签':'Tags','协议端口':'Protocol / Port','跳板机':'Jump Host',
+  '认证方式':'Auth','最近连接':'Last Used','状态':'Status','操作':'Actions','直连':'Direct','未连接':'Offline','已连接':'Connected','密码':'Password','私钥':'Key',
+  '生产':'Prod','收藏':'Fav','置顶':'Pin','预发布网关':'staging-gw','生产核心库-主':'prod-db-primary','跳板-香港':'hk-jump',
+  '业务-预发布':'Staging','数据平台':'Data Platform','生产环境':'Production','基础设施':'Infra','研发测试':'Dev / Test',
+  '2 分钟前':'2m ago','今天 09:12':'Today 09:12','昨天 18:40':'Yesterday 18:40','3 天前':'3d ago','上周四':'Last Thu','刚刚':'Just now',
+  '测试连接':'Test Connection','编辑连接':'Edit','复制连接配置':'Duplicate','删除连接':'Delete','断开连接':'Disconnect',
+  'MCP 访问':'MCP Access','取消选择':'Clear','批量收藏':'Favorite','批量开启 MCP':'Enable MCP',
+  // Feature map
+  '功能地图':'Feature Map','全部 13 类功能索引':'13 feature categories','筛选功能名称或说明…':'Filter features…',
+  '可交互':'Interactive','入口预览':'Preview','蓝色标签＝已具备完整交互；灰色＝本轮展示入口与说明，后续轮次补齐。':'Blue = full interactive flow; Gray = entry preview.',
+  '终端与标签':'Terminal & Tabs','SSH 与连接管理':'SSH & Connections','SFTP / FTP 文件管理':'SFTP / FTP Files',
+  '快捷命令、切换用户与历史':'Quick Commands, su & History','MCP 服务':'MCP Server','诊断中心与调用日志':'Diagnostics & Logs',
+  '会话常驻、外观与更新':'Persistence, Themes & Updates',
+  // Settings sidebar (titles + subtitles)
+  '基础设置':'General','主题、语言、连接与会话服务':'Theme, language, connections and daemon',
+  '终端设置':'Terminal','字体、外观与终端交互':'Fonts, appearance and terminal behavior',
+  '快捷操作':'Quick Actions','命令历史、别名与键盘快捷键':'History, aliases and keyboard shortcuts',
+  'AI 设置':'AI Settings','模型服务、上下文、技能与权限策略':'Providers, context, skills and policy',
+  '本机接入、HTTP 传输与访问控制':'Local access, HTTP transport and policy',
+  '连接事件、AI 与 MCP 调用日志':'Events, AI and MCP call logs',
+  '关于与更新':'About & Updates','版本、软件更新与运行模式':'Version, updates and runtime mode',
+  // About modal & page
+  '运行模式':'Runtime Mode','目标平台':'Platform','UI 框架':'UI Framework','终端引擎':'Terminal Engine','连接数':'Connections','已识别旧配置命令数':'Imported Commands',
+  '进程内会话':'In-process sessions','独立会话服务':'Background session service',
+  '当前运行模式：进程内会话':'Runtime: In-process sessions','当前运行模式：独立会话服务':'Runtime: Background session service',
+  '完整关于与许可':'Full info & licenses','功能导览':'Guide','复制版本信息':'Copy info','打开交互式功能导览':'Open Interactive Guide',
+  '基于 GPUI 的跨平台终端与 SSH 运维工作台':'Cross-platform terminal & SSH ops workbench built on GPUI',
+  '在浏览器中交互体验终端、SFTP、AI 与 MCP 完整工作流':'Explore terminal, SFTP, AI and MCP workflows interactively in your browser',
+  '内置字体许可':'Bundled Font Licenses','更新来源与镜像排序':'Update Sources & Mirrors','检查更新':'Check for Updates','加速镜像':'Mirrors','首选':'Primary','运行信息':'Runtime Details',
+  // MCP Settings (5 cards)
+  '允许本机 AI 客户端接入':'Allow local AI clients','已开启':'Enabled','已关闭':'Disabled','回环 IPC 就绪':'Loopback IPC Ready',
+  'stdio 本机桥接':'stdio Local Bridge','Streamable HTTP 服务':'Streamable HTTP Server','监听地址':'Bind Address',
+  '127.0.0.1（仅本机）':'127.0.0.1 (Local only)','0.0.0.0（局域网 / WSL）':'0.0.0.0 (LAN / WSL)',
+  '监听端口与端点':'Port & Endpoint','复制地址':'Copy URL','Bearer Token 鉴权':'Bearer Token Auth',
+  '显示':'Show','隐藏':'Hide','复制':'Copy','轮换 Token':'Rotate Token','严格 Origin / Host 校验':'Strict Origin / Host Guard','添加':'Add',
+  'SSE 进度通知':'SSE Progress Notifications','已连接客户端':'Connected Clients','当前无已连接客户端。':'No clients connected.',
+  '断开':'Disconnect','访问控制':'Access Control','全部允许 SSH 连接':'Allow all SSH connections','手动授权':'Manual Grants',
+  '授权当前全部':'Grant all','撤销手动授权':'Revoke manual grants','全部允许快捷命令（含切换用户）':'Allow all quick commands (incl. su)',
+  '全局默认模式':'Global Default Mode','严格':'Strict','标准（默认）':'Standard (default)','放开':'Open',
+  '客户端配置':'Client Configuration','接入方式':'Transport','复制时内联明文 Token':'Inline plaintext token when copying',
+  '复制 JSON':'Copy JSON','复制 Codex 配置':'Copy Codex TOML','复制 curl 自检':'Copy curl check','调用日志':'Call Logs',
+  '模拟外部 AI 客户端发起任务':'Simulate external AI client','模拟并发审批 + 403 拦截':'Simulate queue burst + 403','清空输出':'Clear','收起':'Collapse','展开':'Expand',
+  // MCP Approval modal & popover
+  'MCP 外部客户端请求确认':'MCP External Client Approval','服务器':'Host','登录目标':'Login Target','调用来源':'Caller','工具 / 策略':'Tool / Policy',
+  '生产环境':'Production','收起到侧栏':'Minimize to Sidebar','仅执行一次':'Run Once','仅覆盖一次':'Overwrite Once','拒绝':'Deny','全部拒绝':'Deny All',
+  'MCP 服务设置':'MCP Settings','当前无待审批请求':'No pending approvals','返回日志':'Back to logs','按时间倒序':'Newest first',
+  // Diagnostics
+  '崩溃与连接':'Crashes & Events','AI 运维日志':'AI Ops Logs','MCP 调用日志':'MCP Call Logs','保留策略':'Retention','导出诊断':'Export','刷新':'Refresh','清除筛选':'Clear Filters',
+  '全部主机':'All Hosts','本地时间 ↓':'Local Time ↓','链路 ID':'Trace ID','主机':'Host','调用工具 / 摘要':'Tool / Summary','执行命令':'Command','耗时':'Duration','成功':'Success','已拒绝':'Denied','失败':'Failed',
+  '列出服务器':'list_servers','打开会话':'open_session','临时命令':'exec_command','写入文件':'write_file','关闭会话':'close_session','HTTP 401 Token 校验拦截':'HTTP 401 Token Block','HTTP 403 Origin 校验拦截':'HTTP 403 Origin Block',
+  '导出脱敏报告':'Export Redacted Report','复制报告':'Copy Report','清空事件':'Clear Events',
+  // Scenarios & tips
+  '① SSH 连接与终端':'① SSH & Terminal','② AI 排查与审批':'② AI Diff & Approval','③ MCP 接入与链路':'③ MCP & Trace Logs',
+  '演示此步':'Demo Step','自动演示':'Auto-play','暂停':'Pause','下一步':'Next','上一步':'Previous','每步间隔':'Step interval','自动演示中 · 悬停卡片暂停':'Auto-play · Hover to pause',
+  '新建连接 → 首次指纹确认 → 分屏操作 → 端口转发与切换用户':'New connection → Verify host key → Split panes → Port forward & su',
+  'AI 排查 502 → 本任务授权 → 读取 Diff → 备份写入与回滚 → 审计链路':'Troubleshoot 502 → Task grant → Diff review → Atomic write & rollback → Logs',
+  '开启 MCP → 三档策略 → 外部客户端调用与桌面审批 → S- 链路 ID 时间线':'Enable MCP → Policies → External call & approval → S- trace timeline',
+  '关闭':'Close','退出':'Exit','取消':'Cancel','保存':'Save','开始探索':'Start Exploring','信任并继续':'Trust & Continue','确认 SSH 主机指纹':'Verify SSH Host Fingerprint',
+  '保存策略':'Save Policy','恢复默认':'Reset Default','全部恢复默认':'Reset All','点击重录':'Rebind','主题皮肤与字体（16 套皮肤）':'Themes & Fonts (16 skins)',
+  '会话常驻与布局恢复':'Session Persistence & Layout','SSH 连接参数':'SSH Connection Options','可自定义组合键':'Custom Shortcuts','导出':'Export','重发':'Resend',
+  '已复制版本信息':'Version info copied','已复制 Bearer Token':'Bearer token copied','已复制 HTTP 端点':'HTTP endpoint copied','已复制链路 ID':'Trace ID copied',
+  '已收起到左下角 MCP 侧栏图标，点击图标可随时恢复审批':'Minimized to the bottom-left MCP icon. Click it anytime to resume approval.',
+  '已拒绝队列中的全部 MCP 审批请求':'Denied all queued MCP approval requests','已撤销全部手动授权':'Revoked all manual grants','已授权当前全部 SSH 连接':'Granted all current SSH connections',
+};
+const GUIDE_EN_PATTERNS = [
+  [/^步骤 (\d+) \/ (\d+) · (.+)$/, (_,a,b,c)=>`Step ${a} / ${b} · ${trGuideStr(c)}`],
+  [/^会话 \/ 终端槽位 (\d+\/\d+)$/, (_,s)=>`Slots ${s}`],
+  [/^待审批队列 \((\d+)\)$/, (_,n)=>`Approval queue (${n})`],
+  [/^待审批请求（(\d+)）$/, (_,n)=>`Pending approvals (${n})`],
+  [/^待审批 (\d+)$/, (_,n)=>`${n} pending`],
+  [/^剩余 (\d\d:\d\d)$/, (_,t)=>`${t} left`],
+  [/^排队 (\d+) ms$/, (_,ms)=>`Queue ${ms} ms`],
+  [/^保留 (\d+) 天 · 单文件 (\d+) MB$/, (_,d,mb)=>`Retain ${d}d · ${mb} MB max`],
+  [/^共 (\d+) 条记录$/, (_,n)=>`${n} records`],
+  [/^匹配 (\d+) 条记录$/, (_,n)=>`${n} matched`],
+  [/^槽位$/, ()=>'Slots'],
+  [/^已连接客户端 (\d+)$/, (_,n)=>`Connected clients ${n}`],
+  [/^(\d+) 项$/, (_,n)=>`${n} items`],
+  [/^(\d+) 条记录 · (.*)$/, (_,n,r)=>`${n} entries · ${r==='全部成功'?'all succeeded':r.replace('条未成功','failed/denied')}`],
+  [/^已复制主机地址 (.*)$/, (_,h)=>`Copied host ${h}`],
+  [/^已添加 Origin 白名单：(.*)$/, (_,o)=>`Added allowed origin: ${o}`],
+  [/^已轮换 Bearer Token.*$/, ()=>'Rotated Bearer Token; old token invalidated'],
+  [/^Streamable HTTP 服务已监听 (.*)$/, (_,u)=>`Streamable HTTP listening at ${u}`],
+  [/^Streamable HTTP 服务已停止$/, ()=>'Streamable HTTP stopped'],
+  [/^MCP 服务已启用.*$/, ()=>'MCP enabled'],
+  [/^MCP 服务已关闭.*$/, ()=>'MCP disabled'],
+  [/^已开启自动演示.*$/, ()=>`Auto-play enabled (${S.autoSec}s per step)`],
+  [/^重新自动播放本剧本.*$/, ()=>`Replaying scenario (${S.autoSec}s per step)`],
+  [/^已复制 MCP 配置（(.+)）$/, (_,f)=>`Copied MCP config (${f})`],
+];
+function trGuideStr(s){
+  if (!s || S.lang !== 'en') return s;
+  const trimmed = s.trim();
+  if (GUIDE_EN_MAP[trimmed]) return s.replace(trimmed, GUIDE_EN_MAP[trimmed]);
+  for (const [re, fn] of GUIDE_EN_PATTERNS) {
+    if (re.test(trimmed)) return trimmed.replace(re, fn);
+  }
+  return s;
+}
+function localizeGuideDom(root){
+  if (!root || S.lang !== 'en') return;
+  const skipTags = new Set(['SCRIPT','STYLE','PRE','TEXTAREA']);
+  const skipEl = el => !el || skipTags.has(el.tagName) || (el.classList && (el.classList.contains('pane-scroll') || el.classList.contains('mock-client')));
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node){
+      if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+      let p = node.parentElement;
+      while (p && p !== root) {
+        if (skipEl(p)) return NodeFilter.FILTER_REJECT;
+        p = p.parentElement;
+      }
+      return /[\u4e00-\u9fff]/.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    }
+  });
+  const nodes = [];
+  let n; while ((n = walker.nextNode())) nodes.push(n);
+  nodes.forEach(node => {
+    const out = trGuideStr(node.nodeValue);
+    if (out !== node.nodeValue) node.nodeValue = out;
+  });
+  root.querySelectorAll('[placeholder],[title]').forEach(el => {
+    const ph = el.getAttribute('placeholder');
+    if (ph && /[\u4e00-\u9fff]/.test(ph)) {
+      const nph = trGuideStr(ph);
+      if (nph !== ph) el.setAttribute('placeholder', nph);
+    }
+    const tt = el.getAttribute('title');
+    if (tt && /[\u4e00-\u9fff]/.test(tt)) {
+      const ntt = trGuideStr(tt);
+      if (ntt !== tt) el.setAttribute('title', ntt);
+    }
+  });
+}
+
+const GUIDE_PARAMS = new URLSearchParams(window.location.search || '');
+function resolveInitialLang(){
+  const q = GUIDE_PARAMS.get('lang');
+  if (q === 'en' || q === 'zh') return q;
+  try { const s = localStorage.getItem('kt_site_lang'); if (s === 'en' || s === 'zh') return s; } catch(_){}
+  return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+}
+function resolveInitialTheme(){
+  const q = GUIDE_PARAMS.get('theme');
+  if (q === 'dark' || q === 'light') return q;
+  try { const s = localStorage.getItem('kt_site_theme'); if (s === 'dark' || s === 'light') return s; } catch(_){}
+  return 'light';
+}
+S.lang = resolveInitialLang();
+S.theme = resolveInitialTheme();
+
 function renderAll(){
   document.documentElement.dataset.theme = S.theme;
+  document.documentElement.lang = S.lang === 'en' ? 'en' : 'zh-CN';
+  document.title = S.lang === 'en' ? 'KunTerminal · Interactive Demo' : 'KunTerminal · 全功能交互导览原型';
   renderGuideBar();
   renderFeatureMap();
   renderTitlebar();
@@ -4388,9 +4592,23 @@ function renderAll(){
   renderStatusBar();
   renderModal();
   renderInfoPop();
+  localizeGuideDom(document.body);
   requestAnimationFrame(() => syncCoachmark());
 }
 renderAll();
+(function applyGuideDeepLink(){
+  const scen = GUIDE_PARAMS.get('scenario');
+  if (scen === 'ssh' || scen === 'ai' || scen === 'mcp') {
+    startScenario(scen);
+    return;
+  }
+  const fid = GUIDE_PARAMS.get('feature');
+  if (fid && FEATURES.some(g => g.items.some(it => it.id === fid))) {
+    S.mode = 'free';
+    renderAll();
+    jumpFeature(fid);
+  }
+})();
 </script>
 </body>
 </html>

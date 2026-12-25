@@ -234,7 +234,7 @@ impl KunTerminalApp {
                                         .icon(IconName::Info)
                                         .on_click(cx.listener(|app, _, window, cx| {
                                             app.close_about_modal(window, cx);
-                                            app.open_interactive_guide(window, cx);
+                                            app.open_interactive_guide(cx);
                                         })),
                                 )
                                 .child(

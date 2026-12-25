@@ -46,6 +46,7 @@ gpui_kit::actions!(
         CheckUpdates,
         OpenDiagnostics,
         OpenInteractiveGuide,
+        OpenWebsite,
         OpenAbout,
     ]
 );
@@ -654,6 +655,7 @@ pub(crate) enum MenuCommand {
     CheckUpdates,
     OpenDiagnostics,
     OpenInteractiveGuide,
+    OpenWebsite,
     OpenAbout,
     Quit,
 }
@@ -692,6 +694,7 @@ impl MenuCommand {
             Self::CheckUpdates => Box::new(CheckUpdates),
             Self::OpenDiagnostics => Box::new(OpenDiagnostics),
             Self::OpenInteractiveGuide => Box::new(OpenInteractiveGuide),
+            Self::OpenWebsite => Box::new(OpenWebsite),
             Self::OpenAbout => Box::new(OpenAbout),
             Self::Quit => Box::new(crate::Quit),
         }
@@ -730,6 +733,7 @@ impl MenuCommand {
             Self::CheckUpdates => MenuItem::action(label, CheckUpdates),
             Self::OpenDiagnostics => MenuItem::action(label, OpenDiagnostics),
             Self::OpenInteractiveGuide => MenuItem::action(label, OpenInteractiveGuide),
+            Self::OpenWebsite => MenuItem::action(label, OpenWebsite),
             Self::OpenAbout => MenuItem::action(label, OpenAbout),
             Self::Quit => MenuItem::action(label, crate::Quit),
         };
@@ -1064,6 +1068,8 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
                     MenuCommand::OpenInteractiveGuide,
                 )
                 .disabled(modal_blocked),
+                MenuEntry::action(t("访问官网", "Visit Website"), MenuCommand::OpenWebsite)
+                    .disabled(modal_blocked),
                 MenuEntry::action(t("诊断中心", "Diagnostics"), MenuCommand::OpenDiagnostics)
                     .disabled(modal_blocked),
             ]),
@@ -1089,6 +1095,8 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
                     MenuCommand::OpenInteractiveGuide,
                 )
                 .disabled(modal_blocked),
+                MenuEntry::action(t("访问官网", "Visit Website"), MenuCommand::OpenWebsite)
+                    .disabled(modal_blocked),
                 MenuEntry::action(t("诊断中心", "Diagnostics"), MenuCommand::OpenDiagnostics)
                     .disabled(modal_blocked),
                 MenuEntry::action(
@@ -1544,7 +1552,17 @@ impl KunTerminalApp {
         cx: &mut gpui_kit::Context<Self>,
     ) {
         self.close_about_modal(window, cx);
-        self.open_interactive_guide(window, cx);
+        self.open_interactive_guide(cx);
+    }
+
+    pub(super) fn on_open_website(
+        &mut self,
+        _: &OpenWebsite,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.close_about_modal(window, cx);
+        self.open_website(cx);
     }
 
     pub(super) fn on_open_about(
@@ -1615,12 +1633,14 @@ mod tests {
                 assert_eq!(menus[4].name, t("视图", "View"));
                 assert_eq!(menus[5].name, t("窗口", "Window"));
                 assert_eq!(menus[6].name, t("帮助", "Help"));
-                assert_eq!(counts, vec![8, 6, 7, 10, 8, 4, 2]);
+                assert_eq!(counts, vec![8, 6, 7, 10, 8, 4, 3]);
                 assert_eq!(
                     item_name(&menus[6], 0),
                     t("交互式功能导览", "Interactive Guide")
                 );
+                assert_eq!(item_name(&menus[6], 1), t("访问官网", "Visit Website"));
                 assert!(window.is_action_available(&OpenInteractiveGuide, cx));
+                assert!(window.is_action_available(&OpenWebsite, cx));
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -1629,12 +1649,14 @@ mod tests {
                 assert_eq!(menus[1].name, t("终端", "Terminal"));
                 assert_eq!(menus[2].name, t("视图", "View"));
                 assert_eq!(menus[3].name, t("帮助", "Help"));
-                assert_eq!(counts, vec![10, 10, 8, 5]);
+                assert_eq!(counts, vec![10, 10, 8, 6]);
                 assert_eq!(
                     item_name(&menus[3], 0),
                     t("交互式功能导览", "Interactive Guide")
                 );
+                assert_eq!(item_name(&menus[3], 1), t("访问官网", "Visit Website"));
                 assert!(window.is_action_available(&OpenInteractiveGuide, cx));
+                assert!(window.is_action_available(&OpenWebsite, cx));
                 assert!(!window.find_all("title-bar").is_empty());
             }
         });
@@ -2175,7 +2197,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.render_frame(cx));
         cx.update(|window, cx| {
-            window.within("popup-menu").click(4usize, cx);
+            window.within("popup-menu").click(5usize, cx);
         });
         cx.run_until_parked();
         cx.update(|_, cx| {

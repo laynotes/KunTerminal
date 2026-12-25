@@ -1547,6 +1547,7 @@ impl Render for KunTerminalApp {
                     .on_action(cx.listener(Self::on_open_settings))
                     .on_action(cx.listener(Self::on_open_diagnostics))
                     .on_action(cx.listener(Self::on_open_interactive_guide))
+                    .on_action(cx.listener(Self::on_open_website))
                     .on_action(cx.listener(Self::on_open_about))
                     .on_action(cx.listener(Self::on_toggle_forwards))
                     .on_action(cx.listener(Self::on_toggle_history))

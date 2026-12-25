@@ -1278,17 +1278,36 @@ fn render_about_panel(
                             .child(
                                 div()
                                     .text_color(theme.secondary_text())
-                                    .child(tr("在浏览器中离线体验终端、SFTP、AI 与 MCP 完整工作流")),
+                                    .child(tr("在浏览器中交互体验终端、SFTP、AI 与 MCP 完整工作流")),
                             ),
                     )
                     .child(
-                        compact_button("settings-open-guide", tr("打开交互式功能导览"))
-                            .icon(IconName::Info)
-                            .on_click(move |_, window, cx| {
-                                let _ = app.update(cx, |app, cx| {
-                                    app.open_interactive_guide(window, cx);
-                                });
-                            }),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                compact_button("settings-open-guide", tr("打开交互式功能导览"))
+                                    .icon(IconName::Info)
+                                    .on_click({
+                                        let app = app.clone();
+                                        move |_, _, cx| {
+                                            let _ = app.update(cx, |app, cx| {
+                                                app.open_interactive_guide(cx);
+                                            });
+                                        }
+                                    }),
+                            )
+                            .child(
+                                compact_button("settings-open-website", tr("访问官网"))
+                                    .icon(IconName::Link)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = app.update(cx, |app, cx| {
+                                            app.open_website(cx);
+                                        });
+                                    }),
+                            ),
                     ),
             )
             .into_any_element(),

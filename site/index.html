@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KunTerminal · 纯 Rust 与 GPUI 原生终端与 AI 运维工作台</title>
+<meta name="description" content="KunTerminal is a pure-Rust, native GPUI cross-platform terminal, SSH/SFTP client, Cloud IDE, and AI/MCP ops workbench.">
+<link rel="icon" type="image/png" href="./assets/appicon.png">
+<link rel="stylesheet" href="./assets/shared.css">
+</head>
+<body data-page="home" data-base="./">
+<header id="site-header"></header>
+
+<main>
+  <!-- Hero -->
+  <section class="hero">
+    <div class="container hero-inner">
+      <div><span class="badge green"><span class="dot"></span><span data-i18n="hero.badge"></span></span></div>
+      <h1 data-i18n="hero.title"></h1>
+      <p class="hero-sub" data-i18n-html="hero.sub"></p>
+      <div class="hero-cta">
+        <a class="btn primary" id="hero-dl-btn" data-site-href="./download/" href="./download/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12m-5-5 5 5 5-5M4 21h16"/></svg>
+          <span id="hero-dl-label">下载最新版</span>
+          <span class="ver-pill" id="hero-dl-ver" hidden></span>
+        </a>
+        <a class="btn" data-site-href="./guide/" href="./guide/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 4 14 8-14 8z"/></svg>
+          <span data-i18n="hero.cta_demo"></span>
+        </a>
+      </div>
+      <div class="trust-strip">
+        <span class="trust-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span data-i18n="trust.enc"></span></span>
+        <span class="trust-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg><span data-i18n="trust.sig"></span></span>
+        <span class="trust-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></svg><span data-i18n="trust.os"></span></span>
+        <span class="trust-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l2.5 2.5"/></svg><span data-i18n="trust.mit"></span></span>
+      </div>
+    </div>
+
+    <!-- Interactive desktop preview -->
+    <div class="container preview-wrap">
+      <div class="preview-tabs">
+        <div class="preview-seg" role="tablist">
+          <button class="preview-tab on" type="button" data-preview="ssh" data-i18n="pv.tab_ssh"></button>
+          <button class="preview-tab" type="button" data-preview="ai" data-i18n="pv.tab_ai"></button>
+          <button class="preview-tab" type="button" data-preview="mcp" data-i18n="pv.tab_mcp"></button>
+        </div>
+      </div>
+
+      <div class="kt-mock">
+        <div class="kt-mock-tb">
+          <div class="kt-lights"><i></i><i></i><i></i></div>
+          <div class="kt-mock-title">KunTerminal</div>
+          <a class="kt-mock-try" id="mock-try-link" data-site-href="./guide/?scenario=ssh" href="./guide/?scenario=ssh" data-i18n="pv.try_ssh"></a>
+        </div>
+        <div class="kt-mock-body">
+          <aside class="kt-mock-rail" aria-hidden="true">
+            <div class="kt-rail-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg></div>
+            <div class="kt-rail-ic on" id="rail-term"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg></div>
+            <div class="kt-rail-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"/></svg></div>
+            <div class="kt-rail-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m8 6-6 6 6 6M16 6l6 6-6 6"/></svg></div>
+            <div class="kt-rail-ic" id="rail-set"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="9"/></svg></div>
+            <div style="flex:1"></div>
+            <div class="kt-rail-ic amber" id="rail-mcp" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span class="kt-rail-badge">2</span></div>
+          </aside>
+
+          <div class="kt-mock-main">
+            <!-- Panel SSH -->
+            <div class="kt-mock-panel on" data-panel="ssh">
+              <div class="mock-term-tabs">
+                <div class="mock-term-tab on">staging-gw [2]</div>
+                <div class="mock-term-tab">data-node-04</div>
+                <div class="mock-term-tab">local (zsh)</div>
+              </div>
+              <div class="mock-split">
+                <div class="mock-pane">
+                  <div><span class="t-p">ops@staging-gw:~$</span> systemctl status nginx --no-pager</div>
+                  <div class="t-s">● nginx.service - high performance web server</div>
+                  <div>   Active: <span class="t-p">active (running)</span> since Fri 09:12:04 CST</div>
+                  <div>&nbsp;</div>
+                  <div><span class="t-p">ops@staging-gw:~$</span> tail -n 3 /var/log/nginx/error.log</div>
+                  <div class="t-w">2026/12/25 09:41:12 [warn] upstream timed out (110)</div>
+                  <div class="t-c">→ OSC 133 command block captured · exit 0 · 42 ms</div>
+                </div>
+                <div class="mock-pane">
+                  <div><span class="t-p">root@staging-gw:~#</span> ss -tlnp | grep 808</div>
+                  <div>LISTEN 0 4096 127.0.0.1:<span class="t-p">8080</span>  java</div>
+                  <div class="t-r">upstream.conf points to 127.0.0.1:8081</div>
+                  <div>&nbsp;</div>
+                  <div><span class="t-p">root@staging-gw:~#</span> curl -I 127.0.0.1:8080/health</div>
+                  <div><span class="t-p">HTTP/1.1 200 OK</span> · 3 ms</div>
+                </div>
+              </div>
+              <div class="mock-blocks">
+                <span class="mock-blk ok">✓ systemctl status · 18ms</span>
+                <span class="mock-blk ok">✓ ss -tlnp · 11ms</span>
+                <span class="mock-blk err">✕ curl :8081 · exit 7</span>
+              </div>
+              <div class="mock-status">
+                <span>● SSH 10.0.3.25</span>
+                <span class="root">root</span>
+                <span class="mono">/etc/nginx/conf.d</span>
+                <span class="ml">24 ms · 127.0.0.1:18080 → :8080 · UTF-8</span>
+              </div>
+            </div>
+
+            <!-- Panel AI -->
+            <div class="kt-mock-panel" data-panel="ai">
+              <div class="mock-ai-layout">
+                <div class="mock-pane" style="background:var(--term-bg);border-bottom:0">
+                  <div><span class="t-p">ops@staging-gw:~$</span> curl -i http://127.0.0.1/api/orders</div>
+                  <div class="t-r">HTTP/1.1 502 Bad Gateway</div>
+                  <div class="t-s">upstream: http://127.0.0.1:8081/api/orders</div>
+                  <div>&nbsp;</div>
+                  <div class="t-c">▸ AI Copilot running in isolated SSH channel</div>
+                  <div class="t-s">  Policy: Standard · Production Guard: ON</div>
+                  <div class="t-p">  Trace ID: T-9F31A2C8 · Backup: .bak enabled</div>
+                </div>
+                <div class="mock-ai-chat">
+                  <div class="mock-ai-bub" data-i18n="pv.ai_q"></div>
+                  <div style="font-size:12px;color:var(--sub)" data-i18n="pv.ai_found"></div>
+                  <div class="mock-diff-card">
+                    <div class="mock-diff-h">
+                      <span>/etc/nginx/conf.d/upstream.conf</span>
+                      <span class="badge green" style="padding:1px 7px;font-size:10.5px">.bak</span>
+                    </div>
+                    <div class="mock-diff-lines">
+                      <div class="dl">  upstream api_backend {</div>
+                      <div class="dl del">-     server 127.0.0.1:8081;</div>
+                      <div class="dl add">+     server 127.0.0.1:8080;</div>
+                      <div class="dl">  }</div>
+                    </div>
+                    <div class="mock-diff-f">
+                      <span class="btn sm" data-i18n="pv.ai_reject"></span>
+                      <span class="btn sm primary" data-i18n="pv.ai_approve"></span>
+                    </div>
+                  </div>
+                  <div style="font-size:11.5px;color:var(--sub)" data-i18n="pv.ai_rollback"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel MCP -->
+            <div class="kt-mock-panel" data-panel="mcp">
+              <div class="mock-mcp-layout">
+                <div class="mock-card">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                    <b style="color:var(--ink-strong)">Streamable HTTP</b>
+                    <span class="badge green" style="padding:2px 8px;font-size:11px">● Listening</span>
+                  </div>
+                  <div class="mock-kv"><span>Endpoint</span><code style="color:var(--brand-text)">http://127.0.0.1:39178/mcp</code></div>
+                  <div class="mock-kv"><span>Auth</span><code>Bearer kt_mcp_••••••a9c1</code></div>
+                  <div class="mock-kv"><span>Origin Guard</span><span class="cmp-yes">403 Strict Allowlist</span></div>
+                  <div class="mock-kv"><span>Queue Slots</span><code class="mono">2 / 16 (2m TTL)</code></div>
+                  <div class="mock-kv"><span>Audit Log</span><code class="mono">logs/mcp/ · HTTP/stdio</code></div>
+                </div>
+                <div class="mock-card" style="border-color:var(--amber)">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                    <b style="color:var(--ink-strong)" data-i18n="pv.mcp_title"></b>
+                    <span class="badge amber" style="padding:2px 8px;font-size:11px">01:52</span>
+                  </div>
+                  <div class="mock-kv"><span data-i18n="pv.mcp_src"></span><span>Claude Code · HTTP</span></div>
+                  <div class="mock-kv"><span data-i18n="pv.mcp_srv"></span><b style="color:var(--ink-strong)">staging-gw (ops@10.0.3.25)</b></div>
+                  <div class="mock-warn" data-i18n="pv.mcp_warn"></div>
+                  <div style="display:flex;justify-content:flex-end;gap:8px">
+                    <span class="btn sm" data-i18n="pv.mcp_allow"></span>
+                    <span class="btn sm primary" data-i18n="pv.mcp_deny"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6-card Bento -->
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <span class="badge" data-i18n="bento.kicker"></span>
+        <h2 data-i18n="bento.title"></h2>
+        <p data-i18n="bento.sub"></p>
+      </div>
+      <div class="bento-featured">
+        <a class="bento-card featured" data-site-href="./features/#ai" href="./features/#ai">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+            <div class="bento-ic green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3 1.9 5.8L20 10.7l-6.1 1.9L12 18.4l-1.9-5.8L4 10.7l6.1-1.9z"/></svg></div>
+            <span class="badge green" style="font-size:11px;padding:2px 8px">Copilot</span>
+          </div>
+          <h3 data-i18n="b4.t"></h3>
+          <p data-i18n="b4.d"></p>
+          <div class="bento-tags">
+            <span class="badge gray" data-i18n="b4.tag1"></span>
+            <span class="badge gray" data-i18n="b4.tag2"></span>
+            <span class="badge gray" data-i18n="b4.tag3"></span>
+          </div>
+          <span class="bento-link" data-i18n="bento.more"></span>
+        </a>
+        <a class="bento-card featured" data-site-href="./mcp/" href="./mcp/">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+            <div class="bento-ic green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></div>
+            <span class="badge green" style="font-size:11px;padding:2px 8px">MCP Server</span>
+          </div>
+          <h3 data-i18n="b5.t"></h3>
+          <p data-i18n="b5.d"></p>
+          <div class="bento-tags">
+            <span class="badge gray mono">HTTP :39178</span>
+            <span class="badge gray mono">Origin 403</span>
+            <span class="badge gray" data-i18n="b5.tag3"></span>
+          </div>
+          <span class="bento-link" data-i18n="bento.mcp"></span>
+        </a>
+      </div>
+      <div class="bento-grid-4">
+        <a class="bento-card" data-site-href="./features/#terminal" href="./features/#terminal">
+          <div class="bento-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg></div>
+          <h3 data-i18n="b1.t"></h3>
+          <p data-i18n="b1.d"></p>
+          <span class="bento-link" data-i18n="bento.more"></span>
+        </a>
+        <a class="bento-card" data-site-href="./features/#ssh" href="./features/#ssh">
+          <div class="bento-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg></div>
+          <h3 data-i18n="b2.t"></h3>
+          <p data-i18n="b2.d"></p>
+          <span class="bento-link" data-i18n="bento.more"></span>
+        </a>
+        <a class="bento-card" data-site-href="./features/#sftp-ide" href="./features/#sftp-ide">
+          <div class="bento-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m8 6-6 6 6 6M16 6l6 6-6 6"/></svg></div>
+          <h3 data-i18n="b3.t"></h3>
+          <p data-i18n="b3.d"></p>
+          <span class="bento-link" data-i18n="bento.more"></span>
+        </a>
+        <a class="bento-card" data-site-href="./features/#security" href="./features/#security">
+          <div class="bento-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+          <h3 data-i18n="b6.t"></h3>
+          <p data-i18n="b6.d"></p>
+          <span class="bento-link" data-i18n="bento.more"></span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Engineering Pillars -->
+  <section class="section alt">
+    <div class="container">
+      <div class="section-head">
+        <span class="badge" data-i18n="pil.kicker"></span>
+        <h2 data-i18n="pil.title"></h2>
+        <p data-i18n="pil.sub"></p>
+      </div>
+      <div class="two-col">
+        <div class="info-card">
+          <div class="bento-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></svg></div>
+          <h3 data-i18n="pil.c1_t"></h3>
+          <p data-i18n="pil.c1_d"></p>
+        </div>
+        <div class="info-card">
+          <div class="bento-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+          <h3 data-i18n="pil.c2_t"></h3>
+          <p data-i18n="pil.c2_d"></p>
+        </div>
+        <div class="info-card">
+          <div class="bento-ic green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></div>
+          <h3 data-i18n="pil.c3_t"></h3>
+          <p data-i18n="pil.c3_d"></p>
+        </div>
+        <div class="info-card">
+          <div class="bento-ic green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m8 6-6 6 6 6M16 6l6 6-6 6"/></svg></div>
+          <h3 data-i18n="pil.c4_t"></h3>
+          <p data-i18n="pil.c4_d"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CTA -->
+  <section class="section">
+    <div class="container">
+      <div class="cta-band">
+        <h2 data-i18n="cta.title"></h2>
+        <p data-i18n="cta.sub"></p>
+        <div class="hero-cta">
+          <a class="btn primary" data-site-href="./guide/" href="./guide/" data-i18n="cta.demo"></a>
+          <a class="btn" data-site-href="./download/" href="./download/" data-i18n="cta.dl"></a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer id="site-footer"></footer>
+
+<script>
+window.PAGE_TITLE = {
+  zh: 'KunTerminal · 纯 Rust 与 GPUI 原生终端与 AI 运维工作台',
+  en: 'KunTerminal · Pure-Rust & GPUI Native Terminal and AI Ops Workbench',
+};
+window.PAGE_I18N = {
+  zh: {
+    'hero.badge': '纯 Rust · GPUI 原生桌面工作台',
+    'hero.title': '原生终端、SSH 与 AI 运维工作台',
+    'hero.sub': '集本地 Shell、SSH 跳板机、SFTP / Cloud IDE、内置 AI Copilot 与 MCP&nbsp;Server 于一体的跨平台原生桌面应用。',
+    'hero.cta_demo': '交互体验 →',
+    'trust.enc': 'AES-256-GCM 本地加密',
+    'trust.sig': 'Ed25519 更新签名校验',
+    'trust.os': 'macOS · Windows · Linux',
+    'trust.mit': 'MIT 开源许可',
+    'pv.tab_ssh': '多屏 SSH 终端与分块',
+    'pv.tab_ai': 'AI Diff 审批与回滚',
+    'pv.tab_mcp': 'MCP HTTP 审批队列',
+    'pv.try_ssh': '在交互导览中体验 SSH 剧本 →',
+    'pv.try_ai': '在交互导览中体验 AI 剧本 →',
+    'pv.try_mcp': '在交互导览中体验 MCP 剧本 →',
+    'pv.ai_q': '排查 502 错误并修正 upstream 端口',
+    'pv.ai_found': '已定位：Java 服务监听 8080，upstream.conf 误写为 8081。',
+    'pv.ai_reject': '拒绝',
+    'pv.ai_approve': '批准备份并应用',
+    'pv.ai_rollback': '写入前自动创建 .bak 备份，完成后可逐行预览原子回滚。',
+    'pv.mcp_title': 'MCP 外部客户端请求确认',
+    'pv.mcp_src': '调用来源',
+    'pv.mcp_srv': '目标主机',
+    'pv.mcp_warn': '防误触设计：默认主按钮为「拒绝」；并发请求进入 16 槽位审批队列，可收起到左下角图标稍后处理。',
+    'pv.mcp_allow': '仅执行一次',
+    'pv.mcp_deny': '拒绝',
+    'bento.kicker': '核心能力',
+    'bento.title': '一套工作台，覆盖终端到 AI 审计全链路',
+    'bento.sub': '从日常连接 SSH 到安全接入 Claude Code / Codex，所有工具共享同一凭据边界与本地日志。',
+    'bento.more': '查看详情 →',
+    'bento.mcp': '进入 AI & MCP 专题 →',
+    'b1.t': '原生 GPUI 终端与分屏',
+    'b1.d': '自绘 GPU 画布与中文 IME、横向/纵向分屏、10 个关闭标签重开、OSC 7 目录联动与 OSC 133/633 命令分块。',
+    'b2.t': 'SSH 跳板机与端口转发',
+    'b2.d': '多级 ProxyJump、主机指纹校验、指数退避重连、拼音快速连接（⌘P）与本地 / 远程 / 反向 SOCKS5 转发。',
+    'b3.t': '双栏 SFTP / FTP 与 Cloud IDE',
+    'b3.d': '流式并发传输、快捷目录、远端文件树多标签编辑、14+ 语言高亮、切换用户与选中代码直连问 AI。',
+    'b4.t': '内置 AI Copilot 助手',
+    'b4.d': '支持 OpenAI 兼容 API 与本机 CLI 发现；三档权限、只读管道放行、write_file Diff 审批与 .bak 原子回滚。',
+    'b4.tag1': 'Diff 审批', 'b4.tag2': '.bak 回滚', 'b4.tag3': '本地 CLI',
+    'b5.t': 'MCP Server 远程运维中枢',
+    'b5.d': '支持 Streamable HTTP（:39178）与 --mcp-stdio；Bearer Token + Origin/Host 403 拦截、审批队列与 SSE 进度。',
+    'b5.tag3': '审批队列',
+    'b6.t': '会话常驻与诊断安全',
+    'b6.d': '可选后台会话服务与混合帧 IPC；AI / MCP 调用日志独立落盘与链路 ID 回放，脱敏诊断报告导出。',
+    'pil.kicker': '设计原则',
+    'pil.title': '以工程可靠性与安全边界为先',
+    'pil.sub': '从终端渲染、SSH 协议栈到 AI 与 MCP 审批，每一层都有明确边界。',
+    'pil.c1_t': '原生 GPU 渲染与跨平台一致体验',
+    'pil.c1_d': '基于 GPUI 与 alacritty_terminal 构建，支持 macOS、Windows 与 Linux，具备完整的中文 IME、CJK 等宽排版与 16 套明暗皮肤。',
+    'pil.c2_t': '默认单进程，按需后台常驻',
+    'pil.c2_d': '日常使用单进程零额外常驻开销；需要关窗保留 SSH 会话时可开启独立会话服务，通过混合帧 IPC 恢复分屏布局与输出。',
+    'pil.c3_t': '本地加密与 Fail-Closed 审批闭环',
+    'pil.c3_d': '连接凭据与命令历史采用 AES-256-GCM 本地加密，外部 MCP 接入经 Token 与 Origin/Host 校验，高风险审批默认主按钮为「拒绝」。',
+    'pil.c4_t': '可验证更新与透明开源架构',
+    'pil.c4_d': '内置 Ed25519 签名与 SHA-256 校验，拒绝降级与预发布版本；5 个职责清晰的 Rust Crate 以 MIT 协议开源。',
+    'cta.title': '无需安装，立即体验完整工作流',
+    'cta.sub': '在浏览器中直接跟练 SSH 分屏、AI Diff 回滚与 MCP 审批队列，或下载对应系统的原生安装包。',
+    'cta.demo': '打开交互体验 →',
+    'cta.dl': '前往下载页',
+  },
+  en: {
+    'hero.badge': 'Pure Rust · Native GPUI Desktop Workbench',
+    'hero.title': 'Native terminal, SSH & AI ops workbench',
+    'hero.sub': 'Local shells, multi-hop SSH, SFTP / Cloud IDE, built-in AI Copilot, and a hardened MCP&nbsp;Server in one native desktop app.',
+    'hero.cta_demo': 'Interactive Demo →',
+    'trust.enc': 'AES-256-GCM Local Encryption',
+    'trust.sig': 'Ed25519 Signed Updates',
+    'trust.os': 'macOS · Windows · Linux',
+    'trust.mit': 'MIT License',
+    'pv.tab_ssh': 'Split SSH & Blocks',
+    'pv.tab_ai': 'AI Diff & Rollback',
+    'pv.tab_mcp': 'MCP HTTP Queue',
+    'pv.try_ssh': 'Try SSH scenario in demo →',
+    'pv.try_ai': 'Try AI scenario in demo →',
+    'pv.try_mcp': 'Try MCP scenario in demo →',
+    'pv.ai_q': 'Diagnose the 502 error and fix upstream port',
+    'pv.ai_found': 'Found: Java listens on 8080 while upstream.conf points to 8081.',
+    'pv.ai_reject': 'Deny',
+    'pv.ai_approve': 'Backup & Apply',
+    'pv.ai_rollback': 'Creates a .bak snapshot before atomic replace with one-click rollback preview.',
+    'pv.mcp_title': 'MCP External Client Approval',
+    'pv.mcp_src': 'Client',
+    'pv.mcp_srv': 'Target Host',
+    'pv.mcp_warn': 'Fail-closed: primary button defaults to Deny. Concurrent requests queue (16 slots) and minimize to the sidebar badge.',
+    'pv.mcp_allow': 'Run Once',
+    'pv.mcp_deny': 'Deny',
+    'bento.kicker': 'Core Capabilities',
+    'bento.title': 'One workbench from SSH terminal to AI audit trails',
+    'bento.sub': 'From daily terminal work to connecting Claude Code or Codex safely, every tool shares one credential boundary and local audit log.',
+    'bento.more': 'Learn more →',
+    'bento.mcp': 'Explore AI & MCP →',
+    'b1.t': 'Native GPUI Terminal & Splits',
+    'b1.d': 'GPU-rendered canvas with CJK IME, horizontal/vertical splits, reopen 10 closed tabs, OSC 7 cwd sync, and OSC 133/633 blocks.',
+    'b2.t': 'SSH ProxyJump & Port Forwarding',
+    'b2.d': 'Multi-hop jump chains, host fingerprint prompts, exponential auto-reconnect, fuzzy quick-connect (⌘P), and reverse SOCKS5.',
+    'b3.t': 'Dual-Pane SFTP/FTP & Cloud IDE',
+    'b3.d': 'Streaming parallel transfers, bookmarks, remote file tree editor with 14+ syntax highlights, identity switching, and Ask AI.',
+    'b4.t': 'Built-in AI Copilot',
+    'b4.d': 'OpenAI-compatible APIs and local CLI discovery; 3 policy tiers, safe read-only pipelines, Diff approval, and .bak rollback.',
+    'b4.tag1': 'Diff Approval', 'b4.tag2': '.bak Rollback', 'b4.tag3': 'Local CLIs',
+    'b5.t': 'Hardened MCP Server',
+    'b5.d': 'Streamable HTTP (:39178) & --mcp-stdio, Bearer token + Origin/Host 403 guard, approval queue, and SSE progress heartbeats.',
+    'b5.tag3': 'Approval Queue',
+    'b6.t': 'Session Persistence & Diagnostics',
+    'b6.d': 'Optional background daemon over hybrid-frame IPC, isolated AI/MCP logs with trace timelines, and redacted diagnostic exports.',
+    'pil.kicker': 'Design Principles',
+    'pil.title': 'Engineered for speed, clarity, and security',
+    'pil.sub': 'Every layer—from native terminal rendering and SSH transport to AI/MCP approvals—is built with explicit boundaries.',
+    'pil.c1_t': 'Native GPU rendering across platforms',
+    'pil.c1_d': 'Built on GPUI and alacritty_terminal for macOS, Windows, and Linux with CJK IME, wide-char layout, and 16 light/dark skins.',
+    'pil.c2_t': 'Single process by default, opt-in daemon',
+    'pil.c2_d': 'Runs in one process out of the box. Enable the background session service anytime to keep SSH panes alive across restarts via hybrid-frame IPC.',
+    'pil.c3_t': 'Local encryption & fail-closed approvals',
+    'pil.c3_d': 'Credentials and history are encrypted locally with AES-256-GCM. External MCP requests pass Bearer token and Origin/Host guards with primary Deny defaults.',
+    'pil.c4_t': 'Verified updates & open architecture',
+    'pil.c4_d': 'Updates enforce Ed25519 signatures and SHA-256 checks while blocking downgrades. Five focused Rust crates ship under the MIT license.',
+    'cta.title': 'Try the full workflow without installing',
+    'cta.sub': 'Walk through split SSH sessions, AI Diff rollbacks, and the MCP approval queue in your browser, or grab a native build.',
+    'cta.demo': 'Launch Interactive Demo →',
+    'cta.dl': 'Go to Downloads',
+  },
+};
+</script>
+<script src="./assets/shared.js"></script>
+<script>
+(function () {
+  let activePreview = 'ssh';
+  const tryLink = document.getElementById('mock-try-link');
+  const railMcp = document.getElementById('rail-mcp');
+  const railTerm = document.getElementById('rail-term');
+  const railSet = document.getElementById('rail-set');
+
+  function updatePreview(key) {
+    activePreview = key;
+    document.querySelectorAll('.preview-tab').forEach((b) => b.classList.toggle('on', b.dataset.preview === key));
+    document.querySelectorAll('.kt-mock-panel').forEach((p) => p.classList.toggle('on', p.dataset.panel === key));
+    railMcp.style.display = key === 'mcp' ? 'flex' : 'none';
+    railTerm.classList.toggle('on', key !== 'mcp');
+    railSet.classList.toggle('on', key === 'mcp');
+    const rawHref = `./guide/?scenario=${key}`;
+    tryLink.setAttribute('data-site-href', rawHref);
+    tryLink.setAttribute('href', KT_SITE.urlWithParams(rawHref));
+    tryLink.setAttribute('data-i18n', `pv.try_${key}`);
+    tryLink.textContent = KT_SITE.t(`pv.try_${key}`);
+  }
+
+  document.querySelectorAll('.preview-tab').forEach((btn) => {
+    btn.addEventListener('click', () => updatePreview(btn.dataset.preview));
+  });
+
+  function updateDlLabel(rel) {
+    const os = KT_SITE.detectOS();
+    const isEn = KT_SITE.getLang() === 'en';
+    const osName = os === 'windows' ? 'Windows' : os === 'linux' ? 'Linux' : 'macOS';
+    document.getElementById('hero-dl-label').textContent = isEn ? `Download for ${osName}` : `下载 ${osName} 版`;
+    const verEl = document.getElementById('hero-dl-ver');
+    if (rel && rel.tag) {
+      verEl.textContent = rel.tag;
+      verEl.hidden = false;
+    }
+  }
+
+  let cachedRel = null;
+  KT_SITE.onChange(() => { updatePreview(activePreview); updateDlLabel(cachedRel); });
+  updatePreview('ssh');
+  updateDlLabel(null);
+  KT_SITE.fetchLatestRelease().then((rel) => { cachedRel = rel; updateDlLabel(rel); });
+})();
+</script>
+</body>
+</html>

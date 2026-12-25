@@ -12,6 +12,7 @@ use gpui_kit::{
         dialog::{DialogEntrance, DialogId},
         input::{Textarea, TextareaState},
         popover::Popover,
+        scroll::ScrollableElement,
     },
     div,
     prelude::*,
@@ -1384,11 +1385,7 @@ pub(crate) fn render_sidebar_entry(
         format!("MCP · 已连接 {clients_len} 个客户端")
     };
 
-    let trigger_color = if queue_len > 0 {
-        theme.warning_text()
-    } else {
-        theme.accent_text()
-    };
+    let trigger_color = theme.accent_text();
     let trigger = toolbar_icon(
         icon_button(
             "sidebar-mcp-btn",
@@ -1403,7 +1400,7 @@ pub(crate) fn render_sidebar_entry(
     .w(px(40.0))
     .h(px(40.0))
     .rounded(px(8.0))
-    .when(queue_len > 0, |btn| btn.bg(theme.warning_soft))
+    .when(queue_len > 0, |btn| btn.bg(theme.primary_soft))
     .tooltip_placement(gpui_kit::component::Placement::Right)
     .tooltip_show_delay(Duration::from_millis(140));
 
@@ -1416,7 +1413,7 @@ pub(crate) fn render_sidebar_entry(
             .h(px(16.0))
             .px(px(4.0))
             .rounded_full()
-            .bg(theme.warning_text())
+            .bg(theme.accent_text())
             .text_size(px(10.0))
             .font_weight(FontWeight::BOLD)
             .text_color(theme.surface)
@@ -1432,11 +1429,7 @@ pub(crate) fn render_sidebar_entry(
             .right(px(6.0))
             .size(px(7.0))
             .rounded_full()
-            .bg(if active_progress.is_some() {
-                theme.accent_text()
-            } else {
-                theme.success_text()
-            })
+            .bg(theme.accent_text())
             .into_any_element()
     };
 
@@ -1454,16 +1447,27 @@ pub(crate) fn render_sidebar_entry(
             let http_listening = matches!(state.http_status, HttpStatus::Listening { .. });
             let clients_count = state.clients.len();
             let slots = state.live_slots;
-            let active_prog = state.clients.iter().find_map(|c| {
-                c.progress_pct.map(|pct| {
+            let clients: Vec<(String, String, McpTransport, String, String)> = state
+                .clients
+                .iter()
+                .map(|c| {
+                    let status_line = if let Some(pct) = c.progress_pct {
+                        format!(
+                            "{} ({pct}%)",
+                            c.progress_label.as_deref().unwrap_or(c.status.as_str())
+                        )
+                    } else {
+                        c.status.clone()
+                    };
                     (
-                        pct,
-                        c.progress_label
-                            .clone()
-                            .unwrap_or_else(|| c.status.clone()),
+                        c.id.clone(),
+                        c.name.clone(),
+                        c.transport,
+                        c.session.clone(),
+                        status_line,
                     )
                 })
-            });
+                .collect();
             let queue_items: Vec<(String, &'static str, String, bool, McpTransport, u64)> = state
                 .pending_approvals
                 .iter()
@@ -1556,31 +1560,100 @@ pub(crate) fn render_sidebar_entry(
                 );
             }
 
-            if let Some((pct, label)) = active_prog {
-                card = card.child(
-                    div()
-                        .p(px(8.0))
-                        .rounded(px(7.0))
-                        .bg(t_theme.canvas)
-                        .border_1()
-                        .border_color(t_theme.line_soft)
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(px(11.0))
-                                .child(div().text_color(t_theme.text).child(label))
-                                .child(
-                                    div()
-                                        .text_color(t_theme.accent_text())
-                                        .child(format!("{pct}%")),
-                                ),
-                        ),
-                );
+            if !clients.is_empty() {
+                let mut list = div()
+                    .id("mcp-pop-clients")
+                    .test_support()
+                    .max_h(px(190.0))
+                    .overflow_y_scrollbar()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0));
+                for (idx, (cid, name, transport, session, status_line)) in
+                    clients.into_iter().enumerate()
+                {
+                    let kick_app = app.clone();
+                    let transport_label = match transport {
+                        McpTransport::Http => "HTTP",
+                        McpTransport::Stdio => "stdio",
+                    };
+                    list = list.child(
+                        div()
+                            .p(px(8.0))
+                            .rounded(px(7.0))
+                            .bg(t_theme.canvas)
+                            .border_1()
+                            .border_color(t_theme.line_soft)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(t_theme.text)
+                                                    .child(preview(&name, false)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px(px(4.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(t_theme.primary_soft)
+                                                    .text_size(px(10.0))
+                                                    .text_color(t_theme.accent_text())
+                                                    .child(transport_label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_family("JetBrains Mono")
+                                                    .text_size(px(10.5))
+                                                    .text_color(t_theme.secondary_text())
+                                                    .child(session),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(10.5))
+                                            .text_color(t_theme.secondary_text())
+                                            .child(status_line),
+                                    ),
+                            )
+                            .child(
+                                compact_button(
+                                    SharedString::from(format!("mcp-pop-kick-{idx}")),
+                                    t("断开", "Disconnect"),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let _ = kick_app.update(cx, |app, cx| {
+                                        app.disconnect_mcp_client(cid.clone(), cx);
+                                    });
+                                }),
+                            ),
+                    );
+                }
+                card = card.child(list);
             }
 
             if !queue_items.is_empty() {
