@@ -447,6 +447,55 @@ pub(crate) fn brand_icon(brand: Brand, size: Pixels, theme: &KunTheme) -> Icon {
     }
 }
 
+pub(crate) fn custom_brand_initial(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("custom")
+        || trimmed == "自定义"
+    {
+        return None;
+    }
+    let ch = trimmed
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .or_else(|| trimmed.chars().next())?;
+    Some(ch.to_uppercase().collect())
+}
+
+pub(crate) fn provider_mark(
+    brand: Brand,
+    name: &str,
+    size: Pixels,
+    theme: &KunTheme,
+) -> AnyElement {
+    if brand == Brand::Custom
+        && let Some(initial) = custom_brand_initial(name)
+    {
+        let raw = f32::from(size);
+        let radius = (raw * 0.28).clamp(3.0, 6.0);
+        let font = (raw * 0.60).clamp(9.0, 14.0);
+        return div()
+            .flex_shrink_0()
+            .size(size)
+            .rounded(px(radius))
+            .bg(theme.primary_soft)
+            .border_1()
+            .border_color(theme.primary.opacity(0.28))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(font))
+            .line_height(size)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.accent_text())
+            .child(initial)
+            .into_any_element();
+    }
+    brand_icon(brand, size, theme)
+        .flex_shrink_0()
+        .into_any_element()
+}
+
 fn styled_toast(
     message: impl Into<SharedString>,
     icon: IconName,
@@ -533,4 +582,19 @@ pub(crate) fn error_notification(message: impl Into<SharedString>, cx: &App) -> 
         theme.danger,
         theme.danger.opacity(0.45),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::custom_brand_initial;
+
+    #[test]
+    fn custom_brand_initial_extracts_first_alphanumeric_char() {
+        assert_eq!(custom_brand_initial("workbuddy").as_deref(), Some("W"));
+        assert_eq!(custom_brand_initial("公司代理").as_deref(), Some("公"));
+        assert_eq!(custom_brand_initial("  one-api").as_deref(), Some("O"));
+        assert_eq!(custom_brand_initial("自定义"), None);
+        assert_eq!(custom_brand_initial("Custom"), None);
+        assert_eq!(custom_brand_initial(""), None);
+    }
 }

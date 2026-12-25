@@ -4,9 +4,41 @@ mod dialog;
 use super::*;
 use gpui_kit::FocusHandle;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
 use kun_core::ai::{provider_requires_api_key, start_provider_models, validate_api_provider};
 use kun_core::config::same_api_endpoint;
 use std::time::Instant;
+
+pub(super) const WINDOW_STOPS: [(u64, &str); 7] = [
+    (64_000, "64K"),
+    (128_000, "128K"),
+    (200_000, "200K"),
+    (256_000, "256K"),
+    (400_000, "400K"),
+    (512_000, "512K"),
+    (1_000_000, "1M"),
+];
+
+pub(super) fn window_stop_index(tokens: u64) -> f32 {
+    if tokens <= WINDOW_STOPS[0].0 {
+        return 0.0;
+    }
+    let last = WINDOW_STOPS.len() - 1;
+    if tokens >= WINDOW_STOPS[last].0 {
+        return last as f32;
+    }
+    let target = (tokens as f64).ln();
+    WINDOW_STOPS
+        .iter()
+        .enumerate()
+        .min_by(|(_, (a, _)), (_, (b, _))| {
+            ((*a as f64).ln() - target)
+                .abs()
+                .total_cmp(&((*b as f64).ln() - target).abs())
+        })
+        .map(|(i, _)| i as f32)
+        .unwrap_or(0.0)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProbeKind {
@@ -43,6 +75,7 @@ pub(super) struct ProviderDraft {
     key: Entity<InputState>,
     model: Entity<InputState>,
     window_tokens: Entity<InputState>,
+    window_slider: Entity<SliderState>,
     window_model: String,
     original_window: Option<u64>,
     timeout: Entity<InputState>,
@@ -64,6 +97,7 @@ pub(super) struct ProviderDraft {
 enum Field {
     Display,
     Model,
+    Window,
     Endpoint,
     Request,
     Secret,
@@ -89,6 +123,7 @@ fn input(
             match field {
                 Field::Display => (),
                 Field::Model => draft.sync_model_window(window, cx),
+                Field::Window => draft.sync_window_slider(window, cx),
                 Field::Endpoint => {
                     let url = draft.base_url.read(cx).value();
                     if draft.last_address != url.trim().trim_end_matches('/') {
@@ -143,7 +178,31 @@ impl ProviderDraft {
             entry.base_url = "https://api.openai.com".into();
         }
         let model = entry.models.first().cloned().unwrap_or_default();
-        let original_window = context_settings(cx).model_window(&model);
+        let ctx_settings = context_settings(cx);
+        let original_window = ctx_settings.model_window(&model);
+        let fallback = crate::terminal_workspace::ai::fallback_window_for_model(&model, &ctx_settings);
+        let window_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max((WINDOW_STOPS.len() - 1) as f32)
+                .step(1.0)
+                .default_value(window_stop_index(original_window.unwrap_or(fallback)))
+        });
+        cx.subscribe_in(&window_slider, window, |app, _, event: &SliderEvent, window, cx| {
+            let value = match event {
+                SliderEvent::Change(val) | SliderEvent::Release(val) => val,
+            };
+            let idx = (value.end().round().max(0.0) as usize).min(WINDOW_STOPS.len() - 1);
+            let tokens = WINDOW_STOPS[idx].0;
+            if let Some(draft) = app.ai_settings.provider.as_mut() {
+                draft.window_tokens.update(cx, |input, cx| {
+                    input.set_value(tokens.to_string(), window, cx)
+                });
+                draft.feedback = None;
+                cx.notify();
+            }
+        })
+        .detach();
         let items = SearchableVec::new(entry.models.clone());
         let select = cx.new(|cx| {
             let mut state = SelectState::new(items, None, window, cx).searchable(true);
@@ -195,11 +254,12 @@ impl ProviderDraft {
             timeout: input(timeout, "留空使用默认超时", Field::Request, window, cx),
             window_tokens: input(
                 original_window.map(|n| n.to_string()).unwrap_or_default(),
-                "留空使用默认窗口",
-                Field::Display,
+                "默认",
+                Field::Window,
                 window,
                 cx,
             ),
+            window_slider,
             window_model: model.trim().to_lowercase(),
             original_window,
             model: input(model, "输入模型名称", Field::Model, window, cx),
@@ -236,6 +296,45 @@ impl ProviderDraft {
         self.feedback = None;
     }
 
+    pub(super) fn fallback_window(&self, cx: &App) -> u64 {
+        crate::terminal_workspace::ai::fallback_window_for_model(
+            &self.model.read(cx).value(),
+            &context_settings(cx),
+        )
+    }
+
+    pub(super) fn sync_window_slider(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<KunTerminalApp>,
+    ) {
+        let raw = self.window_tokens.read(cx).value().to_string();
+        let target = if raw.trim().is_empty() {
+            self.fallback_window(cx)
+        } else if let Ok(n) = context::parse_window(&raw) {
+            n
+        } else {
+            return;
+        };
+        let index = window_stop_index(target);
+        self.window_slider
+            .update(cx, |slider, cx| slider.set_value(index, window, cx));
+    }
+
+    pub(super) fn set_window_tokens(
+        &mut self,
+        tokens: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<KunTerminalApp>,
+    ) {
+        let text = tokens.map(|n| n.to_string()).unwrap_or_default();
+        self.window_tokens
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.sync_window_slider(window, cx);
+        self.feedback = None;
+        cx.notify();
+    }
+
     pub(super) fn sync_model_window(
         &mut self,
         window: &mut Window,
@@ -249,6 +348,7 @@ impl ProviderDraft {
                 .map(|n| n.to_string())
                 .unwrap_or_default();
             if saved == self.original_window || self.window_tokens.read(cx).value().trim() != old {
+                self.sync_window_slider(window, cx);
                 return;
             }
         }
@@ -257,6 +357,7 @@ impl ProviderDraft {
         let text = saved.map(|n| n.to_string()).unwrap_or_default();
         self.window_tokens
             .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.sync_window_slider(window, cx);
     }
 
     fn window_edit(&self, cx: &App) -> Result<Option<(String, Option<u64>)>, String> {

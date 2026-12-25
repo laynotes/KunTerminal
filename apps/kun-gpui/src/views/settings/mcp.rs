@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::diagnostics::DiagnosticsTab;
-use crate::app::mcp::{State, mask_token, policy_hint, preview, t};
-use crate::views::controls::{error_notification, notice_notification};
+use crate::app::mcp::{State, format_client_status, mask_token, policy_hint, preview, t};
+use crate::views::controls::{error_notification, notice_notification, small_icon_button};
 use gpui_kit::{ClipboardItem, component::WindowExt};
 use kun_core::mcp::{HttpStatus, McpTransport};
 use kun_proto::{DEFAULT_MCP_HTTP_BIND, McpPolicy};
@@ -13,9 +13,27 @@ enum Format {
     Curl,
 }
 
+fn encode_query_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
+}
+
 fn client_config(format: Format, state: &State) -> Option<String> {
+    let custom_name = state.cfg_client_name.trim();
     if state.cfg_mode_http {
-        let url = state.http_endpoint_url();
+        let mut url = state.http_endpoint_url();
+        if !custom_name.is_empty() {
+            url.push_str("?client=");
+            url.push_str(&encode_query_component(custom_name));
+        }
         let tok = if state.cfg_inline_token && !state.http_token.is_empty() {
             state.http_token.clone()
         } else {
@@ -59,11 +77,16 @@ fn client_config(format: Format, state: &State) -> Option<String> {
     let executable = executable.to_str()?;
     #[cfg(windows)]
     let executable = executable.strip_prefix(r"\\?\").unwrap_or(executable);
+    let args: Vec<&str> = if custom_name.is_empty() {
+        vec!["--mcp-stdio"]
+    } else {
+        vec!["--mcp-stdio", "--client-name", custom_name]
+    };
     match format {
         Format::Json => {
             let config = serde_json::json!({
                 "mcpServers": {
-                    "kunterminal": { "command": executable, "args": ["--mcp-stdio"] }
+                    "kunterminal": { "command": executable, "args": args }
                 }
             });
             serde_json::to_string_pretty(&config).ok()
@@ -71,8 +94,9 @@ fn client_config(format: Format, state: &State) -> Option<String> {
         Format::Codex => {
             // JSON quoting escapes backslashes and quotes in TOML basic strings.
             let path = serde_json::to_string(executable).ok()?;
+            let args_toml = serde_json::to_string(&args).ok()?;
             Some(format!(
-                "[mcp_servers.kunterminal]\ncommand = {path}\nargs = [\"--mcp-stdio\"]\ntool_timeout_sec = 300\n"
+                "[mcp_servers.kunterminal]\ncommand = {path}\nargs = {args_toml}\ntool_timeout_sec = 300\n"
             ))
         }
         Format::Curl => None,
@@ -603,22 +627,47 @@ pub(super) fn render(
 
     // Online clients card (visible when enabled)
     let clients_card = if state.enabled {
+        let idle_count = state.idle_http_count();
+        let clear_idle_app = app.clone();
+        let mut right_meta = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(format!(
+                "{}: {}/16",
+                t("SSH 会话/终端槽位", "SSH slots"),
+                state.live_slots
+            ));
+        if idle_count > 0 {
+            right_meta = right_meta.child(
+                compact_button(
+                    "mcp-clear-idle",
+                    if crate::i18n::english() {
+                        format!("Clear idle ({idle_count})")
+                    } else {
+                        format!("清理空闲 ({idle_count})")
+                    },
+                )
+                .on_click(move |_, _, cx| {
+                    let _ = clear_idle_app
+                        .update(cx, |app, cx| app.disconnect_idle_mcp_clients(cx));
+                }),
+            );
+        }
         let mut body = stack().child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(8.))
                 .text_xs()
                 .text_color(theme.secondary_text())
                 .child(t(
-                    "实时展示已连接的 HTTP 会话与 stdio 进程，支持一键断开。",
-                    "Live HTTP sessions and stdio clients. Disconnect any session immediately.",
+                    "可点击右侧图标单独断开连接（无 SSH 槽位的空闲 HTTP 会话 3 分钟自动清理）；断开 stdio 会通知对应桥接进程退出。",
+                    "Use the disconnect icon to revoke a client (idle stateless HTTP sessions auto-expire in 3m); disconnecting stdio signals the bridge process to exit.",
                 ))
-                .child(format!(
-                    "{}: {}/16",
-                    t("会话/终端槽位", "Session slots"),
-                    state.live_slots
-                )),
+                .child(right_meta),
         );
         if state.clients.is_empty() {
             body = body.child(
@@ -636,91 +685,125 @@ pub(super) fn render(
                     )),
             );
         } else {
-            for (idx, client) in state.clients.iter().enumerate() {
-                let cid = client.id.clone();
-                let kick_app = app.clone();
+            let ordered_clients = state
+                .clients
+                .iter()
+                .filter(|c| crate::app::mcp::is_client_active(c))
+                .chain(
+                    state
+                        .clients
+                        .iter()
+                        .filter(|c| !crate::app::mcp::is_client_active(c)),
+                );
+            for (idx, client) in ordered_clients.enumerate() {
                 let transport_badge = match client.transport {
                     McpTransport::Http => "Streamable HTTP",
                     McpTransport::Stdio => "stdio",
                 };
-                let status_line = if let Some(pct) = client.progress_pct {
-                    format!(
-                        "{} ({pct}%)",
-                        client
-                            .progress_label
-                            .as_deref()
-                            .unwrap_or(client.status.as_str())
-                    )
-                } else {
-                    client.status.clone()
-                };
-                body = body.child(
-                    div()
-                        .p(px(9.))
-                        .rounded(px(7.))
-                        .bg(theme.canvas)
-                        .border_1()
-                        .border_color(theme.line_soft)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme.text)
-                                                .child(preview(&client.name, false)),
-                                        )
-                                        .child(
-                                            div()
-                                                .px(px(5.))
-                                                .py(px(1.))
-                                                .rounded(px(4.))
-                                                .bg(theme.primary_soft)
-                                                .text_size(px(10.5))
-                                                .text_color(theme.accent_text())
-                                                .child(transport_badge),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_family("JetBrains Mono")
-                                                .text_size(px(10.5))
-                                                .text_color(theme.secondary_text())
-                                                .child(client.session.clone()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.secondary_text())
-                                        .child(status_line),
-                                ),
-                        )
-                        .child(
-                            compact_button(
-                                SharedString::from(format!("mcp-kick-{idx}")),
-                                t("断开", "Disconnect"),
+                let (status_line, is_active) = format_client_status(client);
+                let mut row = div()
+                    .p(px(9.))
+                    .rounded(px(7.))
+                    .bg(theme.canvas)
+                    .border_1()
+                    .border_color(theme.line_soft)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(if is_active {
+                                                theme.accent_text()
+                                            } else {
+                                                theme.muted
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(preview(&client.name, false)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(5.))
+                                            .py(px(1.))
+                                            .rounded(px(4.))
+                                            .bg(theme.primary_soft)
+                                            .text_size(px(10.5))
+                                            .text_color(theme.accent_text())
+                                            .child(transport_badge),
+                                    ),
                             )
-                            .on_click(move |_, _, cx| {
-                                let _ = kick_app.update(cx, |app, cx| {
-                                    app.disconnect_mcp_client(cid.clone(), cx)
-                                });
-                            }),
-                        ),
-                );
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .pl(px(12.))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(px(10.5))
+                                            .text_color(theme.secondary_text())
+                                            .child(client.session.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(theme.secondary_text())
+                                            .child(format!("· {status_line}")),
+                                    ),
+                            ),
+                    );
+                if client.can_disconnect {
+                    let cid = client.id.clone();
+                    let kick_app = app.clone();
+                    let disconnect_tip = match client.transport {
+                        McpTransport::Http => t("断开此 HTTP 会话", "Disconnect HTTP session"),
+                        McpTransport::Stdio => t("断开此 stdio 客户端", "Disconnect stdio client"),
+                    };
+                    row = row.child(
+                        small_icon_button(
+                            SharedString::from(format!("mcp-kick-{idx}")),
+                            IconName::Unlink,
+                            disconnect_tip,
+                        )
+                        .text_color(theme.secondary_text())
+                        .tint(theme.danger_soft, theme.error_text())
+                        .on_click(move |_, _, cx| {
+                            let _ = kick_app.update(cx, |app, cx| {
+                                app.disconnect_mcp_client(cid.clone(), cx)
+                            });
+                        }),
+                    );
+                }
+                body = body.child(row);
             }
         }
         Some(setting_card(
@@ -870,6 +953,13 @@ pub(super) fn render(
             t("接入方式", "Transport"),
             cfg_mode_switch,
         ))
+        .child(setting_row(
+            theme,
+            t("接入方名称（可选）", "Client name (optional)"),
+            div()
+                .w(px(240.))
+                .child(Input::new(&preferences.mcp_cfg_client_name).small()),
+        ))
         .when(state.cfg_mode_http, |el| {
             let inline_toggle = Switch::new("mcp-cfg-inline-token")
                 .small()
@@ -912,31 +1002,51 @@ pub(super) fn render(
     }
     config = config
         .child(hint(t(
-            "将配置合并到客户端的 MCP 设置中。Codex 使用 config.toml，其他支持 mcpServers 的客户端使用 JSON。",
-            "Merge the configuration into your client settings. Use config.toml for Codex or JSON for clients that support mcpServers.",
+            "将配置合并到客户端的 MCP 设置中。HTTP 支持 ?client= 参数或 X-Kun-Client-Name 请求头自定义名称；stdio 支持 --client-name 参数；留空时自动使用客户端上报的名称。",
+            "Merge the configuration into your client settings. HTTP accepts ?client= or X-Kun-Client-Name header; stdio accepts --client-name; when empty, the client-reported name is used.",
         )))
         .child(hint(t(
             "并发审批请求会进入队列（每项 2 分钟内有效），不再直接返回 BUSY。可在弹窗中点击「收起到侧栏」稍后处理。",
             "Concurrent approval requests enter a queue (each expires after 2 minutes) instead of failing with BUSY. Minimize the dialog to handle later from the sidebar.",
         )));
 
-    let logs = stack()
+    let logs_card = div()
+        .p(px(16.0))
+        .rounded(px(8.0))
+        .bg(theme.surface)
+        .border_1()
+        .border_color(theme.line)
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.text)
+                        .child(t("调用日志", "Call logs")),
+                )
+                .child(
+                    compact_button("mcp-open-call-logs", t("调用日志", "Call logs"))
+                        .primary()
+                        .icon(IconName::ArrowRight)
+                        .on_click(move |_, window, cx| {
+                            let _ = logs_app.update(cx, |app, cx| {
+                                app.open_diagnostics_tab(DiagnosticsTab::McpLogs, window, cx);
+                            });
+                        }),
+                ),
+        )
         .child(hint(t(
             "MCP 调用日志（含 HTTP/stdio 传输通道、排队耗时与 401/403 安全拦截记录）统一收口至「设置 / 诊断中心 / MCP 调用日志」。",
             "MCP call logs (including HTTP/stdio transport, queue wait time, and 401/403 security blocks) are persisted under Settings / Diagnostics / MCP call logs.",
-        )))
-        .child(
-            div().flex().items_center().child(
-                compact_button("mcp-open-call-logs", t("调用日志", "Call logs"))
-                    .primary()
-                    .icon(IconName::ArrowRight)
-                    .on_click(move |_, window, cx| {
-                        let _ = logs_app.update(cx, |app, cx| {
-                            app.open_diagnostics_tab(DiagnosticsTab::McpLogs, window, cx);
-                        });
-                    }),
-            ),
-        );
+        )));
 
     let mut page = stack().w_full().gap(px(12.));
     if let Some(banner) = http_error_banner {
@@ -960,10 +1070,6 @@ pub(super) fn render(
         t("客户端配置", "Client configuration"),
         config.into_any_element(),
     ))
-    .child(setting_card(
-        theme,
-        t("调用日志", "Call logs"),
-        logs.into_any_element(),
-    ))
+    .child(logs_card)
     .into_any_element()
 }

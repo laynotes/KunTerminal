@@ -2,8 +2,8 @@
 //! The stdio endpoint and its random token are independent of the session daemon
 //! and are never sent over stdio.
 use super::{
-    Broker, Call, CallContext, ClientSnapshot, Event, HttpStatus, MAX_APPROVAL_QUEUE, McpTransport,
-    ProgressSink, ProgressUpdate, Record, http, live,
+    Broker, Call, CallContext, ClientActivity, ClientSnapshot, Event, HttpStatus,
+    MAX_APPROVAL_QUEUE, McpTransport, ProgressSink, ProgressUpdate, Record, http, live,
 };
 use crate::{ConfigStore, CoreError};
 use rand::{RngCore, rngs::OsRng};
@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::{
     collections::VecDeque,
     fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::PathBuf,
     sync::{
@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     sync::{Semaphore, mpsc, oneshot},
 };
 use uuid::Uuid;
@@ -35,8 +35,140 @@ pub(super) const MAX_RESPONSE: usize = 256 * 1024;
 const HANDSHAKE: Duration = Duration::from_secs(2);
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 const CALLS_PER_MINUTE: usize = 120;
+const HTTP_ACTIVE_WINDOW: Duration = Duration::from_secs(30);
+const HTTP_STATELESS_IDLE: Duration = Duration::from_secs(3 * 60);
 const HTTP_SESSION_IDLE: Duration = Duration::from_secs(15 * 60);
 const MAX_HTTP_SESSIONS: usize = 32;
+const MAX_PRESENCE_LINE: usize = 512;
+const MAX_REVOKED_STDIO_TRACES: usize = 256;
+const PRESENCE_DISCONNECT_FRAME: &[u8] = b"{\"action\":\"disconnect\"}\n";
+
+#[derive(Serialize, Deserialize)]
+struct PresenceHello {
+    presence: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PresenceUpdate {
+    client: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PresenceControl {
+    action: String,
+}
+
+struct StdioPresenceState {
+    client_name: Option<String>,
+    sent_name: Option<String>,
+    writer: Option<TcpStream>,
+}
+
+pub(super) struct StdioIdentity {
+    pub(super) trace_id: String,
+    explicit_name: Option<String>,
+    state: Mutex<StdioPresenceState>,
+}
+
+impl StdioIdentity {
+    fn new(explicit_name: Option<String>) -> Self {
+        let resolved = explicit_name
+            .and_then(|n| crate::call_logs::sanitize_label(&n, 64))
+            .or_else(|| {
+                std::env::var("KUN_MCP_CLIENT_NAME")
+                    .ok()
+                    .and_then(|n| crate::call_logs::sanitize_label(&n, 64))
+            });
+        Self {
+            trace_id: crate::call_logs::new_mcp_trace_id(),
+            explicit_name: resolved.clone(),
+            state: Mutex::new(StdioPresenceState {
+                client_name: resolved,
+                sent_name: None,
+                writer: None,
+            }),
+        }
+    }
+
+    pub(super) fn effective_name(&self) -> Option<String> {
+        if let Some(name) = &self.explicit_name {
+            return Some(name.clone());
+        }
+        self.state.lock().ok().and_then(|g| g.client_name.clone())
+    }
+
+    pub(super) fn has_explicit_name(&self) -> bool {
+        self.explicit_name.is_some()
+    }
+
+    fn hello_bytes(&self) -> (Vec<u8>, Option<String>) {
+        let name = self.effective_name();
+        let bytes = serde_json::to_vec(&PresenceHello {
+            presence: true,
+            trace_id: Some(self.trace_id.clone()),
+            client: name.clone(),
+        })
+        .unwrap_or_default();
+        (bytes, name)
+    }
+
+    fn attach_writer(&self, mut stream: TcpStream, hello_name: Option<String>) {
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        if let Ok(mut guard) = self.state.lock() {
+            guard.sent_name = hello_name;
+            let current = self
+                .explicit_name
+                .clone()
+                .or_else(|| guard.client_name.clone());
+            if let Some(name) = current
+                && guard.sent_name.as_deref() != Some(name.as_str())
+                && let Ok(mut line) = serde_json::to_vec(&PresenceUpdate {
+                    client: name.clone(),
+                })
+            {
+                line.push(b'\n');
+                if stream.write_all(&line).is_ok() && stream.flush().is_ok() {
+                    guard.sent_name = Some(name);
+                }
+            }
+            guard.writer = Some(stream);
+        }
+    }
+
+    fn clear_writer(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.writer = None;
+            guard.sent_name = None;
+        }
+    }
+
+    pub(super) fn set_discovered_name(&self, name: String) {
+        if self.explicit_name.is_some() {
+            return;
+        }
+        let Some(clean) = crate::call_logs::sanitize_label(&name, 64) else {
+            return;
+        };
+        if let Ok(mut guard) = self.state.lock() {
+            guard.client_name = Some(clean.clone());
+            if guard.sent_name.as_deref() != Some(clean.as_str())
+                && let Some(stream) = guard.writer.as_mut()
+                && let Ok(mut line) = serde_json::to_vec(&PresenceUpdate {
+                    client: clean.clone(),
+                })
+            {
+                line.push(b'\n');
+                if stream.write_all(&line).is_ok() && stream.flush().is_ok() {
+                    guard.sent_name = Some(clean);
+                }
+            }
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Endpoint {
@@ -70,11 +202,68 @@ struct ClientEntry {
     snapshot: ClientSnapshot,
     trace_id: String,
     last_active: Instant,
+    sse_connected: bool,
+    in_flight: usize,
+    last_emitted_activity: ClientActivity,
+    last_emitted_idle_min: u64,
     disconnect: Option<oneshot::Sender<()>>,
+}
+
+impl ClientEntry {
+    fn compute_activity(&self, idle_secs: u64) -> ClientActivity {
+        match self.snapshot.transport {
+            McpTransport::Stdio => ClientActivity::Active,
+            McpTransport::Http => {
+                if self.in_flight > 0
+                    || self.sse_connected
+                    || idle_secs < HTTP_ACTIVE_WINDOW.as_secs()
+                {
+                    ClientActivity::Active
+                } else {
+                    ClientActivity::Idle
+                }
+            }
+        }
+    }
+
+    fn build_snapshot(&self, now: Instant) -> ClientSnapshot {
+        let idle_secs = now.saturating_duration_since(self.last_active).as_secs();
+        let activity = self.compute_activity(idle_secs);
+        ClientSnapshot {
+            id: self.snapshot.id.clone(),
+            name: self.snapshot.name.clone(),
+            transport: self.snapshot.transport,
+            session: self.snapshot.session.clone(),
+            status: self.snapshot.status.clone(),
+            activity,
+            idle_secs,
+            can_disconnect: true,
+            progress_pct: self.snapshot.progress_pct,
+            progress_label: self.snapshot.progress_label.clone(),
+        }
+    }
+
+    fn record_emitted(&mut self, now: Instant) {
+        let idle_secs = now.saturating_duration_since(self.last_active).as_secs();
+        self.last_emitted_activity = self.compute_activity(idle_secs);
+        self.last_emitted_idle_min = idle_secs / 60;
+    }
+}
+
+pub(super) struct CallGuard {
+    registry: Arc<ClientRegistry>,
+    id: String,
+}
+
+impl Drop for CallGuard {
+    fn drop(&mut self) {
+        self.registry.end_call(&self.id);
+    }
 }
 
 pub(super) struct ClientRegistry {
     entries: Mutex<Vec<ClientEntry>>,
+    revoked_stdio_traces: Mutex<VecDeque<String>>,
     events: async_channel::Sender<Event>,
 }
 
@@ -82,22 +271,70 @@ impl ClientRegistry {
     fn new(events: async_channel::Sender<Event>) -> Self {
         Self {
             entries: Mutex::new(Vec::new()),
+            revoked_stdio_traces: Mutex::new(VecDeque::new()),
             events,
         }
+    }
+
+    fn revoke_stdio_trace(&self, trace_id: String) {
+        if let Ok(mut revoked) = self.revoked_stdio_traces.lock() {
+            if revoked.iter().any(|t| t == &trace_id) {
+                return;
+            }
+            if revoked.len() >= MAX_REVOKED_STDIO_TRACES {
+                revoked.pop_front();
+            }
+            revoked.push_back(trace_id);
+        }
+    }
+
+    fn is_stdio_trace_revoked(&self, trace_id: &str) -> bool {
+        self.revoked_stdio_traces
+            .lock()
+            .ok()
+            .is_some_and(|revoked| revoked.iter().any(|t| t == trace_id))
+    }
+
+    fn collect_and_stamp(entries: &mut [ClientEntry]) -> Vec<ClientSnapshot> {
+        let now = Instant::now();
+        entries
+            .iter_mut()
+            .map(|r| {
+                r.record_emitted(now);
+                r.build_snapshot(now)
+            })
+            .collect()
     }
 
     fn emit(&self, snapshots: Vec<ClientSnapshot>) {
         let _ = self.events.try_send(Event::Clients(snapshots));
     }
 
+    pub(super) fn emit_current(&self) {
+        let snaps = {
+            let Ok(mut entries) = self.entries.lock() else {
+                return;
+            };
+            Self::collect_and_stamp(&mut entries)
+        };
+        self.emit(snaps);
+    }
+
     pub(super) fn snapshots(&self) -> Vec<ClientSnapshot> {
+        let now = Instant::now();
         self.entries
             .lock()
-            .map(|e| e.iter().map(|r| r.snapshot.clone()).collect())
+            .map(|e| e.iter().map(|r| r.build_snapshot(now)).collect())
             .unwrap_or_default()
     }
 
-    fn register_stdio(&self, id: String, disconnect: oneshot::Sender<()>) {
+    fn register_stdio(
+        &self,
+        id: String,
+        trace_id: String,
+        name: String,
+        disconnect: oneshot::Sender<()>,
+    ) {
         let snaps = {
             let Ok(mut entries) = self.entries.lock() else {
                 return;
@@ -105,28 +342,125 @@ impl ClientRegistry {
             entries.push(ClientEntry {
                 snapshot: ClientSnapshot {
                     id: id.clone(),
-                    name: "stdio Client".to_owned(),
+                    name,
                     transport: McpTransport::Stdio,
                     session: id,
                     status: "Connected".to_owned(),
+                    activity: ClientActivity::Active,
+                    idle_secs: 0,
+                    can_disconnect: true,
                     progress_pct: None,
                     progress_label: None,
                 },
-                trace_id: crate::call_logs::new_mcp_trace_id(),
+                trace_id,
                 last_active: Instant::now(),
+                sse_connected: false,
+                in_flight: 0,
+                last_emitted_activity: ClientActivity::Active,
+                last_emitted_idle_min: 0,
                 disconnect: Some(disconnect),
             });
-            entries.iter().map(|r| r.snapshot.clone()).collect()
+            Self::collect_and_stamp(&mut entries)
         };
         self.emit(snaps);
     }
 
-    pub(super) fn register_http(&self, id: String, name: String, trace_id: String) {
+    fn update_stdio_name(&self, id: &str, name: String) {
         let snaps = {
             let Ok(mut entries) = self.entries.lock() else {
                 return;
             };
+            let Some(entry) = entries
+                .iter_mut()
+                .find(|r| r.snapshot.id == id && r.snapshot.transport == McpTransport::Stdio)
+            else {
+                return;
+            };
+            if entry.snapshot.name == name {
+                return;
+            }
+            entry.snapshot.name = name;
+            entry.last_active = Instant::now();
+            Self::collect_and_stamp(&mut entries)
+        };
+        self.emit(snaps);
+    }
+
+    fn find_stdio_for_call(&self, trace_id: Option<&str>, client: Option<&str>) -> Option<String> {
+        let (matched_id, snaps) = {
+            let Ok(mut entries) = self.entries.lock() else {
+                return None;
+            };
+            let idx = if let Some(tid) = trace_id {
+                entries.iter().position(|r| {
+                    r.snapshot.transport == McpTransport::Stdio && r.trace_id == tid
+                })
+            } else {
+                None
+            }
+            .or_else(|| {
+                let stdio_indices: Vec<usize> = entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.snapshot.transport == McpTransport::Stdio)
+                    .map(|(i, _)| i)
+                    .collect();
+                (stdio_indices.len() == 1).then(|| stdio_indices[0])
+            })?;
+
+            let mut changed = false;
+            if let Some(name) = client
+                && entries[idx].snapshot.name == "stdio Client"
+                && name != "stdio Client"
+            {
+                entries[idx].snapshot.name = name.to_owned();
+                changed = true;
+            }
+            let id = entries[idx].snapshot.id.clone();
+            let snaps = changed.then(|| Self::collect_and_stamp(&mut entries));
+            (id, snaps)
+        };
+        if let Some(snaps) = snaps {
+            self.emit(snaps);
+        }
+        Some(matched_id)
+    }
+
+    pub(super) fn register_http(
+        &self,
+        id: String,
+        name: String,
+        trace_id: String,
+        has_live: impl Fn(&str) -> bool,
+    ) {
+        let snaps = {
+            let Ok(mut entries) = self.entries.lock() else {
+                return;
+            };
+            let now = Instant::now();
             entries.retain(|r| r.snapshot.id != id);
+            // Automatically supersede idle stateless sessions from the same named client
+            // so clients that reconnect without sending DELETE /mcp do not pile up.
+            if name != "HTTP Client" {
+                let mut remaining = Vec::with_capacity(entries.len());
+                for entry in entries.drain(..) {
+                    let idle_secs = now.saturating_duration_since(entry.last_active).as_secs();
+                    let stale_duplicate = entry.snapshot.transport == McpTransport::Http
+                        && entry.snapshot.name == name
+                        && entry.in_flight == 0
+                        && !entry.sse_connected
+                        && idle_secs >= HTTP_ACTIVE_WINDOW.as_secs()
+                        && !has_live(&entry.snapshot.id);
+                    if stale_duplicate {
+                        if let Some(tx) = entry.disconnect {
+                            let _ = tx.send(());
+                        }
+                    } else {
+                        remaining.push(entry);
+                    }
+                }
+                *entries = remaining;
+            }
             while entries
                 .iter()
                 .filter(|r| r.snapshot.transport == McpTransport::Http)
@@ -153,39 +487,69 @@ impl ClientRegistry {
                     transport: McpTransport::Http,
                     session: id,
                     status: "Connected".to_owned(),
+                    activity: ClientActivity::Active,
+                    idle_secs: 0,
+                    can_disconnect: true,
                     progress_pct: None,
                     progress_label: None,
                 },
                 trace_id,
-                last_active: Instant::now(),
+                last_active: now,
+                sse_connected: false,
+                in_flight: 0,
+                last_emitted_activity: ClientActivity::Active,
+                last_emitted_idle_min: 0,
                 disconnect: None,
             });
-            entries.iter().map(|r| r.snapshot.clone()).collect()
+            Self::collect_and_stamp(&mut entries)
         };
         self.emit(snaps);
     }
 
     pub(super) fn attach_http_stream(&self, id: &str) -> Option<oneshot::Receiver<()>> {
-        let mut entries = self.entries.lock().ok()?;
-        let entry = entries
-            .iter_mut()
-            .find(|r| r.snapshot.id == id && r.snapshot.transport == McpTransport::Http)?;
-        entry.last_active = Instant::now();
-        let (tx, rx) = oneshot::channel();
-        if let Some(old) = entry.disconnect.replace(tx) {
-            let _ = old.send(());
-        }
+        let (rx, snaps) = {
+            let mut entries = self.entries.lock().ok()?;
+            let entry = entries
+                .iter_mut()
+                .find(|r| r.snapshot.id == id && r.snapshot.transport == McpTransport::Http)?;
+            entry.last_active = Instant::now();
+            entry.sse_connected = true;
+            let (tx, rx) = oneshot::channel();
+            if let Some(old) = entry.disconnect.replace(tx) {
+                let _ = old.send(());
+            }
+            (rx, Self::collect_and_stamp(&mut entries))
+        };
+        self.emit(snaps);
         Some(rx)
     }
 
+    pub(super) fn detach_http_stream(&self, id: &str) {
+        let snaps = {
+            let Ok(mut entries) = self.entries.lock() else {
+                return;
+            };
+            let Some(entry) = entries
+                .iter_mut()
+                .find(|r| r.snapshot.id == id && r.snapshot.transport == McpTransport::Http)
+            else {
+                return;
+            };
+            if !entry.sse_connected {
+                return;
+            }
+            entry.sse_connected = false;
+            entry.last_active = Instant::now();
+            Self::collect_and_stamp(&mut entries)
+        };
+        self.emit(snaps);
+    }
+
     pub(super) fn has_http_session(&self, id: &str) -> bool {
-        self.entries
-            .lock()
-            .ok()
-            .is_some_and(|e| {
-                e.iter()
-                    .any(|r| r.snapshot.id == id && r.snapshot.transport == McpTransport::Http)
-            })
+        self.entries.lock().ok().is_some_and(|e| {
+            e.iter()
+                .any(|r| r.snapshot.id == id && r.snapshot.transport == McpTransport::Http)
+        })
     }
 
     pub(super) fn http_session_info(&self, id: &str) -> Option<(String, String)> {
@@ -204,8 +568,9 @@ impl ClientRegistry {
             let Some(entry) = entries.iter_mut().find(|r| r.snapshot.id == id) else {
                 return;
             };
+            let prev_activity = entry.last_emitted_activity;
             entry.last_active = Instant::now();
-            let mut changed = false;
+            let mut changed = prev_activity != entry.compute_activity(0);
             if let Some(n) = name
                 && entry.snapshot.name != n
             {
@@ -221,7 +586,53 @@ impl ClientRegistry {
             if !changed {
                 return;
             }
-            entries.iter().map(|r| r.snapshot.clone()).collect()
+            Self::collect_and_stamp(&mut entries)
+        };
+        self.emit(snaps);
+    }
+
+    pub(super) fn track_call(self: &Arc<Self>, id: &str, tool: &str) -> CallGuard {
+        let snaps = {
+            let Ok(mut entries) = self.entries.lock() else {
+                return CallGuard {
+                    registry: self.clone(),
+                    id: id.to_owned(),
+                };
+            };
+            if let Some(entry) = entries.iter_mut().find(|r| r.snapshot.id == id) {
+                entry.in_flight = entry.in_flight.saturating_add(1);
+                entry.last_active = Instant::now();
+                entry.snapshot.status = tool.to_owned();
+                Some(Self::collect_and_stamp(&mut entries))
+            } else {
+                None
+            }
+        };
+        if let Some(snaps) = snaps {
+            self.emit(snaps);
+        }
+        CallGuard {
+            registry: self.clone(),
+            id: id.to_owned(),
+        }
+    }
+
+    fn end_call(&self, id: &str) {
+        let snaps = {
+            let Ok(mut entries) = self.entries.lock() else {
+                return;
+            };
+            let Some(entry) = entries.iter_mut().find(|r| r.snapshot.id == id) else {
+                return;
+            };
+            entry.in_flight = entry.in_flight.saturating_sub(1);
+            entry.last_active = Instant::now();
+            if entry.in_flight == 0 {
+                entry.snapshot.progress_pct = None;
+                entry.snapshot.progress_label = None;
+                entry.snapshot.status = "Connected".to_owned();
+            }
+            Self::collect_and_stamp(&mut entries)
         };
         self.emit(snaps);
     }
@@ -246,7 +657,7 @@ impl ClientRegistry {
             if let Some(st) = status {
                 entry.snapshot.status = st;
             }
-            entries.iter().map(|r| r.snapshot.clone()).collect()
+            Self::collect_and_stamp(&mut entries)
         };
         self.emit(snaps);
     }
@@ -262,8 +673,10 @@ impl ClientRegistry {
             entry.last_active = Instant::now();
             entry.snapshot.progress_pct = None;
             entry.snapshot.progress_label = None;
-            entry.snapshot.status = "Connected".to_owned();
-            entries.iter().map(|r| r.snapshot.clone()).collect()
+            if entry.in_flight == 0 {
+                entry.snapshot.status = "Connected".to_owned();
+            }
+            Self::collect_and_stamp(&mut entries)
         };
         self.emit(snaps);
     }
@@ -278,13 +691,13 @@ impl ClientRegistry {
             if entries.len() == before {
                 return;
             }
-            entries.iter().map(|r| r.snapshot.clone()).collect()
+            Self::collect_and_stamp(&mut entries)
         };
         self.emit(snaps);
     }
 
     pub(super) fn disconnect(&self, id: &str) -> bool {
-        let (removed, snaps) = {
+        let (removed, revoked_trace, snaps) = {
             let Ok(mut entries) = self.entries.lock() else {
                 return false;
             };
@@ -295,26 +708,32 @@ impl ClientRegistry {
             let Some(entry) = found else {
                 return false;
             };
+            let revoked_trace = (entry.snapshot.transport == McpTransport::Stdio)
+                .then_some(entry.trace_id);
             if let Some(tx) = entry.disconnect {
                 let _ = tx.send(());
             }
-            (true, entries.iter().map(|r| r.snapshot.clone()).collect())
+            (true, revoked_trace, Self::collect_and_stamp(&mut entries))
         };
+        if let Some(trace_id) = revoked_trace {
+            self.revoke_stdio_trace(trace_id);
+        }
         if removed {
             self.emit(snaps);
         }
         removed
     }
 
-    pub(super) fn disconnect_all_http(&self) {
-        let snaps = {
+    pub(super) fn disconnect_all_http(&self) -> Vec<String> {
+        let (removed_ids, snaps) = {
             let Ok(mut entries) = self.entries.lock() else {
-                return;
+                return Vec::new();
             };
-            let before = entries.len();
+            let mut removed_ids = Vec::new();
             let mut remaining = Vec::with_capacity(entries.len());
             for entry in entries.drain(..) {
                 if entry.snapshot.transport == McpTransport::Http {
+                    removed_ids.push(entry.snapshot.id.clone());
                     if let Some(tx) = entry.disconnect {
                         let _ = tx.send(());
                     }
@@ -323,25 +742,29 @@ impl ClientRegistry {
                 }
             }
             *entries = remaining;
-            if entries.len() == before {
-                return;
+            if removed_ids.is_empty() {
+                return Vec::new();
             }
-            entries.iter().map(|r| r.snapshot.clone()).collect()
+            (removed_ids, Self::collect_and_stamp(&mut entries))
         };
         self.emit(snaps);
+        removed_ids
     }
 
-    fn sweep_idle_http(&self, idle: Duration) {
-        let snaps = {
+    pub(super) fn disconnect_idle_http(&self) -> Vec<String> {
+        let (removed_ids, snaps) = {
             let Ok(mut entries) = self.entries.lock() else {
-                return;
+                return Vec::new();
             };
-            let before = entries.len();
+            let now = Instant::now();
+            let mut removed_ids = Vec::new();
             let mut remaining = Vec::with_capacity(entries.len());
             for entry in entries.drain(..) {
+                let idle_secs = now.saturating_duration_since(entry.last_active).as_secs();
                 if entry.snapshot.transport == McpTransport::Http
-                    && entry.last_active.elapsed() >= idle
+                    && entry.compute_activity(idle_secs) == ClientActivity::Idle
                 {
+                    removed_ids.push(entry.snapshot.id.clone());
                     if let Some(tx) = entry.disconnect {
                         let _ = tx.send(());
                     }
@@ -350,12 +773,70 @@ impl ClientRegistry {
                 }
             }
             *entries = remaining;
-            if entries.len() == before {
-                return;
+            if removed_ids.is_empty() {
+                return Vec::new();
             }
-            entries.iter().map(|r| r.snapshot.clone()).collect()
+            (removed_ids, Self::collect_and_stamp(&mut entries))
         };
         self.emit(snaps);
+        removed_ids
+    }
+
+    pub(super) fn tick_http(
+        &self,
+        stateless_idle: Duration,
+        stateful_idle: Duration,
+        has_live: impl Fn(&str) -> bool,
+    ) -> (Vec<String>, bool) {
+        let (evicted, snaps) = {
+            let Ok(mut entries) = self.entries.lock() else {
+                return (Vec::new(), false);
+            };
+            let now = Instant::now();
+            let mut evicted = Vec::new();
+            let mut remaining = Vec::with_capacity(entries.len());
+            for entry in entries.drain(..) {
+                let limit = if has_live(&entry.snapshot.id) {
+                    stateful_idle
+                } else {
+                    stateless_idle
+                };
+                if entry.snapshot.transport == McpTransport::Http
+                    && entry.in_flight == 0
+                    && !entry.sse_connected
+                    && now.saturating_duration_since(entry.last_active) >= limit
+                {
+                    evicted.push(entry.snapshot.id.clone());
+                    if let Some(tx) = entry.disconnect {
+                        let _ = tx.send(());
+                    }
+                } else {
+                    remaining.push(entry);
+                }
+            }
+            *entries = remaining;
+
+            let mut changed = !evicted.is_empty();
+            for entry in entries.iter_mut() {
+                if entry.snapshot.transport == McpTransport::Http {
+                    let idle_secs = now.saturating_duration_since(entry.last_active).as_secs();
+                    let activity = entry.compute_activity(idle_secs);
+                    let idle_min = idle_secs / 60;
+                    if activity != entry.last_emitted_activity
+                        || (activity == ClientActivity::Idle
+                            && idle_min != entry.last_emitted_idle_min)
+                    {
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                return (Vec::new(), false);
+            }
+            (evicted, Self::collect_and_stamp(&mut entries))
+        };
+        self.emit(snaps);
+        (evicted, true)
     }
 }
 
@@ -382,7 +863,7 @@ impl Drop for Service {
 pub(super) struct Listener {
     key: [u8; 32],
     pub(super) broker: Broker,
-    pub(super) clients: ClientRegistry,
+    pub(super) clients: Arc<ClientRegistry>,
     http_status: Mutex<HttpStatus>,
     http_config: std::sync::RwLock<Arc<http::HttpConfig>>,
     calls: Mutex<VecDeque<Instant>>,
@@ -413,11 +894,36 @@ impl Service {
         Ok(token)
     }
 
-    /// Force-disconnect a connected client (HTTP session or stdio presence stream).
+    /// Force-disconnect a connected HTTP or stdio client session and close its SSH slots.
+    /// For stdio clients, this revokes its trace ID and sends a disconnect control frame
+    /// so the bridge child exits cleanly instead of reconnecting.
     pub fn disconnect_client(&self, id: &str) -> bool {
-        self.listener
-            .upgrade()
-            .is_some_and(|listener| listener.clients.disconnect(id))
+        let Some(listener) = self.listener.upgrade() else {
+            return false;
+        };
+        if !listener.clients.disconnect(id) {
+            return false;
+        }
+        {
+            let _guard = self.runtime.enter();
+            listener.broker.close_sessions_for_client(id);
+        }
+        true
+    }
+
+    /// Force-disconnect all currently idle HTTP client sessions and close their SSH slots.
+    pub fn disconnect_idle_http_clients(&self) -> usize {
+        let Some(listener) = self.listener.upgrade() else {
+            return 0;
+        };
+        let removed = listener.clients.disconnect_idle_http();
+        if !removed.is_empty() {
+            let _guard = self.runtime.enter();
+            for sid in &removed {
+                listener.broker.close_sessions_for_client(sid);
+            }
+        }
+        removed.len()
     }
 
     pub fn http_status(&self) -> HttpStatus {
@@ -490,7 +996,7 @@ impl Service {
                 action: Semaphore::new(MAX_APPROVAL_QUEUE),
                 live: live::Registry::new(limit, idle),
             },
-            clients: ClientRegistry::new(events.clone()),
+            clients: Arc::new(ClientRegistry::new(events.clone())),
             http_status: Mutex::new(HttpStatus::Disabled),
             http_config: std::sync::RwLock::new(Arc::new(http::HttpConfig {
                 enabled: false,
@@ -528,8 +1034,20 @@ impl Service {
                             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                             loop {
                                 timer.tick().await;
-                                state.broker.sweep();
-                                state.clients.sweep_idle_http(HTTP_SESSION_IDLE);
+                                let mut live_changed = state.broker.sweep();
+                                let (evicted, clients_emitted) = state.clients.tick_http(
+                                    HTTP_STATELESS_IDLE,
+                                    HTTP_SESSION_IDLE,
+                                    |sid| state.broker.has_live_sessions_for_client(sid),
+                                );
+                                for sid in evicted {
+                                    if state.broker.close_sessions_for_client(&sid) > 0 {
+                                        live_changed = true;
+                                    }
+                                }
+                                if live_changed && !clients_emitted {
+                                    state.clients.emit_current();
+                                }
                             }
                         } => (),
                     }
@@ -641,7 +1159,7 @@ impl Listener {
         transport: McpTransport,
         raw_trace_id: Option<String>,
         raw_client: Option<String>,
-        _client_id: Option<&str>,
+        client_id: Option<&str>,
         progress: Option<ProgressSink>,
     ) -> Result<Value, &'static str> {
         let trace_id = raw_trace_id.as_deref().and_then(crate::call_logs::sanitize_id);
@@ -651,10 +1169,12 @@ impl Listener {
         let mut server = None;
         let mut detail = None;
         let mut ctx = CallContext::new(client.clone(), transport, progress);
+        ctx.session_id = client_id.map(str::to_owned);
         let started = Instant::now();
         let result = if self.rate_limited() {
             Err("RATE_LIMITED")
         } else {
+            let _call_guard = client_id.map(|id| self.clients.track_call(id, call.name()));
             self.broker
                 .invoke(call, &mut ctx, &mut server, &mut detail)
                 .await
@@ -784,14 +1304,80 @@ impl Listener {
             Ok::<_, io::Error>(buf)
         })
         .await??;
-        if request.is_empty() {
+        let presence_hello = if request.is_empty() {
+            Some(PresenceHello {
+                presence: true,
+                trace_id: None,
+                client: None,
+            })
+        } else {
+            serde_json::from_slice::<PresenceHello>(&request)
+                .ok()
+                .filter(|h| h.presence)
+        };
+        if let Some(hello) = presence_hello {
             // One presence stream per stdio process. Closing it grants nothing.
             let id = format!("stdio_{}", &Uuid::new_v4().simple().to_string()[..8]);
-            let (tx, rx) = oneshot::channel();
-            self.clients.register_stdio(id.clone(), tx);
-            tokio::select! {
-                _ = stream.read_u8() => (),
-                _ = rx => (),
+            let explicit_trace_id = hello
+                .trace_id
+                .as_deref()
+                .and_then(crate::call_logs::sanitize_id);
+            if explicit_trace_id
+                .as_deref()
+                .is_some_and(|tid| self.clients.is_stdio_trace_revoked(tid))
+            {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    stream.write_all(PRESENCE_DISCONNECT_FRAME),
+                )
+                .await;
+                let _ = stream.shutdown().await;
+                return Ok(());
+            }
+            let trace_id = explicit_trace_id.unwrap_or_else(crate::call_logs::new_mcp_trace_id);
+            let name = hello
+                .client
+                .as_deref()
+                .and_then(|n| crate::call_logs::sanitize_label(n, 64))
+                .unwrap_or_else(|| "stdio Client".to_owned());
+            let (tx, mut rx) = oneshot::channel();
+            self.clients.register_stdio(id.clone(), trace_id, name, tx);
+            let (rd, mut wr) = stream.into_split();
+            let mut reader = BufReader::new(rd);
+            let mut line = Vec::new();
+            let mut revoked = false;
+            loop {
+                line.clear();
+                let mut limited = (&mut reader).take(MAX_PRESENCE_LINE as u64);
+                tokio::select! {
+                    res = limited.read_until(b'\n', &mut line) => {
+                        match res {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                if !line.ends_with(b"\n") {
+                                    break;
+                                }
+                                if let Ok(update) = serde_json::from_slice::<PresenceUpdate>(&line)
+                                    && let Some(clean) = crate::call_logs::sanitize_label(&update.client, 64)
+                                {
+                                    self.clients.update_stdio_name(&id, clean);
+                                }
+                            }
+                        }
+                    }
+                    res = &mut rx => {
+                        revoked = res.is_ok();
+                        break;
+                    }
+                }
+            }
+            if revoked {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    wr.write_all(PRESENCE_DISCONNECT_FRAME),
+                )
+                .await;
+                let _ = wr.shutdown().await;
             }
             self.clients.unregister(&id);
             return Ok(());
@@ -819,9 +1405,26 @@ impl Listener {
             .map(|s| s.settings.mcp_enabled && s.settings.mcp_stdio_enabled)
             .unwrap_or(false);
 
+        let stdio_id = self
+            .clients
+            .find_stdio_for_call(trace_id.as_deref(), client.as_deref());
+        let tool_name = call.name();
         let (prog_tx, prog_rx) = mpsc::unbounded_channel::<ProgressUpdate>();
         let progress_sink: Option<ProgressSink> = wants_progress.then(|| {
+            let clients_p = self.clients.clone();
+            let sid_p = stdio_id.clone();
             Arc::new(move |update: ProgressUpdate| {
+                if let Some(sid) = sid_p.as_deref() {
+                    let pct = update.total.and_then(|t| {
+                        (t > 0).then(|| ((update.progress.saturating_mul(100)) / t).min(100) as u8)
+                    });
+                    clients_p.set_progress(
+                        sid,
+                        pct,
+                        Some(format!("{tool_name} · {}", update.message)),
+                        Some(format!("{tool_name} · {}", update.message)),
+                    );
+                }
                 let _ = prog_tx.send(update);
             }) as ProgressSink
         });
@@ -829,6 +1432,7 @@ impl Listener {
         let mut server = None;
         let mut detail = None;
         let mut ctx = CallContext::new(client.clone(), McpTransport::Stdio, progress_sink);
+        ctx.session_id = stdio_id.clone();
         let started = Instant::now();
         let (mut rd, wr) = stream.into_split();
 
@@ -862,9 +1466,17 @@ impl Listener {
 
         let result = if !stdio_enabled {
             Err("MCP_DISABLED")
+        } else if trace_id
+            .as_deref()
+            .is_some_and(|tid| self.clients.is_stdio_trace_revoked(tid))
+        {
+            Err("SESSION_REVOKED")
         } else if self.rate_limited() {
             Err("RATE_LIMITED")
         } else {
+            let _call_guard = stdio_id
+                .as_deref()
+                .map(|id| self.clients.track_call(id, tool_name));
             // A disconnected/cancelled child must not leave a live prompt or
             // dispatch a command later on. An already sent action may still run.
             tokio::select! {
@@ -1029,21 +1641,56 @@ fn drain_ipc_frames(
     Ok(None)
 }
 
+fn wait_presence_stream(stream: TcpStream) -> bool {
+    let mut reader = io::BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut reader)
+            .take(MAX_PRESENCE_LINE as u64)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) | Err(_) => return false,
+            Ok(_) => {
+                if serde_json::from_slice::<PresenceControl>(&line)
+                    .is_ok_and(|ctrl| ctrl.action == "disconnect")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+}
+
 pub fn serve_stdio() -> io::Result<()> {
+    serve_stdio_with_client(None)
+}
+
+pub fn serve_stdio_with_client(client_name: Option<String>) -> io::Result<()> {
     // This process exits with stdin. Reconnect presence if the desktop starts
     // after the MCP client or the user toggles the service.
+    let identity = Arc::new(StdioIdentity::new(client_name));
+    let presence_id = identity.clone();
     thread::Builder::new()
         .name("mcp-presence".into())
-        .spawn(|| {
+        .spawn(move || {
             let config = ConfigStore::default_store();
             loop {
-                if let Ok(mut stream) = open(&config, &[]) {
-                    let _ = stream.read(&mut [0]);
+                let (hello, hello_name) = presence_id.hello_bytes();
+                if let Ok(stream) = open(&config, &hello) {
+                    if let Ok(cloned) = stream.try_clone() {
+                        presence_id.attach_writer(cloned, hello_name);
+                    }
+                    let disconnected = wait_presence_stream(stream);
+                    presence_id.clear_writer();
+                    if disconnected {
+                        std::process::exit(0);
+                    }
                 }
                 thread::sleep(Duration::from_secs(2));
             }
         })?;
-    super::protocol::serve_stdio()
+    super::protocol::serve_stdio_with_identity(identity)
 }
 
 #[cfg(test)]

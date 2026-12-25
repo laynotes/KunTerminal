@@ -696,3 +696,355 @@ async fn streamable_http_enforces_token_origin_host_and_session_lifecycle() {
     assert!(entries.iter().any(|e| e.raw_status.as_deref() == Some("HTTP_401_TOKEN")));
     assert!(entries.iter().any(|e| e.raw_status.as_deref() == Some("HTTP_403_ORIGIN")));
 }
+
+#[tokio::test]
+async fn http_custom_client_name_and_disconnect() {
+    use http_body_util::Full;
+    use hyper::{Method, Request, StatusCode, body::Bytes, header};
+    use hyper_util::{client::legacy::Client, rt::TokioExecutor};
+
+    let (_dir, store) = sample();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    store
+        .save_preferences(
+            &kun_proto::Settings {
+                mcp_enabled: true,
+                mcp_http_enabled: true,
+                mcp_http_bind: "127.0.0.1".into(),
+                mcp_http_port: port,
+                mcp_http_origin_strict: true,
+                mcp_http_allowed_origins: Vec::new(),
+                mcp_progress_enabled: true,
+                ..Default::default()
+            },
+            &[
+                "mcpEnabled",
+                "mcpHttpEnabled",
+                "mcpHttpBind",
+                "mcpHttpPort",
+                "mcpHttpOriginStrict",
+                "mcpHttpAllowedOrigins",
+                "mcpProgressEnabled",
+            ],
+        )
+        .unwrap();
+
+    let token = store.load_or_create_mcp_http_token().unwrap();
+    let (service, events) = Service::start(store).unwrap();
+    loop {
+        if matches!(next(&events).await, Event::HttpStatus(HttpStatus::Listening { .. })) {
+            break;
+        }
+    }
+
+    let client = Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
+    let url_query = format!(
+        "http://127.0.0.1:{port}/mcp?client=Codex%20%E7%94%9F%E4%BA%A7%E5%B7%A1%E6%A3%80"
+    );
+    let init_body = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"FallbackName"}}}"#;
+
+    // 1. Query param overrides clientInfo.name with decoded UTF-8.
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&url_query)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from_static(init_body)))
+        .unwrap();
+    let resp = client.request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let sid_q = resp
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    // 2. X-Kun-Client-Name header takes priority over query param and clientInfo.name.
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&url_query)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-kun-client-name", "HeaderClient")
+        .body(Full::new(Bytes::from_static(init_body)))
+        .unwrap();
+    let resp = client.request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let sid_h = resp
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    let snaps = service.clients_snapshot();
+    assert_eq!(snaps.len(), 2);
+    let q_snap = snaps.iter().find(|c| c.id == sid_q).unwrap();
+    assert_eq!(q_snap.name, "Codex 生产巡检");
+    assert_eq!(q_snap.activity, ClientActivity::Active);
+    assert!(q_snap.can_disconnect);
+
+    let h_snap = snaps.iter().find(|c| c.id == sid_h).unwrap();
+    assert_eq!(h_snap.name, "HeaderClient");
+    assert_eq!(h_snap.activity, ClientActivity::Active);
+    assert!(h_snap.can_disconnect);
+
+    // 3. Disconnecting HTTP session succeeds and invalidates subsequent calls.
+    assert!(service.disconnect_client(&sid_q));
+    assert_eq!(service.clients_snapshot().len(), 1);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://127.0.0.1:{port}/mcp"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("mcp-session-id", &sid_q)
+        .body(Full::new(Bytes::from_static(
+            br#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+        )))
+        .unwrap();
+    assert_eq!(client.request(req).await.unwrap().status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn stdio_presence_identity_update_and_disconnect_revokes_trace() {
+    let (_dir, store) = sample();
+    let (service, events) = Service::start(store.clone()).unwrap();
+
+    let hello = serde_json::to_vec(&PresenceHello {
+        presence: true,
+        trace_id: Some("S-TESTSTDIO".to_owned()),
+        client: None,
+    })
+    .unwrap();
+    let mut stream = open(&store, &hello).unwrap();
+    let Event::Clients(list) = next(&events).await else {
+        panic!("expected Event::Clients");
+    };
+    assert_eq!(list.len(), 1);
+    let stdio_id = list[0].id.clone();
+    assert_eq!(list[0].name, "stdio Client");
+    assert_eq!(list[0].activity, ClientActivity::Active);
+    assert!(list[0].can_disconnect);
+
+    // Send real client name discovered on initialize.
+    let mut update = serde_json::to_vec(&PresenceUpdate {
+        client: "Codex CLI".to_owned(),
+    })
+    .unwrap();
+    update.push(b'\n');
+    stream.write_all(&update).unwrap();
+    stream.flush().unwrap();
+
+    let Event::Clients(updated) = next(&events).await else {
+        panic!("expected updated Event::Clients");
+    };
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].id, stdio_id);
+    assert_eq!(updated[0].name, "Codex CLI");
+
+    // Disconnecting a stdio client removes it, sends a disconnect control frame,
+    // and revokes its trace_id against reconnects and future tool calls.
+    assert!(service.disconnect_client(&stdio_id));
+    let Event::Clients(empty) = next(&events).await else {
+        panic!("expected empty Event::Clients");
+    };
+    assert!(empty.is_empty());
+    assert!(wait_presence_stream(stream));
+
+    // Reconnecting with the revoked trace_id gets an immediate disconnect frame and is not registered.
+    let reconnect = open(&store, &hello).unwrap();
+    assert!(wait_presence_stream(reconnect));
+    assert!(service.clients_snapshot().is_empty());
+
+    // Subsequent tool calls carrying the revoked trace_id fail closed with SESSION_REVOKED.
+    let call_err = request_with_context(
+        &store,
+        Call::ListServers,
+        Some("S-TESTSTDIO".to_owned()),
+        Some("Codex CLI".to_owned()),
+        &AtomicBool::new(false),
+        None,
+    );
+    assert_eq!(call_err, Err("SESSION_REVOKED".to_owned()));
+    assert!(matches!(
+        next(&events).await,
+        Event::Record(record) if record.status == "SESSION_REVOKED"
+    ));
+
+    // A fresh stdio process with a new trace_id can still connect normally.
+    let fresh_hello = serde_json::to_vec(&PresenceHello {
+        presence: true,
+        trace_id: Some("S-FRESH1234".to_owned()),
+        client: Some("Codex CLI".to_owned()),
+    })
+    .unwrap();
+    let fresh_stream = open(&store, &fresh_hello).unwrap();
+    let Event::Clients(rejoined) = next(&events).await else {
+        panic!("expected rejoined Event::Clients");
+    };
+    assert_eq!(rejoined.len(), 1);
+    assert_eq!(rejoined[0].name, "Codex CLI");
+    drop(fresh_stream);
+}
+
+#[test]
+fn http_tick_transitions_active_to_idle_and_evicts() {
+    let (tx, rx) = async_channel::bounded(16);
+    let registry = ClientRegistry::new(tx);
+    registry.register_http(
+        "http_stateless".to_owned(),
+        "Codex".to_owned(),
+        "S-1".to_owned(),
+        |_| false,
+    );
+    let first = rx.try_recv().unwrap();
+    assert!(matches!(first, Event::Clients(list) if list[0].activity == ClientActivity::Active));
+
+    registry.register_http(
+        "http_stateful".to_owned(),
+        "Workbuddy".to_owned(),
+        "S-2".to_owned(),
+        |_| false,
+    );
+    let _ = rx.try_recv().unwrap();
+
+    // Backdate past HTTP_ACTIVE_WINDOW -> transitions Active -> Idle.
+    {
+        let mut entries = registry.entries.lock().unwrap();
+        for entry in entries.iter_mut() {
+            entry.last_active = Instant::now() - Duration::from_secs(65);
+        }
+    }
+    let (evicted, emitted) = registry.tick_http(
+        HTTP_STATELESS_IDLE,
+        HTTP_SESSION_IDLE,
+        |id| id == "http_stateful",
+    );
+    assert!(evicted.is_empty());
+    assert!(emitted);
+    let Event::Clients(idle_list) = rx.try_recv().unwrap() else {
+        panic!("expected idle Event::Clients");
+    };
+    assert_eq!(idle_list.len(), 2);
+    assert!(idle_list.iter().all(|c| c.activity == ClientActivity::Idle && c.idle_secs >= 65));
+
+    // Backdate past stateless idle (3m) but below stateful idle (15m):
+    // stateless session is evicted, stateful session holding SSH slots stays.
+    {
+        let mut entries = registry.entries.lock().unwrap();
+        for entry in entries.iter_mut() {
+            entry.last_active = Instant::now() - Duration::from_secs(4 * 60);
+        }
+    }
+    let (evicted, emitted) = registry.tick_http(
+        HTTP_STATELESS_IDLE,
+        HTTP_SESSION_IDLE,
+        |id| id == "http_stateful",
+    );
+    assert_eq!(evicted, vec!["http_stateless".to_owned()]);
+    assert!(emitted);
+    let Event::Clients(after) = rx.try_recv().unwrap() else {
+        panic!("expected evicted Event::Clients");
+    };
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, "http_stateful");
+
+    // Backdate past stateful session idle limit (15m) -> evicts remaining session.
+    {
+        let mut entries = registry.entries.lock().unwrap();
+        entries[0].last_active = Instant::now() - Duration::from_secs(16 * 60);
+    }
+    let (evicted, emitted) = registry.tick_http(
+        HTTP_STATELESS_IDLE,
+        HTTP_SESSION_IDLE,
+        |id| id == "http_stateful",
+    );
+    assert_eq!(evicted, vec!["http_stateful".to_owned()]);
+    assert!(emitted);
+    let Event::Clients(empty) = rx.try_recv().unwrap() else {
+        panic!("expected empty Event::Clients");
+    };
+    assert!(empty.is_empty());
+}
+
+#[test]
+fn http_reinitialize_supersedes_same_client_idle_stateless_and_manual_clear_idle() {
+    let (tx, rx) = async_channel::bounded(16);
+    let registry = ClientRegistry::new(tx);
+    registry.register_http(
+        "http_old_idle".to_owned(),
+        "Workbuddy".to_owned(),
+        "S-1".to_owned(),
+        |_| false,
+    );
+    registry.register_http(
+        "http_old_active".to_owned(),
+        "Workbuddy".to_owned(),
+        "S-2".to_owned(),
+        |_| false,
+    );
+    registry.register_http(
+        "http_other_idle".to_owned(),
+        "DeepseekHarness".to_owned(),
+        "S-3".to_owned(),
+        |_| false,
+    );
+    {
+        let mut entries = registry.entries.lock().unwrap();
+        entries[0].last_active = Instant::now() - Duration::from_secs(60);
+        entries[2].last_active = Instant::now() - Duration::from_secs(60);
+    }
+    while rx.try_recv().is_ok() {}
+
+    // New initialize from Workbuddy supersedes only its own idle stateless session.
+    registry.register_http(
+        "http_new".to_owned(),
+        "Workbuddy".to_owned(),
+        "S-4".to_owned(),
+        |_| false,
+    );
+    let snaps = registry.snapshots();
+    let ids: Vec<&str> = snaps.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["http_old_active", "http_other_idle", "http_new"]);
+
+    // Manual disconnect_idle_http clears only idle HTTP sessions.
+    let removed = registry.disconnect_idle_http();
+    assert_eq!(removed, vec!["http_other_idle".to_owned()]);
+    let remaining: Vec<String> = registry.snapshots().into_iter().map(|c| c.id).collect();
+    assert_eq!(remaining, ["http_old_active", "http_new"]);
+}
+
+#[tokio::test]
+async fn stdio_identity_flushes_name_discovered_before_writer_attach() {
+    let (_dir, store) = sample();
+    let (_service, events) = Service::start(store.clone()).unwrap();
+
+    let identity = StdioIdentity::new(None);
+    let (hello, hello_name) = identity.hello_bytes();
+    assert!(hello_name.is_none());
+
+    // Simulate initialize discovering clientInfo.name while open() is in flight.
+    identity.set_discovered_name("Antigravity".to_owned());
+    let stream = open(&store, &hello).unwrap();
+    let Event::Clients(initial) = next(&events).await else {
+        panic!("expected initial Event::Clients");
+    };
+    assert_eq!(initial[0].name, "stdio Client");
+
+    // Attaching the writer must immediately flush the discovered name.
+    identity.attach_writer(stream.try_clone().unwrap(), hello_name);
+    let Event::Clients(updated) = next(&events).await else {
+        panic!("expected updated Event::Clients");
+    };
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].name, "Antigravity");
+
+    identity.clear_writer();
+    drop(stream);
+}

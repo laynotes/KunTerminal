@@ -30,6 +30,7 @@ pub(super) struct Connection {
     server_id: String,
     server_name: String,
     grant: Grant,
+    owner_session_id: Option<String>,
     terminal: Option<AsyncMutex<Terminal>>,
     valid: AtomicBool,
     _slot: OwnedSemaphorePermit,
@@ -136,13 +137,15 @@ impl Registry {
 impl Broker {
     /// Called after access changes and periodically, even when the client has
     /// disappeared. One snapshot per sweep, and no disk access when idle.
-    pub(super) fn sweep(&self) {
+    /// Returns `true` if any live session was evicted.
+    pub(super) fn sweep(&self) -> bool {
         let Ok(mut entries) = self.live.entries.lock() else {
-            return;
+            return false;
         };
         if entries.is_empty() {
-            return;
+            return false;
         }
+        let before = entries.len();
         let snapshot = self.snapshot().ok();
         entries.retain(|_, entry| {
             let handle = &entry.handle;
@@ -156,8 +159,34 @@ impl Broker {
             }
             keep
         });
+        entries.len() < before
     }
 
+    pub(super) fn has_live_sessions_for_client(&self, session_id: &str) -> bool {
+        let Ok(entries) = self.live.entries.lock() else {
+            return false;
+        };
+        entries.values().any(|entry| {
+            entry.handle.owner_session_id.as_deref() == Some(session_id) && entry.handle.active()
+        })
+    }
+
+    pub(super) fn close_sessions_for_client(&self, session_id: &str) -> usize {
+        let Ok(mut entries) = self.live.entries.lock() else {
+            return 0;
+        };
+        let before = entries.len();
+        entries.retain(|_, entry| {
+            let owned = entry.handle.owner_session_id.as_deref() == Some(session_id);
+            if owned {
+                entry.handle.invalidate();
+            }
+            !owned
+        });
+        before.saturating_sub(entries.len())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn open_live(
         &self,
         server_id: &str,
@@ -166,6 +195,7 @@ impl Broker {
         route: SavedSshRoute,
         terminal: bool,
         switch_user: Option<(crate::switch_user::SwitchPlan, Option<String>)>,
+        owner_session_id: Option<String>,
     ) -> Result<Value> {
         // Reserve before dialing so parallel opens cannot overrun the limit.
         let slot = self
@@ -231,6 +261,7 @@ impl Broker {
             server_id: server_id.to_owned(),
             server_name,
             grant,
+            owner_session_id,
             terminal: channel,
             valid: AtomicBool::new(true),
             _slot: slot,

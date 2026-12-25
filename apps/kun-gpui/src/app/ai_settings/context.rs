@@ -121,7 +121,62 @@ impl ContextUi {
 }
 
 pub(super) fn parse_window(text: &str) -> Result<u64, String> {
-    parse_limit(text, Settings::WINDOW)
+    let range = Settings::WINDOW;
+    let err = || {
+        format!(
+            "{} {}–{}",
+            tr("请输入范围内的整数"),
+            range.start(),
+            range.end()
+        )
+    };
+    let trimmed: String = text
+        .trim()
+        .chars()
+        .filter(|&c| c != ',' && c != '_')
+        .collect();
+    if trimmed.is_empty() {
+        return Err(err());
+    }
+    let parsed = if let Some(rest) = trimmed.strip_suffix(['k', 'K']) {
+        parse_scaled(rest, 1_000.0).ok_or_else(err)?
+    } else if let Some(rest) = trimmed.strip_suffix(['m', 'M']) {
+        parse_scaled(rest, 1_000_000.0).ok_or_else(err)?
+    } else {
+        trimmed.parse::<u64>().map_err(|_| err())?
+    };
+    if range.contains(&parsed) {
+        Ok(parsed)
+    } else {
+        Err(err())
+    }
+}
+
+fn parse_scaled(raw: &str, scale: f64) -> Option<u64> {
+    if raw.is_empty() || raw.starts_with(['+', '-']) {
+        return None;
+    }
+    let value = raw.parse::<f64>().ok()?;
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let scaled = (value * scale).round();
+    if !scaled.is_finite() || scaled < 0.0 || scaled > u64::MAX as f64 {
+        return None;
+    }
+    Some(scaled as u64)
+}
+
+pub(super) fn format_window_compact(tokens: u64) -> String {
+    if tokens.is_multiple_of(1_000_000) {
+        format!("{}M", tokens / 1_000_000)
+    } else if tokens >= 1_000_000 && tokens.is_multiple_of(100_000) {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    } else if tokens.is_multiple_of(1_000) {
+        format!("{}K", tokens / 1_000)
+    } else {
+        tokens.to_string()
+    }
 }
 
 fn parse_limit(text: &str, range: std::ops::RangeInclusive<u64>) -> Result<u64, String> {
@@ -578,4 +633,27 @@ pub(super) fn render(
         .overflow_y_scrollbar()
         .id("ai-context-settings-scroll")
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_window_compact, parse_window};
+
+    #[test]
+    fn parse_window_supports_integers_and_km_suffixes() {
+        assert_eq!(parse_window("64k").unwrap(), 64_000);
+        assert_eq!(parse_window("128K").unwrap(), 128_000);
+        assert_eq!(parse_window("1M").unwrap(), 1_000_000);
+        assert_eq!(parse_window("1.5m").unwrap(), 1_500_000);
+        assert_eq!(parse_window("128,000").unwrap(), 128_000);
+        assert_eq!(parse_window("64000").unwrap(), 64_000);
+        assert!(parse_window("-1").is_err());
+        assert!(parse_window("0").is_err());
+        assert!(parse_window("20M").is_err());
+        assert!(parse_window("").is_err());
+        assert_eq!(format_window_compact(64_000), "64K");
+        assert_eq!(format_window_compact(1_000_000), "1M");
+        assert_eq!(format_window_compact(1_500_000), "1.5M");
+        assert_eq!(format_window_compact(65_536), "65536");
+    }
 }

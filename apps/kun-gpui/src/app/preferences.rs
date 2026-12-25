@@ -56,6 +56,7 @@ pub(crate) struct PreferenceInputs {
     pub frequency_min: Entity<InputState>,
     pub mcp_http_port: Entity<InputState>,
     pub mcp_http_origin: Entity<InputState>,
+    pub mcp_cfg_client_name: Entity<InputState>,
     frequency_autosave: Option<Task<()>>,
     connection_autosave: Option<Task<()>>,
     pub connection_error: Option<&'static str>,
@@ -229,6 +230,25 @@ impl PreferenceInputs {
             }
         })
         .detach();
+        let mcp_cfg_client_name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::app::mcp::t(
+                    "例如 Codex / Claude Code（留空自动识别）",
+                    "e.g. Codex / Claude Code (auto if empty)",
+                ))
+                .validate(|text, _| text.chars().count() <= 48 && !text.chars().any(char::is_control))
+        });
+        cx.subscribe_in(
+            &mcp_cfg_client_name,
+            window,
+            |app, input, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = input.read(cx).value().to_string();
+                    app.set_mcp_cfg_client_name(value, cx);
+                }
+            },
+        )
+        .detach();
         Self {
             diagnostics: super::diagnostics::Center::new(settings, window, cx),
             shortcuts: super::shortcuts::ShortcutsUi::new(cx),
@@ -240,6 +260,7 @@ impl PreferenceInputs {
             frequency_min,
             mcp_http_port,
             mcp_http_origin,
+            mcp_cfg_client_name,
             frequency_autosave: None,
             connection_autosave: None,
             connection_error: None,

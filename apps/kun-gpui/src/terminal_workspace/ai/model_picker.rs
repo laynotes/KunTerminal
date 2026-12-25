@@ -18,7 +18,7 @@ use crate::brand::Brand;
 use crate::i18n::tr;
 use crate::theme::KunTheme;
 use crate::views::controls::{
-    Button, brand_icon, enter_popover_above, icon_button, small_icon_button,
+    Button, enter_popover_above, icon_button, provider_mark, small_icon_button,
 };
 
 use super::AiPanel;
@@ -382,7 +382,7 @@ impl ModelPicker {
         drawer_width: f32,
         cx: &mut Context<AiPanel>,
     ) -> AnyElement {
-        let (label, effort_badge, brand, saving, tooltip) = {
+        let (label, effort_badge, brand, provider_name, saving, tooltip) = {
             let catalog = cx.global::<AiProviders>();
             let effort = normalize_reasoning_effort(&catalog.current.reasoning_effort)
                 .filter(|_| catalog.supports_effort())
@@ -391,6 +391,7 @@ impl ModelPicker {
                 catalog.label(),
                 effort,
                 catalog.active_brand(),
+                catalog.active_provider_name(),
                 catalog.saving,
                 trigger_tooltip(catalog),
             )
@@ -417,7 +418,12 @@ impl ModelPicker {
                 .max_w(px((drawer_width - 216.0).clamp(88.0, 210.0)))
                 .gap(px(5.0))
                 .when(!saving, |el| {
-                    el.child(brand_icon(brand, px(14.0), theme).flex_shrink_0())
+                    let size = if brand == Brand::Custom {
+                        px(16.0)
+                    } else {
+                        px(14.0)
+                    };
+                    el.child(provider_mark(brand, &provider_name, size, theme))
                 })
                 .child(div().min_w_0().truncate().child(label))
                 .when_some(effort_badge, |el, eff| {
@@ -597,10 +603,16 @@ impl ModelPicker {
                                         .items_center()
                                         .gap(px(6.0))
                                         .min_w_0()
-                                        .child(
-                                            brand_icon(provider.brand, px(14.0), theme)
-                                                .flex_shrink_0(),
-                                        )
+                                        .child(provider_mark(
+                                            provider.brand,
+                                            &provider.name,
+                                            if provider.brand == Brand::Custom {
+                                                px(16.0)
+                                            } else {
+                                                px(14.0)
+                                            },
+                                            theme,
+                                        ))
                                         .child(
                                             div()
                                                 .truncate()
@@ -759,7 +771,16 @@ impl ModelPicker {
                                 .px(px(8.0))
                                 .pt(px(6.0))
                                 .pb(px(2.0))
-                                .child(brand_icon(provider.brand, px(12.0), theme))
+                                .child(provider_mark(
+                                    provider.brand,
+                                    &provider.name,
+                                    if provider.brand == Brand::Custom {
+                                        px(14.0)
+                                    } else {
+                                        px(12.0)
+                                    },
+                                    theme,
+                                ))
                                 .child(
                                     div()
                                         .text_xs()
@@ -1127,7 +1148,16 @@ fn render_rail_item(
         "API"
     };
     let tooltip = format!("{} · {kind_label}", provider.name);
-    let icon = brand_icon(provider.brand, px(18.0), theme);
+    let icon = provider_mark(
+        provider.brand,
+        &provider.name,
+        if provider.brand == Brand::Custom {
+            px(20.0)
+        } else {
+            px(18.0)
+        },
+        theme,
+    );
     div()
         .relative()
         .w_full()

@@ -158,6 +158,9 @@ impl Brand {
         models: &[String],
     ) -> Self {
         let kind_norm = kind.trim().to_ascii_lowercase();
+        if kind_norm == "custom" {
+            return Self::Custom;
+        }
         let kind_brand = Self::from_kind(&kind_norm);
         if !matches!(kind_brand, Self::Custom | Self::OpenAi) {
             return kind_brand;
@@ -296,6 +299,24 @@ mod tests {
                 "My Proxy",
                 "https://proxy.example.com/v1",
                 &["llama-3.3-70b".into()],
+            ),
+            Brand::Custom
+        );
+        assert_eq!(
+            Brand::from_api_provider(
+                "custom",
+                "workbuddy",
+                "http://127.0.0.1:18888/v1",
+                &["deepseek-v4.1-flash".into(), "kimi-k3.2-flash".into()],
+            ),
+            Brand::Custom
+        );
+        assert_eq!(
+            Brand::from_api_provider(
+                "custom",
+                "DeepSeek Proxy",
+                "https://api.deepseek.com",
+                &["deepseek-chat".into()],
             ),
             Brand::Custom
         );

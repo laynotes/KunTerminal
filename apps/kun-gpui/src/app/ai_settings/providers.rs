@@ -538,6 +538,16 @@ impl AiProviders {
         tr("未检测到本地 CLI").into()
     }
 
+    pub(crate) fn active_provider_name(&self) -> String {
+        if self.using_openai() {
+            return self
+                .active_api()
+                .map(|provider| provider.name.trim().to_owned())
+                .unwrap_or_default();
+        }
+        String::new()
+    }
+
     pub(crate) fn active_brand(&self) -> Brand {
         if self.using_openai() {
             return self

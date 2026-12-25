@@ -350,3 +350,87 @@ async fn conflicting_or_malformed_fragments_reject_the_entire_batch() {
         json!({"choices":[{"message":{"content":"incomplete"},"finish_reason":"tool_calls"}]});
     assert!(decode(missing.to_string()).await.is_err());
 }
+
+#[tokio::test]
+async fn accepts_compatible_gateway_finish_reasons_and_usage_eof() {
+    for reason in ["STOP", "end_turn", "eos", "completed"] {
+        let body = format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"content":"hello"},"finish_reason":reason}]})
+        );
+        let reply = decode(body).await.unwrap();
+        assert_eq!(reply.text, "hello", "reason={reason}");
+    }
+
+    // Intermediate string "null" finish_reason followed by "stop"
+    let null_then_stop = format!(
+        "data: {}\n\ndata: {}\n\n",
+        json!({"choices":[{"delta":{"content":"hi "},"finish_reason":"null"}]}),
+        json!({"choices":[{"delta":{"content":"there"},"finish_reason":"stop"}]})
+    );
+    assert_eq!(decode(null_then_stop).await.unwrap().text, "hi there");
+
+    // Non-standard length / safety labels
+    let max_tokens = format!(
+        "data: {}\n\n",
+        json!({"choices":[{"delta":{"content":"cut"},"finish_reason":"max_tokens"}]})
+    );
+    assert!(
+        decode(max_tokens)
+            .await
+            .unwrap_err()
+            .to_string()
+            .ends_with(LENGTH)
+    );
+    let safety = format!(
+        "data: {}\n\n",
+        json!({"choices":[{"delta":{},"finish_reason":"SAFETY"}]})
+    );
+    assert!(
+        decode(safety)
+            .await
+            .unwrap_err()
+            .to_string()
+            .ends_with(FILTERED)
+    );
+
+    // Lowercase [done]
+    let lower_done = format!("{}data: [done]\n\n", delta(json!({"content":"ok"})));
+    assert_eq!(decode(lower_done).await.unwrap().text, "ok");
+
+    // Text-only stream ending with standalone trailing usage chunk and clean EOF succeeds
+    let usage_eof = format!(
+        "{}data: {}\n\n",
+        delta(json!({"content":"I am Kimi."})),
+        json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}})
+    );
+    let reply = decode(usage_eof).await.unwrap();
+    assert_eq!(reply.text, "I am Kimi.");
+    assert_eq!(reply.usage.unwrap().total_tokens, 14);
+
+    // Inline usage attached to a content delta without [DONE], finish_reason, or trailing usage still fails
+    let inline_usage_eof = format!(
+        "data: {}\n\n",
+        json!({
+            "choices": [{"delta": {"content": "需要我继"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}
+        })
+    );
+    assert!(
+        decode(inline_usage_eof)
+            .await
+            .unwrap_err()
+            .to_string()
+            .ends_with(INCOMPLETE)
+    );
+
+    // True mid-sentence truncation (no finish_reason, no [DONE], no usage) still fails
+    let truncated = delta(json!({"content":"需要我继"}));
+    assert!(
+        decode(truncated)
+            .await
+            .unwrap_err()
+            .to_string()
+            .ends_with(INCOMPLETE)
+    );
+}

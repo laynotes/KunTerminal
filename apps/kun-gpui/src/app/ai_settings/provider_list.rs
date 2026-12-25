@@ -15,7 +15,7 @@ use super::{AiProviders, AiSettingsUi, KunTerminalApp, action_button};
 use crate::brand::Brand;
 use crate::i18n::{english, tr};
 use crate::theme::KunTheme;
-use crate::views::controls::{Button, brand_icon, compact_button, icon_button};
+use crate::views::controls::{Button, compact_button, icon_button, provider_mark};
 
 type ProviderAction = fn(&mut KunTerminalApp, String, &mut Window, &mut Context<KunTerminalApp>);
 
@@ -170,7 +170,7 @@ fn provider_row(
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(brand_icon(brand, px(20.), theme).flex_shrink_0())
+            .child(provider_mark(brand, name, px(20.), theme))
             .child(
                 div()
                     .flex_1()

@@ -11,7 +11,7 @@ mod upload;
 
 #[cfg(test)]
 pub(crate) use ipc::request;
-pub use ipc::{Service, serve_stdio};
+pub use ipc::{Service, serve_stdio, serve_stdio_with_client};
 
 use crate::ssh::mcp::{self as ssh, Operation};
 use crate::ssh::{AuthenticatedSsh, disconnect_jump_refs};
@@ -47,6 +47,12 @@ impl McpTransport {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientActivity {
+    Active,
+    Idle,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientSnapshot {
     pub id: String,
@@ -54,6 +60,9 @@ pub struct ClientSnapshot {
     pub transport: McpTransport,
     pub session: String,
     pub status: String,
+    pub activity: ClientActivity,
+    pub idle_secs: u64,
+    pub can_disconnect: bool,
     pub progress_pct: Option<u8>,
     pub progress_label: Option<String>,
 }
@@ -86,6 +95,7 @@ pub(crate) type ProgressSink = Arc<dyn Fn(ProgressUpdate) + Send + Sync>;
 pub(crate) struct CallContext {
     pub client: String,
     pub transport: McpTransport,
+    pub session_id: Option<String>,
     pub progress: Option<ProgressSink>,
     pub queue_wait_ms: u64,
 }
@@ -99,6 +109,7 @@ impl CallContext {
         Self {
             client: client.unwrap_or_else(|| "MCP Client".to_owned()),
             transport,
+            session_id: None,
             progress,
             queue_wait_ms: 0,
         }
@@ -1053,6 +1064,7 @@ impl Broker {
                         route,
                         matches!(call, Call::OpenTerminal { .. }),
                         switch_user,
+                        ctx.session_id.clone(),
                     )
                     .await;
             }

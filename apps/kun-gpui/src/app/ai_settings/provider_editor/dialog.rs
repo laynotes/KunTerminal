@@ -4,6 +4,7 @@ use gpui_kit::base::{FocusTrapElement, GlobalState, TestSupportExt};
 use gpui_kit::component::input::InputContentType;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::Select;
+use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 
 #[cfg(test)]
@@ -120,13 +121,7 @@ impl KunTerminalApp {
                 draft.model_control(busy, request, cx),
                 theme,
             ))
-            .child(field(
-                tr("此模型的上下文窗口（tokens）"),
-                Input::new(&draft.window_tokens)
-                    .disabled(busy || draft.model.read(cx).value().trim().is_empty())
-                    .aria_label(tr("此模型的上下文窗口（tokens）")),
-                theme,
-            ))
+            .child(draft.window_control(busy, theme, cx))
             .child(draft.switches(busy, theme, cx))
             .child(draft.advanced_options(busy, theme, cx));
         let feedback = draft
@@ -350,6 +345,159 @@ impl ProviderDraft {
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.probe_provider(ProbeKind::Fetch, window, cx)
                     })),
+            )
+            .into_any_element()
+    }
+
+    fn window_control(
+        &self,
+        busy: bool,
+        theme: &KunTheme,
+        cx: &Context<KunTerminalApp>,
+    ) -> AnyElement {
+        let disabled = busy || self.model.read(cx).value().trim().is_empty();
+        let raw = self.window_tokens.read(cx).value().to_string();
+        let parsed = if raw.trim().is_empty() {
+            Ok(None)
+        } else {
+            context::parse_window(&raw).map(Some)
+        };
+        let fallback = self.fallback_window(cx);
+        let active_tokens = parsed.as_ref().ok().and_then(|v| *v);
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_xs()
+                    .text_color(theme.secondary_text())
+                    .child(tr("此模型的上下文窗口"))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_strong)
+                            .child("(tokens)"),
+                    ),
+            )
+            .child(match parsed {
+                Ok(None) => div()
+                    .text_xs()
+                    .text_color(theme.secondary_text())
+                    .child(format!(
+                        "{} · {}",
+                        t("默认", "Default"),
+                        context::format_window_compact(fallback)
+                    ))
+                    .into_any_element(),
+                Ok(Some(n)) => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.accent_text())
+                            .child(format!("{} tokens", context::format_window_compact(n))),
+                    )
+                    .child(
+                        compact_button("provider-window-reset", tr("使用默认值"))
+                            .ghost()
+                            .h(px(20.))
+                            .px(px(6.))
+                            .disabled(disabled)
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                if let Some(draft) = app.ai_settings.provider.as_mut() {
+                                    draft.set_window_tokens(None, window, cx);
+                                }
+                            })),
+                    )
+                    .into_any_element(),
+                Err(_) => div()
+                    .text_xs()
+                    .text_color(theme.error_text())
+                    .child(t("格式无效", "Invalid"))
+                    .into_any_element(),
+            });
+
+        let ticks = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(2.))
+            .children(WINDOW_STOPS.iter().enumerate().map(|(idx, &(tokens, label))| {
+                let is_active = active_tokens == Some(tokens);
+                div()
+                    .id(SharedString::from(format!("provider-window-stop-{idx}")))
+                    .test_support()
+                    .px(px(3.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .text_size(px(10.5))
+                    .font_weight(if is_active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if is_active {
+                        theme.accent_text()
+                    } else {
+                        theme.muted_strong
+                    })
+                    .when(!disabled, |el| {
+                        el.cursor_pointer().hover(|s| s.text_color(theme.text)).on_click(
+                            cx.listener(move |app, _, window, cx| {
+                                if let Some(draft) = app.ai_settings.provider.as_mut() {
+                                    draft.set_window_tokens(Some(tokens), window, cx);
+                                }
+                            }),
+                        )
+                    })
+                    .child(label)
+            }));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                Slider::new(&self.window_slider)
+                                    .horizontal()
+                                    .disabled(disabled)
+                                    .accessibility_label(tr("此模型的上下文窗口（tokens）")),
+                            )
+                            .child(ticks),
+                    )
+                    .child(
+                        div()
+                            .w(px(108.))
+                            .flex_shrink_0()
+                            .child(
+                                Input::new(&self.window_tokens)
+                                    .small()
+                                    .disabled(disabled)
+                                    .aria_label(tr("此模型的上下文窗口（tokens）")),
+                            ),
+                    ),
             )
             .into_any_element()
     }

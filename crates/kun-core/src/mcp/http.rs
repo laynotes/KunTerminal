@@ -39,6 +39,7 @@ const MAX_HTTP_BODY: usize = 256 * 1024;
 const MCP_PATH: &str = "/mcp";
 const SESSION_HEADER: &str = "mcp-session-id";
 const PROTOCOL_VERSION_HEADER: &str = "mcp-protocol-version";
+const CLIENT_NAME_HEADER: &str = "x-kun-client-name";
 const MAX_CONCURRENT_HTTP: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,7 +139,9 @@ pub(super) async fn supervise(
                 handle.abort();
             }
             *bound_addr = None;
-            listener.clients.disconnect_all_http();
+            for sid in listener.clients.disconnect_all_http() {
+                listener.broker.close_sessions_for_client(&sid);
+            }
             listener.set_http_status(HttpStatus::Disabled);
             return;
         }
@@ -237,7 +240,9 @@ pub(super) async fn supervise(
                 apply(&listener, &mut stop_tx, &mut active_task, &mut bound_addr, None);
             }
             HttpCommand::TokenRotated(token) => {
-                listener.clients.disconnect_all_http();
+                for sid in listener.clients.disconnect_all_http() {
+                    listener.broker.close_sessions_for_client(&sid);
+                }
                 apply(
                     &listener,
                     &mut stop_tx,
@@ -337,6 +342,65 @@ fn origin_allowed(origin: &str, cfg: &HttpConfig) -> bool {
         .any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
 }
 
+fn percent_decode(raw: &str, plus_as_space: bool) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' if plus_as_space => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn extract_custom_client_name(req: &Request<Incoming>) -> Option<String> {
+    if let Some(raw) = req
+        .headers()
+        .get(CLIENT_NAME_HEADER)
+        .and_then(|v| v.to_str().ok())
+    {
+        let decoded = if raw.contains('%') {
+            percent_decode(raw, false).unwrap_or_else(|| raw.to_owned())
+        } else {
+            raw.to_owned()
+        };
+        if let Some(clean) = crate::call_logs::sanitize_label(&decoded, 64) {
+            return Some(clean);
+        }
+    }
+    let query = req.uri().query()?;
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if matches!(key, "client" | "name") {
+            let decoded = percent_decode(value, true)?;
+            if let Some(clean) = crate::call_logs::sanitize_label(&decoded, 64) {
+                return Some(clean);
+            }
+        }
+    }
+    None
+}
+
 fn cors_headers(origin: Option<&str>, builder: hyper::http::response::Builder) -> hyper::http::response::Builder {
     if let Some(origin) = origin {
         builder
@@ -344,7 +408,7 @@ fn cors_headers(origin: Option<&str>, builder: hyper::http::response::Builder) -
             .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, DELETE, OPTIONS")
             .header(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
-                "Authorization, Content-Type, Accept, MCP-Session-Id, MCP-Protocol-Version",
+                "Authorization, Content-Type, Accept, MCP-Session-Id, MCP-Protocol-Version, X-Kun-Client-Name",
             )
             .header(
                 header::ACCESS_CONTROL_EXPOSE_HEADERS,
@@ -498,10 +562,12 @@ async fn handle_request(
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("text/event-stream"));
+    let custom_client_name = extract_custom_client_name(&req);
 
     match *req.method() {
         Method::DELETE => {
             if let Some(sid) = session_header {
+                listener.broker.close_sessions_for_client(&sid);
                 listener.clients.disconnect(&sid);
                 empty_response(StatusCode::NO_CONTENT, allowed_origin)
             } else {
@@ -557,6 +623,7 @@ async fn handle_request(
                         }
                     }
                 }
+                state.clients.detach_http_stream(&sid_task);
             });
             let mut builder = Response::builder()
                 .status(StatusCode::OK)
@@ -586,6 +653,7 @@ async fn handle_request(
                 session_header,
                 accept_sse,
                 allowed_origin,
+                custom_client_name,
             )
             .await
         }
@@ -600,6 +668,7 @@ async fn handle_post(
     session_header: Option<String>,
     accept_sse: bool,
     origin: Option<&str>,
+    custom_client_name: Option<String>,
 ) -> Response<BoxBody> {
     let Ok(req) = serde_json::from_slice::<Value>(&body) else {
         return json_response(
@@ -678,15 +747,22 @@ async fn handle_post(
         } else {
             VERSIONS[1]
         };
-        let client_name = params
-            .get("clientInfo")
-            .and_then(|info| info.get("name"))
-            .and_then(Value::as_str)
-            .and_then(|name| crate::call_logs::sanitize_label(name, 64))
+        let client_name = custom_client_name
+            .or_else(|| {
+                params
+                    .get("clientInfo")
+                    .and_then(|info| info.get("name"))
+                    .and_then(Value::as_str)
+                    .and_then(|name| crate::call_logs::sanitize_label(name, 64))
+            })
             .unwrap_or_else(|| "HTTP Client".to_owned());
         let sid = format!("http_{}", &Uuid::new_v4().simple().to_string()[..12]);
         let trace_id = crate::call_logs::new_mcp_trace_id();
-        listener.clients.register_http(sid.clone(), client_name, trace_id);
+        listener
+            .clients
+            .register_http(sid.clone(), client_name, trace_id, |id| {
+                listener.broker.has_live_sessions_for_client(id)
+            });
         let payload = success(
             &id,
             json!({
@@ -728,7 +804,7 @@ async fn handle_post(
     }
 
     // Validate existing session if provided, or require session for stateful calls.
-    let mut client_name = Some("HTTP Client".to_owned());
+    let mut client_name = custom_client_name.or_else(|| Some("HTTP Client".to_owned()));
     let mut trace_id = None;
     let active_sid = if let Some(sid) = session_header.as_deref() {
         if let Some((name, tid)) = listener.clients.http_session_info(sid) {

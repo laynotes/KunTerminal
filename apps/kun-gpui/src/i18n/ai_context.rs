@@ -69,7 +69,9 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "开启后只压缩发给模型的内容，仍可在对话中查看原始脱敏输出。" => {
             "When enabled, only the model input is compacted. Original redacted output remains visible in the chat."
         }
+        "此模型的上下文窗口" => "Context window for this model",
         "此模型的上下文窗口（tokens）" => "Context window for this model (tokens)",
+        "默认" => "Default",
         "留空使用默认窗口" => "Leave blank to use the default window",
         "模型窗口已更改，请重新打开编辑器。" => {
             "The model window changed. Reopen the editor to review the new value."

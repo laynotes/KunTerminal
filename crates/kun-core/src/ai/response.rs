@@ -102,7 +102,9 @@ where
         reply.consume(&message, false, sink)?;
     } else {
         let done = !buf.is_empty() && reply.event(&buf, sink)?;
-        if !done && !reply.finished {
+        let usage_closed =
+            reply.trailing_usage && reply.tools.is_empty() && !reply.text.trim().is_empty();
+        if !done && !reply.finished && !usage_closed {
             return Err(ai_error(INCOMPLETE));
         }
     }
@@ -126,6 +128,7 @@ struct Accumulator {
     tools: BTreeMap<u64, CallParts>,
     legacy: bool,
     usage: Option<TokenUsage>,
+    trailing_usage: bool,
     payload_bytes: usize,
     finished: bool,
 }
@@ -145,10 +148,16 @@ impl Accumulator {
         sink: Option<&Sender<StreamEvent>>,
     ) -> Result<bool, CoreError> {
         let line = line.trim_ascii();
+        if let Some(ev) = line.strip_prefix(b"event:").map(<[u8]>::trim_ascii) {
+            if ev.eq_ignore_ascii_case(b"done") || ev.eq_ignore_ascii_case(b"message_stop") {
+                self.finished = true;
+            }
+            return Ok(false);
+        }
         let Some(data) = line.strip_prefix(b"data:").map(<[u8]>::trim_ascii) else {
-            return Ok(false); // Heartbeats, event names and blank separators.
+            return Ok(false); // Heartbeats and blank separators.
         };
-        if data == b"[DONE]" {
+        if data.eq_ignore_ascii_case(b"[DONE]") {
             return Ok(true);
         }
         if !data.is_empty() {
@@ -171,14 +180,33 @@ impl Accumulator {
             // Never include the raw event, which may echo the request.
             return Err(ai_error(PROVIDER_ERROR));
         }
-        if let Some(usage) = parse_token_usage(data) {
+        let usage = parse_token_usage(data);
+        if let Some(usage) = usage {
             self.usage = Some(usage);
         }
+        if matches!(
+            data.get("type").and_then(Value::as_str),
+            Some("message_stop" | "response.completed")
+        ) {
+            self.finished = true;
+        }
         let Some(choice) = data.pointer("/choices/0") else {
-            // Usage-only chunks can follow the last choice.
+            // Standalone usage-only summary chunk after the last choice.
+            if usage.is_some_and(|u| u.completion_tokens > 0 || u.total_tokens > 0)
+                && !self.text.trim().is_empty()
+            {
+                self.trailing_usage = true;
+            }
             return Ok(());
         };
-        let reason = choice["finish_reason"].as_str();
+        self.trailing_usage = false;
+        let reason = choice["finish_reason"]
+            .as_str()
+            .map(|r| r.trim().to_ascii_lowercase());
+        let is_length = matches!(
+            reason.as_deref(),
+            Some("length" | "max_tokens" | "model_length")
+        );
         let message = if stream {
             &choice["delta"]
         } else {
@@ -204,20 +232,25 @@ impl Accumulator {
             _ => return Err(ai_error(INVALID)),
         }
         // Preserve a length-limited final JSON reply for display only.
-        if (stream || reason == Some("length"))
+        if (stream || is_length)
             && self.text.len() > start
             && let Some(sink) = sink
         {
             let _ = sink.try_send(StreamEvent::Delta(redact(&self.text[start..])));
         }
         let already_finished = self.finished;
-        match reason {
-            Some("length") => return Err(ai_error(LENGTH)),
-            Some("content_filter") => return Err(ai_error(FILTERED)),
+        match reason.as_deref() {
+            Some("length" | "max_tokens" | "model_length") => return Err(ai_error(LENGTH)),
+            Some("content_filter" | "safety" | "recitation" | "blocklist" | "prohibited_content") => {
+                return Err(ai_error(FILTERED));
+            }
             Some("error") => return Err(ai_error(PROVIDER_ERROR)),
-            Some("stop" | "tool_calls" | "function_call") => self.finished = true,
-            Some(reason) if !reason.is_empty() => return Err(ai_error(INCOMPLETE)),
-            _ => {}
+            Some(
+                "stop" | "end_turn" | "stop_sequence" | "eos" | "normal" | "completed"
+                | "finished" | "tool_calls" | "tool_use" | "function_call",
+            ) => self.finished = true,
+            Some("" | "null" | "none") | None => {}
+            Some(_) => return Err(ai_error(INCOMPLETE)),
         }
 
         // The legacy function_call and the current tool_calls fields are
@@ -251,8 +284,9 @@ impl Accumulator {
                 self.append_call(index, (!id.is_empty()).then_some(id), &tool["function"])?;
             }
         }
-        if matches!(reason, Some("function_call" | "tool_calls"))
-            && (self.tools.is_empty() || self.legacy != (reason == Some("function_call")))
+        if let Some(norm) = reason.as_deref()
+            && matches!(norm, "function_call" | "tool_calls" | "tool_use")
+            && (self.tools.is_empty() || self.legacy != (norm == "function_call"))
         {
             return Err(ai_error(INCOMPLETE));
         }

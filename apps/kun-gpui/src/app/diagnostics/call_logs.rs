@@ -21,7 +21,7 @@ use super::DiagnosticsTab;
 use crate::app::{KunTerminalApp, mcp};
 use crate::i18n::tr;
 use crate::theme::{KunTheme, ThemeMode};
-use crate::views::controls::compact_button;
+use crate::views::controls::{compact_button, small_icon_button};
 
 const PER_PAGE: usize = 12;
 
@@ -117,6 +117,22 @@ impl CallLogsUi {
             })
             .detach();
         }
+        cx.observe_global_in::<crate::i18n::Language>(window, |app, window, cx| {
+            if let Some(kind) = app.preferences.diagnostics.tab.call_log_kind() {
+                app.preferences.diagnostics.call_logs.search.update(cx, |input, cx| {
+                    input.set_placeholder(search_placeholder(kind), window, cx);
+                });
+            }
+        })
+        .detach();
+        cx.observe_global_in::<crate::i18n::Language>(window, |app, window, cx| {
+            if let Some(kind) = app.preferences.diagnostics.tab.call_log_kind() {
+                app.preferences.diagnostics.call_logs.search.update(cx, |input, cx| {
+                    input.set_placeholder(search_placeholder(kind), window, cx);
+                });
+            }
+        })
+        .detach();
         Self {
             ai_entries: Vec::new(),
             mcp_entries: Vec::new(),
@@ -211,7 +227,7 @@ impl CallLogsUi {
 fn search_placeholder(kind: CallLogKind) -> &'static str {
     match kind {
         CallLogKind::Ai => tr("搜索链路 ID (任务)、命令、主机或模型"),
-        CallLogKind::Mcp => tr("搜索链路 ID (会话)、工具、主机或摘要"),
+        CallLogKind::Mcp => tr("搜索链路 ID (会话)、客户端、工具、主机或摘要"),
     }
 }
 
@@ -613,6 +629,8 @@ pub(super) fn render(
 
     let entries = ui.entries(kind);
     let view = ui.view(kind);
+    let show_client_col = kind == CallLogKind::Mcp
+        && entries.iter().any(|e| !e.client.trim().is_empty());
     let mut host_counts: BTreeMap<String, usize> = BTreeMap::new();
     for entry in entries {
         if !entry.host.is_empty() {
@@ -776,7 +794,10 @@ pub(super) fn render(
                 .tooltip(move |window, cx| Tooltip::new(trace_heading_tip).build(window, cx))
                 .child(tr("链路 ID")),
         )
-        .child(div().w(px(116.)).flex_shrink_0().child(tr("主机")))
+        .when(show_client_col, |el| {
+            el.child(div().w(px(112.)).flex_shrink_0().child(tr("客户端")))
+        })
+        .child(div().w(px(116.)).flex_shrink_0().child(tr("访问主机")))
         .child(
             div()
                 .flex_1()
@@ -855,6 +876,7 @@ pub(super) fn render(
                 idx,
                 entry,
                 kind,
+                show_client_col,
                 expanded,
                 same_count,
                 &zone,
@@ -1108,19 +1130,22 @@ fn render_trace(
                         .child(trace.trace_id.clone()),
                 )
                 .child(
-                    compact_button("call-log-trace-copy-id", "")
-                        .icon(IconName::Copy)
-                        .ghost()
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy_tid.clone()));
-                            let _ = copy_app.update(cx, |app, cx| {
-                                app.preferences
-                                    .diagnostics
-                                    .call_logs
-                                    .show_notice("已复制链路 ID", cx);
-                                cx.notify();
-                            });
-                        }),
+                    small_icon_button(
+                        "call-log-trace-copy-id",
+                        IconName::Copy,
+                        tr("复制链路 ID"),
+                    )
+                    .text_color(theme.secondary_text())
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_tid.clone()));
+                        let _ = copy_app.update(cx, |app, cx| {
+                            app.preferences
+                                .diagnostics
+                                .call_logs
+                                .show_notice("已复制链路 ID", cx);
+                            cx.notify();
+                        });
+                    }),
                 )
                 .child(
                     div()
@@ -1306,6 +1331,23 @@ fn render_trace_row(
                                 )
                             },
                         )
+                        .when(kind == CallLogKind::Mcp && !entry.client.trim().is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w(px(140.))
+                                    .truncate()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .bg(theme.canvas)
+                                    .border_1()
+                                    .border_color(theme.line_soft)
+                                    .text_size(px(10.))
+                                    .text_color(theme.secondary_text())
+                                    .child(mcp::preview(&entry.client, false)),
+                            )
+                        })
                         .child(
                             div()
                                 .min_w_0()
@@ -1425,7 +1467,9 @@ fn render_trace_row(
                 )
         };
         let copy_cmd_text = entry.action.clone();
-        let copy_cmd_app = app;
+        let copy_cmd_app = app.clone();
+        let copy_summary_text = entry.summary.clone();
+        let copy_summary_app = app;
 
         let mut detail = div()
             .id(SharedString::from(format!("call-log-detail-{idx}")))
@@ -1505,25 +1549,28 @@ fn render_trace_row(
                             .child(mcp::preview(&entry.action, true)),
                     )
                     .child(
-                        compact_button(SharedString::from(format!("call-log-copy-cmd-{idx}")), tr("复制"))
-                            .icon(IconName::Copy)
-                            .ghost()
-                            .text_color(copy_fg)
-                            .when(is_light, |el| {
-                                el.tint(gpui_kit::hsla(0.0, 0.0, 1.0, 0.12), rgb(0xFFFFFF).into())
-                            })
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    copy_cmd_text.clone(),
-                                ));
-                                let _ = copy_cmd_app.update(cx, |app, cx| {
-                                    app.preferences
-                                        .diagnostics
-                                        .call_logs
-                                        .show_notice("已复制命令", cx);
-                                    cx.notify();
-                                });
-                            }),
+                        small_icon_button(
+                            SharedString::from(format!("call-log-copy-cmd-{idx}")),
+                            IconName::Copy,
+                            tr("复制命令"),
+                        )
+                        .flex_shrink_0()
+                        .text_color(copy_fg)
+                        .when(is_light, |el| {
+                            el.tint(gpui_kit::hsla(0.0, 0.0, 1.0, 0.12), rgb(0xFFFFFF).into())
+                        })
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                copy_cmd_text.clone(),
+                            ));
+                            let _ = copy_cmd_app.update(cx, |app, cx| {
+                                app.preferences
+                                    .diagnostics
+                                    .call_logs
+                                    .show_notice("已复制命令", cx);
+                                cx.notify();
+                            });
+                        }),
                     ),
             );
         }
@@ -1539,23 +1586,57 @@ fn render_trace_row(
             detail = detail.child(
                 div()
                     .flex()
-                    .items_start()
-                    .gap(px(8.))
+                    .flex_col()
+                    .gap(px(4.))
                     .child(
                         div()
-                            .flex_shrink_0()
                             .text_size(px(11.))
                             .text_color(theme.secondary_text())
                             .child(note_label),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(theme.text)
-                            .whitespace_normal()
-                            .child(mcp::preview(&entry.summary, true)),
+                            .p(px(8.))
+                            .rounded(px(6.))
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.line_soft)
+                            .flex()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(kind == CallLogKind::Mcp, |el| {
+                                        el.font_family("monospace").text_size(px(11.5))
+                                    })
+                                    .when(kind == CallLogKind::Ai, |el| el.text_xs())
+                                    .text_color(theme.text)
+                                    .whitespace_normal()
+                                    .child(mcp::preview(&entry.summary, true)),
+                            )
+                            .child(
+                                small_icon_button(
+                                    SharedString::from(format!("call-log-trace-copy-summary-{idx}")),
+                                    IconName::Copy,
+                                    tr("复制摘要"),
+                                )
+                                .flex_shrink_0()
+                                .text_color(theme.secondary_text())
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_summary_text.clone(),
+                                    ));
+                                    let _ = copy_summary_app.update(cx, |app, cx| {
+                                        app.preferences
+                                            .diagnostics
+                                            .call_logs
+                                            .show_notice("已复制摘要", cx);
+                                        cx.notify();
+                                    });
+                                }),
+                            ),
                     ),
             );
         }
@@ -1624,6 +1705,7 @@ fn render_entry_row(
     idx: usize,
     entry: &CallLogEntry,
     kind: CallLogKind,
+    show_client_col: bool,
     expanded: bool,
     same_count: usize,
     zone: &jiff::tz::TimeZone,
@@ -1731,6 +1813,33 @@ fn render_entry_row(
                 .child("—")
                 .into_any_element()
         })
+        .when(show_client_col, |el| {
+            let trimmed = entry.client.trim();
+            if trimmed.is_empty() {
+                el.child(
+                    div()
+                        .w(px(112.))
+                        .flex_shrink_0()
+                        .text_color(theme.muted_strong)
+                        .child("—"),
+                )
+            } else {
+                let client_text = mcp::preview(trimmed, false);
+                let client_tip = client_text.clone();
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("call-log-client-{idx}")))
+                        .w(px(112.))
+                        .flex_shrink_0()
+                        .truncate()
+                        .text_color(theme.text)
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(client_tip.clone()).build(window, cx)
+                        })
+                        .child(client_text),
+                )
+            }
+        })
         .child(
             div()
                 .w(px(116.))
@@ -1822,6 +1931,8 @@ fn render_entry_row(
         };
         let copy_cmd_text = entry.action.clone();
         let copy_cmd_app = app.clone();
+        let copy_summary_text = entry.summary.clone();
+        let copy_summary_app = app.clone();
         let copy_trace_app = app.clone();
         let open_trace_app = app.clone();
         let open_trace_entry_id = entry.id.clone();
@@ -1902,21 +2013,25 @@ fn render_entry_row(
                             .child(mcp::preview(&entry.action, true)),
                     )
                     .child(
-                        compact_button(SharedString::from(format!("call-log-copy-cmd-{idx}")), tr("复制"))
-                            .icon(IconName::Copy)
-                            .ghost()
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    copy_cmd_text.clone(),
-                                ));
-                                let _ = copy_cmd_app.update(cx, |app, cx| {
-                                    app.preferences
-                                        .diagnostics
-                                        .call_logs
-                                        .show_notice("已复制命令", cx);
-                                    cx.notify();
-                                });
-                            }),
+                        small_icon_button(
+                            SharedString::from(format!("call-log-copy-cmd-{idx}")),
+                            IconName::Copy,
+                            tr("复制命令"),
+                        )
+                        .flex_shrink_0()
+                        .text_color(theme.secondary_text())
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                copy_cmd_text.clone(),
+                            ));
+                            let _ = copy_cmd_app.update(cx, |app, cx| {
+                                app.preferences
+                                    .diagnostics
+                                    .call_logs
+                                    .show_notice("已复制命令", cx);
+                                cx.notify();
+                            });
+                        }),
                     ),
             );
         }
@@ -1933,7 +2048,7 @@ fn render_entry_row(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(4.))
                     .child(
                         div()
                             .text_size(px(11.))
@@ -1942,10 +2057,47 @@ fn render_entry_row(
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(theme.text)
-                            .whitespace_normal()
-                            .child(mcp::preview(&entry.summary, true)),
+                            .p(px(9.))
+                            .rounded(px(6.))
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.line_soft)
+                            .flex()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(kind == CallLogKind::Mcp, |el| {
+                                        el.font_family("monospace").text_size(px(11.5))
+                                    })
+                                    .when(kind == CallLogKind::Ai, |el| el.text_xs())
+                                    .text_color(theme.text)
+                                    .whitespace_normal()
+                                    .child(mcp::preview(&entry.summary, true)),
+                            )
+                            .child(
+                                small_icon_button(
+                                    SharedString::from(format!("call-log-copy-summary-{idx}")),
+                                    IconName::Copy,
+                                    tr("复制摘要"),
+                                )
+                                .flex_shrink_0()
+                                .text_color(theme.secondary_text())
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_summary_text.clone(),
+                                    ));
+                                    let _ = copy_summary_app.update(cx, |app, cx| {
+                                        app.preferences
+                                            .diagnostics
+                                            .call_logs
+                                            .show_notice("已复制摘要", cx);
+                                        cx.notify();
+                                    });
+                                }),
+                            ),
                     ),
             );
         }
@@ -1983,12 +2135,12 @@ fn render_entry_row(
                                 .child(tid.clone()),
                         )
                         .child(
-                            compact_button(
+                            small_icon_button(
                                 SharedString::from(format!("call-log-copy-trace-{idx}")),
-                                "",
+                                IconName::Copy,
+                                tr("复制链路 ID"),
                             )
-                            .icon(IconName::Copy)
-                            .ghost()
+                            .text_color(theme.secondary_text())
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     tid_copy.clone(),

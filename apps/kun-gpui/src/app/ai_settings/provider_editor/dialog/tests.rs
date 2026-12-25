@@ -427,3 +427,65 @@ fn model_window_commits_only_on_provider_save_and_follows_model_changes(cx: &mut
         assert_eq!(context_settings(cx).model_window("model-b"), Some(32_000));
     });
 }
+
+#[gpui_kit::test]
+fn model_window_slider_ticks_and_reset_update_draft_value(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.json"));
+    let (app, cx) = settings(cx, &store);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("ai-add-provider", cx);
+        window.click("provider-preset-ollama", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let model = app.read(cx).ai_settings.provider.as_ref().unwrap().model.clone();
+        model.update(cx, |field, cx| field.replace_all("custom-model", window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("provider-window-stop-1", cx);
+        window.render_frame(cx);
+        let value = app
+            .read(cx)
+            .ai_settings
+            .provider
+            .as_ref()
+            .unwrap()
+            .window_tokens
+            .read(cx)
+            .value()
+            .to_string();
+        assert_eq!(value, "128000");
+
+        window.click("provider-window-stop-6", cx);
+        window.render_frame(cx);
+        let value = app
+            .read(cx)
+            .ai_settings
+            .provider
+            .as_ref()
+            .unwrap()
+            .window_tokens
+            .read(cx)
+            .value()
+            .to_string();
+        assert_eq!(value, "1000000");
+
+        window.click("provider-window-reset", cx);
+        window.render_frame(cx);
+        let value = app
+            .read(cx)
+            .ai_settings
+            .provider
+            .as_ref()
+            .unwrap()
+            .window_tokens
+            .read(cx)
+            .value()
+            .to_string();
+        assert!(value.is_empty());
+    });
+}

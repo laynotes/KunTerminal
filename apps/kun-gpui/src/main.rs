@@ -36,7 +36,28 @@ fn main() {
     let mode = args.next();
     if mode.as_deref() == Some(std::ffi::OsStr::new("--mcp-stdio")) {
         // No UI activation, diagnostics, daemon token or saved profile access.
-        if kun_core::mcp::serve_stdio().is_err() {
+        let mut client_name: Option<String> = None;
+        while let Some(arg) = args.next() {
+            let text = arg.to_string_lossy();
+            if matches!(text.as_ref(), "--client-name" | "--client" | "--name") {
+                if let Some(val) = args.next() {
+                    let s = val.to_string_lossy().trim().to_owned();
+                    if !s.is_empty() {
+                        client_name = Some(s);
+                    }
+                }
+            } else if let Some(val) = text
+                .strip_prefix("--client-name=")
+                .or_else(|| text.strip_prefix("--client="))
+                .or_else(|| text.strip_prefix("--name="))
+            {
+                let s = val.trim().to_owned();
+                if !s.is_empty() {
+                    client_name = Some(s);
+                }
+            }
+        }
+        if kun_core::mcp::serve_stdio_with_client(client_name).is_err() {
             std::process::exit(1);
         }
         return;

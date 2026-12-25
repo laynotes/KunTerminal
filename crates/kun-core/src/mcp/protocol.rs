@@ -559,15 +559,28 @@ struct Session {
     legacy: bool,
     trace_id: String,
     client_name: Option<String>,
+    identity: Option<Arc<super::ipc::StdioIdentity>>,
     pending: HashMap<Value, Arc<AtomicBool>>,
 }
 
 impl Default for Session {
     fn default() -> Self {
+        Self::with_identity(None)
+    }
+}
+
+impl Session {
+    fn with_identity(identity: Option<Arc<super::ipc::StdioIdentity>>) -> Self {
+        let trace_id = identity
+            .as_ref()
+            .map(|i| i.trace_id.clone())
+            .unwrap_or_else(crate::call_logs::new_mcp_trace_id);
+        let client_name = identity.as_ref().and_then(|i| i.effective_name());
         Self {
             legacy: false,
-            trace_id: crate::call_logs::new_mcp_trace_id(),
-            client_name: None,
+            trace_id,
+            client_name,
+            identity,
             pending: HashMap::new(),
         }
     }
@@ -636,11 +649,23 @@ impl Session {
                 VERSIONS[1]
             };
             self.legacy = true;
-            self.client_name = params
+            let discovered = params
                 .get("clientInfo")
                 .and_then(|info| info.get("name"))
                 .and_then(Value::as_str)
                 .and_then(|name| crate::call_logs::sanitize_label(name, 64));
+            if let Some(name) = discovered {
+                if let Some(id) = &self.identity {
+                    id.set_discovered_name(name.clone());
+                }
+                if !self
+                    .identity
+                    .as_ref()
+                    .is_some_and(|i| i.has_explicit_name())
+                {
+                    self.client_name = Some(name);
+                }
+            }
             return Some(success(
                 id,
                 json!({"protocolVersion":version,"capabilities":{"tools":{},"resources":{},"prompts":{}},
@@ -839,14 +864,22 @@ fn read_frames(mut reader: impl BufRead, tx: &SyncSender<Event>) -> io::Result<(
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn serve_stdio() -> io::Result<()> {
+    serve_stdio_session(Session::default())
+}
+
+pub(super) fn serve_stdio_with_identity(identity: Arc<super::ipc::StdioIdentity>) -> io::Result<()> {
+    serve_stdio_session(Session::with_identity(Some(identity)))
+}
+
+fn serve_stdio_session(mut session: Session) -> io::Result<()> {
     let (tx, rx) = mpsc::sync_channel(8);
     let input = tx.clone();
     thread::Builder::new().spawn(move || {
         let result = read_frames(io::stdin().lock(), &input);
         let _ = input.send(Event::Eof(result));
     })?;
-    let mut session = Session::default();
     let mut output = io::stdout().lock();
     for event in rx {
         let reply = match event {

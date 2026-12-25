@@ -131,6 +131,7 @@ pub fn status_from_mcp_code(code: &str) -> CallLogStatus {
         | "NOT_ALLOWED"
         | "NOT_AVAILABLE"
         | "AUTHORIZATION_CHANGED"
+        | "SESSION_REVOKED"
         | "HTTP_401_TOKEN"
         | "HTTP_403_ORIGIN" => CallLogStatus::Denied,
         "TIMEOUT" | "APPROVAL_EXPIRED" => CallLogStatus::Timeout,

@@ -521,5 +521,14 @@ pub(super) fn render_context_popover(
         .into_any_element()
 }
 
+pub(in crate::terminal_workspace::ai) fn fallback_window_for_model(
+    model: &str,
+    settings: &AiContextSettings,
+) -> u64 {
+    let mut base = settings.clone();
+    base.model_windows.clear();
+    Budget::new(model, &base).window
+}
+
 #[cfg(test)]
 mod tests;

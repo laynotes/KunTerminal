@@ -22,6 +22,13 @@ mod route;
 mod timeline;
 mod waiting;
 
+pub(crate) fn fallback_window_for_model(
+    model: &str,
+    settings: &kun_proto::AiContextSettings,
+) -> u64 {
+    context::fallback_window_for_model(model, settings)
+}
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

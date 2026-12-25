@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Anchor, AnyElement, AnyWindowHandle, App, ClipboardItem, Context, FontWeight, Global,
+    Anchor, AnyElement, AnyWindowHandle, App, Context, FontWeight, Global,
     PromptLevel, SharedString, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
@@ -19,7 +19,8 @@ use gpui_kit::{
     px,
 };
 use kun_core::mcp::{
-    Approval, ApprovalKind, ClientSnapshot, Event, HttpStatus, McpTransport, Service,
+    Approval, ApprovalKind, ClientActivity, ClientSnapshot, Event, HttpStatus, McpTransport,
+    Service,
 };
 use kun_proto::{DEFAULT_MCP_HTTP_BIND, DEFAULT_MCP_HTTP_PORT, McpPolicy, Settings};
 
@@ -30,7 +31,7 @@ use crate::{
     theme::KunTheme,
     views::controls::{
         action_button, compact_button, error_notification, icon_button, notice_notification,
-        toolbar_icon,
+        small_icon_button, toolbar_icon,
     },
 };
 
@@ -60,6 +61,52 @@ pub(crate) fn policy_hint(policy: McpPolicy) -> &'static str {
             "自动批准所有可用操作，包括执行命令、传输和覆盖文件。客户端拥有已共享 SSH 账号的操作权限，请仅接入可信客户端。",
             "All available operations run automatically, including commands, transfers and file replacement. Only connect trusted clients with the privileges of the shared SSH accounts.",
         ),
+    }
+}
+
+pub(crate) fn is_client_active(c: &ClientSnapshot) -> bool {
+    c.transport == McpTransport::Stdio
+        || c.activity == ClientActivity::Active
+        || c.status != "Connected"
+        || c.progress_pct.is_some()
+}
+
+pub(crate) fn format_client_status(c: &ClientSnapshot) -> (String, bool) {
+    if let Some(pct) = c.progress_pct {
+        return (
+            format!(
+                "{} ({pct}%)",
+                c.progress_label.as_deref().unwrap_or(c.status.as_str())
+            ),
+            true,
+        );
+    }
+    if c.status != "Connected" {
+        let text = if crate::i18n::english() {
+            format!("Running · {}", tool_label(&c.status))
+        } else {
+            format!("执行中 · {}", tool_label(&c.status))
+        };
+        return (text, true);
+    }
+    if c.transport == McpTransport::Stdio {
+        return (t("在线 · 宿主托管", "Online · Host-managed").to_owned(), true);
+    }
+    match c.activity {
+        ClientActivity::Active => (t("活跃", "Active").to_owned(), true),
+        ClientActivity::Idle => {
+            if c.idle_secs < 60 {
+                (t("空闲 · 刚刚", "Idle · just now").to_owned(), false)
+            } else {
+                let mins = c.idle_secs / 60;
+                let text = if crate::i18n::english() {
+                    format!("Idle · {mins}m ago")
+                } else {
+                    format!("空闲 · {mins} 分钟前")
+                };
+                (text, false)
+            }
+        }
     }
 }
 
@@ -177,6 +224,7 @@ pub(crate) struct State {
     pub approval_minimized: bool,
     pub cfg_mode_http: bool,
     pub cfg_inline_token: bool,
+    pub cfg_client_name: String,
     pub service: Option<Service>,
     generation: u64,
     prompting: bool,
@@ -211,6 +259,7 @@ impl Default for State {
             approval_minimized: false,
             cfg_mode_http: true,
             cfg_inline_token: false,
+            cfg_client_name: String::new(),
             service: None,
             generation: 0,
             prompting: false,
@@ -224,10 +273,21 @@ impl Default for State {
 impl Global for State {}
 
 impl State {
+    pub(crate) fn active_clients_count(&self) -> usize {
+        self.clients.iter().filter(|c| is_client_active(c)).count()
+    }
+
+    pub(crate) fn idle_http_count(&self) -> usize {
+        self.clients
+            .iter()
+            .filter(|c| c.transport == McpTransport::Http && !is_client_active(c))
+            .count()
+    }
+
     /// Strictly show the bottom-left sidebar MCP icon only when MCP is enabled
     /// and there is at least one active client or pending approval.
     pub(crate) fn show_sidebar_entry(&self) -> bool {
-        self.enabled && (!self.clients.is_empty() || !self.pending_approvals.is_empty())
+        self.enabled && (self.active_clients_count() > 0 || !self.pending_approvals.is_empty())
     }
 
     pub(crate) fn http_endpoint_url(&self) -> String {
@@ -1362,7 +1422,7 @@ pub(crate) fn render_sidebar_entry(
         return None;
     }
     let queue_len = state.pending_approvals.len();
-    let clients_len = state.clients.len();
+    let clients_len = state.active_clients_count();
     let active_progress = state
         .clients
         .iter()
@@ -1380,9 +1440,9 @@ pub(crate) fn render_sidebar_entry(
             format!("MCP · 传输中 {pct}%")
         }
     } else if crate::i18n::english() {
-        format!("MCP · {clients_len} connected client(s)")
+        format!("MCP · {clients_len} active client(s)")
     } else {
-        format!("MCP · 已连接 {clients_len} 个客户端")
+        format!("MCP · {clients_len} 个活跃客户端")
     };
 
     let trigger_color = theme.accent_text();
@@ -1442,32 +1502,26 @@ pub(crate) fn render_sidebar_entry(
         .content(move |_, _, cx| {
             let state = cx.global::<State>();
             let t_theme = &pop_theme;
-            let url = state.http_endpoint_url();
-            let url_copy = url.clone();
-            let http_listening = matches!(state.http_status, HttpStatus::Listening { .. });
-            let clients_count = state.clients.len();
             let slots = state.live_slots;
-            let clients: Vec<(String, String, McpTransport, String, String)> = state
+            let idle_count = state.idle_http_count();
+            let clients: Vec<(String, String, McpTransport, String, String, bool, bool)> = state
                 .clients
                 .iter()
+                .filter(|c| is_client_active(c))
                 .map(|c| {
-                    let status_line = if let Some(pct) = c.progress_pct {
-                        format!(
-                            "{} ({pct}%)",
-                            c.progress_label.as_deref().unwrap_or(c.status.as_str())
-                        )
-                    } else {
-                        c.status.clone()
-                    };
+                    let (status_line, is_active) = format_client_status(c);
                     (
                         c.id.clone(),
                         c.name.clone(),
                         c.transport,
                         c.session.clone(),
                         status_line,
+                        is_active,
+                        c.can_disconnect,
                     )
                 })
                 .collect();
+            let clients_count = clients.len();
             let queue_items: Vec<(String, &'static str, String, bool, McpTransport, u64)> = state
                 .pending_approvals
                 .iter()
@@ -1485,7 +1539,7 @@ pub(crate) fn render_sidebar_entry(
 
             let mut card = div()
                 .id("sidebar-mcp-popover-card")
-                .w(px(330.0))
+                .w(px(356.0))
                 .p(px(12.0))
                 .rounded(px(10.0))
                 .bg(t_theme.surface)
@@ -1511,18 +1565,35 @@ pub(crate) fn render_sidebar_entry(
                             div()
                                 .text_size(px(11.0))
                                 .text_color(t_theme.accent_text())
-                                .child(format!(
-                                    "{} {} · {}/16",
-                                    clients_count,
-                                    t("客户端", "clients"),
-                                    slots
-                                )),
+                                .child(if crate::i18n::english() {
+                                    if clients_count == 1 {
+                                        format!("1 client · SSH {slots}/16")
+                                    } else {
+                                        format!("{clients_count} clients · SSH {slots}/16")
+                                    }
+                                } else {
+                                    format!("{clients_count} 客户端 · SSH 槽位 {slots}/16")
+                                }),
                         ),
                 );
 
-            if state.http_enabled && http_listening {
-                card = card.child(
-                    div()
+            if !clients.is_empty() {
+                let mut list = div()
+                    .id("mcp-pop-clients")
+                    .test_support()
+                    .max_h(px(210.0))
+                    .overflow_y_scrollbar()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0));
+                for (idx, (cid, name, transport, session, status_line, is_active, can_disconnect)) in
+                    clients.into_iter().enumerate()
+                {
+                    let transport_label = match transport {
+                        McpTransport::Http => "HTTP",
+                        McpTransport::Stdio => "stdio",
+                    };
+                    let mut row = div()
                         .p(px(8.0))
                         .rounded(px(7.0))
                         .bg(t_theme.canvas)
@@ -1531,129 +1602,135 @@ pub(crate) fn render_sidebar_entry(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
                             div()
+                                .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .font_family("JetBrains Mono")
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .size(px(6.0))
+                                                .rounded_full()
+                                                .bg(if is_active {
+                                                    t_theme.accent_text()
+                                                } else {
+                                                    t_theme.muted
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t_theme.text)
+                                                .child(preview(&name, false)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px(px(4.5))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(t_theme.primary_soft)
+                                                .text_size(px(10.0))
+                                                .text_color(t_theme.accent_text())
+                                                .child(transport_label),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .min_w_0()
+                                        .pl(px(12.0))
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .font_family("JetBrains Mono")
+                                                .text_size(px(10.5))
+                                                .text_color(t_theme.secondary_text())
+                                                .child(session),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(10.5))
+                                                .text_color(t_theme.secondary_text())
+                                                .child(format!("· {status_line}")),
+                                        ),
+                                ),
+                        );
+                    if can_disconnect {
+                        let kick_app = app.clone();
+                        let disconnect_tip = match transport {
+                            McpTransport::Http => t("断开此 HTTP 会话", "Disconnect HTTP session"),
+                            McpTransport::Stdio => t("断开此 stdio 客户端", "Disconnect stdio client"),
+                        };
+                        row = row.child(
+                            small_icon_button(
+                                SharedString::from(format!("mcp-pop-kick-{idx}")),
+                                IconName::Unlink,
+                                disconnect_tip,
+                            )
+                            .text_color(t_theme.secondary_text())
+                            .tint(t_theme.danger_soft, t_theme.error_text())
+                            .on_click(move |_, _, cx| {
+                                let _ = kick_app.update(cx, |app, cx| {
+                                    app.disconnect_mcp_client(cid.clone(), cx);
+                                });
+                            }),
+                        );
+                    }
+                    list = list.child(row);
+                }
+                card = card.child(list);
+            }
+
+            if idle_count > 0 {
+                let clear_app = app.clone();
+                card = card.child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(t_theme.canvas)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
                                 .text_size(px(11.0))
-                                .text_color(t_theme.text)
-                                .child(url),
+                                .text_color(t_theme.secondary_text())
+                                .child(if crate::i18n::english() {
+                                    format!("{idle_count} idle HTTP session(s)")
+                                } else {
+                                    format!("另有 {idle_count} 个空闲 HTTP 会话")
+                                }),
                         )
                         .child(
-                            compact_button("mcp-pop-copy-url", t("复制", "Copy")).on_click(
-                                move |_, window, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        url_copy.clone(),
-                                    ));
-                                    window.push_notification(
-                                        notice_notification(
-                                            t("已复制 HTTP 端点", "HTTP endpoint copied"),
-                                            cx,
-                                        ),
-                                        cx,
-                                    );
+                            compact_button("mcp-pop-clear-idle", t("清理", "Clear")).on_click(
+                                move |_, _, cx| {
+                                    let _ = clear_app.update(cx, |app, cx| {
+                                        app.disconnect_idle_mcp_clients(cx);
+                                    });
                                 },
                             ),
                         ),
                 );
-            }
-
-            if !clients.is_empty() {
-                let mut list = div()
-                    .id("mcp-pop-clients")
-                    .test_support()
-                    .max_h(px(190.0))
-                    .overflow_y_scrollbar()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0));
-                for (idx, (cid, name, transport, session, status_line)) in
-                    clients.into_iter().enumerate()
-                {
-                    let kick_app = app.clone();
-                    let transport_label = match transport {
-                        McpTransport::Http => "HTTP",
-                        McpTransport::Stdio => "stdio",
-                    };
-                    list = list.child(
-                        div()
-                            .p(px(8.0))
-                            .rounded(px(7.0))
-                            .bg(t_theme.canvas)
-                            .border_1()
-                            .border_color(t_theme.line_soft)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(5.0))
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_size(px(11.5))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(t_theme.text)
-                                                    .child(preview(&name, false)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px(px(4.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(4.0))
-                                                    .bg(t_theme.primary_soft)
-                                                    .text_size(px(10.0))
-                                                    .text_color(t_theme.accent_text())
-                                                    .child(transport_label),
-                                            )
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .font_family("JetBrains Mono")
-                                                    .text_size(px(10.5))
-                                                    .text_color(t_theme.secondary_text())
-                                                    .child(session),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(10.5))
-                                            .text_color(t_theme.secondary_text())
-                                            .child(status_line),
-                                    ),
-                            )
-                            .child(
-                                compact_button(
-                                    SharedString::from(format!("mcp-pop-kick-{idx}")),
-                                    t("断开", "Disconnect"),
-                                )
-                                .on_click(move |_, _, cx| {
-                                    let _ = kick_app.update(cx, |app, cx| {
-                                        app.disconnect_mcp_client(cid.clone(), cx);
-                                    });
-                                }),
-                            ),
-                    );
-                }
-                card = card.child(list);
             }
 
             if !queue_items.is_empty() {
@@ -2087,6 +2164,12 @@ impl KunTerminalApp {
         }
     }
 
+    pub(crate) fn disconnect_idle_mcp_clients(&mut self, cx: &mut Context<Self>) {
+        if let Some(service) = cx.global::<State>().service.as_ref() {
+            service.disconnect_idle_http_clients();
+        }
+    }
+
     pub(crate) fn toggle_mcp_token_revealed(&mut self, cx: &mut Context<Self>) {
         let state = cx.global_mut::<State>();
         state.http_token_revealed = !state.http_token_revealed;
@@ -2098,6 +2181,13 @@ impl KunTerminalApp {
 
     pub(crate) fn set_mcp_cfg_inline_token(&mut self, inline: bool, cx: &mut Context<Self>) {
         cx.global_mut::<State>().cfg_inline_token = inline;
+    }
+
+    pub(crate) fn set_mcp_cfg_client_name(&mut self, name: String, cx: &mut Context<Self>) {
+        let state = cx.global_mut::<State>();
+        if state.cfg_client_name != name {
+            state.cfg_client_name = name;
+        }
     }
 
     pub(crate) fn set_mcp(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
