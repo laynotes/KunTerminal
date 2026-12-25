@@ -555,6 +555,14 @@ impl LocalWorkingDirectory {
     }
 }
 
+pub(super) struct TurnSshGuard(pub kun_core::ai::AiSshSession);
+
+impl Drop for TurnSshGuard {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 pub(super) struct ActiveExecution {
     pub policy: TurnPolicy,
     pub turn_id: Uuid,
@@ -577,6 +585,7 @@ pub(super) struct ActiveExecution {
     pub grants: super::grants::TaskGrants,
     pub advance_queue: bool,
     pub steering_pending: bool,
+    pub ssh_session: TurnSshGuard,
 }
 
 impl ActiveExecution {
@@ -611,6 +620,7 @@ impl ActiveExecution {
             grants: Default::default(),
             advance_queue: false,
             steering_pending: false,
+            ssh_session: TurnSshGuard(kun_core::ai::AiSshSession::new()),
         }
     }
 }

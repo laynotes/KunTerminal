@@ -7,6 +7,14 @@ const MAX_BYTES: usize = 1800;
 const PTY_SCAN: usize = 16 * 1024;
 pub(super) const HIDDEN: &str = "[REDACTED]";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiCommandStage {
+    ConnectingSsh,
+    ReusingSsh,
+    SwitchingUser,
+    WaitingOutput,
+}
+
 #[derive(Default, Clone)]
 pub struct AiCommandProgress(Arc<Mutex<Snapshot>>);
 
@@ -17,12 +25,23 @@ struct Snapshot {
     text: String,
     dirty: bool,
     blocked: bool,
+    stage: Option<AiCommandStage>,
 }
 
 impl AiCommandProgress {
     pub fn take(&self) -> Option<String> {
         let mut snapshot = self.0.lock().ok()?;
         std::mem::take(&mut snapshot.dirty).then(|| snapshot.text.clone())
+    }
+
+    pub fn stage(&self) -> Option<AiCommandStage> {
+        self.0.lock().ok().and_then(|snapshot| snapshot.stage)
+    }
+
+    pub(crate) fn set_stage(&self, stage: AiCommandStage) {
+        if let Ok(mut snapshot) = self.0.lock() {
+            snapshot.stage = Some(stage);
+        }
     }
 
     /// Both SSH readers supply cumulative bytes from the same command. Scrub
@@ -225,5 +244,19 @@ mod tests {
         });
         assert_eq!(progress.take().as_deref(), Some(HIDDEN));
         assert!(progress.take().is_none());
+    }
+
+    #[test]
+    fn stage_transitions_are_tracked_independently_of_output_snapshots() {
+        let progress = AiCommandProgress::default();
+        assert_eq!(progress.stage(), None);
+        progress.set_stage(AiCommandStage::ConnectingSsh);
+        assert_eq!(progress.stage(), Some(AiCommandStage::ConnectingSsh));
+        assert_eq!(progress.take(), None);
+        progress.set_stage(AiCommandStage::WaitingOutput);
+        assert_eq!(progress.stage(), Some(AiCommandStage::WaitingOutput));
+        progress.update(b"ready\n", |_| "ready".to_owned());
+        assert_eq!(progress.take().as_deref(), Some("ready"));
+        assert_eq!(progress.stage(), Some(AiCommandStage::WaitingOutput));
     }
 }

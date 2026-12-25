@@ -545,9 +545,14 @@ pub(super) fn render_message(
     extensions: &MarkdownExtensions,
 ) -> impl IntoElement + use<> {
     let user = message.role == "user";
+    let rendered_markdown = if user {
+        message.content.clone()
+    } else {
+        normalize_cjk_emphasis(&message.content)
+    };
     let content = TextView::markdown(
         SharedString::from(format!("ai-message-{index}")),
-        message.content.clone(),
+        rendered_markdown,
     )
     .selectable(true)
     .when(!user, |view| view.markdown_extensions(extensions.clone()))
@@ -587,5 +592,226 @@ pub(super) fn render_message(
             .text_color(theme.text)
             .child(content)
             .into_any_element()
+    }
+}
+
+fn is_commonmark_punctuation(c: char) -> bool {
+    c.is_ascii_punctuation()
+        || matches!(
+            c,
+            '\u{2010}'..='\u{2027}'
+                | '\u{2030}'..='\u{205E}'
+                | '\u{3001}'..='\u{3003}'
+                | '\u{3008}'..='\u{301F}'
+                | '\u{3030}'
+                | '\u{30FB}'
+                | '\u{FF01}'..='\u{FF0F}'
+                | '\u{FF1A}'..='\u{FF20}'
+                | '\u{FF3B}'..='\u{FF40}'
+                | '\u{FF5B}'..='\u{FF65}'
+        )
+}
+
+fn fence_delimiter(line: &str) -> Option<(u8, usize, &str)> {
+    let trimmed = line.strip_suffix('\r').unwrap_or(line);
+    let indent = trimmed.bytes().take_while(|&b| b == b' ').count();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &trimmed[indent..];
+    let first = *rest.as_bytes().first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let count = rest.bytes().take_while(|&b| b == first).count();
+    if count < 3 {
+        return None;
+    }
+    let tail = &rest[count..];
+    if first == b'`' && tail.contains('`') {
+        return None;
+    }
+    Some((first, count, tail))
+}
+
+/// CommonMark §6.2 rejects closing `**` when preceded by punctuation (such as
+/// `）`, `”`, `】`, or `` ` ``) and immediately followed by a non-whitespace,
+/// non-punctuation character (such as a CJK ideograph), and likewise rejects
+/// opening `**` between a CJK character and opening punctuation. Insert a
+/// space at those exact paired boundaries outside code fences and code spans
+/// so Chinese Markdown strong emphasis renders reliably.
+fn normalize_cjk_emphasis(input: &str) -> String {
+    if !input.contains("**") {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len() + 16);
+    let mut fence: Option<(u8, usize)> = None;
+    for chunk in input.split_inclusive('\n') {
+        let (line, nl) = match chunk.strip_suffix('\n') {
+            Some(l) => (l, "\n"),
+            None => (chunk, ""),
+        };
+        if let Some((fch, flen)) = fence {
+            out.push_str(line);
+            out.push_str(nl);
+            if let Some((c, n, tail)) = fence_delimiter(line)
+                && c == fch
+                && n >= flen
+                && tail.trim().is_empty()
+            {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some((c, n, _)) = fence_delimiter(line) {
+            fence = Some((c, n));
+            out.push_str(line);
+            out.push_str(nl);
+            continue;
+        }
+        if line.contains("**") {
+            normalize_cjk_emphasis_line(line, &mut out);
+        } else {
+            out.push_str(line);
+        }
+        out.push_str(nl);
+    }
+    out
+}
+
+fn normalize_cjk_emphasis_line(line: &str, out: &mut String) {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut markers: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < len {
+        match bytes[i] {
+            b'\\' if i + 1 < len => {
+                // Skip escaped character (e.g. \** or \`).
+                let next_len = line[i + 1..].chars().next().map_or(1, char::len_utf8);
+                i += 1 + next_len;
+            }
+            b'`' => {
+                // Skip inline code span of matching backtick count.
+                let ticks = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+                let mut j = i + ticks;
+                let mut closed = false;
+                while j < len {
+                    if bytes[j] == b'`' {
+                        let run = bytes[j..].iter().take_while(|&&b| b == b'`').count();
+                        if run == ticks {
+                            i = j + run;
+                            closed = true;
+                            break;
+                        }
+                        j += run;
+                    } else {
+                        j += 1;
+                    }
+                }
+                if !closed {
+                    i += ticks;
+                }
+            }
+            b'*' => {
+                let stars = bytes[i..].iter().take_while(|&&b| b == b'*').count();
+                if stars == 2 {
+                    markers.push(i);
+                }
+                i += stars;
+            }
+            _ => {
+                i += line[i..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    }
+
+    if markers.len() < 2 {
+        out.push_str(line);
+        return;
+    }
+
+    // Collect valid open/close `**` pairs and record byte offsets where a space
+    // should be inserted (before an opener or after a closer).
+    let mut spaces: Vec<usize> = Vec::new();
+    let mut m = 0;
+    while m + 1 < markers.len() {
+        let open = markers[m];
+        let close = markers[m + 1];
+        let inner = &line[open + 2..close];
+        let first_inner = inner.chars().next();
+        let last_inner = inner.chars().next_back();
+        if let (Some(first), Some(last)) = (first_inner, last_inner)
+            && !first.is_whitespace()
+            && !last.is_whitespace()
+        {
+            if let Some(before_open) = line[..open].chars().next_back()
+                && !before_open.is_whitespace()
+                && !is_commonmark_punctuation(before_open)
+                && is_commonmark_punctuation(first)
+            {
+                spaces.push(open);
+            }
+            if let Some(after_close) = line[close + 2..].chars().next()
+                && is_commonmark_punctuation(last)
+                && !after_close.is_whitespace()
+                && !is_commonmark_punctuation(after_close)
+            {
+                spaces.push(close + 2);
+            }
+            m += 2;
+        } else {
+            m += 1;
+        }
+    }
+
+    if spaces.is_empty() {
+        out.push_str(line);
+        return;
+    }
+
+    let mut cursor = 0;
+    for pos in spaces {
+        if pos >= cursor {
+            out.push_str(&line[cursor..pos]);
+            out.push(' ');
+            cursor = pos;
+        }
+    }
+    out.push_str(&line[cursor..]);
+}
+
+#[cfg(test)]
+mod markdown_tests {
+    use super::normalize_cjk_emphasis;
+
+    #[test]
+    fn normalizes_cjk_punctuation_bold_boundaries_without_touching_code() {
+        assert_eq!(
+            normalize_cjk_emphasis(
+                "**关联的完整性服务（`dbencry`）**上一轮检查也正常："
+            ),
+            "**关联的完整性服务（`dbencry`）** 上一轮检查也正常："
+        );
+        assert_eq!(
+            normalize_cjk_emphasis("请看**“加密服务”**状态和**（核心）**节点"),
+            "请看 **“加密服务”** 状态和 **（核心）** 节点"
+        );
+        assert_eq!(
+            normalize_cjk_emphasis("已检查**`svc-tde`**运行正常"),
+            "已检查 **`svc-tde`** 运行正常"
+        );
+        // Normal bold without punctuation collision stays untouched.
+        let normal = "**状态正常**上一轮检查，**说明（见下）**。";
+        assert_eq!(normalize_cjk_emphasis(normal), normal);
+        // Code spans and fenced code blocks stay completely untouched.
+        let code = "行内 `**服务（a）**汉字` 不变\n```bash\necho \"**服务（a）**汉字\"\n```\n**服务（a）**汉字";
+        assert_eq!(
+            normalize_cjk_emphasis(code),
+            "行内 `**服务（a）**汉字` 不变\n```bash\necho \"**服务（a）**汉字\"\n```\n**服务（a）** 汉字"
+        );
+        // Escaped or unmatched markers stay untouched.
+        let untouched = r"\**服务（a）**汉字 和 **未闭合（a）";
+        assert_eq!(normalize_cjk_emphasis(untouched), untouched);
     }
 }

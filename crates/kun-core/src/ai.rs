@@ -7,8 +7,8 @@ pub use local_exec::{
     local_default_cwd, local_reported_cwd, local_username, powershell_command_script,
     start_execute_local_command, strip_ansi,
 };
-pub use progress::AiCommandProgress;
-pub use tools::start_execute_tool_with_progress;
+pub use progress::{AiCommandProgress, AiCommandStage};
+pub use tools::{AiSshSession, start_execute_tool_with_progress, start_execute_tool_with_session};
 mod response;
 pub mod tools;
 

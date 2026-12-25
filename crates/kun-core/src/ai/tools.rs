@@ -771,6 +771,179 @@ pub fn compute_unified_diff(old_text: &str, new_text: &str) -> String {
     out.join("\n")
 }
 
+/// Turn-scoped reusable SSH handle for background AI commands.
+/// Reuses one authenticated SSH connection across steps in the same turn,
+/// invalidating automatically on route/credential/known_hosts changes or
+/// disconnect, and closing cleanly when the turn finishes.
+#[derive(Clone, Default)]
+pub struct AiSshSession(Arc<std::sync::Mutex<AiSshSessionState>>);
+
+struct CachedTurnSsh {
+    route_fingerprint: [u8; 32],
+    ssh: Arc<crate::ssh::AuthenticatedSsh>,
+}
+
+#[derive(Default)]
+struct AiSshSessionState {
+    cached: Option<CachedTurnSsh>,
+    closed: bool,
+}
+
+impl AiSshSession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn has_cached(&self) -> bool {
+        self.0
+            .lock()
+            .ok()
+            .is_some_and(|state| !state.closed && state.cached.is_some())
+    }
+
+    pub fn close(&self) {
+        let existing = self.0.lock().ok().and_then(|mut state| {
+            state.closed = true;
+            state.cached.take()
+        });
+        if let Some(entry) = existing {
+            disconnect_turn_ssh(entry.ssh, "ai turn ended");
+        }
+    }
+
+    fn route_fingerprint(route: &SavedSshRoute, known_hosts: &Path) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(route.keepalive.to_le_bytes());
+        for node in route.hops.iter().chain([&route.target]) {
+            for field in [
+                node.id.as_str(),
+                node.host.as_str(),
+                node.username.as_str(),
+                node.auth_type.as_str(),
+                node.password.as_str(),
+                node.private_key_path.as_str(),
+                node.passphrase.as_str(),
+            ] {
+                hasher.update((field.len() as u64).to_le_bytes());
+                hasher.update(field.as_bytes());
+            }
+            hasher.update(node.port.to_le_bytes());
+        }
+        let kh = known_hosts.to_string_lossy();
+        hasher.update((kh.len() as u64).to_le_bytes());
+        hasher.update(kh.as_bytes());
+        if let Ok(meta) = std::fs::metadata(known_hosts) {
+            hasher.update(meta.len().to_le_bytes());
+            if let Ok(modified) = meta.modified()
+                && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
+            {
+                hasher.update(dur.as_nanos().to_le_bytes());
+            }
+        }
+        hasher.finalize().into()
+    }
+
+    async fn acquire(
+        &self,
+        route: &SavedSshRoute,
+        known_hosts: &Path,
+        progress: Option<&super::AiCommandProgress>,
+    ) -> Result<(Arc<crate::ssh::AuthenticatedSsh>, bool), &'static str> {
+        let fp = Self::route_fingerprint(route, known_hosts);
+        let stale = {
+            let mut state = self.0.lock().map_err(|_| "SSH_FAILED")?;
+            if state.closed {
+                return Err("NOT_AVAILABLE");
+            }
+            if let Some(entry) = state.cached.as_ref()
+                && entry.route_fingerprint == fp
+            {
+                let ssh = entry.ssh.clone();
+                if let Some(p) = progress {
+                    p.set_stage(super::AiCommandStage::ReusingSsh);
+                }
+                return Ok((ssh, true));
+            }
+            state.cached.take()
+        };
+        if let Some(entry) = stale {
+            disconnect_turn_ssh(entry.ssh, "ai route changed");
+        }
+        if let Some(p) = progress {
+            p.set_stage(super::AiCommandStage::ConnectingSsh);
+        }
+        let connected = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            ssh_mcp::connect(route, known_hosts),
+        )
+        .await
+        .map_err(|_| "TIMEOUT")??;
+        let ssh = Arc::new(connected);
+        let replaced = {
+            let mut state = self.0.lock().map_err(|_| "SSH_FAILED")?;
+            if state.closed {
+                drop(state);
+                disconnect_turn_ssh(ssh, "ai turn ended");
+                return Err("NOT_AVAILABLE");
+            }
+            state.cached.replace(CachedTurnSsh {
+                route_fingerprint: fp,
+                ssh: ssh.clone(),
+            })
+        };
+        if let Some(entry) = replaced {
+            disconnect_turn_ssh(entry.ssh, "ai session replaced");
+        }
+        Ok((ssh, false))
+    }
+
+    fn invalidate(&self, stale: &Arc<crate::ssh::AuthenticatedSsh>) {
+        let removed = self.0.lock().ok().and_then(|mut state| {
+            let matches = state
+                .cached
+                .as_ref()
+                .is_some_and(|entry| Arc::ptr_eq(&entry.ssh, stale));
+            matches.then(|| state.cached.take()).flatten()
+        });
+        if let Some(entry) = removed {
+            disconnect_turn_ssh(entry.ssh, "ai session stale");
+        }
+    }
+}
+
+fn disconnect_turn_ssh(ssh: Arc<crate::ssh::AuthenticatedSsh>, reason: &'static str) {
+    let task = async move {
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(400), async {
+            let _ = ssh
+                .handle
+                .disconnect(russh::Disconnect::ByApplication, reason, "en")
+                .await;
+            crate::ssh::disconnect_jump_refs(&ssh.jump_handles).await;
+        })
+        .await;
+    };
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(task);
+    } else if let Ok(rt) = crate::ssh::ssh_runtime() {
+        rt.spawn(task);
+    }
+}
+
+fn is_stale_reused_error(code: &str, dispatched: bool, cancel: &AtomicBool) -> bool {
+    !dispatched
+        && !cancel.load(Ordering::Acquire)
+        && !matches!(
+            code,
+            "NOT_AVAILABLE"
+                | "AUTHORIZATION_CHANGED"
+                | "INVALID_ARGUMENTS"
+                | "EXEC_REFUSED"
+                | "AUTH_FAILED"
+                | "HOST_KEY_REQUIRED"
+        )
+}
+
 /// Execute an approved AI tool over the background SSH / SFTP channel,
 /// reusing MCP's isolated switch-user escalation and file transport.
 pub fn start_execute_tool(
@@ -779,7 +952,7 @@ pub fn start_execute_tool(
     cancel: Arc<AtomicBool>,
     preview: Option<AiFilePreview>,
 ) -> Result<tokio::task::JoinHandle<Result<AiToolResult, String>>, crate::CoreError> {
-    start_execute_tool_with_progress(connection_id, call, cancel, preview, None)
+    start_execute_tool_with_session(connection_id, call, cancel, preview, None, None)
 }
 
 pub fn start_execute_tool_with_progress(
@@ -789,8 +962,19 @@ pub fn start_execute_tool_with_progress(
     preview: Option<AiFilePreview>,
     progress: Option<super::AiCommandProgress>,
 ) -> Result<tokio::task::JoinHandle<Result<AiToolResult, String>>, crate::CoreError> {
+    start_execute_tool_with_session(connection_id, call, cancel, preview, progress, None)
+}
+
+pub fn start_execute_tool_with_session(
+    connection_id: String,
+    call: AiToolCall,
+    cancel: Arc<AtomicBool>,
+    preview: Option<AiFilePreview>,
+    progress: Option<super::AiCommandProgress>,
+    session: Option<AiSshSession>,
+) -> Result<tokio::task::JoinHandle<Result<AiToolResult, String>>, crate::CoreError> {
     Ok(crate::ssh::ssh_runtime()?.spawn(async move {
-        execute_tool_background(&connection_id, call, cancel, preview, progress).await
+        execute_tool_background(&connection_id, call, cancel, preview, progress, session).await
     }))
 }
 
@@ -808,6 +992,7 @@ pub fn start_probe_host_profile(
                 reason: "Probe host system profile".to_owned(),
             },
             Arc::new(AtomicBool::new(false)),
+            None,
             None,
             None,
         )
@@ -895,6 +1080,7 @@ async fn execute_tool_background(
     cancel: Arc<AtomicBool>,
     preview: Option<AiFilePreview>,
     progress: Option<super::AiCommandProgress>,
+    session: Option<AiSshSession>,
 ) -> Result<AiToolResult, String> {
     let check_cancelled = || {
         if cancel.load(Ordering::Acquire) {
@@ -914,18 +1100,18 @@ async fn execute_tool_background(
                 known_hosts,
                 switch,
             } = target;
-            let mut preview = Preview { progress, ..Preview::default() };
+            let mut preview = Preview { progress: progress.clone(), ..Preview::default() };
             let (out, switched_user) = if let Some((plan, password)) = switch {
-                let cancel_flag = cancel.clone();
-                let res = ssh_mcp::execute_switched(
-                    route,
+                let res = run_exec_switched_with_session(
+                    &route,
                     &known_hosts,
                     &plan,
                     password.as_deref(),
                     &command,
-                    Some(&mut preview),
-                    move || !cancel_flag.load(Ordering::Acquire),
-                    None,
+                    &mut preview,
+                    &cancel,
+                    progress.as_ref(),
+                    session.as_ref(),
                 )
                 .await
                 .map_err(|code| {
@@ -937,16 +1123,14 @@ async fn execute_tool_background(
                 })?;
                 (res, Some(plan.target))
             } else {
-                let cancel_flag = cancel.clone();
-                let res = ssh_mcp::execute(
-                    route,
+                let res = run_exec_with_session(
+                    &route,
                     &known_hosts,
-                    Operation::Exec {
-                        command,
-                        preview: Some(&mut preview),
-                    },
-                    move || !cancel_flag.load(Ordering::Acquire),
-                    None,
+                    &command,
+                    &mut preview,
+                    &cancel,
+                    progress.as_ref(),
+                    session.as_ref(),
                 )
                 .await
                 .map_err(|code| {
@@ -990,13 +1174,13 @@ async fn execute_tool_background(
                     lines: journal_lines.unwrap_or(40).clamp(1, 200),
                 }),
             };
-            let cancel_flag = cancel.clone();
-            let res = ssh_mcp::execute(
-                target.route,
+            let res = run_check_with_session(
+                &target.route,
                 &target.known_hosts,
-                Operation::Check { request: &request },
-                move || !cancel_flag.load(Ordering::Acquire),
-                None,
+                &request,
+                &cancel,
+                progress.as_ref(),
+                session.as_ref(),
             )
             .await
             .map_err(|code| {
@@ -1035,6 +1219,188 @@ async fn execute_tool_background(
             rollback: None,
             duration_ms: started.elapsed().as_millis() as u64,
         }),
+    }
+}
+
+async fn run_exec_with_session(
+    route: &SavedSshRoute,
+    known_hosts: &Path,
+    command: &str,
+    preview: &mut Preview,
+    cancel: &Arc<AtomicBool>,
+    progress: Option<&super::AiCommandProgress>,
+    session: Option<&AiSshSession>,
+) -> Result<Value, &'static str> {
+    let Some(session) = session else {
+        let flag = cancel.clone();
+        return ssh_mcp::execute_tracked(
+            route,
+            known_hosts,
+            Operation::Exec {
+                command: command.to_owned(),
+                preview: Some(preview),
+            },
+            move || !flag.load(Ordering::Acquire),
+            None,
+            None,
+        )
+        .await;
+    };
+    let (ssh, reused) = session.acquire(route, known_hosts, progress).await?;
+    let dispatched = AtomicBool::new(false);
+    let flag = cancel.clone();
+    let res = ssh_mcp::execute_tracked(
+        route,
+        known_hosts,
+        Operation::Exec {
+            command: command.to_owned(),
+            preview: Some(preview),
+        },
+        move || !flag.load(Ordering::Acquire),
+        Some(&ssh),
+        Some(&dispatched),
+    )
+    .await;
+    match res {
+        Err(code) if reused && is_stale_reused_error(code, dispatched.load(Ordering::Acquire), cancel) => {
+            session.invalidate(&ssh);
+            let (fresh, _) = session.acquire(route, known_hosts, progress).await?;
+            let flag = cancel.clone();
+            ssh_mcp::execute_tracked(
+                route,
+                known_hosts,
+                Operation::Exec {
+                    command: command.to_owned(),
+                    preview: Some(preview),
+                },
+                move || !flag.load(Ordering::Acquire),
+                Some(&fresh),
+                None,
+            )
+            .await
+        }
+        other => other,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_exec_switched_with_session(
+    route: &SavedSshRoute,
+    known_hosts: &Path,
+    plan: &switch_user::SwitchPlan,
+    password: Option<&str>,
+    command: &str,
+    preview: &mut Preview,
+    cancel: &Arc<AtomicBool>,
+    progress: Option<&super::AiCommandProgress>,
+    session: Option<&AiSshSession>,
+) -> Result<Value, &'static str> {
+    let Some(session) = session else {
+        let flag = cancel.clone();
+        return ssh_mcp::execute_switched_tracked(
+            route,
+            known_hosts,
+            plan,
+            password,
+            command,
+            Some(preview),
+            move || !flag.load(Ordering::Acquire),
+            None,
+            None,
+        )
+        .await;
+    };
+    let (ssh, reused) = session.acquire(route, known_hosts, progress).await?;
+    let dispatched = AtomicBool::new(false);
+    let flag = cancel.clone();
+    let res = ssh_mcp::execute_switched_tracked(
+        route,
+        known_hosts,
+        plan,
+        password,
+        command,
+        Some(preview),
+        move || !flag.load(Ordering::Acquire),
+        Some(&ssh),
+        Some(&dispatched),
+    )
+    .await;
+    match res {
+        Err(code) if reused && is_stale_reused_error(code, dispatched.load(Ordering::Acquire), cancel) => {
+            session.invalidate(&ssh);
+            let (fresh, _) = session.acquire(route, known_hosts, progress).await?;
+            let flag = cancel.clone();
+            ssh_mcp::execute_switched_tracked(
+                route,
+                known_hosts,
+                plan,
+                password,
+                command,
+                Some(preview),
+                move || !flag.load(Ordering::Acquire),
+                Some(&fresh),
+                None,
+            )
+            .await
+        }
+        other => other,
+    }
+}
+
+async fn run_check_with_session(
+    route: &SavedSshRoute,
+    known_hosts: &Path,
+    request: &CheckRequest,
+    cancel: &Arc<AtomicBool>,
+    progress: Option<&super::AiCommandProgress>,
+    session: Option<&AiSshSession>,
+) -> Result<Value, &'static str> {
+    let Some(session) = session else {
+        let flag = cancel.clone();
+        return ssh_mcp::execute_tracked(
+            route,
+            known_hosts,
+            Operation::Check { request },
+            move || !flag.load(Ordering::Acquire),
+            None,
+            None,
+        )
+        .await;
+    };
+    let (ssh, reused) = session.acquire(route, known_hosts, progress).await?;
+    if let Some(p) = progress {
+        p.set_stage(super::AiCommandStage::WaitingOutput);
+    }
+    let dispatched = AtomicBool::new(false);
+    let flag = cancel.clone();
+    let res = ssh_mcp::execute_tracked(
+        route,
+        known_hosts,
+        Operation::Check { request },
+        move || !flag.load(Ordering::Acquire),
+        Some(&ssh),
+        Some(&dispatched),
+    )
+    .await;
+    match res {
+        Err(code) if reused && is_stale_reused_error(code, dispatched.load(Ordering::Acquire), cancel) => {
+            session.invalidate(&ssh);
+            let (fresh, _) = session.acquire(route, known_hosts, progress).await?;
+            if let Some(p) = progress {
+                p.set_stage(super::AiCommandStage::WaitingOutput);
+            }
+            let flag = cancel.clone();
+            ssh_mcp::execute_tracked(
+                route,
+                known_hosts,
+                Operation::Check { request },
+                move || !flag.load(Ordering::Acquire),
+                Some(&fresh),
+                None,
+            )
+            .await
+        }
+        other => other,
     }
 }
 
@@ -1389,5 +1755,63 @@ mod tests {
             reason: String::new(),
         };
         assert_eq!(without_reason.display_title(), "结构化健康体检");
+    }
+
+    #[tokio::test]
+    async fn turn_ssh_session_fingerprints_routes_and_fails_closed_when_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let known_hosts = dir.path().join("known_hosts");
+        std::fs::write(&known_hosts, "10.0.0.1 ssh-ed25519 AAAA\n").unwrap();
+        let base_conn = kun_proto::Connection {
+            id: "c1".into(),
+            name: "srv".into(),
+            host: "10.0.0.1".into(),
+            port: 22,
+            username: "ops".into(),
+            auth_type: "password".into(),
+            password: "pw1".into(),
+            ..Default::default()
+        };
+        let route1 = SavedSshRoute {
+            target: base_conn.clone(),
+            hops: vec![],
+            keepalive: 45,
+            port_forwards: vec![],
+        };
+        let mut changed_conn = base_conn.clone();
+        changed_conn.password = "pw2".into();
+        let route2 = SavedSshRoute {
+            target: changed_conn,
+            hops: vec![],
+            keepalive: 45,
+            port_forwards: vec![],
+        };
+        let fp1 = AiSshSession::route_fingerprint(&route1, &known_hosts);
+        let fp2 = AiSshSession::route_fingerprint(&route2, &known_hosts);
+        assert_ne!(fp1, fp2);
+
+        std::fs::write(&known_hosts, "10.0.0.1 ssh-ed25519 BBBB_CHANGED\n").unwrap();
+        let fp1_after_kh = AiSshSession::route_fingerprint(&route1, &known_hosts);
+        assert_ne!(fp1, fp1_after_kh);
+
+        let cancel = AtomicBool::new(false);
+        assert!(is_stale_reused_error("SSH_FAILED", false, &cancel));
+        assert!(is_stale_reused_error("TIMEOUT", false, &cancel));
+        assert!(!is_stale_reused_error("SSH_FAILED", true, &cancel));
+        assert!(!is_stale_reused_error("AUTH_FAILED", false, &cancel));
+        assert!(!is_stale_reused_error("HOST_KEY_REQUIRED", false, &cancel));
+        assert!(!is_stale_reused_error("EXEC_REFUSED", false, &cancel));
+        cancel.store(true, Ordering::Release);
+        assert!(!is_stale_reused_error("SSH_FAILED", false, &cancel));
+
+        let session = AiSshSession::new();
+        assert!(!session.has_cached());
+        session.close();
+        let err = session
+            .acquire(&route1, &known_hosts, None)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err, "NOT_AVAILABLE");
     }
 }

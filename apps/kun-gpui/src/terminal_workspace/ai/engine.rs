@@ -13,7 +13,7 @@ use kun_core::ai::{
     AiExecutionChannel, AiFilePreview, AiPolicyMode, AiToolCall, AiToolResult, Attachment,
     BUILTIN_SKILLS, ChatRequest, Reply, StreamEvent, SwitchActionInfo, ToolApprovalDecision,
     available_switch_actions, evaluate_tool_policy, local_username, match_knowledge_docs_relevant,
-    redact, start_chat_stream, start_execute_local_command, start_execute_tool_with_progress,
+    redact, start_chat_stream, start_execute_local_command, start_execute_tool_with_session,
 };
 use kun_core::config::AiCollection;
 use serde_json::json;
@@ -1426,6 +1426,22 @@ impl AiPanel {
             &scope, turn_id, &call, matches!(approval, Approval::Once | Approval::Task), cx,
         );
         info.task_authorized = matches!(approval, Approval::Task | Approval::Reused);
+        if use_background
+            && matches!(
+                call,
+                AiToolCall::ExecCommand { .. } | AiToolCall::CheckServer { .. }
+            )
+        {
+            let reused = self
+                .copilot
+                .execution(&scope, turn_id)
+                .is_some_and(|exec| exec.ssh_session.0.has_cached());
+            info.stage = Some(if reused {
+                kun_core::ai::AiCommandStage::ReusingSsh
+            } else {
+                kun_core::ai::AiCommandStage::ConnectingSsh
+            });
+        }
         let trace_id = Uuid::new_v4();
         let native_call = self
             .copilot
@@ -1476,12 +1492,17 @@ impl AiPanel {
         } else if use_background {
             let conn_id = connection_id.unwrap();
             let written = write_notification(&conn_id, &call);
-            match start_execute_tool_with_progress(
+            let ssh_session = self
+                .copilot
+                .execution(&scope, turn_id)
+                .map(|exec| exec.ssh_session.0.clone());
+            match start_execute_tool_with_session(
                 conn_id,
                 call,
                 cancel_flag.clone(),
                 preview,
                 Some(live),
+                ssh_session,
             ) {
                 Ok(job) => {
                     // During file publication the worker must finish checking the

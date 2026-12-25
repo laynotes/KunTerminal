@@ -10,7 +10,9 @@ use super::{
 };
 use crate::i18n::tr;
 use gpui_kit::{App, Context, Window};
-use kun_core::ai::{AiCommandProgress, AiExecutionChannel, AiPolicyMode, AiToolCall, redact};
+use kun_core::ai::{
+    AiCommandProgress, AiCommandStage, AiExecutionChannel, AiPolicyMode, AiToolCall, redact,
+};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -58,6 +60,8 @@ pub(super) struct RunInfo {
     pub ordinary_script: bool,
     #[serde(skip)]
     pub live: String,
+    #[serde(skip)]
+    pub stage: Option<AiCommandStage>,
     #[serde(skip)]
     pub hint: Option<&'static str>,
 }
@@ -252,7 +256,7 @@ impl AiPanel {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(350))
+                    .timer(Duration::from_millis(200))
                     .await;
                 let active = this.update(cx, |panel, cx| {
                     let Some(exec) = panel
@@ -262,21 +266,28 @@ impl AiPanel {
                     else {
                         return false;
                     };
-                    let output = if exec.pty_running {
-                        exec.terminal
-                            .as_ref()
-                            .and_then(|target| target.resolve(cx))
-                            .and_then(|p| p.read(cx).live_ai_output())
+                    let (output, stage) = if exec.pty_running {
+                        (
+                            exec.terminal
+                                .as_ref()
+                                .and_then(|target| target.resolve(cx))
+                                .and_then(|p| p.read(cx).live_ai_output()),
+                            None,
+                        )
                     } else {
-                        preview.take()
+                        (preview.take(), preview.stage())
                     };
-                    if let Some(value) = output
-                        && let Some(turn) = panel.find_turn_mut(&scope, id)
+                    if let Some(turn) = panel.find_turn_mut(&scope, id)
                         && let Some(TurnStep::Tool(run)) = turn.steps.last_mut()
                         && run.id == trace
                         && run.state == ToolRunState::Running
                     {
-                        run.info.live = value;
+                        if let Some(value) = output {
+                            run.info.live = value;
+                        }
+                        if stage.is_some() {
+                            run.info.stage = stage;
+                        }
                     }
                     if panel.copilot.active_scope == scope {
                         cx.notify();

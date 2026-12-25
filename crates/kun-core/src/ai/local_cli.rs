@@ -1118,6 +1118,7 @@ async fn complete_local_inner(
     mut request: ChatRequest,
     sink: Option<&async_channel::Sender<StreamEvent>>,
 ) -> Result<String, CoreError> {
+    let tools_enabled = request.enable_tools;
     tools::describe(&mut request);
     let attachments = std::mem::take(&mut request.attachments);
     let mut content = messages(request)
@@ -1152,13 +1153,39 @@ async fn complete_local_inner(
     if tool_name(&cli.executable).eq_ignore_ascii_case("codex") {
         tools::isolate_codex(&mut cli).await?;
     }
+    let first = run_local_prompt(&cli, &content, sink).await?;
+    let result = if tools_enabled && tools::needs_tool_format_retry(&first) {
+        let retry_content = tools::format_retry_prompt(&content, &first);
+        // Do not stream the correction attempt onto the previous buffer; the
+        // final StreamEvent::Done replaces streaming_text cleanly.
+        match run_local_prompt(&cli, &retry_content, None).await {
+            Ok(corrected) if !corrected.trim().is_empty() => Ok(corrected),
+            _ => Ok(first),
+        }
+    } else {
+        Ok(first)
+    };
+    drop(images);
+    result
+}
+
+async fn run_local_prompt(
+    base_cli: &LocalCli,
+    content: &str,
+    sink: Option<&async_channel::Sender<StreamEvent>>,
+) -> Result<String, CoreError> {
+    let mut cli = LocalCli {
+        executable: base_cli.executable.clone(),
+        arguments: base_cli.arguments.clone(),
+        path: base_cli.path.clone(),
+    };
     let stdin_content = if tool_name(&cli.executable).eq_ignore_ascii_case("agy")
         && !has_flag(&cli.arguments, &["-p", "--print", "--prompt"])
     {
         cli.arguments.push(format!("--print={content}"));
         String::new()
     } else {
-        content
+        content.to_owned()
     };
     run_cli_with_sink(cli, stdin_content, sink).await
 }
@@ -2143,5 +2170,118 @@ exit 1
         .unwrap_err();
         assert!(err.to_string().contains("invalid model selection"));
         assert_eq!(std::fs::read_to_string(&fatal_count).unwrap(), "1");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retries_once_when_cli_mixes_prose_with_tool_call_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let count_file = dir.path().join("count");
+        let retry_stdin = dir.path().join("retry_stdin.txt");
+        let mock = write_executable(
+            dir.path(),
+            "claude",
+            &format!(
+                r#"#!/bin/sh
+count=0
+if [ -f "{0}" ]; then count=$(/bin/cat "{0}"); fi
+count=$((count + 1))
+printf '%s' "$count" > "{0}"
+input=$(/bin/cat)
+if [ "$count" -eq 1 ]; then
+  printf '加密服务进程存在，我先核对端口。{{"reply":"核对端口","tool_call":{{"tool":"exec_command","command":"ss -lntp","reason":"检查端口"}}}}\n'
+  exit 0
+fi
+printf '%s' "$input" > "{1}"
+printf '{{"reply":"核对端口","tool_call":{{"tool":"exec_command","command":"ss -lntp","reason":"检查端口"}}}}\n'
+"#,
+                count_file.display(),
+                retry_stdin.display(),
+            ),
+        );
+        let request = ChatRequest {
+            prompt: "看下加密服务状态".into(),
+            enable_tools: true,
+            ..Default::default()
+        };
+        let raw = complete_local(
+            LocalCli {
+                executable: mock,
+                arguments: vec!["--print".into()],
+                path: "/usr/bin:/bin".into(),
+            },
+            "",
+            "",
+            request,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&count_file).unwrap(), "2");
+        assert!(
+            std::fs::read_to_string(&retry_stdin)
+                .unwrap()
+                .contains("[Format Correction]")
+        );
+        let parsed = crate::ai::parse_reply(&raw);
+        assert_eq!(parsed.tool_calls.len(), 1);
+        assert_eq!(parsed.tool_calls[0].call.summary(), "ss -lntp");
+
+        // If the second attempt is still malformed, stop after 1 retry and never execute it.
+        let stub_dir = tempfile::tempdir().unwrap();
+        let stub_count = stub_dir.path().join("count");
+        let always_mixed = write_executable(
+            stub_dir.path(),
+            "claude",
+            &format!(
+                r#"#!/bin/sh
+count=0
+if [ -f "{0}" ]; then count=$(/bin/cat "{0}"); fi
+count=$((count + 1))
+printf '%s' "$count" > "{0}"
+/bin/cat >/dev/null
+printf '依然带前缀：{{"reply":"x","tool_call":{{"tool":"exec_command","command":"pwd"}}}}\n'
+"#,
+                stub_count.display()
+            ),
+        );
+        let fallback = complete_local(
+            LocalCli {
+                executable: always_mixed.clone(),
+                arguments: vec!["--print".into()],
+                path: "/usr/bin:/bin".into(),
+            },
+            "",
+            "",
+            ChatRequest {
+                prompt: "check".into(),
+                enable_tools: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&stub_count).unwrap(), "2");
+        assert!(crate::ai::parse_reply(&fallback).tool_calls.is_empty());
+
+        // When tools are disabled, never retry even if text contains a tool_call example.
+        std::fs::remove_file(&stub_count).unwrap();
+        let no_tools = complete_local(
+            LocalCli {
+                executable: always_mixed,
+                arguments: vec!["--print".into()],
+                path: "/usr/bin:/bin".into(),
+            },
+            "",
+            "",
+            ChatRequest {
+                prompt: "explain format".into(),
+                enable_tools: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&stub_count).unwrap(), "1");
+        assert!(crate::ai::parse_reply(&no_tools).tool_calls.is_empty());
     }
 }

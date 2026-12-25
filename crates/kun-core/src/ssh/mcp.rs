@@ -436,6 +436,19 @@ pub(crate) async fn execute(
     before_exec: impl FnOnce() -> bool,
     shared: Option<&AuthenticatedSsh>,
 ) -> Response {
+    let result = execute_tracked(&route, known_hosts, op, before_exec, shared, None).await;
+    drop(route);
+    result
+}
+
+pub(crate) async fn execute_tracked(
+    route: &SavedSshRoute,
+    known_hosts: &Path,
+    op: Operation<'_>,
+    before_exec: impl FnOnce() -> bool,
+    shared: Option<&AuthenticatedSsh>,
+    dispatched_flag: Option<&std::sync::atomic::AtomicBool>,
+) -> Response {
     let (command, action, check, preview) = match op {
         Operation::Check { request } => (health_command(request)?, false, Some(request), None),
         Operation::Action { command } => (command, true, None, None),
@@ -448,6 +461,9 @@ pub(crate) async fn execute(
     let handle = match shared {
         Some(shared) => &shared.handle,
         None => {
+            if let Some(progress) = preview.as_ref().and_then(|p| p.progress.as_ref()) {
+                progress.set_stage(crate::ai::AiCommandStage::ConnectingSsh);
+            }
             let ssh = timeout_at(
                 deadline,
                 connect_authenticated_with_hops(
@@ -488,6 +504,12 @@ pub(crate) async fn execute(
             .await
             .map_err(|_| "SSH_FAILED")?;
         dispatched = true;
+        if let Some(flag) = dispatched_flag {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if let Some(progress) = preview.as_ref().and_then(|p| p.progress.as_ref()) {
+            progress.set_stage(crate::ai::AiCommandStage::WaitingOutput);
+        }
         // Even a saved action which unexpectedly reads stdin should receive EOF.
         let _ = channel.eof().await;
         receive(
@@ -495,7 +517,7 @@ pub(crate) async fn execute(
             action,
             check,
             preview.is_some().then_some(&mut captured),
-            preview.as_ref().and_then(|p| p.progress.as_ref()).map(|p| (p, &route)),
+            preview.as_ref().and_then(|p| p.progress.as_ref()).map(|p| (p, route)),
         )
         .await
     })
@@ -510,18 +532,17 @@ pub(crate) async fn execute(
     if result.is_ok()
         && let Some(preview) = preview
     {
-        *preview = Preview::from_bytes(&captured, &route);
+        *preview = Preview::from_bytes(&captured, route);
     }
     if let Ok(value) = &mut result
         && let Some(journal) = check.and_then(|request| request.journal.as_ref())
     {
         let _ = journal;
         let raw = value["logs"].as_str().unwrap_or_default().to_owned();
-        let preview = Preview::from_bytes(raw.as_bytes(), &route);
+        let preview = Preview::from_bytes(raw.as_bytes(), route);
         value["logs"] = json!(preview.text);
         value["logsTruncated"] = json!(preview.truncated);
     }
-    drop(route);
     // Preserve a known execution result even if the peer stalls during disconnect.
     if let Some(ssh) = live_route {
         let _ = timeout(Duration::from_millis(400), async {
@@ -810,6 +831,34 @@ pub(crate) async fn execute_switched(
     authorized: impl Fn() -> bool,
     shared: Option<&AuthenticatedSsh>,
 ) -> Response {
+    let result = execute_switched_tracked(
+        &route,
+        known_hosts,
+        plan,
+        password,
+        command,
+        preview,
+        authorized,
+        shared,
+        None,
+    )
+    .await;
+    drop(route);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_switched_tracked(
+    route: &SavedSshRoute,
+    known_hosts: &Path,
+    plan: &crate::switch_user::SwitchPlan,
+    password: Option<&str>,
+    command: &str,
+    preview: Option<&mut Preview>,
+    authorized: impl Fn() -> bool,
+    shared: Option<&AuthenticatedSsh>,
+    dispatched_flag: Option<&std::sync::atomic::AtomicBool>,
+) -> Response {
     if !crate::switch_user::valid_su_user(&plan.target) {
         return Err("INVALID_ARGUMENTS");
     }
@@ -818,7 +867,10 @@ pub(crate) async fn execute_switched(
     let ssh = match shared {
         Some(ssh) => ssh,
         None => {
-            let connected = timeout_at(deadline, connect(&route, known_hosts))
+            if let Some(progress) = preview.as_ref().and_then(|p| p.progress.as_ref()) {
+                progress.set_stage(crate::ai::AiCommandStage::ConnectingSsh);
+            }
+            let connected = timeout_at(deadline, connect(route, known_hosts))
                 .await
                 .map_err(|_| "TIMEOUT")??;
             live_route = Some(connected);
@@ -848,7 +900,13 @@ pub(crate) async fn execute_switched(
         );
         let mut observer = crate::switch_user::SuExecObserver::new(&nonce, MAX_OUTPUT);
         let mut sent_password = false;
+        if let Some(progress) = preview.as_ref().and_then(|p| p.progress.as_ref()) {
+            progress.set_stage(crate::ai::AiCommandStage::SwitchingUser);
+        }
         channel.send(&line).await?;
+        if let Some(flag) = dispatched_flag {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
         let auth_deadline = Instant::now() + Duration::from_secs(15);
         loop {
             // Root/NOPASSWD skips the password prompt. Once the command starts,
@@ -886,9 +944,12 @@ pub(crate) async fn execute_switched(
             match observer.feed(&bytes) {
                 crate::switch_user::ExecSignal::Waiting => {
                     if let Some(progress) = preview.as_ref().and_then(|p| p.progress.as_ref()) {
+                        if observer.is_running() {
+                            progress.set_stage(crate::ai::AiCommandStage::WaitingOutput);
+                        }
                         progress.update(observer.running_output(), |data| {
                             let secrets: Vec<_> = password.into_iter().collect();
-                            Preview::scrub(data, &route, &secrets, MAX_OUTPUT).text
+                            Preview::scrub(data, route, &secrets, MAX_OUTPUT).text
                         });
                     }
                 }
@@ -912,7 +973,7 @@ pub(crate) async fn execute_switched(
                     let raw = observer.take_output();
                     if let Some(slot) = preview {
                         let extra: Vec<&str> = password.into_iter().collect();
-                        *slot = Preview::from_bytes_with_secrets(&raw, &route, &extra);
+                        *slot = Preview::from_bytes_with_secrets(&raw, route, &extra);
                     }
                     return Ok(json!({
                         "exitCode": exit,

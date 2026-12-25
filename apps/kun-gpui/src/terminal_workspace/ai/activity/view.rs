@@ -296,36 +296,52 @@ pub(in crate::terminal_workspace::ai) fn run_detail(
     if let Some(hint) = run.info.hint {
         detail = detail.child(div().text_color(theme.warning_text()).child(tr(hint)));
     }
-    if running && run.tool_name == "exec_command" {
+    if running && (run.tool_name == "exec_command" || run.tool_name == "check_server") {
         let live = if !run.info.live.is_empty() {
             run.info.live.clone()
         } else {
-            tr("等待命令输出…").to_owned()
+            match run.info.stage {
+                Some(kun_core::ai::AiCommandStage::ConnectingSsh) => {
+                    tr("正在建立 SSH 连接…").to_owned()
+                }
+                Some(kun_core::ai::AiCommandStage::ReusingSsh) => {
+                    tr("正在复用后台 SSH 连接…").to_owned()
+                }
+                Some(kun_core::ai::AiCommandStage::SwitchingUser) => {
+                    tr("正在切换执行身份…").to_owned()
+                }
+                Some(kun_core::ai::AiCommandStage::WaitingOutput) => {
+                    tr("命令已下发，等待远端输出…").to_owned()
+                }
+                None => tr("等待命令输出…").to_owned(),
+            }
         };
+        let mut live_box = div()
+            .rounded(px(5.))
+            .bg(theme.surface)
+            .px(px(7.))
+            .py(px(6.))
+            .min_w_0()
+            .font_family("monospace")
+            .text_color(theme.text);
+        if run.tool_name == "exec_command" {
+            live_box = live_box.child(
+                div()
+                    .truncate()
+                    .text_color(theme.accent_text())
+                    .child(format!("$ {}", run.command_or_target)),
+            );
+        }
         detail = detail.child(
-            div()
-                .rounded(px(5.))
-                .bg(theme.surface)
-                .px(px(7.))
-                .py(px(6.))
-                .min_w_0()
-                .font_family("monospace")
-                .text_color(theme.text)
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(theme.accent_text())
-                        .child(format!("$ {}", run.command_or_target)),
-                )
-                .child(
-                    div()
-                        .id(("ai-live", turn_idx))
-                        .aria_label(live.clone())
-                        .max_h(px(92.))
-                        .overflow_hidden()
-                        .child(live)
-                        .test_support(),
-                ),
+            live_box.child(
+                div()
+                    .id(("ai-live", turn_idx))
+                    .aria_label(live.clone())
+                    .max_h(px(92.))
+                    .overflow_hidden()
+                    .child(live)
+                    .test_support(),
+            ),
         );
     }
     Some(detail.into_any_element())
