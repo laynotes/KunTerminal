@@ -1,0 +1,862 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>应用场景与交互工作流 · KunTerminal</title>
+<meta name="description" content="Explore real-world KunTerminal workflows: shortcuts & auto-applied aliases, AI knowledge base & skill templates, MCP external agents, dual-pane SFTP/FTP, and Cloud IDE.">
+<link rel="icon" type="image/png" href="../assets/appicon.png">
+<link rel="stylesheet" href="../assets/shared.css">
+</head>
+<body data-page="scenarios" data-base="../">
+<header id="site-header"></header>
+
+<section class="page-hero">
+  <div class="container">
+    <span class="badge green"><span class="dot"></span><span data-i18n="sh.badge"></span></span>
+    <h1 data-i18n="sh.title"></h1>
+    <p data-i18n="sh.sub"></p>
+    <div style="margin-top:22px;display:flex;flex-wrap:wrap;gap:10px">
+      <a class="btn primary" data-site-href="../guide/?scenario=shortcuts" href="../guide/?scenario=shortcuts" data-i18n="sh.cta_try"></a>
+      <a class="btn" data-site-href="../download/" href="../download/" data-i18n="sh.cta_dl"></a>
+    </div>
+  </div>
+</section>
+
+<div class="subnav-bar">
+  <div class="container subnav-in">
+    <a href="#shortcuts" data-i18n="sn.shortcuts"></a>
+    <a href="#ai-skills" data-i18n="sn.ai"></a>
+    <a href="#mcp" data-i18n="sn.mcp"></a>
+    <a href="#sftp" data-i18n="sn.sftp"></a>
+    <a href="#ide" data-i18n="sn.ide"></a>
+  </div>
+</div>
+
+<main>
+  <!-- Before / After comparison -->
+  <section class="section" style="padding:40px 0 20px">
+    <div class="container">
+      <div class="ba-strip">
+        <div class="ba-card before">
+          <span class="badge red" style="align-self:flex-start" data-i18n="ba.before_tag"></span>
+          <h3 data-i18n="ba.before_t"></h3>
+          <ul class="ba-list">
+            <li data-i18n="ba.b1"></li>
+            <li data-i18n="ba.b2"></li>
+            <li data-i18n="ba.b3"></li>
+            <li data-i18n="ba.b4"></li>
+          </ul>
+        </div>
+        <div class="ba-card after">
+          <span class="badge green" style="align-self:flex-start" data-i18n="ba.after_tag"></span>
+          <h3 data-i18n="ba.after_t"></h3>
+          <ul class="ba-list">
+            <li data-i18n="ba.a1"></li>
+            <li data-i18n="ba.a2"></li>
+            <li data-i18n="ba.a3"></li>
+            <li data-i18n="ba.a4"></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Scenario 1: Shortcuts, Aliases & Safe User Switch -->
+  <section class="scen-section" id="shortcuts" data-scen="shortcuts">
+    <div class="container scen-grid">
+      <div class="scen-meta">
+        <span class="badge" data-i18n="s1.tag"></span>
+        <h2 data-i18n="s1.title"></h2>
+        <div class="scen-pain"><b data-i18n="common.pain"></b><span data-i18n="s1.pain"></span></div>
+        <div class="scen-steps" role="tablist">
+          <button class="scen-step on" type="button" data-step="0">
+            <span class="scen-step-num">01</span>
+            <span class="scen-step-txt"><b data-i18n="s1.st1_t"></b><span data-i18n="s1.st1_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="1">
+            <span class="scen-step-num">02</span>
+            <span class="scen-step-txt"><b data-i18n="s1.st2_t"></b><span data-i18n="s1.st2_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="2">
+            <span class="scen-step-num">03</span>
+            <span class="scen-step-txt"><b data-i18n="s1.st3_t"></b><span data-i18n="s1.st3_d"></span></span>
+          </button>
+        </div>
+        <div class="scen-actions">
+          <a class="btn sm primary" data-site-href="../guide/?scenario=shortcuts" href="../guide/?scenario=shortcuts" data-i18n="s1.cta"></a>
+          <a class="btn sm" data-site-href="../features/#terminal" href="../features/#terminal" data-i18n="common.specs"></a>
+        </div>
+      </div>
+
+      <div class="scen-stage">
+        <div class="scen-stage-tb">
+          <div class="kt-lights"><i></i><i></i><i></i></div>
+          <span class="st-label" data-stage-title>Quick Actions · Shortcuts &amp; Aliases</span>
+          <span class="badge gray" style="padding:1px 7px;font-size:10.5px" data-stage-step>1 / 3</span>
+        </div>
+        <div class="scen-stage-body">
+          <!-- Step 1 -->
+          <div class="scen-frame on" data-frame="0">
+            <div class="scen-box">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <b data-i18n="s1.v1_h"></b>
+                <span class="kbd">⌘P / Ctrl+P</span>
+              </div>
+              <div class="scen-file-row hl"><span>yfw / staging-gw · ops@10.0.3.25</span><span>Enter ↵</span></div>
+              <div class="scen-file-row"><span>dsc_245.4 · root@10.18.245.4</span><span>⌘Enter → SFTP</span></div>
+            </div>
+            <div class="scen-box">
+              <b data-i18n="s1.v1_sc"></b>
+              <div class="shortcut-grid">
+                <div class="sc-row"><span data-i18n="s1.sc1"></span><span class="kbd">⌘P</span></div>
+                <div class="sc-row"><span data-i18n="s1.sc2"></span><span class="kbd">⌘⇧D</span></div>
+                <div class="sc-row"><span data-i18n="s1.sc3"></span><span class="kbd">⌘⇧L</span></div>
+                <div class="sc-row"><span data-i18n="s1.sc4"></span><span class="badge amber" style="font-size:10px;padding:1px 6px" data-i18n="s1.sc_conflict"></span></div>
+              </div>
+            </div>
+          </div>
+          <!-- Step 2 -->
+          <div class="scen-frame" data-frame="1">
+            <div class="scen-box">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <b data-i18n="s1.v2_h"></b>
+                <span class="badge" style="padding:1px 7px;font-size:10.5px">×12 · ≥5</span>
+              </div>
+              <div class="scen-file-row"><code>systemctl status nginx --no-pager</code><span class="badge green" style="font-size:10px;padding:1px 6px" data-i18n="s1.v2_conv"></span></div>
+              <div class="scen-file-row"><code>journalctl -u nginx -n 80 --no-pager</code><span class="badge gray" style="font-size:10px;padding:1px 6px">×8</span></div>
+            </div>
+            <div class="scen-box" style="border-color:var(--accent)">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <b data-i18n="s1.v2_alias"></b>
+                <span class="badge green" style="padding:1px 7px;font-size:10.5px" data-i18n="s1.v2_auto"></span>
+              </div>
+              <div class="scen-file-row hl"><code>alias ngs='systemctl status nginx --no-pager'</code><span>bash / zsh</span></div>
+              <span style="font-size:11.5px;color:var(--sub)" data-i18n="s1.v2_note"></span>
+            </div>
+          </div>
+          <!-- Step 3 -->
+          <div class="scen-frame" data-frame="2">
+            <div class="scen-term">
+              <div><span class="t-s"># Auto-injected on connect / reconnect / user switch</span></div>
+              <div><span class="t-p">ops@staging-gw:~$</span> su --session-command <span class="t-s">[echo-off · control-signal]</span></div>
+              <div><span class="t-c">→ id -un verified: root · re-checking alias conflicts…</span></div>
+              <div><span class="t-p">root@staging-gw:~#</span> ngs</div>
+              <div>● nginx.service - active (<span class="t-p">running</span>) · 0 files modified in /root/.bashrc</div>
+            </div>
+            <div class="scen-pill-row">
+              <span class="badge green" data-i18n="s1.v3_b1"></span>
+              <span class="badge" data-i18n="s1.v3_b2"></span>
+              <span class="badge gray" data-i18n="s1.v3_b3"></span>
+            </div>
+          </div>
+        </div>
+        <div class="scen-stage-foot">
+          <span data-i18n="common.step_hint"></span>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm" type="button" data-prev data-i18n="common.prev"></button>
+            <button class="btn sm primary" type="button" data-next data-i18n="common.next"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Scenario 2: AI Knowledge Base, Skill Templates & Host Memory -->
+  <section class="scen-section" id="ai-skills" data-scen="ai-skills">
+    <div class="container scen-grid">
+      <div class="scen-meta">
+        <span class="badge green" data-i18n="s2.tag"></span>
+        <h2 data-i18n="s2.title"></h2>
+        <div class="scen-pain"><b data-i18n="common.pain"></b><span data-i18n="s2.pain"></span></div>
+        <div class="scen-steps" role="tablist">
+          <button class="scen-step on" type="button" data-step="0">
+            <span class="scen-step-num">01</span>
+            <span class="scen-step-txt"><b data-i18n="s2.st1_t"></b><span data-i18n="s2.st1_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="1">
+            <span class="scen-step-num">02</span>
+            <span class="scen-step-txt"><b data-i18n="s2.st2_t"></b><span data-i18n="s2.st2_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="2">
+            <span class="scen-step-num">03</span>
+            <span class="scen-step-txt"><b data-i18n="s2.st3_t"></b><span data-i18n="s2.st3_d"></span></span>
+          </button>
+        </div>
+        <div class="scen-actions">
+          <a class="btn sm primary" data-site-href="../guide/?scenario=ai-skills" href="../guide/?scenario=ai-skills" data-i18n="s2.cta"></a>
+          <a class="btn sm" data-site-href="../guide/?scenario=ai" href="../guide/?scenario=ai" data-i18n="s2.cta2"></a>
+        </div>
+      </div>
+
+      <div class="scen-stage">
+        <div class="scen-stage-tb">
+          <div class="kt-lights"><i></i><i></i><i></i></div>
+          <span class="st-label">AI Copilot · Knowledge Base &amp; Skill Templates</span>
+          <span class="badge gray" style="padding:1px 7px;font-size:10.5px" data-stage-step>1 / 3</span>
+        </div>
+        <div class="scen-stage-body">
+          <!-- Step 1 -->
+          <div class="scen-frame on" data-frame="0">
+            <div class="scen-mini-grid">
+              <div class="scen-box">
+                <b data-i18n="s2.v1_kb"></b>
+                <div class="scen-file-row hl"><span>nginx-502-runbook.md</span><span>KB</span></div>
+                <div class="scen-file-row"><span>prod-change-window.md</span><span>KB</span></div>
+                <div class="scen-file-row"><span>host-memory: staging-gw</span><span>Auto</span></div>
+              </div>
+              <div class="scen-box">
+                <b data-i18n="s2.v1_sk"></b>
+                <div class="scen-file-row hl"><code>/nginx-troubleshoot</code><span>Skill</span></div>
+                <div class="scen-file-row"><code>/safe-deploy</code><span>Playbook</span></div>
+                <div class="scen-file-row"><code>/weekly-audit</code><span>Custom</span></div>
+              </div>
+            </div>
+            <div class="scen-pill-row">
+              <span class="badge green" data-i18n="s2.v1_b1"></span>
+              <span class="badge" data-i18n="s2.v1_b2"></span>
+            </div>
+          </div>
+          <!-- Step 2 -->
+          <div class="scen-frame" data-frame="1">
+            <div class="scen-box">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <b data-i18n="s2.v2_h"></b>
+                <span class="badge" style="padding:1px 7px;font-size:10.5px">Context 28% / 200K</span>
+              </div>
+              <div class="scen-pill-row">
+                <span class="badge green">@KB: nginx-502-runbook.md</span>
+                <span class="badge">@HostMemory: staging-gw</span>
+                <span class="badge gray">@Terminal 120L</span>
+                <span class="badge amber">Image #1 (502.png)</span>
+              </div>
+              <div class="scen-term" style="padding:10px 12px">
+                <div><span class="t-c">/nginx-troubleshoot</span> <span data-i18n="s2.v2_prompt"></span></div>
+              </div>
+            </div>
+            <span style="font-size:12px;color:var(--sub)" data-i18n="s2.v2_note"></span>
+          </div>
+          <!-- Step 3 -->
+          <div class="scen-frame" data-frame="2">
+            <div class="mock-diff-card">
+              <div class="mock-diff-h">
+                <span>/etc/nginx/conf.d/upstream.conf</span>
+                <span class="badge green" style="padding:1px 7px;font-size:10.5px">CAS + .bak</span>
+              </div>
+              <div class="mock-diff-lines">
+                <div class="dl">  upstream backend_app {</div>
+                <div class="dl del">-     server 127.0.0.1:8081 max_fails=3;</div>
+                <div class="dl add">+     server 127.0.0.1:8080 max_fails=3;</div>
+                <div class="dl">  }</div>
+              </div>
+              <div class="mock-diff-f">
+                <span class="badge gray" style="margin-right:auto;font-size:10.5px">Trace T-9F31A2C8 · Markdown Report</span>
+                <span class="btn sm" data-i18n="s2.v3_rb"></span>
+                <span class="btn sm primary" data-i18n="s2.v3_ok"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="scen-stage-foot">
+          <span data-i18n="common.step_hint"></span>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm" type="button" data-prev data-i18n="common.prev"></button>
+            <button class="btn sm primary" type="button" data-next data-i18n="common.next"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Scenario 3: MCP External AI Clients -->
+  <section class="scen-section" id="mcp" data-scen="mcp">
+    <div class="container scen-grid">
+      <div class="scen-meta">
+        <span class="badge green" data-i18n="s3.tag"></span>
+        <h2 data-i18n="s3.title"></h2>
+        <div class="scen-pain"><b data-i18n="common.pain"></b><span data-i18n="s3.pain"></span></div>
+        <div class="scen-steps" role="tablist">
+          <button class="scen-step on" type="button" data-step="0">
+            <span class="scen-step-num">01</span>
+            <span class="scen-step-txt"><b data-i18n="s3.st1_t"></b><span data-i18n="s3.st1_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="1">
+            <span class="scen-step-num">02</span>
+            <span class="scen-step-txt"><b data-i18n="s3.st2_t"></b><span data-i18n="s3.st2_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="2">
+            <span class="scen-step-num">03</span>
+            <span class="scen-step-txt"><b data-i18n="s3.st3_t"></b><span data-i18n="s3.st3_d"></span></span>
+          </button>
+        </div>
+        <div class="scen-actions">
+          <a class="btn sm primary" data-site-href="../guide/?scenario=mcp" href="../guide/?scenario=mcp" data-i18n="s3.cta"></a>
+          <a class="btn sm" data-site-href="../mcp/" href="../mcp/" data-i18n="s3.cta2"></a>
+        </div>
+      </div>
+
+      <div class="scen-stage">
+        <div class="scen-stage-tb">
+          <div class="kt-lights"><i></i><i></i><i></i></div>
+          <span class="st-label">MCP Server · Streamable HTTP &amp; Approval Queue</span>
+          <span class="badge gray" style="padding:1px 7px;font-size:10.5px" data-stage-step>1 / 3</span>
+        </div>
+        <div class="scen-stage-body">
+          <!-- Step 1 -->
+          <div class="scen-frame on" data-frame="0">
+            <div class="scen-box">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <b>Streamable HTTP + stdio</b>
+                <span class="badge green" style="padding:1px 7px;font-size:10.5px">● :39178/mcp</span>
+              </div>
+              <div class="mock-kv"><span>Auth</span><code>Bearer kt_mcp_••••a9c1</code></div>
+              <div class="mock-kv"><span>Origin / Host Guard</span><span class="cmp-yes">403 Strict Allowlist</span></div>
+              <div class="mock-kv"><span data-i18n="s3.v1_hosts"></span><span class="mono">staging-gw (Standard) · prod-db (Strict)</span></div>
+            </div>
+            <div class="scen-pill-row">
+              <span class="badge green">Claude Code</span>
+              <span class="badge">Codex CLI</span>
+              <span class="badge gray">Cursor / Custom MCP</span>
+            </div>
+          </div>
+          <!-- Step 2 -->
+          <div class="scen-frame" data-frame="1">
+            <div class="scen-box" style="border-color:var(--amber)">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <b data-i18n="s3.v2_h"></b>
+                <span class="badge amber" style="padding:1px 7px;font-size:10.5px">Queue 2 / 16 · 01:48</span>
+              </div>
+              <div class="mock-kv"><span>Caller</span><span>Claude Code · HTTP</span></div>
+              <div class="mock-kv"><span>Tool</span><code>write_file → /etc/nginx/conf.d/upstream.conf</code></div>
+              <div class="mock-warn" data-i18n="s3.v2_warn"></div>
+              <div style="display:flex;justify-content:flex-end;gap:8px">
+                <span class="btn sm" data-i18n="s3.v2_min"></span>
+                <span class="btn sm" data-i18n="s3.v2_once"></span>
+                <span class="btn sm primary" data-i18n="s3.v2_deny"></span>
+              </div>
+            </div>
+          </div>
+          <!-- Step 3 -->
+          <div class="scen-frame" data-frame="2">
+            <div class="scen-box">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <b data-i18n="s3.v3_h"></b>
+                <code style="color:var(--brand-text);font-size:11.5px">Trace S-7A3CE910</code>
+              </div>
+              <div class="scen-file-row"><span>open_session · staging-gw</span><span class="badge green" style="font-size:10px;padding:1px 6px">HTTP · 142ms</span></div>
+              <div class="scen-file-row"><span>exec_command · nginx -t</span><span class="badge green" style="font-size:10px;padding:1px 6px">Queue 1.4s</span></div>
+              <div class="scen-file-row"><span>HTTP_403_ORIGIN · evil.example</span><span class="badge red" style="font-size:10px;padding:1px 6px">403 Blocked</span></div>
+            </div>
+            <span style="font-size:12px;color:var(--sub)" data-i18n="s3.v3_note"></span>
+          </div>
+        </div>
+        <div class="scen-stage-foot">
+          <span data-i18n="common.step_hint"></span>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm" type="button" data-prev data-i18n="common.prev"></button>
+            <button class="btn sm primary" type="button" data-next data-i18n="common.next"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Scenario 4: Dual-Pane SFTP / FTP Transfers & OSC 7 Sync -->
+  <section class="scen-section" id="sftp" data-scen="sftp">
+    <div class="container scen-grid">
+      <div class="scen-meta">
+        <span class="badge" data-i18n="s4.tag"></span>
+        <h2 data-i18n="s4.title"></h2>
+        <div class="scen-pain"><b data-i18n="common.pain"></b><span data-i18n="s4.pain"></span></div>
+        <div class="scen-steps" role="tablist">
+          <button class="scen-step on" type="button" data-step="0">
+            <span class="scen-step-num">01</span>
+            <span class="scen-step-txt"><b data-i18n="s4.st1_t"></b><span data-i18n="s4.st1_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="1">
+            <span class="scen-step-num">02</span>
+            <span class="scen-step-txt"><b data-i18n="s4.st2_t"></b><span data-i18n="s4.st2_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="2">
+            <span class="scen-step-num">03</span>
+            <span class="scen-step-txt"><b data-i18n="s4.st3_t"></b><span data-i18n="s4.st3_d"></span></span>
+          </button>
+        </div>
+        <div class="scen-actions">
+          <a class="btn sm primary" data-site-href="../guide/?scenario=sftp" href="../guide/?scenario=sftp" data-i18n="s4.cta"></a>
+          <a class="btn sm" data-site-href="../features/#sftp-ide" href="../features/#sftp-ide" data-i18n="common.specs"></a>
+        </div>
+      </div>
+
+      <div class="scen-stage">
+        <div class="scen-stage-tb">
+          <div class="kt-lights"><i></i><i></i><i></i></div>
+          <span class="st-label">File Manager · SFTP / FTP Dual-Pane</span>
+          <span class="badge gray" style="padding:1px 7px;font-size:10.5px" data-stage-step>1 / 3</span>
+        </div>
+        <div class="scen-stage-body">
+          <!-- Step 1 -->
+          <div class="scen-frame on" data-frame="0">
+            <div class="scen-mini-grid">
+              <div class="scen-box">
+                <div style="display:flex;justify-content:space-between;align-items:center"><b>Left · SFTP / Local</b><span class="badge" style="font-size:10px;padding:1px 6px">staging-gw</span></div>
+                <div class="scen-file-row hl"><span>release-1.4.2.tar.gz</span><span>38.6 MB</span></div>
+                <div class="scen-file-row"><span>deploy.sh</span><span>4.2 KB</span></div>
+              </div>
+              <div class="scen-box">
+                <div style="display:flex;justify-content:space-between;align-items:center"><b>Right · SFTP / FTP</b><span class="badge amber" style="font-size:10px;padding:1px 6px">legacy-ftp</span></div>
+                <div class="scen-file-row"><span>/pub/releases/</span><span>dir</span></div>
+                <div class="scen-file-row"><span>checksums.sha256</span><span>1.1 KB</span></div>
+              </div>
+            </div>
+            <span style="font-size:12px;color:var(--sub)" data-i18n="s4.v1_note"></span>
+          </div>
+          <!-- Step 2 -->
+          <div class="scen-frame" data-frame="1">
+            <div class="scen-box">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <b data-i18n="s4.v2_h"></b>
+                <span class="badge green" style="padding:1px 7px;font-size:10.5px">Concurrency: 3</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-size:12px"><code>release-1.4.2.tar.gz</code><span>13.1 MB/s · 84%</span></div>
+              <div class="scen-prog"><i style="width:84%"></i></div>
+              <div class="mock-warn" data-i18n="s4.v2_conflict"></div>
+            </div>
+          </div>
+          <!-- Step 3 -->
+          <div class="scen-frame" data-frame="2">
+            <div class="scen-box">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <b data-i18n="s4.v3_h"></b>
+                <span class="kbd">⌘L</span>
+              </div>
+              <div class="scen-pill-row">
+                <span class="badge">★ /srv/www/releases (Default)</span>
+                <span class="badge gray">★ /etc/nginx/conf.d</span>
+                <span class="badge gray">★ /var/log/nginx</span>
+              </div>
+            </div>
+            <div class="scen-term" style="padding:10px 12px">
+              <div><span class="t-c">⇄ OSC 7 CWD Sync:</span> SFTP /srv/www/releases ↔ Terminal pane #0</div>
+              <div><span class="t-p">ops@staging-gw:/srv/www/releases$</span> sha256sum release-1.4.2.tar.gz</div>
+            </div>
+          </div>
+        </div>
+        <div class="scen-stage-foot">
+          <span data-i18n="common.step_hint"></span>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm" type="button" data-prev data-i18n="common.prev"></button>
+            <button class="btn sm primary" type="button" data-next data-i18n="common.next"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Scenario 5: Cloud IDE & Selection Ask AI -->
+  <section class="scen-section" id="ide" data-scen="ide">
+    <div class="container scen-grid">
+      <div class="scen-meta">
+        <span class="badge" data-i18n="s5.tag"></span>
+        <h2 data-i18n="s5.title"></h2>
+        <div class="scen-pain"><b data-i18n="common.pain"></b><span data-i18n="s5.pain"></span></div>
+        <div class="scen-steps" role="tablist">
+          <button class="scen-step on" type="button" data-step="0">
+            <span class="scen-step-num">01</span>
+            <span class="scen-step-txt"><b data-i18n="s5.st1_t"></b><span data-i18n="s5.st1_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="1">
+            <span class="scen-step-num">02</span>
+            <span class="scen-step-txt"><b data-i18n="s5.st2_t"></b><span data-i18n="s5.st2_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="2">
+            <span class="scen-step-num">03</span>
+            <span class="scen-step-txt"><b data-i18n="s5.st3_t"></b><span data-i18n="s5.st3_d"></span></span>
+          </button>
+        </div>
+        <div class="scen-actions">
+          <a class="btn sm primary" data-site-href="../guide/?scenario=ide" href="../guide/?scenario=ide" data-i18n="s5.cta"></a>
+          <a class="btn sm" data-site-href="../features/#sftp-ide" href="../features/#sftp-ide" data-i18n="common.specs"></a>
+        </div>
+      </div>
+
+      <div class="scen-stage">
+        <div class="scen-stage-tb">
+          <div class="kt-lights"><i></i><i></i><i></i></div>
+          <span class="st-label">Cloud IDE · Zero-Agent Remote Editor</span>
+          <span class="badge gray" style="padding:1px 7px;font-size:10.5px" data-stage-step>1 / 3</span>
+        </div>
+        <div class="scen-stage-body">
+          <!-- Step 1 -->
+          <div class="scen-frame on" data-frame="0">
+            <div class="scen-mini-grid">
+              <div class="scen-box">
+                <b data-i18n="s5.v1_id"></b>
+                <div class="scen-file-row hl"><span>su · root (Saved Action)</span><span>✓</span></div>
+                <div class="scen-file-row"><span>sudo (Temp Session)</span><span>sftp-server</span></div>
+                <div class="scen-file-row"><span>ops (Login Account)</span><span>default</span></div>
+              </div>
+              <div class="scen-box">
+                <b data-i18n="s5.v1_tree"></b>
+                <div class="scen-file-row hl"><span>/etc/nginx/conf.d/upstream.conf</span></div>
+                <div class="scen-file-row"><span>/etc/nginx/nginx.conf</span></div>
+                <div class="scen-file-row"><span>/etc/systemd/system/api.service</span></div>
+              </div>
+            </div>
+            <span style="font-size:12px;color:var(--sub)" data-i18n="s5.v1_note"></span>
+          </div>
+          <!-- Step 2 -->
+          <div class="scen-frame" data-frame="1">
+            <div class="scen-term" style="padding:12px 14px">
+              <div><span class="t-s"> 1</span>  <span class="t-c">upstream</span> backend_app {</div>
+              <div style="background:rgba(59,130,246,.22);margin:0 -14px;padding:0 14px"><span class="t-s"> 3</span>      <span class="t-c">server</span> 127.0.0.1:<span class="t-r">8081</span> max_fails=3;  <span class="t-w">← Selected L3–L5</span></div>
+              <div style="background:rgba(59,130,246,.22);margin:0 -14px;padding:0 14px"><span class="t-s"> 4</span>      <span class="t-c">keepalive</span> <span class="t-p">32</span>;</div>
+              <div><span class="t-s"> 5</span>  }</div>
+            </div>
+            <div class="scen-pill-row">
+              <span class="badge green" data-i18n="s5.v2_b1"></span>
+              <span class="badge">upstream.conf#L3-L5 (≤8 KiB)</span>
+              <span class="badge gray" data-i18n="s5.v2_b2"></span>
+            </div>
+          </div>
+          <!-- Step 3 -->
+          <div class="scen-frame" data-frame="2">
+            <div class="mock-diff-card">
+              <div class="mock-diff-h">
+                <span>upstream.conf · Auto-refreshed in IDE</span>
+                <span class="badge green" style="padding:1px 7px;font-size:10.5px">Remote Conflict Safe</span>
+              </div>
+              <div class="mock-diff-lines">
+                <div class="dl del">-     server 127.0.0.1:8081 max_fails=3;</div>
+                <div class="dl add">+     server 127.0.0.1:8080 max_fails=3;</div>
+              </div>
+              <div class="mock-diff-f">
+                <span class="badge gray" style="margin-right:auto;font-size:10.5px" data-i18n="s5.v3_sync"></span>
+                <span class="badge green" style="font-size:10.5px">nginx -t · OK</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="scen-stage-foot">
+          <span data-i18n="common.step_hint"></span>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm" type="button" data-prev data-i18n="common.prev"></button>
+            <button class="btn sm primary" type="button" data-next data-i18n="common.next"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CTA -->
+  <section class="section">
+    <div class="container">
+      <div class="cta-band">
+        <h2 data-i18n="cta.title"></h2>
+        <p data-i18n="cta.sub"></p>
+        <div class="hero-cta">
+          <a class="btn primary" data-site-href="../guide/" href="../guide/" data-i18n="cta.demo"></a>
+          <a class="btn" data-site-href="../download/" href="../download/" data-i18n="cta.dl"></a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer id="site-footer"></footer>
+
+<script>
+window.PAGE_TITLE = {
+  zh: '应用场景与交互工作流 · KunTerminal',
+  en: 'Scenarios & Workflows · KunTerminal',
+};
+window.PAGE_I18N = {
+  zh: {
+    'sh.badge': '真实运维与开发场景',
+    'sh.title': '从日常连机到 AI 协同，一套工作台跑完闭环',
+    'sh.sub': '按真实高频任务拆解 KunTerminal 的交互设计：快捷键与别名、AI 知识库与技能模板、MCP 外部代理、双栏 SFTP/FTP 与轻量 Cloud IDE，每个场景都可一键进入浏览器沙盒实操。',
+    'sh.cta_try': '打开交互沙盒跟练 →',
+    'sh.cta_dl': '下载原生客户端',
+    'sn.shortcuts': '快捷键与别名',
+    'sn.ai': 'AI 知识库与技能',
+    'sn.mcp': 'MCP 外部代理',
+    'sn.sftp': 'SFTP / FTP 传输',
+    'sn.ide': 'Cloud IDE 改代码',
+    'common.pain': '传统痛点：',
+    'common.specs': '查看模块规格',
+    'common.step_hint': '点击左侧步骤或下方按钮切换交互预览',
+    'common.prev': '上一步',
+    'common.next': '下一步',
+    'ba.before_tag': '传统碎片化工具链',
+    'ba.before_t': '4 套工具来回切，凭据分散且无审计',
+    'ba.b1': '终端、FileZilla、VS Code Remote、浏览器问 AI 各管各的，重复配置 SSH 与跳板机。',
+    'ba.b2': '几十台服务器不敢随便改 .bashrc，高频命令与别名每次切机器全丢。',
+    'ba.b3': '重型远端 IDE 需向生产机安装 agent，占内存且切 root 权限受限。',
+    'ba.b4': '把密码交给外部脚本或复制日志到网页聊天，既容易泄露敏感信息也无法回滚。',
+    'ba.after_tag': 'KunTerminal 一体化工作台',
+    'ba.after_t': '同一加密凭据边界内，完成终端到 AI 全链路',
+    'ba.a1': '本地终端、SSH/跳板链、SFTP/FTP、Cloud IDE、AI Copilot 与 MCP 原生合一。',
+    'ba.a2': '历史高频命令一键转别名，会话建立与切用户后自动注入，不污染服务器启动文件。',
+    'ba.a3': 'Cloud IDE 零远端 Agent，直接切换 su / sudo 身份改配置并带选区直连问 AI。',
+    'ba.a4': '所有 AI 与 MCP 写入均经 Diff 审批、.bak 原子回滚与独立链路日志审计。',
+
+    's1.tag': '场景 01 · 键盘效率与自动化',
+    's1.title': '快捷键、历史转别名与无回显安全切用户',
+    's1.pain': '服务器众多、不能修改远端 ~/.bashrc，常用排障命令反复手敲；切 root 时反复输密码又担心终端回显。',
+    's1.st1_t': '⌘P 拼音秒连 + 冲突检测快捷键',
+    's1.st1_d': '支持拼音首字母与多条件搜索连接，⌘Enter 直开 SFTP；「快捷操作」可重录组合键并实时拦截冲突。',
+    's1.st2_t': '高频命令统计一键转为单行别名',
+    's1.st2_d': '命令历史按出现次数（默认 ≥5 次）聚合高频指令，一键转换为自定义别名或快捷命令。',
+    's1.st3_t': '建连 / 切用户自动注入别名，零远端污染',
+    's1.st3_d': '通过 su --session-command 无回显安全切用户，确认新 Shell 就绪后自动重检冲突并注入别名，不改远端启动脚本。',
+    's1.cta': '在沙盒中演练快捷键与别名 →',
+    's1.v1_h': '快速连接面板（支持拼音与空格多条件）',
+    's1.v1_sc': '自定义快捷键与实时冲突拦截',
+    's1.sc1': '快速连接', 's1.sc2': '左右分屏', 's1.sc3': '带选区问 AI', 's1.sc4': '重录 ⌘F 冲突检测',
+    's1.sc_conflict': '已被终端搜索占用',
+    's1.v2_h': '命令历史 · 高频统计（AES-256-GCM 加密）',
+    's1.v2_conv': '一键转别名 →',
+    's1.v2_alias': '快捷命令 → 别名管理',
+    's1.v2_auto': '自动应用已开启',
+    's1.v2_note': '新建会话、断线重连与切换用户后自动应用，跳过远端已有同名命令。',
+    's1.v3_b1': '不修改远端 .bashrc / .zshrc',
+    's1.v3_b2': 'su 无回显控制信号',
+    's1.v3_b3': 'Esc 10 秒内随时中止',
+
+    's2.tag': '场景 02 · AI 运维资产沉淀',
+    's2.title': '知识库、技能模板（/）与主机记忆（@）',
+    's2.pain': '每次问通用 AI 都要重新交代服务器拓扑、端口和变更规范，回答不稳定，甚至生成破坏性命令。',
+    's2.st1_t': '在 AI 设置沉淀团队知识库与技能模板',
+    's2.st1_d': '维护自定义 Skill / Playbook（如 /nginx-troubleshoot、/safe-deploy）、排障知识文档与按连接保存的主机记忆。',
+    's2.st2_t': '输入框 @ 引用上下文 + / 触发标准剧本',
+    's2.st2_d': '敲 @ 附带知识库、主机画像、终端 120 行脱敏输出，或直接粘贴最多 4 张报错截图；敲 / 调用规范化技能。',
+    's2.st3_t': '只读放行 → Diff 审批 → .bak 原子回滚',
+    's2.st3_d': '后台隔离通道执行排查，不占前台终端；覆盖文件前预览 Diff 并自动备份 .bak，任务结束可一键回滚或导出 Markdown 报告。',
+    's2.cta': '演练知识库与技能模板 →',
+    's2.cta2': '体验完整 AI Diff 回滚 →',
+    's2.v1_kb': '知识库文档 & 主机记忆',
+    's2.v1_sk': '内置与自定义技能模板',
+    's2.v1_b1': '脱敏后发送模型',
+    's2.v1_b2': '跨终端与 Cloud IDE 共享',
+    's2.v2_h': 'Copilot 输入框 · 组合上下文',
+    's2.v2_prompt': '按规范排查 staging-gw 502 并生成修复 Diff',
+    's2.v2_note': '上下文占用达到 80% 时自动压缩早期历史，同时保留原始脱敏输出供人工核对。',
+    's2.v3_rb': '预览回滚',
+    's2.v3_ok': '批准备份并应用',
+
+    's3.tag': '场景 03 · 外部 Coding Agent 协作',
+    's3.title': 'MCP 安全中枢：让 Claude Code / Codex 运维线上主机',
+    's3.pain': '想让外部 AI 客户端查生产日志、协同改配置，但绝对不能把明文 SSH 密码或私钥写进外部进程环境。',
+    's3.st1_t': '连接管理按主机授权 + 双通道接入',
+    's3.st1_d': '勾选要共享的服务器并按主机设严格/标准/放开策略；Streamable HTTP（:39178）与 stdio 独立开关，强校验 Bearer Token 与 Origin/Host。',
+    's3.st2_t': '16 槽位审批队列与 Fail-Closed 防误触',
+    's3.st2_d': '敏感命令与写入进入审批队列，弹窗主按钮默认「拒绝」防止误按回车，可收起到左下角 MCP 图标稍后处理。',
+    's3.st3_t': '独立 logs/mcp/ 与 S-xxxx 全链路回放',
+    's3.st3_d': '记录传输通道（HTTP/stdio）、排队耗时与 401/403 拦截，按链路 ID 倒序串联整轮工具调用。',
+    's3.cta': '演练 MCP 审批与链路 →',
+    's3.cta2': '复制客户端配置（AI & MCP 专题）',
+    's3.v1_hosts': '已授权主机',
+    's3.v2_h': '桌面端 MCP 审批队列',
+    's3.v2_warn': '防误触保护：默认主按钮为「拒绝」，SSH 凭据全程不出 KunTerminal 桌面进程。',
+    's3.v2_min': '收起到侧栏',
+    's3.v2_once': '仅覆盖一次',
+    's3.v2_deny': '拒绝',
+    's3.v3_h': '诊断中心 · MCP 调用日志',
+    's3.v3_note': '日志脱敏不记录命令输出正文与密码，支持自定义保留天数与单文件大小滚动。',
+
+    's4.tag': '场景 04 · 跨机文件传输',
+    's4.title': '双栏 SFTP / FTP 传输、快捷目录与终端联动',
+    's4.pain': '传文件要另开 FTP 客户端，目录层级深、两台机器间传包要来回中转，终端 cd 之后还得在文件管理器里再找一遍路径。',
+    's4.st1_t': '自由组合双栏：本地↔远端、远端↔远端、SFTP & FTP',
+    's4.st1_d': '左右面板独立选端点，支持传统 FTP 与多级跳板 SFTP 统一浏览与跨机互传。',
+    's4.st2_t': '并发流式队列与冲突三选一',
+    's4.st2_d': '拖拽上传下载实时展示速度与进度，支持随时取消、失败重试，同名冲突可选覆盖、保留两份或取消。',
+    's4.st3_t': '快捷目录收藏 + 终端 OSC 7 双向联动',
+    's4.st3_d': '星标收藏常用目录并设「连接后默认进入」，⌘L 秒切路径；终端与 SFTP 一键互跳当前目录。',
+    's4.cta': '演练 SFTP / FTP 传输场景 →',
+    's4.v1_note': '支持按连接复用跳板链配置；涉及 FTP 的跨机传输自动通过本地临时目录流式衔接。',
+    's4.v2_h': '并发流式传输队列',
+    's4.v2_conflict': '发现同名文件 upstream.conf：可选择「覆盖」「保留两份」或「取消」。',
+    's4.v3_h': '快捷目录 & 路径栏跳转',
+
+    's5.tag': '场景 05 · 免配环境的远端编码',
+    's5.title': '轻量 Cloud IDE：身份切换改配置 + 选区直连问 AI',
+    's5.pain': '在生产机用 vim 改长配置文件效率低，而 VS Code Remote-SSH 需向远端安装后台进程，占资源且不便切换 root 权限。',
+    's5.st1_t': '零远端 Agent + 文件树一键切换身份',
+    's5.st1_d': '纯通过 SSH / sftp-server 加载远端文件树与 14+ 语言高亮；文件树可直接切已保存 su 动作或临时 sudo。',
+    's5.st2_t': '编辑器选区一键「问 AI」（带行号片段）',
+    's5.st2_d': '框选可疑配置点击「问 AI」，自动附带文件路径、账号与带行号代码（≤8 KiB）进入同一主机共享的 Copilot。',
+    's5.st3_t': '审批 Diff 原子写回 + 编辑器自动刷新',
+    's5.st3_d': '写入前检测远端变更冲突并备份 .bak，应用后自动刷新同身份打开的标签页，内嵌终端可一键同步身份与目录。',
+    's5.cta': '演练 Cloud IDE 与问 AI →',
+    's5.v1_id': '文件树访问身份',
+    's5.v1_tree': '远端配置目录（零 Agent 侵入）',
+    's5.v1_note': '四栏可自由拖拽比例（文件树 / 编辑器 / 内嵌终端 / Copilot），收起内嵌终端仍保留 SSH 会话。',
+    's5.v2_b1': '一键「问 AI」附加选区',
+    's5.v2_b2': '解释 / 查错 / 生成修改',
+    's5.v3_sync': '内嵌终端一键同步身份与目录',
+
+    'cta.title': '5 个高频场景，全部已在交互沙盒就绪',
+    'cta.sub': '无需下载即可在浏览器中逐项点击体验，或直接安装对应系统的纯 Rust 原生版本。',
+    'cta.demo': '进入全功能交互沙盒 →',
+    'cta.dl': '前往下载页',
+  },
+  en: {
+    'sh.badge': 'Real-World Ops & Dev Workflows',
+    'sh.title': 'End-to-end workflows in one native workbench',
+    'sh.sub': 'See how KunTerminal solves everyday pain points across shortcuts & aliases, AI knowledge base & skill templates, MCP external agents, dual-pane SFTP/FTP, and zero-agent Cloud IDE—each paired with a live browser sandbox.',
+    'sh.cta_try': 'Launch Interactive Sandbox →',
+    'sh.cta_dl': 'Download Native App',
+    'sn.shortcuts': 'Shortcuts & Aliases',
+    'sn.ai': 'AI Knowledge & Skills',
+    'sn.mcp': 'MCP External Agents',
+    'sn.sftp': 'SFTP / FTP Transfers',
+    'sn.ide': 'Cloud IDE & Ask AI',
+    'common.pain': 'Pain point: ',
+    'common.specs': 'Module Specs',
+    'common.step_hint': 'Click any step on the left or use Next/Prev to inspect the interaction',
+    'common.prev': 'Prev',
+    'common.next': 'Next',
+    'ba.before_tag': 'Fragmented Toolchain',
+    'ba.before_t': '4 separate tools, scattered secrets, zero audit trail',
+    'ba.b1': 'Terminal, FileZilla, VS Code Remote, and browser AI chat each maintain separate configs and jump hosts.',
+    'ba.b2': 'You cannot edit ~/.bashrc across dozens of servers, so aliases vanish on every host or su switch.',
+    'ba.b3': 'Heavy remote IDEs install server-side agents that consume RAM and struggle with root/sudo config edits.',
+    'ba.b4': 'Pasting logs into web chats or exposing SSH keys to external agents leaks secrets and lacks rollback.',
+    'ba.after_tag': 'KunTerminal Unified Workbench',
+    'ba.after_t': 'One encrypted credential boundary from terminal to AI audit',
+    'ba.a1': 'Local shells, multi-hop SSH, SFTP/FTP, Cloud IDE, AI Copilot, and MCP Server unified natively.',
+    'ba.a2': 'Promote frequent history commands to aliases and auto-inject on connect/su without touching server dotfiles.',
+    'ba.a3': 'Zero-agent Cloud IDE switches su/sudo identities directly and sends line-numbered selections to AI.',
+    'ba.a4': 'Every AI & MCP write is gated by Diff approval, .bak atomic rollback, and dedicated trace logs.',
+
+    's1.tag': 'Scenario 01 · Keyboard Speed & Aliases',
+    's1.title': 'Shortcuts, history-to-alias & echo-off user switching',
+    's1.pain': 'Managing dozens of servers without modifying remote dotfiles, retyping long ops commands, and entering root passwords safely.',
+    's1.st1_t': '⌘P fuzzy quick-connect + conflict-checked shortcuts',
+    's1.st1_d': 'Search by name, IP, group, or Pinyin; hit ⌘Enter to open SFTP directly. Rebind shortcuts with live conflict alerts.',
+    's1.st2_t': 'Turn frequent history commands into one-line aliases',
+    's1.st2_d': 'Filter encrypted command history by frequency (default ≥5 runs) and convert any command into a reusable alias or quick command.',
+    's1.st3_t': 'Auto-inject aliases on connect & su—zero remote edits',
+    's1.st3_d': 'Switch users via echo-off su --session-command; KunTerminal re-checks conflicts and applies aliases without modifying remote .bashrc.',
+    's1.cta': 'Try Shortcuts & Aliases Scenario →',
+    's1.v1_h': 'Quick Connect Palette (Fuzzy & Multi-term)',
+    's1.v1_sc': 'Rebindable Shortcuts & Conflict Guard',
+    's1.sc1': 'Quick Connect', 's1.sc2': 'Split Right', 's1.sc3': 'Ask AI w/ Selection', 's1.sc4': 'Rebind ⌘F check',
+    's1.sc_conflict': 'Used by Terminal Find',
+    's1.v2_h': 'Command History · Frequent Stats (AES-256-GCM)',
+    's1.v2_conv': 'Convert to Alias →',
+    's1.v2_alias': 'Quick Commands → Aliases',
+    's1.v2_auto': 'Auto-apply ON',
+    's1.v2_note': 'Applied automatically on new sessions, reconnects, and user switches while skipping existing commands.',
+    's1.v3_b1': 'Zero edits to remote .bashrc/.zshrc',
+    's1.v3_b2': 'Echo-off su control signal',
+    's1.v3_b3': 'Cancel safely with Esc (10s)',
+
+    's2.tag': 'Scenario 02 · Reusable AI Ops Assets',
+    's2.title': 'Knowledge base, skill templates (/) & host memory (@)',
+    's2.pain': 'Repeating server architecture and deployment rules on every AI prompt leads to inconsistent answers and risky commands.',
+    's2.st1_t': 'Curate runbooks, skill templates & host memory',
+    's2.st1_d': 'Manage built-in & custom Skills/Playbooks (/nginx-troubleshoot, /safe-deploy), knowledge docs, and per-host facts.',
+    's2.st2_t': 'Compose with @ references, / skills & screenshots',
+    's2.st2_d': 'Type @ to attach knowledge docs, host memory, or 120 redacted terminal lines (plus up to 4 screenshots); type / to trigger playbooks.',
+    's2.st3_t': 'Safe read-only → Diff approval → .bak rollback',
+    's2.st3_d': 'Runs over an isolated background SSH channel, previews Diffs with CAS + .bak backup, and exports Markdown reports.',
+    's2.cta': 'Try Knowledge & Skills Scenario →',
+    's2.cta2': 'Play Full AI Diff & Rollback →',
+    's2.v1_kb': 'Knowledge Base & Host Memory',
+    's2.v1_sk': 'Built-in & Custom Skill Templates',
+    's2.v1_b1': 'Redacted before LLM send',
+    's2.v1_b2': 'Shared across Terminal & IDE',
+    's2.v2_h': 'Copilot Composer · Grounded Context',
+    's2.v2_prompt': 'Diagnose staging-gw 502 per runbook and prepare fix Diff',
+    's2.v2_note': 'Auto-compacts older history at 80% context window while preserving raw redacted outputs for review.',
+    's2.v3_rb': 'Preview Rollback',
+    's2.v3_ok': 'Backup & Apply',
+
+    's3.tag': 'Scenario 03 · External Agent Collaboration',
+    's3.title': 'Hardened MCP hub for Claude Code & Codex',
+    's3.pain': 'Letting external coding agents inspect live logs or edit configs without ever handing them plaintext SSH passwords or keys.',
+    's3.st1_t': 'Per-host grants + Streamable HTTP / stdio',
+    's3.st1_d': 'Select approved hosts in bulk with Strict/Standard/Open overrides. Protected by Bearer token and 403 Origin/Host guards.',
+    's3.st2_t': '16-slot approval queue & fail-closed Deny default',
+    's3.st2_d': 'Sensitive calls enter a desktop approval queue whose primary button defaults to Deny, minimizable to the sidebar badge.',
+    's3.st3_t': 'Isolated logs/mcp/ & S-xxxx trace timelines',
+    's3.st3_d': 'Tracks transport (HTTP/stdio), queue wait duration, and 401/403 blocks grouped by session trace ID.',
+    's3.cta': 'Try MCP Approval Scenario →',
+    's3.cta2': 'Copy Client Configs (AI & MCP)',
+    's3.v1_hosts': 'Authorized Hosts',
+    's3.v2_h': 'Desktop MCP Approval Queue',
+    's3.v2_warn': 'Fail-closed design: primary action defaults to Deny. SSH credentials never leave the desktop process.',
+    's3.v2_min': 'Minimize',
+    's3.v2_once': 'Overwrite Once',
+    's3.v2_deny': 'Deny',
+    's3.v3_h': 'Diagnostics · MCP Call Logs',
+    's3.v3_note': 'Redacted logs never store stdout payloads or secrets, with configurable retention days and file rotation.',
+
+    's4.tag': 'Scenario 04 · Cross-Host File Transfers',
+    's4.title': 'Dual-pane SFTP / FTP, bookmarks & terminal sync',
+    's4.pain': 'Switching to a separate FTP app, navigating deep paths repeatedly, and bouncing files through localhost to move between two servers.',
+    's4.st1_t': 'Mix any pair: Local↔Remote, Remote↔Remote, SFTP & FTP',
+    's4.st1_d': 'Pick independent endpoints per pane, combining ProxyJump SFTP servers and legacy FTP hosts in one UI.',
+    's4.st2_t': 'Streaming parallel queue with conflict choices',
+    's4.st2_d': 'Drag-and-drop streaming transfers with live speed, cancel/retry, and Overwrite / Keep Both / Cancel conflict prompts.',
+    's4.st3_t': 'Pinned bookmarks + bidirectional OSC 7 terminal sync',
+    's4.st3_d': 'Star directories, set a default directory on connect, jump via ⌘L, and open the active folder straight in Terminal.',
+    's4.cta': 'Try SFTP / FTP Scenario →',
+    's4.v1_note': 'Shares ProxyJump routes with SSH terminals; FTP cross-host copies stream cleanly via a local staging buffer.',
+    's4.v2_h': 'Parallel Streaming Queue',
+    's4.v2_conflict': 'Name conflict on upstream.conf: choose Overwrite, Keep Both, or Cancel.',
+    's4.v3_h': 'Directory Bookmarks & Path Jump',
+
+    's5.tag': 'Scenario 05 · Zero-Agent Remote Editing',
+    's5.title': 'Lightweight Cloud IDE: identity switching & Ask AI',
+    's5.pain': 'Editing large configs in vim is slow, while VS Code Remote-SSH installs heavy remote servers and complicates root edits.',
+    's5.st1_t': 'Zero remote agent + instant file-tree identity switch',
+    's5.st1_d': 'Uses standard SSH/sftp-server with 14+ syntax highlighters; switch file-tree identity via saved su actions or temp sudo.',
+    's5.st2_t': 'Highlight code and click Ask AI with line numbers',
+    's5.st2_d': 'Attach selected lines (≤8 KiB) with file path and account context straight into the host-shared AI Copilot drawer.',
+    's5.st3_t': 'Approve Diff write-back + auto-refresh open buffers',
+    's5.st3_d': 'Checks remote conflicts and creates .bak backups before atomic save, refreshing open IDE tabs and syncing the embedded terminal.',
+    's5.cta': 'Try Cloud IDE Scenario →',
+    's5.v1_id': 'File-Tree Identity',
+    's5.v1_tree': 'Remote Configs (Zero Remote Agent)',
+    's5.v1_note': 'Resizable 4-pane layout (file tree, editor, embedded terminal, Copilot). Collapsing the terminal preserves the SSH session.',
+    's5.v2_b1': 'One-click Ask AI Selection',
+    's5.v2_b2': 'Explain / Debug / Generate Fix',
+    's5.v3_sync': 'Sync embedded terminal identity & cwd',
+
+    'cta.title': 'All 5 workflows are live in the interactive sandbox',
+    'cta.sub': 'Walk through every interaction in your browser without installing, or download the native Rust build.',
+    'cta.demo': 'Open Full Interactive Sandbox →',
+    'cta.dl': 'Go to Downloads',
+  },
+};
+</script>
+<script src="../assets/shared.js"></script>
+<script>
+(function () {
+  document.querySelectorAll('.scen-section').forEach((sec) => {
+    const steps = Array.from(sec.querySelectorAll('.scen-step'));
+    const frames = Array.from(sec.querySelectorAll('.scen-frame'));
+    const badge = sec.querySelector('[data-stage-step]');
+    const prevBtn = sec.querySelector('[data-prev]');
+    const nextBtn = sec.querySelector('[data-next]');
+    let cur = 0;
+
+    function activate(idx) {
+      cur = (idx + steps.length) % steps.length;
+      steps.forEach((b, i) => b.classList.toggle('on', i === cur));
+      frames.forEach((f, i) => f.classList.toggle('on', i === cur));
+      if (badge) badge.textContent = `${cur + 1} / ${steps.length}`;
+    }
+
+    steps.forEach((b, i) => b.addEventListener('click', () => activate(i)));
+    if (prevBtn) prevBtn.addEventListener('click', () => activate(cur - 1));
+    if (nextBtn) nextBtn.addEventListener('click', () => activate(cur + 1));
+    activate(0);
+  });
+})();
+</script>
+</body>
+</html>

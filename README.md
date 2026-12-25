@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <a href="README.en.md">English</a></p>
 
-<p align="center"><a href="https://laynotes.github.io/KunTerminal/">官网首页</a> · <a href="https://laynotes.github.io/KunTerminal/guide/">交互体验（免安装）</a> · <a href="https://laynotes.github.io/KunTerminal/mcp/">AI &amp; MCP 专题</a> · <a href="https://laynotes.github.io/KunTerminal/download/">下载最新版</a></p>
+<p align="center"><a href="https://laynotes.github.io/KunTerminal/">官网首页</a> · <a href="https://laynotes.github.io/KunTerminal/scenarios/">应用场景</a> · <a href="https://laynotes.github.io/KunTerminal/guide/">交互体验（免安装）</a> · <a href="https://laynotes.github.io/KunTerminal/mcp/">AI &amp; MCP 专题</a> · <a href="https://laynotes.github.io/KunTerminal/download/">下载最新版</a></p>
 
 KunTerminal 是一款纯 Rust 自研的跨平台桌面终端工具，将本地终端、SSH 远程连接、SFTP / FTP 文件管理、端口转发、Cloud IDE 与 AI 编程助手整合在同一原生桌面应用中。界面基于 GPUI 构建，原生 GPU 渲染，不依赖 Electron、WebView 或外部 sidecar 进程，支持 macOS、Windows 与 Linux。
 

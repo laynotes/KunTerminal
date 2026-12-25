@@ -423,6 +423,7 @@ input[type=checkbox]{width:13px;height:13px;accent-color:var(--blue);cursor:poin
 .log-search svg{position:absolute;left:9px;top:7px;color:var(--muted);width:13px;height:13px}
 .log-store{display:inline-flex;align-items:center;gap:5px;padding:3px 7px;border-radius:5px;border:1px solid var(--line-soft);background:var(--canvas);font-size:11px;color:var(--sub);white-space:nowrap}
 .log-grid{grid-template-columns:16px 102px 90px 116px minmax(140px,1fr) 68px 62px;display:grid;align-items:center;gap:10px;padding:0 12px}
+.log-grid.has-client{grid-template-columns:16px 102px 90px 106px 116px minmax(140px,1fr) 68px 62px}
 .log-th{height:30px;background:var(--canvas);border-bottom:1px solid var(--line-soft);font-size:11px;font-weight:500;color:var(--sub)}
 .log-row{height:42px;border-bottom:1px solid var(--line-soft);font-size:11.5px;color:var(--sub);cursor:pointer}
 .log-row:hover{background:var(--soft)}
@@ -533,6 +534,7 @@ input[type=checkbox]{width:13px;height:13px;accent-color:var(--blue);cursor:poin
 <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
 <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
 <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
+<symbol id="i-unlink" viewBox="0 0 24 24"><path d="m18.84 12.25 1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71"/><path d="M8 2v3"/><path d="M2 8h3"/><path d="M16 22v-3"/><path d="M22 16h-3"/></symbol>
 <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
 <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4m0-4h.01"/></symbol>
 <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
@@ -681,6 +683,26 @@ const S = {
     {name:'Nginx 状态', cmd:'systemctl status nginx --no-pager'},
     {name:'切换 root', cmd:'su -'},
   ],
+  cmdDrawerTab: 'commands',
+  autoApplyAlias: true,
+  aliases: [
+    {name:'ngs', cmd:'systemctl status nginx --no-pager', shell:'bash / zsh', enabled:true},
+    {name:'nglog', cmd:'journalctl -u nginx -n 80 --no-pager', shell:'bash / zsh', enabled:true},
+    {name:'ports', cmd:'ss -tlnp', shell:'bash / zsh', enabled:false},
+  ],
+  aiSkills: [
+    {cmd:'/nginx-troubleshoot', kind:'Skill', desc:'检查 Nginx error.log、监听端口与 upstream 配置，生成最小修复 Diff。', enabled:true},
+    {cmd:'/safe-deploy', kind:'Playbook', desc:'发布前磁盘/内存/端口预检与灰度回滚检查清单。', enabled:true},
+    {cmd:'/weekly-audit', kind:'Custom', desc:'汇总各主机磁盘占用、异常重启与安全登录事件并导出 Markdown。', enabled:false},
+  ],
+  aiKnowledge: [
+    {name:'nginx-502-runbook.md', scope:'业务-预发布', summary:'502 排查顺序：error.log → ss -tlnp → upstream.conf；变更前必须保留 .bak 备份。', enabled:true},
+    {name:'prod-change-window.md', scope:'生产环境', summary:'22:00–08:00 禁止重启生产实例，高危命令必须人工确认。', enabled:true},
+  ],
+  sftpLeftEndpoint: 'local',
+  sftpRightEndpoint: 'c1',
+  sftpConflict: false,
+  sftpDefaultDir: false,
   fontLicenseIdx: null,
   aiLogs: [
     {id:uid(), traceId:'T-9F31A2C8', time:'09:41:12', host:'dsc_245.4', action:'exec_command', summary:'df -h / /var/log', status:'success', ms:412, model:'gpt-5.2-codex'},
@@ -854,23 +876,23 @@ const FEATURES = [
     {id:'s-status', name:'底部状态栏（延迟 / 用户 / 目录 / 转发）', desc:'跟随当前分屏窗格，实时显示主机 IP、30s 测量的往返延迟、当前登录用户（root 标红）、工作目录和活跃转发规则数。', nav:()=>goTerm('c1'), target:'[data-guide="term-status"]', ready:true},
   ]},
   {g:'SFTP / FTP 文件管理', items:[
-    {id:'f-dual', name:'双栏浏览与流式传输队列', desc:'左右面板可独立切本地或远端（支持本地↔本地、远端↔远端）；拖拽流式上传下载、并发数设置、进度/取消/重试、同名冲突三选一（完整传输剧本下一轮开放）。', nav:()=>switchMain('sftp'), target:'[data-guide="sftp-demo-upload"]', ready:true},
+    {id:'f-dual', name:'双栏浏览、FTP 跨机与流式传输队列', desc:'左右面板可独立切本地、SFTP 或传统 FTP（支持本地↔远端、远端↔远端）；拖拽流式上传下载、并发数设置、进度/取消/重试与同名冲突三选一。', nav:()=>startScenario('sftp'), target:'', ready:true},
     {id:'f-book', name:'快捷目录与连接后默认目录', desc:'星标收藏当前目录，按当前服务器/分组/所有远程生效，支持置顶工具栏、最近 10 个目录和「连接后默认进入此目录」。', shortcut:'⌘L 编辑路径', nav:()=>switchMain('sftp'), target:'[data-guide="sftp-bookmark"]'},
   ]},
   {g:'快捷命令、切换用户与历史', items:[
-    {id:'q-drawer', name:'快捷命令抽屉（三种类型）', desc:'普通命令、切换用户、多步交互三种类型；点击「执行」可在左侧模拟终端观察多步交互和 su 密码不回显过程。', nav:()=>{goTerm('c1'); setDrawer('commands');}, target:'#term-drawer-slot > aside', ready:true},
+    {id:'q-drawer', name:'快捷命令抽屉、别名自动应用与切用户', desc:'普通命令、切换用户、多步交互与别名管理；开启自动应用别名后在新建、重连与切用户时自动注入，不修改远端 .bashrc。', nav:()=>startScenario('shortcuts'), target:'', ready:true},
     {id:'q-switch', name:'远程安全切换用户（su --session-command）', desc:'远端关闭回显后才发送一次密码，通过 su 登录环境加载目标用户别名并用 id -un 核对身份；Esc 可在 10 秒内安全取消。可在终端输入 su - 体验。', nav:()=>{goTerm('c1'); runTermCommand(0,'su -');}, target:'[data-guide="term-pane-0"]', ready:true},
     {id:'q-hist', name:'命令历史、高频统计与转别名', desc:'加密保存最近 500 条，支持按主机/结果/收藏筛选和高频统计（默认 ≥5 次）；一键转换为快捷命令或别名；前导空格跳过记录。', nav:()=>{goTerm('c1'); setDrawer('history');}, target:'#term-drawer-slot > aside', ready:true},
   ]},
   {g:'Cloud IDE', items:[
-    {id:'i-ide', name:'远端文件树、多标签编辑与身份切换', desc:'四栏可调布局（文件树/编辑器/内嵌终端/Copilot），14+ 种语法高亮；文件树可切换已保存 su 动作、临时 sudo 或登录账号。', nav:()=>switchMain('ide'), target:'[data-guide="ide-identity"]', ready:true},
-    {id:'i-ai', name:'选区问 AI、Diff 审批与备份回滚', desc:'选中代码点「问 AI」附加带行号片段；AI 写文件前展示 Diff 审批，覆盖前完整备份 .bak 并原子替换，任务结束可预览回滚。完整链路见 AI 场景剧本。', nav:()=>startScenario('ai'), target:'', ready:true},
+    {id:'i-ide', name:'远端文件树、多标签编辑与身份切换', desc:'四栏可调布局（文件树/编辑器/内嵌终端/Copilot），14+ 种语法高亮；文件树可切换已保存 su 动作、临时 sudo 或登录账号。', nav:()=>startScenario('ide'), target:'', ready:true},
+    {id:'i-ai', name:'选区问 AI、Diff 审批与备份回滚', desc:'选中代码点「问 AI」附加带行号片段；AI 写文件前展示 Diff 审批，覆盖前完整备份 .bak 并原子替换，任务结束可预览回滚。', nav:()=>startScenario('ide'), target:'', ready:true},
   ]},
   {g:'AI Copilot', items:[
     {id:'a-model', name:'多模型接入（API Provider / 本地 CLI）', desc:'支持 OpenAI 兼容接口多 Provider（模型拉取、推理强度、多模态开关、自定义 Header）和本地 Codex / Claude / Gemini / Ollama 等 CLI 自动发现。', nav:()=>{switchSettings('ai'); S.aiSettingsTab='provider'; renderAll();}, target:'[data-guide="ai-provider-card"]', ready:true},
     {id:'a-perm', name:'权限模式、执行通道与生产保护', desc:'严格/标准/放开三档模式 + 后台 Shell/后台 SSH/前台 PTY 通道 + 生产保护与自主提权开关；按连接记忆，审批支持「仅这次 / 本任务授权」。', nav:()=>{goTerm('c1'); setDrawer('ai'); S.ai.permOpen=true; renderAll();}, target:'[data-guide="ai-perm-bar"]', ready:true},
     {id:'a-flow', name:'AI 排查全流程（审批→Diff→回滚）', desc:'体验完整的 Nginx 502 排查剧本：工具审批、本任务授权、只读管道自动执行、write_file Diff 预览审批、备份与预览回滚。', nav:()=>startScenario('ai'), target:'', ready:true},
-    {id:'a-ctx', name:'上下文占用圆环、@ 引用与 / 技能', desc:'点击输入框上方圆环查看预计/实测 token 占用并手动压缩；输入 @ 引用文件或终端片段，/ 调用技能或 Playbook，支持最多 4 张截图。', nav:()=>{goTerm('c1'); setDrawer('ai'); S.ai.ctxOpen=true; renderAll();}, target:'[data-guide="ai-input-area"]', ready:true},
+    {id:'a-ctx', name:'知识库、技能模板（/）与上下文引用（@）', desc:'在 AI 设置维护知识库与自定义 Skill / Playbook，对话中输入 @ 引用知识库/终端/主机记忆，/ 触发技能模板，支持最多 4 张截图与 80% 自动压缩。', nav:()=>startScenario('ai-skills'), target:'', ready:true},
   ]},
   {g:'MCP 服务', items:[
     {id:'m-enable', name:'MCP 开关、Streamable HTTP / stdio 与三档策略', desc:'支持 Streamable HTTP（默认端口 39178、Bearer Token kt_mcp_、Origin/Host 白名单校验、SSE 进度心跳）与本机 stdio 桥接；复制 JSON 或 Codex TOML 配置；支持手动共享或全部允许 SSH 及三档策略。', nav:()=>switchSettings('mcp'), target:'[data-guide="mcp-master"]', ready:true},
@@ -926,9 +948,13 @@ function renderGuideBar(){
   const th = encodeURIComponent(S.theme || 'light');
   const lg = encodeURIComponent(S.lang || 'zh');
   const scenBtns = [
-    ['ssh', gt('① SSH 连接与终端','① SSH & Terminal')],
-    ['ai', gt('② AI 排查与审批','② AI Diff & Approval')],
-    ['mcp', gt('③ MCP 接入与链路','③ MCP & Trace Logs')],
+    ['ssh', gt('① SSH 连接','① SSH')],
+    ['shortcuts', gt('② 快捷键与别名','② Shortcuts & Aliases')],
+    ['ai', gt('③ AI 排查回滚','③ AI Diff & Rollback')],
+    ['ai-skills', gt('④ 知识库与技能','④ Knowledge & Skills')],
+    ['mcp', gt('⑤ MCP 审批链路','⑤ MCP & Trace')],
+    ['sftp', gt('⑥ SFTP / FTP','⑥ SFTP / FTP')],
+    ['ide', gt('⑦ Cloud IDE','⑦ Cloud IDE')],
   ].map(([k,l]) =>
     `<button class="scen-chip ${S.scenario===k?'on':''}" data-act="start-scen" data-k="${k}">${l}</button>`).join('');
   let sub = '';
@@ -946,13 +972,15 @@ function renderGuideBar(){
   } else {
     sub = `<div class="gbar-sub"><span>${icon('map')} ${gt('自由探索：界面所有入口均可点击交互','Free Explore: every control in this preview is clickable')}</span>
       <div class="gb-spacer"></div>
-      <button class="btn sm ghost" data-act="try-scen" data-k="ssh">${gt('SSH 剧本 →','SSH Scenario →')}</button>
-      <button class="btn sm ghost" data-act="try-scen" data-k="ai">${gt('AI 剧本 →','AI Scenario →')}</button>
-      <button class="btn sm ghost" data-act="try-scen" data-k="mcp">${gt('MCP 剧本 →','MCP Scenario →')}</button></div>`;
+      <button class="btn sm ghost" data-act="try-scen" data-k="shortcuts">${gt('快捷键/别名 →','Aliases →')}</button>
+      <button class="btn sm ghost" data-act="try-scen" data-k="ai-skills">${gt('知识库/技能 →','AI Skills →')}</button>
+      <button class="btn sm ghost" data-act="try-scen" data-k="sftp">${gt('SFTP/FTP →','SFTP/FTP →')}</button>
+      <button class="btn sm ghost" data-act="try-scen" data-k="ide">${gt('Cloud IDE →','Cloud IDE →')}</button>
+      <button class="btn sm ghost" data-act="try-scen" data-k="mcp">${gt('MCP 剧本 →','MCP →')}</button></div>`;
   }
   $('#guide-bar').innerHTML = `<div class="gbar">
     <div class="gbar-top">
-      ${online ? `<a class="gb-back" href="../?lang=${lg}&theme=${th}">${gt('← 官网','← Home')}</a><div class="gb-div"></div>` : ''}
+      ${online ? `<a class="gb-back" href="../?lang=${lg}&theme=${th}">${gt('← 官网','← Home')}</a><a class="gb-back" href="../scenarios/?lang=${lg}&theme=${th}">${gt('场景页','Scenarios')}</a><div class="gb-div"></div>` : ''}
       <div class="gb-badge">${icon('map')} ${gt('KunTerminal 交互导览','KunTerminal Interactive Demo')}</div>
       <div class="seg">
         <button class="${S.mode==='guide'?'on':''}" data-act="set-mode" data-m="guide">${gt('新手引导','Guided Tour')}</button>
@@ -1357,7 +1385,7 @@ function renderHistoryDrawer(){
     <input id="hist-q" placeholder="按命令或主机筛选（跨窗口共享 500 条，AES-256-GCM 加密）…" value="${esc(S.histQuery||'')}" style="font-size:12px">
     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
       <button class="btn sm ${S.histOnlyFav?'primary':''}" data-act="hist-fav">★ 收藏</button>
-      <button class="btn sm ${S.histFreq?'primary':''}" data-act="hist-freq">高频统计 ≥5 次</button>
+      <button class="btn sm ${S.histFreq?'primary':''}" data-act="hist-freq" data-guide="hist-freq-btn">高频统计 ≥5 次</button>
       <span style="margin-left:auto;font-size:11px;color:var(--muted)">明文口令自动过滤</span>
     </div>
     ${list.map((h,i) => `<div class="card" style="padding:9px 10px">
@@ -1366,7 +1394,7 @@ function renderHistoryDrawer(){
         <span>${esc(h.host)} · ${esc(h.time)}</span><span class="tag ${h.result==='成功'?'green':'red'}">${h.result}</span>${h.count>=5?`<span class="tag blue">×${h.count}</span>`:''}
         <span style="margin-left:auto;display:flex;gap:4px">
           <button class="btn sm ghost" data-act="hist-fill" data-i="${i}">填入终端</button>
-          <button class="btn sm ghost" data-act="hist-convert" data-c="${esc(h.cmd)}">转换</button>
+          <button class="btn sm ghost" data-act="hist-convert" data-c="${esc(h.cmd)}" ${i===0?'data-guide="hist-convert-btn"':''}>转换</button>
         </span>
       </div>
     </div>`).join('') || '<div style="text-align:center;color:var(--muted);padding:20px">无匹配历史</div>'}
@@ -1374,19 +1402,46 @@ function renderHistoryDrawer(){
 }
 
 function renderCommandsDrawer(){
-  return `<div class="dr-head"><b>${icon('zap')}快捷命令</b><button class="btn ghost sm" data-act="open-drawer" data-k="commands">${icon('x')}</button></div>
+  const tab = S.cmdDrawerTab || 'commands';
+  const aliases = S.aliases || [];
+  return `<div class="dr-head"><b>${icon('zap')}快捷命令与别名</b><button class="btn ghost sm" data-act="open-drawer" data-k="commands">${icon('x')}</button></div>
   <div class="dr-body">
-    <div style="font-size:11.5px;color:var(--muted)">支持普通命令、切换用户、多步交互三种类型；点击「执行」在左侧当前终端演示。</div>
-    ${[
-      ['普通命令','磁盘与负载速查','df -h; free -m','group'],
-      ['切换用户','切换到 root 登录环境','su -','switch'],
-      ['多步交互','自动部署脚本（演示交互与超时保护）','./deploy.sh --check','multi'],
-    ].map(([tag,name,cmd,kind]) => `<div class="card" style="padding:10px 11px">
-      <div style="display:flex;align-items:center;justify-content:space-between"><b style="font-size:12.5px">${name}</b><span class="tag ${kind==='switch'?'purple':kind==='multi'?'amber':'blue'}">${tag}</span></div>
-      <div class="mono" style="font-size:11px;color:var(--sub);margin:6px 0">${esc(cmd)}</div>
-      <div style="display:flex;justify-content:flex-end;gap:6px"><button class="btn sm" data-act="copy-cmd" data-c="${esc(cmd)}">${icon('copy')}复制</button><button class="btn sm primary" data-act="run-quick-cmd" data-kind="${kind}">${icon('play')}在当前终端执行</button></div>
-    </div>`).join('')}
-    <div class="conn-note-box">登录命令：在连接编辑器绑定后，每次新建 SSH 终端或重连成功自动运行一次（默认「不运行」）。</div>
+    <div class="seg" style="width:100%">
+      <button class="${tab==='commands'?'on':''}" style="flex:1" data-act="cmd-tab" data-k="commands">快捷命令</button>
+      <button class="${tab==='aliases'?'on':''}" style="flex:1" data-act="cmd-tab" data-k="aliases" data-guide="cmd-alias-tab">别名 (${aliases.filter(a=>a.enabled).length}/${aliases.length})</button>
+    </div>
+    ${tab==='aliases' ? `
+      <div class="card" style="padding:10px 11px;display:flex;flex-direction:column;gap:7px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <b style="font-size:12px">自动应用别名</b>
+          <span class="toggle ${S.autoApplyAlias?'on':''}" data-act="toggle-auto-alias"></span>
+        </div>
+        <div style="font-size:11px;color:var(--sub);line-height:1.5">新建会话、断线重连或切用户后自动注入已启用别名，跳过远端已有同名命令，<b>不修改服务器 .bashrc / .zshrc</b>。</div>
+        <button class="btn sm primary" data-act="apply-aliases" data-guide="apply-aliases-btn">${icon('play')}应用到当前会话</button>
+      </div>
+      ${aliases.map((a,i)=>`<div class="card" style="padding:9px 11px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <b class="mono" style="font-size:12px;color:var(--blue-text)">alias ${esc(a.name)}</b>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="tag gray">${esc(a.shell)}</span>
+            <span class="toggle ${a.enabled?'on':''}" data-act="toggle-alias" data-i="${i}"></span>
+          </div>
+        </div>
+        <div class="mono" style="font-size:11px;color:var(--sub);margin-top:5px;word-break:break-all">${esc(a.cmd)}</div>
+      </div>`).join('')}
+    ` : `
+      <div style="font-size:11.5px;color:var(--muted)">支持普通命令、切换用户、多步交互三种类型；点击「执行」在左侧当前终端演示。</div>
+      ${[
+        ['普通命令','磁盘与负载速查','df -h; free -m','group'],
+        ['切换用户','切换到 root 登录环境','su -','switch'],
+        ['多步交互','自动部署脚本（演示交互与超时保护）','./deploy.sh --check','multi'],
+      ].map(([tag,name,cmd,kind]) => `<div class="card" style="padding:10px 11px">
+        <div style="display:flex;align-items:center;justify-content:space-between"><b style="font-size:12.5px">${name}</b><span class="tag ${kind==='switch'?'purple':kind==='multi'?'amber':'blue'}">${tag}</span></div>
+        <div class="mono" style="font-size:11px;color:var(--sub);margin:6px 0">${esc(cmd)}</div>
+        <div style="display:flex;justify-content:flex-end;gap:6px"><button class="btn sm" data-act="copy-cmd" data-c="${esc(cmd)}">${icon('copy')}复制</button><button class="btn sm primary" data-act="run-quick-cmd" data-kind="${kind}" ${kind==='switch'?'data-guide="run-switch-btn"':''}>${icon('play')}在当前终端执行</button></div>
+      </div>`).join('')}
+      <div class="conn-note-box">登录命令：在连接编辑器绑定后，每次新建 SSH 终端或重连成功自动运行一次（默认「不运行」）。</div>
+    `}
   </div>`;
 }
 
@@ -1424,30 +1479,44 @@ function renderDrawer(){
 /* ---------------- SFTP & Cloud IDE (sftp.rs / ide.rs) ---------------- */
 function renderSftpPreview(){
   const c = curConn();
-  const rows = [['folder','app','—'],['folder','logs','—'],['folder','nginx.conf.d','—'],['file','deploy.sh','4.2 KB'],['file','upstream.conf','1.1 KB'],['file','release-1.4.2.tar.gz','38.6 MB']];
-  const localRows = [['folder','Documents','—'],['folder','Downloads','—'],['folder','work','—'],['file','report-config.yaml','2.4 KB'],['file','notes.md','0.8 KB']];
-  const pane = (label, pathStr, rws, isRemote, side) => `<div class="sftp-pane">
-    <div class="sp-label">${icon(side==='l'?'folder':'folder-open')}<span>${label}</span></div>
-    <div style="display:flex;align-items:center;gap:8px">
-      <select style="flex:1;height:28px;font-size:12px" onchange="toast('已切换${label}端点（模拟）','info')">
-        ${isRemote ? `<option>${esc(c.name)}（当前 SSH · SFTP）</option><option>dsc_245.4</option><option>本地文件系统</option>` : `<option>本地文件系统（本机）</option><option>${esc(c.name)}（SFTP）</option>`}
+  const lEp = S.sftpLeftEndpoint || 'local';
+  const rEp = S.sftpRightEndpoint || 'c1';
+  const sftpRows = [['folder','app','—'],['folder','logs','—'],['folder','nginx.conf.d','—'],['file','deploy.sh','4.2 KB'],['file','upstream.conf','1.1 KB'],['file','release-1.4.2.tar.gz','38.6 MB']];
+  const ftpRows = [['folder','pub','—'],['folder','releases','—'],['file','upstream.conf','1.0 KB'],['file','checksums.sha256','1.1 KB']];
+  const localRows = [['folder','Documents','—'],['folder','Downloads','—'],['folder','work','—'],['file','release-1.4.2.tar.gz','38.6 MB'],['file','upstream.conf','1.2 KB']];
+  const epMeta = (ep) => ep==='local'
+    ? {path:'/Users/demo/work', rows:localRows, proto:'Local'}
+    : ep==='ftp1'
+      ? {path:'/pub/releases', rows:ftpRows, proto:'FTP · passive'}
+      : {path:'/srv/www/'+c.name, rows:sftpRows, proto:'SFTP v3'};
+  const lMeta = epMeta(lEp);
+  const rMeta = epMeta(rEp);
+  const protoBadge = (lEp==='ftp1'||rEp==='ftp1') ? 'SFTP / FTP 跨协议流式传输 · 并发 3' : (lEp!=='local'&&rEp!=='local' ? '远端 ↔ 远端直传 · 并发 3' : 'SFTP v3 · 并发 3 · 流式传输');
+  const pane = (label, ep, meta, side) => `<div class="sftp-pane">
+    <div class="sp-label">${icon(side==='l'?'folder':'folder-open')}<span>${label}</span><span class="tag ${ep==='ftp1'?'amber':'gray'}" style="margin-left:auto">${meta.proto}</span></div>
+    <div style="display:flex;align-items:center;gap:6px">
+      <select style="flex:1;height:28px;font-size:12px" data-guide="sftp-ep-${side}" onchange="Actions['sftp-endpoint']({side:'${side}',v:this.value});renderAll();Guide.event('sftp-endpoint',{side:'${side}',v:this.value});">
+        <option value="local" ${ep==='local'?'selected':''}>本地文件系统（本机）</option>
+        <option value="c1" ${ep==='c1'?'selected':''}>${esc(c.name)}（SFTP · 10.0.3.25）</option>
+        <option value="ftp1" ${ep==='ftp1'?'selected':''}>legacy-ftp（FTP · 10.0.8.40）</option>
       </select>
     </div>
     <div class="sp-crumbs">
-      <button data-act="toast-act" data-msg="路径面包屑：点击任意一级可跳转">/</button>
-      ${pathStr.replace(/^\//,'').split('/').map((seg,i,arr)=>`<span style="color:var(--muted)">/</span><button data-act="toast-act" data-msg="跳转目录：/${arr.slice(0,i+1).join('/')}">${esc(seg)}</button>`).join('')}
+      <button data-act="toast-act" data-msg="路径面包屑：点击任意一级可跳转（⌘L 快速编辑）">/</button>
+      ${meta.path.replace(/^\//,'').split('/').map((seg,i,arr)=>`<span style="color:var(--muted)">/</span><button data-act="toast-act" data-msg="跳转目录：/${arr.slice(0,i+1).join('/')}">${esc(seg)}</button>`).join('')}
       <span style="margin-left:auto;display:flex;gap:2px">
-        <button class="ib ${S.sftpBookmarked?'on':''}" title="收藏当前目录到快捷目录" data-act="sftp-bookmark" data-guide="sftp-bookmark">${icon('star')}</button>
+        <button class="ib ${S.sftpBookmarked&&side==='r'?'on':''}" title="收藏当前目录到快捷目录" data-act="sftp-bookmark" ${side==='r'?'data-guide="sftp-bookmark"':''}>${icon('star')}</button>
       </span>
     </div>
     <div style="display:flex;align-items:center;gap:3px;padding-bottom:7px;border-bottom:1px solid var(--line-soft)">
       <button class="ib" title="返回上级" data-act="toast-act" data-msg="已返回上级目录">${icon('arrow-up')}</button>
       <button class="ib" title="刷新" data-act="toast-act" data-msg="目录列表已刷新">${icon('refresh')}</button>
       <button class="ib" title="新建文件夹" data-act="toast-act" data-msg="新建目录（模拟）">${icon('plus')}</button>
-      <span style="margin-left:auto;font-size:11px;color:var(--muted)">${rws.length} 项</span>
+      ${side==='r'&&S.sftpBookmarked?`<span class="tag blue" style="margin-left:4px">★ 快捷目录${S.sftpDefaultDir?' · 默认进入':''}</span>`:''}
+      <span style="margin-left:auto;font-size:11px;color:var(--muted)">${meta.rows.length} 项</span>
     </div>
     <div style="flex:1;overflow-y:auto">
-      ${rws.map(([ic,n,sz])=>`<div class="sp-row" data-act="sftp-row" data-n="${esc(n)}">${icon(ic)}<span>${esc(n)}</span><span class="sz">${sz}</span></div>`).join('')}
+      ${meta.rows.map(([ic,n,sz])=>`<div class="sp-row" data-act="sftp-row" data-n="${esc(n)}">${icon(ic)}<span>${esc(n)}</span><span class="sz">${sz}</span></div>`).join('')}
     </div>
     <div style="display:flex;justify-content:flex-end;gap:6px;padding-top:8px">
       ${side==='l'
@@ -1457,14 +1526,20 @@ function renderSftpPreview(){
   </div>`;
   $('#view-host').innerHTML = `<div style="height:100%;display:flex;flex-direction:column;background:var(--surface)">
     <div class="sftp-top">
-      <b style="font-size:12.5px">SFTP</b>
-      <span class="tag gray">SFTP v3 · 并发 3 · 流式传输</span>
-      <span style="font-size:11.5px;color:${S.sftpStatus&&S.sftpStatus.startsWith('✔')?'var(--blue-text)':'var(--sub)'}" id="sftp-status">${esc(S.sftpStatus||'队列空闲 · 拖拽文件即可上传/下载，同名冲突可选覆盖/跳过/重命名')}</span>
-      <button class="btn xs" style="margin-left:auto" data-act="sftp-to-term">在终端打开当前目录</button>
+      <b style="font-size:12.5px">SFTP / FTP</b>
+      <span class="tag gray">${protoBadge}</span>
+      <span style="font-size:11.5px;color:${S.sftpStatus&&S.sftpStatus.startsWith('✔')?'var(--blue-text)':'var(--sub)'}" id="sftp-status">${esc(S.sftpStatus||'队列空闲 · 支持本地↔远端、远端↔远端及 FTP 协议，同名冲突可选覆盖/保留两份/取消')}</span>
+      <button class="btn xs" style="margin-left:auto" data-act="sftp-to-term" data-guide="sftp-to-term">在终端打开当前目录</button>
     </div>
+    ${S.sftpConflict ? `<div class="warn-banner" style="margin:8px 14px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap" data-guide="sftp-conflict-bar">
+      <span>目标目录已存在同名文件 <code>upstream.conf</code>，请选择处理方式：</span>
+      <button class="btn xs primary" data-act="sftp-conflict-pick" data-v="overwrite" data-guide="sftp-conflict-ok">覆盖</button>
+      <button class="btn xs" data-act="sftp-conflict-pick" data-v="keep">保留两份</button>
+      <button class="btn xs ghost" data-act="sftp-conflict-pick" data-v="cancel">取消</button>
+    </div>` : ''}
     <div class="sftp-grid">
-      ${pane('左侧端点','/Users/demo/work',localRows,false,'l')}
-      ${pane('右侧端点','/srv/www/'+c.name,rows,true,'r')}
+      ${pane('左侧端点',lEp,lMeta,'l')}
+      ${pane('右侧端点',rEp,rMeta,'r')}
     </div>
   </div>`;
 }
@@ -1499,7 +1574,7 @@ function renderIdePreview(){
         <button class="ib" title="保存 (⌘S)" data-act="toast-act" data-msg="文件已原子保存（已自动创建 .bak 备份）">💾</button>
         <span class="mono">/etc/nginx/conf.d/upstream.conf</span>
         <span style="margin-left:auto"></span>
-        <button class="btn xs primary" data-act="ide-ask-ai">${icon('sparkles')}选区问 AI (L3-L6)</button>
+        <button class="btn xs primary" data-act="ide-ask-ai" data-guide="ide-ask-ai">${icon('sparkles')}选区问 AI (L3-L6)</button>
       </div>
       <div class="code-area">
 <div><span style="color:var(--muted)"> 1</span>  <span style="color:#2563eb">upstream</span> backend_app {</div>
@@ -1511,7 +1586,7 @@ function renderIdePreview(){
 <div><span style="color:var(--muted)"> 7</span>  <span style="color:#2563eb">server</span> { listen <span style="color:#059669">80</span>; location / { proxy_pass http://backend_app; } }</div>
       </div>
       <div style="height:112px;flex:none;border-top:1px solid var(--line);background:var(--term-bg);color:var(--term-fg);padding:7px 12px;font:11px/1.6 var(--mono);overflow:auto">
-        <div style="display:flex;justify-content:space-between;color:var(--term-sub)"><span>内嵌 SSH 终端 · ${esc(role)} · /etc/nginx/conf.d</span><button class="btn xs ghost" style="color:#93c5fd;padding:0 5px" data-act="ide-sync-term">同步文件树身份</button></div>
+        <div style="display:flex;justify-content:space-between;color:var(--term-sub)"><span>内嵌 SSH 终端 · ${esc(role)} · /etc/nginx/conf.d</span><button class="btn xs ghost" style="color:#93c5fd;padding:0 5px" data-act="ide-sync-term" data-guide="ide-sync-term">同步文件树身份</button></div>
         <div>ops@prod-gw-01:/etc/nginx/conf.d$ tail -n 2 /var/log/nginx/error.log</div>
         <div style="color:var(--term-red)">connect() failed (111: Connection refused) while connecting to upstream: http://127.0.0.1:8081</div>
       </div>
@@ -1589,10 +1664,17 @@ function settingsMainHtml(){
     </div>`;
   if (t==='quick') {
     const rows = [['new','新建标签','⌘T'],['palette','快速连接','⌘P'],['close','关闭标签或窗格','⌘W'],['reopen','重新打开关闭的标签','⌘⇧T'],['search','终端搜索','⌘F'],['askai','带选区问 AI','⌘⇧L']];
-    return `<div class="card" style="padding:14px">
-      <div style="padding-bottom:4px">${sectionHeaderHtml('zap','可自定义组合键', `<button class="btn sm" data-act="reset-keys">全部恢复默认</button>`)}</div>
-      ${rows.map(([k,l,d])=>`<div class="switch-row"><div><b>${l}</b></div><button class="btn sm" data-act="rebind-key" data-k="${k}" data-name="${l}"><span class="kbd">${(S.customKeys&&S.customKeys[k])||d}</span> 点击重录</button></div>`).join('')}
-      <div style="font-size:11px;color:var(--muted);margin-top:4px">试试把「快速连接」重录为 ⌘F：会立即提示组合键冲突。</div>
+    return `<div style="display:flex;flex-direction:column;gap:12px">
+      <div class="card" style="padding:14px">
+        <div style="padding-bottom:4px">${sectionHeaderHtml('zap','别名自动应用与高频统计')}</div>
+        <div class="switch-row"><div><b>自动应用别名（新建会话 / 重连 / 切用户）</b><small>已启用 ${(S.aliases||[]).filter(a=>a.enabled).length} 条别名；自动跳过远端已有同名命令，不修改服务器启动文件。</small></div><span class="toggle ${S.autoApplyAlias?'on':''}" data-act="toggle-auto-alias"></span></div>
+        <div class="switch-row"><div><b>高频统计最低次数</b><small>命令历史「高频统计」默认筛选 ≥5 次的命令，可一键转换为别名或快捷命令。</small></div><span class="tag blue">默认 ≥5 次</span></div>
+      </div>
+      <div class="card" style="padding:14px">
+        <div style="padding-bottom:4px">${sectionHeaderHtml('zap','可自定义组合键', `<button class="btn sm" data-act="reset-keys">全部恢复默认</button>`)}</div>
+        ${rows.map(([k,l,d])=>`<div class="switch-row"><div><b>${l}</b></div><button class="btn sm" data-act="rebind-key" data-k="${k}" data-name="${l}" ${k==='palette'?'data-guide="rebind-palette"':''}><span class="kbd">${(S.customKeys&&S.customKeys[k])||d}</span> 点击重录</button></div>`).join('')}
+        <div style="font-size:11px;color:var(--muted);margin-top:4px">试试把「快速连接」重录为 ⌘F：会立即提示组合键冲突。</div>
+      </div>
     </div>`;
   }
   if (t==='about') {
@@ -1642,7 +1724,9 @@ function mcpEndpointHost(){ return S.mcp.bindLan ? '0.0.0.0' : '127.0.0.1'; }
 function mcpEndpointUrl(){ return `http://${mcpEndpointHost()}:${S.mcp.httpPort || 39178}/mcp`; }
 function mcpConfigSnippets(){
   const m = S.mcp;
-  const url = mcpEndpointUrl();
+  const customName = (m.cfgClientName || '').trim();
+  const baseUrl = mcpEndpointUrl();
+  const url = customName ? `${baseUrl}?client=${encodeURIComponent(customName)}` : baseUrl;
   const tok = m.inlineToken ? (m.token || 'kt_mcp_7f9a2c41e83b0d65a9c102e4') : '${KUN_MCP_TOKEN}';
   const envTok = m.inlineToken ? (m.token || 'kt_mcp_7f9a2c41e83b0d65a9c102e4') : '$KUN_MCP_TOKEN';
   if (m.cfgModeHttp) {
@@ -1654,9 +1738,12 @@ function mcpConfigSnippets(){
       curl: `curl -sS -X POST "${url}" \\\n  -H "Authorization: Bearer ${envTok}" \\\n  -H "Content-Type: application/json" \\\n  -H "Accept: application/json, text/event-stream" \\\n  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`,
     };
   }
+  const stdioArgs = customName
+    ? `["--mcp-stdio", "--client-name", ${JSON.stringify(customName)}]`
+    : `["--mcp-stdio"]`;
   return {
-    json: `{\n  "mcpServers": {\n    "kunterminal": {\n      "command": "/Applications/KunTerminal.app/Contents/MacOS/KunTerminal",\n      "args": ["--mcp-stdio"]\n    }\n  }\n}`,
-    toml: `[mcp_servers.kunterminal]\ncommand = "/Applications/KunTerminal.app/Contents/MacOS/KunTerminal"\nargs = ["--mcp-stdio"]`,
+    json: `{\n  "mcpServers": {\n    "kunterminal": {\n      "command": "/Applications/KunTerminal.app/Contents/MacOS/KunTerminal",\n      "args": ${stdioArgs}\n    }\n  }\n}`,
+    toml: `[mcp_servers.kunterminal]\ncommand = "/Applications/KunTerminal.app/Contents/MacOS/KunTerminal"\nargs = ${stdioArgs}`,
     curl: '',
   };
 }
@@ -1718,19 +1805,26 @@ function mcpSettingsHtml(){
 
   const slotPct = Math.min(100, Math.round(((m.liveSlots || 0) / m.maxSlots) * 100));
   const activeTransport = (m.httpEnabled || m.cfgModeHttp) ? 'HTTP' : 'stdio';
+  const simClientName = (m.cfgClientName || '').trim() || '外部模拟客户端';
   const cardClients = `<div class="card" style="padding:14px;display:flex;flex-direction:column;gap:6px">
-    ${sectionHeaderHtml('activity','已连接客户端', `<span class="tag ${m.liveSlots?'blue':'gray'}">会话 / 终端槽位 ${m.liveSlots||0}/${m.maxSlots}</span>`)}
+    ${sectionHeaderHtml('activity','已连接客户端', `<span class="tag ${m.liveSlots?'blue':'gray'}">SSH 槽位 ${m.liveSlots||0}/${m.maxSlots}</span>`)}
     <div style="height:4px;border-radius:99px;background:var(--canvas);overflow:hidden"><div style="height:100%;width:${slotPct}%;background:var(--blue);transition:width .18s"></div></div>
-    ${hint('实时展示已连接的 HTTP 会话与 stdio 进程，支持一键断开。')}
+    ${hint('HTTP 会话可点击断开图标立即吊销；stdio 进程由外部宿主托管，关闭宿主或上方开关即可结束。')}
     ${(m.clientRunning || m.queue.length > 0)
-      ? `<div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line-soft);border-radius:6px;margin-top:2px;font-size:11.5px;flex-wrap:wrap">
-          <span class="dot"></span>
-          <span class="tag ${activeTransport==='HTTP'?'blue':'gray'}">${activeTransport}</span>
-          <b>外部模拟客户端</b>
-          <span class="mono" style="color:var(--sub)">${esc(S.lastMcpTraceId||'S-7A3CE910')}</span>
-          ${m.progressText?`<span class="tag amber">${esc(m.progressText)}</span>`:''}
-          ${m.queue.length?`<span class="tag amber">待审批 ${m.queue.length}</span>`:''}
-          <button class="btn sm" style="margin-left:auto" data-act="mcp-disconnect-client">断开</button>
+      ? `<div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line-soft);border-radius:6px;margin-top:2px;font-size:11.5px">
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0">
+              <span class="dot"></span>
+              <b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(simClientName)}</b>
+              <span class="tag ${activeTransport==='HTTP'?'blue':'gray'}">${activeTransport}</span>
+              ${m.progressText?`<span class="tag amber">${esc(m.progressText)}</span>`:''}
+              ${m.queue.length?`<span class="tag amber">待审批 ${m.queue.length}</span>`:''}
+            </div>
+            <div style="padding-left:12px;font-size:10.5px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+              <span class="mono">${esc(S.lastMcpTraceId||'S-7A3CE910')}</span> · ${activeTransport==='HTTP'?'活跃':'在线 · 宿主托管'}
+            </div>
+          </div>
+          ${activeTransport==='HTTP' ? `<button class="ib danger-soft" title="断开此 HTTP 会话" data-act="mcp-disconnect-client">${icon('unlink')}</button>` : ''}
         </div>`
       : `<div style="font-size:11px;color:var(--muted);padding:4px 0 2px">当前无已连接客户端。</div>`}
   </div>`;
@@ -1753,20 +1847,20 @@ function mcpSettingsHtml(){
   const card3 = `<div class="card" style="padding:14px;display:flex;flex-direction:column;gap:4px">
     ${sectionHeaderHtml('code','客户端配置')}
     ${settingRow('接入方式', `<div class="pill-opts"><button class="pill-opt ${m.cfgModeHttp?'on':''}" data-act="mcp-cfg-mode" data-http="1">Streamable HTTP</button><button class="pill-opt ${!m.cfgModeHttp?'on':''}" data-act="mcp-cfg-mode" data-http="0">stdio</button></div>`)}
+    ${settingRow('接入方名称（可选）', `<input id="mcp-cfg-client-name" placeholder="例如 Codex / Claude Code（留空自动识别）" maxlength="48" value="${esc(m.cfgClientName||'')}" style="width:240px;font-size:11.5px">`)}
     ${m.cfgModeHttp ? settingRow('复制时内联明文 Token', `<span class="toggle ${m.inlineToken?'on':''}" data-act="mcp-toggle-sub" data-k="inlineToken"></span>`) : ''}
     ${settingRow(m.cfgModeHttp ? 'Streamable HTTP' : 'stdio',
       `<button class="btn sm" data-act="copy-mcp-cfg" data-f="json" data-guide="mcp-copy-json">复制 JSON</button>
        <button class="btn sm" data-act="copy-mcp-cfg" data-f="toml">复制 Codex 配置</button>
        ${m.cfgModeHttp?`<button class="btn sm" data-act="copy-mcp-cfg" data-f="curl">复制 curl 自检</button>`:''}`)}
     <pre class="mono" style="margin:4px 0;padding:9px 11px;border-radius:7px;background:var(--canvas);border:1px solid var(--line-soft);font-size:11.5px;color:var(--ink);white-space:pre-wrap;line-height:1.55">${esc(snippets.json)}</pre>
-    ${hint('将配置合并到客户端的 MCP 设置中。Codex 使用 config.toml（默认读取 bearer_token_env_var = "KUN_MCP_TOKEN"），其他客户端使用 JSON。')}
+    ${hint('将配置合并到客户端的 MCP 设置中。HTTP 支持 ?client= 参数或 X-Kun-Client-Name 请求头自定义名称；stdio 支持 --client-name 参数；留空时自动使用客户端上报的名称。')}
     ${hint('并发审批请求会进入队列（每项 2 分钟内有效），不再直接返回 BUSY。可在弹窗中点击「收起到侧栏」，通过左下角 MCP 图标随时恢复。')}
   </div>`;
 
   const card4 = `<div class="card" style="padding:14px;display:flex;flex-direction:column;gap:8px">
-    ${sectionHeaderHtml('activity','调用日志')}
+    ${sectionHeaderHtml('activity','调用日志', `<button class="btn sm primary" data-act="goto-mcp-logs" data-guide="mcp-goto-logs">${icon('arrow-right')}调用日志</button>`)}
     <div class="setting-hint" style="margin-top:0">MCP 调用日志（含 HTTP/stdio 传输通道、排队耗时与 401/403 安全拦截记录）统一收口至「设置 / 诊断中心 / MCP 调用日志」。</div>
-    <div><button class="btn sm primary" data-act="goto-mcp-logs" data-guide="mcp-goto-logs">${icon('arrow-right')}调用日志</button></div>
   </div>`;
 
   const simPanel = `<div class="guide-helper">
@@ -1883,11 +1977,12 @@ function traceTimelineHtml(kind, tv){
 function diagLogsHtml(kind){
   if (S.traceView && S.traceView.kind===kind) return traceTimelineHtml(kind, S.traceView.traceId);
   const logs = kind==='ai' ? S.aiLogs : S.mcpLogs;
+  const showClient = kind === 'mcp' && logs.some(l => (l.client || '').trim());
   const q = (S.logQuery||'').trim().toLowerCase();
   const hostFilter = S.logHostFilter || null;
   const filtered = logs.filter(l => (!hostFilter || l.host===hostFilter) && (!q || (l.traceId+' '+l.action+' '+l.summary+' '+l.host+' '+(l.client||l.model||'')).toLowerCase().includes(q))).slice().reverse();
   const hasFilter = !!(q || hostFilter);
-  const placeholder = kind==='ai' ? '搜索链路 ID (任务)、命令、主机或模型' : '搜索链路 ID (会话)、工具、主机或摘要';
+  const placeholder = kind==='ai' ? '搜索链路 ID (任务)、命令、主机或模型' : '搜索链路 ID (会话)、客户端、工具、主机或摘要';
   return `<div class="log-wrap">
     <div class="log-toolbar">
       <button class="btn sm" style="min-width:96px;justify-content:space-between" data-act="cycle-host-filter" title="按主机筛选">${esc(hostFilter||'全部主机')} ${icon('chevron-down')}</button>
@@ -1896,8 +1991,8 @@ function diagLogsHtml(kind){
       ${hasFilter?`<button class="btn sm ghost" data-act="clear-log-filters">清除筛选</button>`:''}
       <button class="btn sm" data-act="refresh-logs">${icon('refresh')}刷新</button>
     </div>
-    <div class="log-grid log-th">
-      <span></span><span>本地时间 ↓</span><span title="${kind==='ai'?'AI 运维内部对应任务 ID':'MCP 内部对应会话 ID'}">链路 ID</span><span>主机</span><span>${kind==='ai'?'执行命令':'调用工具 / 摘要'}</span><span>状态</span><span style="text-align:right">耗时</span>
+    <div class="log-grid ${showClient?'has-client':''} log-th">
+      <span></span><span>本地时间 ↓</span><span title="${kind==='ai'?'AI 运维内部对应任务 ID':'MCP 内部对应会话 ID'}">链路 ID</span>${showClient?'<span>客户端</span>':''}<span>访问主机</span><span>${kind==='ai'?'执行命令':'调用工具 / 摘要'}</span><span>状态</span><span style="text-align:right">耗时</span>
     </div>
     <div style="max-height:430px;overflow-y:auto">
       ${filtered.map(l => {
@@ -1906,10 +2001,11 @@ function diagLogsHtml(kind){
         const stCls = l.status==='success'?'ok':l.status==='denied'?'warn':'err';
         const stTxt = l.status==='success'?'成功':l.status==='denied'?'已拒绝':'失败';
         const stIc = l.status==='success'?'check-circle':l.status==='denied'?'shield':'x-circle';
-        return `<div class="log-row log-grid ${exp?'exp':''}" data-act="toggle-log-row" data-id="${l.id}">
+        return `<div class="log-row log-grid ${showClient?'has-client':''} ${exp?'exp':''}" data-act="toggle-log-row" data-id="${l.id}">
           <span class="log-chev">${icon('chevron-right')}</span>
           <span class="log-time">${esc(l.time)}</span>
           <button class="log-tid" data-act="open-trace" data-kind="${kind}" data-tid="${l.traceId}" ${isLast?'data-guide="log-first-trace"':''} title="点击查看该链路完整时间线">${esc(l.traceId)}</button>
+          ${showClient?`<span style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(l.client||'—')}">${esc(l.client||'—')}</span>`:''}
           <span class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(l.host||'—')}">${esc(l.host||'—')}</span>
           <div class="log-tool">${kind==='mcp'?`<span class="tag ${l.transport==='http'?'blue':'gray'}">${l.transport==='http'?'HTTP':'stdio'}</span>`:''}<b>${esc(kind==='mcp'?(MCP_TOOL_CN[l.action]||l.action):(AI_TOOL_CN[l.action]||l.action))}</b><span class="cmd" title="${esc(l.summary||l.action)}">${esc(l.summary||(kind==='mcp'?'{}':l.action))}</span></div>
           <span class="log-st ${stCls}">${icon(stIc)}<span>${stTxt}</span></span>
@@ -1919,7 +2015,7 @@ function diagLogsHtml(kind){
               <div><span>链路 ID（${kind==='ai'?'映射当轮对话任务 ID':'映射客户端会话 ID（HTTP / stdio）'}</span><b class="mono">${esc(l.traceId)}</b></div>
               <div><span>${kind==='ai'?'模型':'调用客户端 / 传输'}</span><b>${esc(l.client || l.model || '-')}${kind==='mcp'?` · ${l.transport==='http'?'HTTP':'stdio'}`:''}</b></div>
               <div><span>状态 / 耗时${kind==='mcp'&&l.queueMs>0?' / 排队':''}</span><b>${stTxt} · ${l.ms} ms${kind==='mcp'&&l.queueMs>0?` · 排队 ${l.queueMs} ms`:''}</b></div>
-              <div style="grid-column:1 / -1"><span>调用参数摘要（不记录输出正文）</span><b class="mono" style="font-weight:400">${esc(l.summary||'{}')}</b></div>
+              <div style="grid-column:1 / -1"><span>调用参数摘要（不记录输出正文）</span><div style="display:flex;align-items:flex-start;gap:8px;margin-top:4px;padding:7px 9px;border-radius:6px;background:var(--surface);border:1px solid var(--line-soft)"><b class="mono" style="flex:1;min-width:0;font-weight:400;word-break:break-all">${esc(l.summary||'{}')}</b><button class="ib" style="width:24px;height:24px;flex-shrink:0" title="复制摘要" data-act="copy-log-summary" data-kind="${kind}" data-id="${l.id}">${icon('copy')}</button></div></div>
             </div>
             <button class="btn xs ghost" data-act="open-trace" data-kind="${kind}" data-tid="${l.traceId}">查看完整链路 ${icon('chevron-right')}</button>
           </div>` : ''}
@@ -1965,14 +2061,42 @@ function aiSettingsHtml(){
   const tabsHtml = `<div class="u-tabs">
     ${[['provider','模型服务'],['context','上下文与会话'],['skill','技能与模板'],['audit','通道与策略']].map(([k,l])=>`<button class="${tab===k?'on':''}" data-act="ai-set-tab" data-k="${k}">${l}</button>`).join('')}
   </div>`;
+  if (tab === 'skill') {
+    const kbs = S.aiKnowledge || [];
+    const sks = S.aiSkills || [];
+    return `<div style="display:flex;flex-direction:column;gap:12px">
+      ${tabsHtml}
+      <div class="card" data-guide="ai-kb-card" style="padding:14px;display:flex;flex-direction:column;gap:8px">
+        ${sectionHeaderHtml('bookmark','知识库文档（@ 引用）', `<button class="btn sm" data-act="add-kb-demo" data-guide="add-kb-btn">${icon('plus')}新增知识文档</button>`)}
+        <div style="font-size:11px;color:var(--sub)">按分组或全局维护团队排障手册与变更规范，对话中输入 <code>@</code> 即可引用，发往模型前自动脱敏。</div>
+        ${kbs.map((kb,i)=>`<div style="display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border:1px solid var(--line-soft);border-radius:7px;background:var(--surface)">
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;align-items:center;gap:6px"><b class="mono" style="font-size:12px;color:var(--ink-strong)">${esc(kb.name)}</b><span class="tag gray">${esc(kb.scope)}</span></div>
+            <div style="font-size:11px;color:var(--sub);margin-top:3px;line-height:1.5">${esc(kb.summary)}</div>
+          </div>
+          <span class="toggle ${kb.enabled?'on':''}" data-act="toggle-kb" data-i="${i}"></span>
+        </div>`).join('')}
+      </div>
+      <div class="card" data-guide="ai-skill-card" style="padding:14px;display:flex;flex-direction:column;gap:8px">
+        ${sectionHeaderHtml('zap','技能与 Playbook 模板（/ 触发）', `<button class="btn sm primary" data-act="try-skill-chat" data-guide="try-skill-btn">${icon('sparkles')}在对话中试用</button>`)}
+        <div style="font-size:11px;color:var(--sub)">内置排障技能与自定义 Playbook 统一在此管理，在终端或 Cloud IDE 的 Copilot 输入框敲 <code>/</code> 即可一键调用。</div>
+        ${sks.map((sk,i)=>`<div style="display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border:1px solid var(--line-soft);border-radius:7px;background:var(--surface)">
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;align-items:center;gap:6px"><b class="mono" style="font-size:12px;color:var(--blue-text)">${esc(sk.cmd)}</b><span class="tag ${sk.kind==='Playbook'?'amber':'blue'}">${esc(sk.kind)}</span></div>
+            <div style="font-size:11px;color:var(--sub);margin-top:3px;line-height:1.5">${esc(sk.desc)}</div>
+          </div>
+          <span class="toggle ${sk.enabled?'on':''}" data-act="toggle-skill" data-i="${i}"></span>
+        </div>`).join('')}
+      </div>
+    </div>`;
+  }
   if (tab !== 'audit') {
     return tabsHtml + `<div class="card" data-guide="ai-provider-card" style="padding:14px">
-      ${sectionHeaderHtml('zap', tab==='provider'?'模型服务':tab==='context'?'上下文与会话':'技能与模板')}
+      ${sectionHeaderHtml('zap', tab==='provider'?'模型服务':'上下文与会话')}
       ${tab==='provider' ? `<div style="display:flex;align-items:center;gap:8px;margin:6px 0 12px"><div class="pill-opts"><button class="pill-opt">本地 CLI</button><button class="pill-opt on">API 提供商</button></div><button class="btn sm primary" style="margin-left:auto" data-act="toast-act" data-msg="新增 API 提供商：支持 OpenAI 兼容接口、模型拉取与自定义 Header">+ 新增提供商</button></div>
       <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line-soft);border-radius:7px;background:var(--surface)"><b>OpenAI 兼容 API</b><span class="mono" style="font-size:11px;color:var(--sub)">gpt-5.2-codex · 已启用推理强度 high</span><span class="tag blue" style="margin-left:auto">已配置</span></div>
       <div class="setting-hint">密钥使用 AES-256-GCM 加密保存在本机；也支持自动发现本机 Codex / Claude / Gemini / Ollama CLI。</div>` :
-      tab==='context' ? `<div class="setting-hint" style="margin-top:6px">上下文窗口预算、自动压缩阈值（默认 80%）与每轮工具输出字符预算在这里配置；对话内点击输入框右下角圆环也可临时查看或压缩。</div>` :
-      `<div class="setting-hint" style="margin-top:6px">内置技能（如 <code>/nginx-troubleshoot</code>）、自定义 Skill 与主机记忆在这里统一编辑，对话输入框按 <code>/</code> 或 <code>@</code> 调用。</div>`}
+      `<div class="setting-hint" style="margin-top:6px">上下文窗口预算、自动压缩阈值（默认 80%）与每轮工具输出字符预算在这里配置；对话内点击输入框右下角圆环也可临时查看或压缩。</div>`}
     </div>`;
   }
   const choices = (vals, cur, key) => `<div class="pill-opts">${vals.map(v=>`<button class="pill-opt ${String(cur)===String(v)?'on':''}" data-act="ai-inv-set" data-k="${key}" data-v="${v}">${v}</button>`).join('')}</div>`;
@@ -2126,16 +2250,16 @@ function aiDrawerHtml(){
         ${ai.attachments.map((a,i)=>`<span class="attach-chip">${esc(a)}<button data-act="ai-rm-att" data-i="${i}">×</button></span>`).join('')}
       </div>` : ''}
       ${ai.mention ? `<div class="mention-pop">
-        ${(ai.mention==='@' ? [['@终端最近输出','附带当前分屏最后 120 行输出（脱敏）'],['@当前文件 upstream.conf','引用文件路径与账号'],['@主机记忆：预发布网关','读取按连接保存的主机画像']] : [['/nginx-troubleshoot','内置技能：Nginx 502/504 排障手册'],['/safe-deploy','Playbook：发布前健康检查与灰度回滚'],['/日志巡检周报','Skill：汇总各主机磁盘与错误日志']]).map(([t,d])=>`<button data-act="ai-pick-mention" data-v="${esc(t)}"><div><b>${esc(t)}</b><span>${d}</span></div></button>`).join('')}
+        ${(ai.mention==='@' ? [['@知识库：nginx-502-runbook.md','引用团队 Nginx 502 排障知识文档'],['@主机记忆：预发布网关','读取按连接保存的主机画像'],['@终端最近输出','附带当前分屏最后 120 行输出（脱敏）'],['@当前文件 upstream.conf','引用文件路径与账号']] : [['/nginx-troubleshoot','内置技能：Nginx 502/504 排障手册'],['/safe-deploy','Playbook：发布前健康检查与灰度回滚'],['/weekly-audit','Skill：汇总各主机磁盘与错误日志']]).map(([t,d],idx)=>`<button data-act="ai-pick-mention" data-v="${esc(t)}" ${idx===0?`data-guide="ai-pick-${ai.mention==='@'?'kb':'skill'}"`:''}><div><b>${esc(t)}</b><span>${d}</span></div></button>`).join('')}
       </div>` : ''}
-      ${ai.plusOpen ? `<div class="mention-pop" style="bottom:48px;left:10px;right:auto;width:230px">
+      ${ai.plusOpen ? `<div class="mention-pop" style="bottom:48px;left:10px;right:auto;width:236px">
+        <button data-act="ai-mention" data-k="@" data-guide="ai-open-at"><div><b>@ 引用知识库 / 上下文</b><span>知识文档、主机记忆或终端 120 行</span></div></button>
+        <button data-act="ai-mention" data-k="/" data-guide="ai-open-slash"><div><b>/skill 技能与模板</b><span>调用 Playbook 或排障手册</span></div></button>
         <button data-act="ai-attach-img"><div><b>添加图片</b><span>最多附带 4 张截图（多模态模型）</span></div></button>
-        <button data-act="ai-attach-term"><div><b>附带终端选中文本</b><span>引用当前窗格选中或最近输出</span></div></button>
-        <button data-act="ai-mention" data-k="/"><div><b>/skill 技能与模板</b><span>调用 Playbook 或排障手册</span></div></button>
       </div>` : ''}
-      <textarea id="ai-input" placeholder="输入问题，@ 引用终端或文件，/ 调用技能…">${esc(ai.draft||'')}</textarea>
+      <textarea id="ai-input" placeholder="输入问题，@ 引用知识库/终端/文件，/ 调用技能…">${esc(ai.draft||'')}</textarea>
       <div class="ai-comp-tools">
-        <button class="ai-ic28 ${ai.plusOpen?'on':''}" title="添加附件 / 技能" data-act="ai-plus-menu">${icon('plus')}</button>
+        <button class="ai-ic28 ${ai.plusOpen?'on':''}" title="添加附件 / 技能" data-act="ai-plus-menu" data-guide="ai-plus-btn">${icon('plus')}</button>
         <button class="ai-perm-cap" title="权限模式与执行通道" data-act="ai-perm-toggle" data-guide="ai-perm-btn">${icon('shield')}<span>${aiModeShort(ai.mode)}</span>${icon('chevron-down')}</button>
         <div style="flex:1"></div>
         <button class="btn xs ghost" style="padding:3px 4px;font-size:10.5px;color:var(--sub)" title="切换模型" data-act="ai-cycle-model">${esc(ai.model)}</button>
@@ -2397,18 +2521,27 @@ function mcpPopoverHtml(){
   const show = m.popoverOpen && m.enabled && (m.clientRunning || q.length > 0);
   if (!show) return '';
   const activeTransport = (m.httpEnabled || m.cfgModeHttp) ? 'HTTP' : 'stdio';
+  const simClientName = (m.cfgClientName || '').trim() || '外部模拟客户端';
   return `<div class="mcp-pop" id="mcp-popover">
     <div class="mcp-pop-head">
-      ${icon('link')}<span>MCP 服务</span>
-      <span class="tag ${activeTransport==='HTTP'?'blue':'gray'}">${activeTransport}</span>
-      <button class="ib" style="margin-left:auto;width:22px;height:22px" data-act="mcp-close-popover">${icon('x')}</button>
+      ${icon('link')}<span>MCP 活跃连接</span>
+      <span class="mono" style="margin-left:auto;font-size:11px;color:var(--blue-text)">${m.clientRunning?1:0} 客户端 · SSH 槽位 ${m.liveSlots||0}/${m.maxSlots||16}</span>
+      <button class="ib" style="width:22px;height:22px" data-act="mcp-close-popover">${icon('x')}</button>
     </div>
     <div class="mcp-pop-body">
-      <div style="display:flex;align-items:center;justify-content:space-between;color:var(--sub)">
-        <span>已连接客户端 <b style="color:var(--ink-strong)">${m.clientRunning?1:0}</b></span>
-        <span>槽位 <b class="mono" style="color:var(--ink-strong)">${m.liveSlots||0}/${m.maxSlots||16}</b></span>
-      </div>
-      ${m.httpEnabled ? `<div class="mcp-pop-ep"><span>${esc(mcpEndpointUrl())}</span><button class="btn xs" data-act="copy-url-mcp">复制</button></div>` : ''}
+      ${m.clientRunning ? `<div style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:7px;background:var(--canvas);border:1px solid var(--line-soft)">
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
+          <div style="display:flex;align-items:center;gap:5px;min-width:0">
+            <span class="dot"></span>
+            <b style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(simClientName)}</b>
+            <span class="tag ${activeTransport==='HTTP'?'blue':'gray'}">${activeTransport}</span>
+          </div>
+          <div style="padding-left:11px;font-size:10.5px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            <span class="mono">${esc(S.lastMcpTraceId||'S-7A3CE910')}</span> · ${activeTransport==='HTTP'?'活跃':'在线 · 宿主托管'}
+          </div>
+        </div>
+        ${activeTransport==='HTTP' ? `<button class="ib danger-soft" title="断开此 HTTP 会话" data-act="mcp-disconnect-client">${icon('unlink')}</button>` : ''}
+      </div>` : ''}
       <div style="font-size:11px;font-weight:600;color:var(--sub);margin-top:2px">待审批请求（${q.length}）</div>
       ${q.length
         ? q.map(item=>`<button class="mcp-pop-q" data-act="mcp-open-queue" data-qid="${item.id}">
@@ -3114,7 +3247,48 @@ const Actions = {
     } else toast('请先打开一个终端标签再填入', 'info');
     return 'raw';
   },
-  'hist-convert': (d) => { toast(`已转换为快捷命令 / 别名并保存：${d.c.slice(0,32)}…`); return 'raw'; },
+  'hist-convert': (d) => {
+    const cmd = d.c || '';
+    const slug = cmd.includes('nginx') ? 'ngchk' : ('cmd' + ((S.aliases||[]).length + 1));
+    if (!S.aliases.some(a => a.cmd === cmd)) {
+      S.aliases.unshift({name:slug, cmd, shell:'bash / zsh', enabled:true});
+    }
+    toast(`已转换为别名 alias ${slug} 并保存（可在「快捷命令 → 别名」管理）`);
+    renderAll();
+    return 'raw';
+  },
+  'cmd-tab': (d) => { S.cmdDrawerTab = d.k || 'commands'; },
+  'toggle-auto-alias': () => { S.autoApplyAlias = !S.autoApplyAlias; toast(S.autoApplyAlias ? '已开启自动应用别名（新建/重连/切用户自动注入）' : '已关闭自动应用别名（当前会话定义保留）'); },
+  'toggle-alias': (d) => { const a = S.aliases[+d.i]; if (a) { a.enabled = !a.enabled; toast(`别名 ${a.name} 已${a.enabled?'启用':'停用'}`); } },
+  'apply-aliases': () => {
+    const active = (S.aliases||[]).filter(a=>a.enabled);
+    if (!S.terminals.length) goTerm('c1');
+    S.mainTab = 'terminal';
+    termPush(0, 'info', `[别名注入] 已向当前 Shell 应用 ${active.length} 条别名（${active.map(a=>a.name).join(', ')}），未修改远端 .bashrc / .zshrc`);
+    toast(`已应用 ${active.length} 条别名到当前会话（不污染远端启动文件）`);
+  },
+  'toggle-kb': (d) => { const k = S.aiKnowledge[+d.i]; if (k) { k.enabled = !k.enabled; toast(`知识文档 ${k.name} 已${k.enabled?'启用':'停用'}`); } },
+  'add-kb-demo': () => {
+    const name = 'redis-latency-playbook.md';
+    if (!S.aiKnowledge.some(k=>k.name===name)) {
+      S.aiKnowledge.unshift({name, scope:'数据平台', summary:'排查 slowlog、内存碎片与持久化阻塞，默认仅执行只读命令。', enabled:true});
+      toast(`已新增知识文档 ${name}（可在对话框敲 @ 引用）`);
+    } else {
+      toast('示例知识文档已存在，可在对话框敲 @ 引用', 'info');
+    }
+  },
+  'toggle-skill': (d) => { const sk = S.aiSkills[+d.i]; if (sk) { sk.enabled = !sk.enabled; toast(`技能 ${sk.cmd} 已${sk.enabled?'启用':'停用'}`); } },
+  'try-skill-chat': () => {
+    goTerm('c1');
+    S.drawer = 'ai';
+    S.aiSubDrawer = null;
+    S.ai.permOpen = false;
+    S.ai.plusOpen = false;
+    S.ai.mention = null;
+    if (!S.ai.attachments.includes('@知识库：nginx-502-runbook.md')) S.ai.attachments.push('@知识库：nginx-502-runbook.md');
+    S.ai.draft = '/nginx-troubleshoot 请结合知识库排查 staging-gw 502 并给出修复方案';
+    toast('已进入 AI Copilot 并附带知识库与 /nginx-troubleshoot 技能');
+  },
   'copy-cmd': (d) => { copyText(d.c, '命令已复制'); return 'raw'; },
   'run-quick-cmd': (d) => {
     if (!S.terminals.length) goTerm('c1');
@@ -3131,18 +3305,41 @@ const Actions = {
   },
 
   // SFTP & IDE
+  'sftp-endpoint': (d) => {
+    if (d.side === 'l') S.sftpLeftEndpoint = d.v;
+    else S.sftpRightEndpoint = d.v;
+    const label = d.v === 'ftp1' ? 'legacy-ftp (FTP · 10.0.8.40)' : d.v === 'local' ? '本地文件系统' : `${curConn().name} (SFTP)`;
+    S.sftpStatus = `已切换${d.side==='l'?'左侧':'右侧'}端点为 ${label}`;
+    toast(`已切换端点：${label}`);
+  },
   'sftp-upload': () => {
-    const steps = ['正在传输 release-1.4.2.tar.gz … 18% (6.9 MB/s)','正在传输 release-1.4.2.tar.gz … 54% (12.4 MB/s)','正在传输 release-1.4.2.tar.gz … 89% (13.1 MB/s)','✔ release-1.4.2.tar.gz 上传完成（38.6 MB · 耗时 3.1s · 已 fsync 落盘）'];
-    steps.forEach((s,i)=>setTimeout(()=>{ S.sftpStatus = s; const el=$('#sftp-status'); if(el) el.textContent = s; }, i*550));
+    S.sftpConflict = true;
+    const targetName = S.sftpRightEndpoint === 'ftp1' ? 'legacy-ftp (FTP)' : curConn().name;
+    S.sftpStatus = `正在流式传输至 ${targetName} … 检测到同名文件 upstream.conf，等待冲突确认`;
+    renderAll();
+    const steps = [`正在流式传输 release-1.4.2.tar.gz → ${targetName} … 36% (10.8 MB/s)`,`✔ release-1.4.2.tar.gz 传输完成（38.6 MB · 耗时 3.1s · 已 fsync 落盘）`];
+    steps.forEach((s,i)=>setTimeout(()=>{ if (!S.sftpConflict) { S.sftpStatus = s; const el=$('#sftp-status'); if(el) el.textContent = s; } }, (i+1)*650));
     return 'raw';
   },
-  'sftp-bookmark': () => { S.sftpStatus = '已收藏当前目录到快捷目录（作用域：当前服务器 · 支持置顶与最近 10 个目录）'; toast('目录已星标收藏'); return 'raw'; },
+  'sftp-conflict-pick': (d) => {
+    S.sftpConflict = false;
+    const label = d.v === 'overwrite' ? '覆盖' : d.v === 'keep' ? '保留两份' : '取消';
+    S.sftpStatus = d.v === 'cancel' ? '已取消同名文件传输，其余队列继续完成' : `✔ 已按「${label}」处理 upstream.conf 并完成流式传输（38.6 MB · 13.1 MB/s）`;
+    toast(`同名冲突已选择「${label}」`);
+  },
+  'sftp-bookmark': () => {
+    S.sftpBookmarked = true;
+    S.sftpDefaultDir = true;
+    S.sftpStatus = '✔ 已收藏当前目录为快捷目录，并设为「连接后默认进入此目录」';
+    toast('目录已星标收藏并设为默认进入目录');
+  },
   'sftp-row': (d) => { toast(`已选中远端条目：${d.n}（支持右键传输/重命名/权限编辑）`, 'info'); return 'raw'; },
   'sftp-download': (d) => { toast(`已开始流式下载 ${d.n} → 本地下载目录（可在传输队列取消/重试）`); return 'raw'; },
-  'sftp-to-term': () => { goTerm('c1'); termPush(0,'cmd',`${curConn().user}@host:~$ cd /srv/www`); termPush(0,'out','目录已与 SFTP 当前远端路径同步（OSC 7 双向联动）'); },
+  'sftp-to-term': () => { goTerm('c1'); termPush(0,'cmd',`${curConn().user}@host:~$ cd /srv/www/${curConn().name}`); termPush(0,'out','目录已与 SFTP 当前远端路径同步（OSC 7 双向联动）'); },
   'ide-id': (d) => { S.ideIdentity = d.v; toast(`文件树身份已切换为「${d.v}」，打开的文件已按新账号重开`); },
-  'ide-sync-term': () => { toast('内嵌终端已切换为文件树身份并同步工作目录'); return 'raw'; },
+  'ide-sync-term': () => { toast(`内嵌终端已同步为「${S.ideIdentity || '登录账号 ops'}」并切到 /etc/nginx/conf.d`); return 'raw'; },
   'ide-ask-ai': () => {
+    S.ideAiCollapsed = false;
     if (!S.ai.attachments.includes('upstream.conf#L3-L6')) S.ai.attachments.push('upstream.conf#L3-L6');
     S.ai.draft = '为什么 upstream.conf 里 upstream 指向 8081 会导致 502？请帮我定位并修复。';
     S.drawer = 'ai';
@@ -3239,7 +3436,7 @@ const Actions = {
   'ai-elev-toggle': () => { S.ai.elev = !S.ai.elev; },
   'ai-ctx-toggle': () => { S.ai.ctxOpen = !S.ai.ctxOpen; S.ai.permOpen = false; },
   'ai-compact': () => { S.ai.ctxPct = 16; S.ai.ctxOpen = false; toast('已生成结构化摘要并压缩早期历史：占用从 42% 降至 16%，保留全部关键结论'); },
-  'ai-mention': (d) => { S.ai.mention = (S.ai.mention===d.k ? null : d.k); setTimeout(()=>$('#ai-input')?.focus(), 20); },
+  'ai-mention': (d) => { S.ai.plusOpen = false; S.ai.mention = (S.ai.mention===d.k ? null : d.k); setTimeout(()=>$('#ai-input')?.focus(), 20); },
   'ai-pick-mention': (d) => {
     S.ai.mention = null;
     S.ai.draft = (S.ai.draft || '').replace(/[@/][^\s]*$/, '') + (d.v.startsWith('@')||d.v.startsWith('/') ? d.v.split('：')[0].split(' ')[0] : d.v) + ' ';
@@ -3545,6 +3742,12 @@ Object.assign(Actions, {
   'close-trace': () => { S.traceView = null; },
   'trace-expand': (d) => { S.traceExpandedId = S.traceExpandedId===d.id ? null : d.id; },
   'copy-trace-id': (d) => { copyText(d.tid, '已复制链路 ID'); return 'raw'; },
+  'copy-log-summary': (d) => {
+    const list = d.kind === 'ai' ? S.aiLogs : S.mcpLogs;
+    const item = list.find(x => String(x.id) === String(d.id));
+    if (item) copyText(item.summary || item.action || '', '已复制摘要');
+    return 'raw';
+  },
 
   // AI drawer & inline Diff/Rollback
   'ai-perm-toggle': () => { S.ai.permOpen = !S.ai.permOpen; S.ai.ctxOpen = false; S.ai.plusOpen = false; },
@@ -3616,7 +3819,7 @@ const SCENARIOS = {
   ssh: {
     title: '① SSH 连接与终端',
     goal: '新建并保存连接 → 点 ▶ 连接 → 指纹核对 → 终端敲命令 → 分屏与抽屉',
-    nextKey: 'ai',
+    nextKey: 'shortcuts',
     prepare(){
       S.mainTab = 'connections'; S.settingsTab = 'mcp'; S.drawer = null;
       S.connFilter = 'all'; S.connGroup = null; S.termFilter = ''; S.lastSavedConnId = null;
@@ -3697,9 +3900,9 @@ const SCENARIOS = {
   },
 
   ai: {
-    title: '② AI 排查与审批',
+    title: '③ AI 排查与回滚',
     goal: '权限胶囊 → 后台通道排查 → 内嵌工具审批 → 内嵌 Diff 预览与回滚',
-    nextKey: 'mcp',
+    nextKey: 'ai-skills',
     prepare(){
       if (S.ai.runToken) S.ai.runToken.cancelled = true;
       S.ai.messages = []; S.ai.busy = false; S.ai.paused = false; S.ai.draft = '';
@@ -3775,9 +3978,9 @@ const SCENARIOS = {
   },
 
   mcp: {
-    title: '③ MCP 接入与链路',
+    title: '⑤ MCP 接入与链路',
     goal: '开启 MCP → 三档策略 → 外部客户端调用与桌面审批 → S- 链路 ID 时间线',
-    nextKey: 'ssh',
+    nextKey: 'sftp',
     prepare(){
       switchSettings('mcp');
       S.mcp.clientRunning = false; S.mcp.clientDone = false; S.mcp.clientLines = [];
@@ -3816,7 +4019,7 @@ const SCENARIOS = {
           setTimeout(tick, 300);
         } },
       { title:'点「→ 调用日志」按钮', target:'[data-guide="mcp-goto-logs"]', on:'goto-mcp-logs',
-        text:'模拟客户端已完成收尾并关闭会话（若你拒绝了写入，日志里也会记为「已拒绝」）。回到第 4 张原生卡片「调用日志」，点左侧这个带箭头图标的蓝色小按钮「调用日志」。',
+        text:'模拟客户端已完成收尾并关闭会话（若你拒绝了写入，日志里也会记为「已拒绝」）。回到第 4 张原生卡片「调用日志」，点右上角带箭头图标的蓝色按钮「调用日志」。',
         ensure(){ if (S.settingsTab!=='mcp') switchSettings('mcp'); },
         demo(){ if (S.settingsTab!=='mcp') { switchSettings('mcp'); renderAll(); } setTimeout(()=>clickTarget('[data-guide="mcp-goto-logs"]'), 40); } },
       { title:'点击蓝色链路 ID 打开链路页', target:'[data-guide="log-first-trace"]', on:'open-trace',
@@ -3841,6 +4044,137 @@ const SCENARIOS = {
           if (S.settingsTab!=='diagnostics' || S.diagnosticsTab!=='mcp') { switchSettings('diagnostics'); S.diagnosticsTab='mcp'; }
         },
         demo(){ this.ensure(); renderAll(); setTimeout(()=>{ const first = $('.trace-item'); if (first) first.click(); }, 40); } },
+    ],
+  },
+
+  shortcuts: {
+    title: '② 快捷键、别名与切用户',
+    goal: '快捷键冲突检测 → 高频历史转别名 → 自动应用别名（零远端污染） → 无回显切用户',
+    nextKey: 'ai',
+    prepare(){
+      switchSettings('quick');
+      S.drawer = null;
+      S.cmdDrawerTab = 'commands';
+      S.histFreq = false;
+    },
+    steps: [
+      { title:'快捷键重录与冲突检测', target:'[data-guide="rebind-palette"]', on:'rebind-key',
+        text:'在「系统设置 → 快捷操作」中可管理别名自动应用开关并重录全局快捷键。点击「快速连接」右侧按钮，尝试重录为已被占用的 ⌘F 体验实时冲突拦截（或录一个新组合键）。',
+        ensure(){ switchSettings('quick'); },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>{ clickTarget('[data-guide="rebind-palette"]'); setTimeout(()=>applyKeyCombo('⌘F'), 450); }, 40); } },
+      { title:'打开命令历史筛选高频命令', target:'[data-guide="hist-freq-btn"]', on:'hist-freq',
+        text:'回到终端打开右侧「命令历史」抽屉（AES-256-GCM 加密保存最近 500 条）。点击「高频统计 ≥5 次」快速筛出日常反复输入的运维长命令。',
+        ensure(){ closeModalSafe(); goTerm('c1'); S.drawer = 'history'; S.histFreq = false; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="hist-freq-btn"]'), 40); } },
+      { title:'一键将高频命令转为别名', target:'[data-guide="hist-convert-btn"]', on:'hist-convert',
+        text:'点击第一条高频命令右侧的「转换」，即可将它保存为单行别名或快捷命令（不会修改服务器启动文件）。',
+        ensure(){ goTerm('c1'); S.drawer = 'history'; S.histFreq = true; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="hist-convert-btn"]'), 40); } },
+      { title:'切换到别名页并注入当前会话', target:'[data-guide="apply-aliases-btn"]', on:'apply-aliases',
+        text:'在「快捷命令 → 别名」页开启「自动应用别名」后，新建连接、断线重连和切用户都会自动注入并跳过冲突命令。点击「应用到当前会话」观察左侧终端实时注入。',
+        ensure(){ goTerm('c1'); S.drawer = 'commands'; S.cmdDrawerTab = 'aliases'; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="apply-aliases-btn"]'), 40); } },
+      { title:'无回显安全切换用户（su）', target:'[data-guide="run-switch-btn"]', on:'run-quick-cmd',
+        text:'切回「快捷命令」点击「切换到 root 登录环境」：远端关闭回显并回传控制信号后，客户端才发送一次密码并用 id -un 核对账号，Esc 可在 10 秒内中止。',
+        ensure(){ goTerm('c1'); S.drawer = 'commands'; S.cmdDrawerTab = 'commands'; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="run-switch-btn"]'), 40); } },
+    ],
+  },
+
+  'ai-skills': {
+    title: '④ 知识库与技能模板',
+    goal: '沉淀知识库文档 → 管理 /skill 与 Playbook → 对话中 @ 引用知识库 + / 触发技能',
+    nextKey: 'mcp',
+    prepare(){
+      if (S.ai.runToken) S.ai.runToken.cancelled = true;
+      S.ai.messages = []; S.ai.busy = false; S.ai.paused = false; S.ai.draft = ''; S.ai.attachments = [];
+      switchSettings('ai');
+      S.aiSettingsTab = 'skill';
+    },
+    steps: [
+      { title:'在 AI 设置中新增团队知识库文档', target:'[data-guide="add-kb-btn"]', on:'add-kb-demo',
+        text:'「系统设置 → AI 设置 → 技能与模板」集中维护知识库文档（如排障 Runbook、生产变更窗口）和内置/自定义技能模板。点击「+ 新增知识文档」添加一份排查手册。',
+        ensure(){ switchSettings('ai'); S.aiSettingsTab = 'skill'; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="add-kb-btn"]'), 40); } },
+      { title:'一键带知识库与技能进入 Copilot', target:'[data-guide="try-skill-btn"]', on:'try-skill-chat',
+        text:'点击技能卡右上角「在对话中试用」，自动打开终端右侧的 AI Copilot，并将知识库与 /nginx-troubleshoot 模板填入输入框。',
+        ensure(){ switchSettings('ai'); S.aiSettingsTab = 'skill'; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="try-skill-btn"]'), 40); } },
+      { title:'用 + / @ / / 随时组合上下文与技能', target:'[data-guide="ai-plus-btn"]', on:'ai-plus-menu',
+        text:'在日常对话中，随时点左下角「+」（或直接敲 @ / /）即可动态附加知识库文档、主机记忆、终端最近 120 行脱敏输出、截图（最多 4 张）或切换 Playbook。点击「+」展开菜单看看。',
+        ensure(){ goTerm('c1'); S.drawer = 'ai'; S.ai.plusOpen = false; S.ai.mention = null; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="ai-plus-btn"]'), 40); } },
+      { title:'发送请求，按知识库规范启动排查', target:'[data-guide="ai-send"]', on:'ai-send',
+        text:'点击蓝色「↑」发送！AI 将结合知识库规范与主机记忆，在隔离后台 SSH 通道执行标准只读探测并给出可审批的修复 Diff。',
+        ensure(){ goTerm('c1'); S.drawer = 'ai'; S.ai.plusOpen = false; if (!S.ai.draft) S.ai.draft = '/nginx-troubleshoot 请结合知识库排查 staging-gw 502 并给出修复方案'; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="ai-send"]'), 40); } },
+    ],
+  },
+
+  sftp: {
+    title: '⑥ 双栏 SFTP / FTP 传输',
+    goal: '切换跨协议端点（SFTP / FTP）→ 流式传输与同名冲突处理 → 收藏快捷目录 → OSC 7 联动终端',
+    nextKey: 'ide',
+    prepare(){
+      switchMain('sftp');
+      S.sftpLeftEndpoint = 'c1';
+      S.sftpRightEndpoint = 'c1';
+      S.sftpConflict = false;
+      S.sftpBookmarked = false;
+      S.sftpStatus = '';
+    },
+    steps: [
+      { title:'切换右侧端点为 FTP（体验跨机互传）', target:'[data-guide="sftp-ep-r"]', on:'sftp-endpoint',
+        text:'左右两栏可任意组合「本地 / SFTP / 传统 FTP」。把右侧下拉框切换为 legacy-ftp (FTP · 10.0.8.40)，即可直接把左侧 SFTP 服务器上的发布包跨机传到 FTP 服务器。',
+        ensure(){ switchMain('sftp'); },
+        demo(){ this.ensure(); Actions['sftp-endpoint']({side:'r', v:'ftp1'}); renderAll(); Guide.event('sftp-endpoint',{side:'r', v:'ftp1'}); } },
+      { title:'发起流式传输并触发同名冲突检测', target:'[data-guide="sftp-demo-upload"]', on:'sftp-upload',
+        text:'点击左侧底部的「传到右侧 →」启动并发流式传输队列；当目标目录已存在同名文件时，顶部会弹出冲突三选一提示条。',
+        ensure(){ switchMain('sftp'); if (S.sftpRightEndpoint==='local') S.sftpRightEndpoint='ftp1'; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="sftp-demo-upload"]'), 40); } },
+      { title:'选择同名冲突策略（覆盖 / 保留两份 / 取消）', target:'[data-guide="sftp-conflict-ok"]', on:'sftp-conflict-pick',
+        text:'点击「覆盖」（或「保留两份」/「取消」）完成冲突确认，传输队列继续流式落盘。',
+        ensure(){ switchMain('sftp'); S.sftpConflict = true; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="sftp-conflict-ok"]'), 40); } },
+      { title:'星标收藏快捷目录（并设默认目录）', target:'[data-guide="sftp-bookmark"]', on:'sftp-bookmark',
+        text:'点击右侧路径栏的星标图标收藏当前目录，可按单台/分组/全部服务器生效并设为「连接后默认进入此目录」，日常按 ⌘L 可秒切路径。',
+        ensure(){ switchMain('sftp'); S.sftpConflict = false; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="sftp-bookmark"]'), 40); } },
+      { title:'一键在终端打开当前目录（OSC 7 联动）', target:'[data-guide="sftp-to-term"]', on:'sftp-to-term',
+        text:'点击顶部工具栏「在终端打开当前目录」，优先复用空闲 SSH 分屏并直接 cd 到当前远端目录，实现 SFTP 与终端双向路径联动。',
+        ensure(){ switchMain('sftp'); },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="sftp-to-term"]'), 40); } },
+    ],
+  },
+
+  ide: {
+    title: '⑦ Cloud IDE 与选区问 AI',
+    goal: '零远端 Agent 打开配置 → 文件树切 root 身份 → 同步内嵌终端 → 选区直连问 AI',
+    nextKey: 'ssh',
+    prepare(){
+      if (S.ai.runToken) S.ai.runToken.cancelled = true;
+      S.ai.messages = []; S.ai.busy = false; S.ai.paused = false; S.ai.draft = ''; S.ai.attachments = [];
+      S.ideIdentity = '登录账号 ops';
+      S.ideAiCollapsed = false;
+      switchMain('ide');
+    },
+    steps: [
+      { title:'文件树切换为已保存 root 身份', target:'[data-guide="ide-identity"]', on:'ide-id',
+        text:'Cloud IDE 不向生产服务器安装任何远端 Agent，直接通过 SSH/sftp-server 浏览和编辑（14+ 语言高亮）。修改 /etc/nginx 配置时，点击左侧「已保存动作 · root」（或临时 sudo）切换文件树身份。',
+        ensure(){ switchMain('ide'); },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="ide-identity"]'), 40); } },
+      { title:'一键同步内嵌终端身份与目录', target:'[data-guide="ide-sync-term"]', on:'ide-sync-term',
+        text:'底部内嵌 SSH 终端与编辑器共用当前连接的别名。点击「同步文件树身份」即可把内嵌终端同步到相同账号和当前目录。',
+        ensure(){ switchMain('ide'); },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="ide-sync-term"]'), 40); } },
+      { title:'选中配置代码一键「选区问 AI」', target:'[data-guide="ide-ask-ai"]', on:'ide-ask-ai',
+        text:'在编辑器里框选第 3–6 行可疑 upstream 配置，点击「选区问 AI (L3-L6)」：自动将带行号代码片段（≤8 KiB）与当前账号附加到右侧共享的 Copilot 草稿中。',
+        ensure(){ switchMain('ide'); S.ideAiCollapsed = false; },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="ide-ask-ai"]'), 40); } },
+      { title:'发送给 Copilot 启动排查与 Diff 写回', target:'[data-guide="ai-send"]', on:'ai-send',
+        text:'点击右侧 Copilot 输入框的蓝色「↑」发送！AI 会沿用文件树身份执行排查并生成 Diff 审批，写回成功后编辑器自动刷新同一账号下已打开的标签页。',
+        ensure(){ switchMain('ide'); S.ideAiCollapsed = false; if (!S.ai.draft) Actions['ide-ask-ai'](); },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="ai-send"]'), 40); } },
     ],
   },
 };
@@ -4281,6 +4615,7 @@ document.addEventListener('input', e => {
     return;
   }
   if (t.id === 'mcp-origin-input') { S.mcp.originDraft = t.value; return; }
+  if (t.id === 'mcp-cfg-client-name') { S.mcp.cfgClientName = t.value; rerenderPreservingFocus(renderView); return; }
   if (S.modal && S.modal.data && t.name) {
     S.modal.data[t.name] = (t.type === 'checkbox') ? t.checked : t.value;
     if (t.dataset.modalWatch) rerenderPreservingFocus();
@@ -4465,7 +4800,7 @@ const GUIDE_EN_MAP = {
   '监听端口与端点':'Port & Endpoint','复制地址':'Copy URL','Bearer Token 鉴权':'Bearer Token Auth',
   '显示':'Show','隐藏':'Hide','复制':'Copy','轮换 Token':'Rotate Token','严格 Origin / Host 校验':'Strict Origin / Host Guard','添加':'Add',
   'SSE 进度通知':'SSE Progress Notifications','已连接客户端':'Connected Clients','当前无已连接客户端。':'No clients connected.',
-  '断开':'Disconnect','访问控制':'Access Control','全部允许 SSH 连接':'Allow all SSH connections','手动授权':'Manual Grants',
+  '断开':'Disconnect','断开此 HTTP 会话':'Disconnect HTTP session','在线 · 宿主托管':'Online · Host-managed','活跃':'Active','MCP 活跃连接':'Active MCP connections','接入方名称（可选）':'Client name (optional)','访问控制':'Access Control','全部允许 SSH 连接':'Allow all SSH connections','手动授权':'Manual Grants',
   '授权当前全部':'Grant all','撤销手动授权':'Revoke manual grants','全部允许快捷命令（含切换用户）':'Allow all quick commands (incl. su)',
   '全局默认模式':'Global Default Mode','严格':'Strict','标准（默认）':'Standard (default)','放开':'Open',
   '客户端配置':'Client Configuration','接入方式':'Transport','复制时内联明文 Token':'Inline plaintext token when copying',
@@ -4477,15 +4812,23 @@ const GUIDE_EN_MAP = {
   'MCP 服务设置':'MCP Settings','当前无待审批请求':'No pending approvals','返回日志':'Back to logs','按时间倒序':'Newest first',
   // Diagnostics
   '崩溃与连接':'Crashes & Events','AI 运维日志':'AI Ops Logs','MCP 调用日志':'MCP Call Logs','保留策略':'Retention','导出诊断':'Export','刷新':'Refresh','清除筛选':'Clear Filters',
-  '全部主机':'All Hosts','本地时间 ↓':'Local Time ↓','链路 ID':'Trace ID','主机':'Host','调用工具 / 摘要':'Tool / Summary','执行命令':'Command','耗时':'Duration','成功':'Success','已拒绝':'Denied','失败':'Failed',
+  '全部主机':'All Hosts','本地时间 ↓':'Local Time ↓','链路 ID':'Trace ID','主机':'Host','访问主机':'Target host','客户端':'Client','复制摘要':'Copy summary','已复制摘要':'Summary copied','调用工具 / 摘要':'Tool / Summary','执行命令':'Command','耗时':'Duration','成功':'Success','已拒绝':'Denied','失败':'Failed',
   '列出服务器':'list_servers','打开会话':'open_session','临时命令':'exec_command','写入文件':'write_file','关闭会话':'close_session','HTTP 401 Token 校验拦截':'HTTP 401 Token Block','HTTP 403 Origin 校验拦截':'HTTP 403 Origin Block',
   '导出脱敏报告':'Export Redacted Report','复制报告':'Copy Report','清空事件':'Clear Events',
   // Scenarios & tips
-  '① SSH 连接与终端':'① SSH & Terminal','② AI 排查与审批':'② AI Diff & Approval','③ MCP 接入与链路':'③ MCP & Trace Logs',
+  '① SSH 连接与终端':'① SSH & Terminal','② 快捷键、别名与切用户':'② Shortcuts, Aliases & su','③ AI 排查与回滚':'③ AI Diff & Rollback',
+  '④ 知识库与技能模板':'④ Knowledge Base & Skills','⑤ MCP 接入与链路':'⑤ MCP & Trace Logs','⑥ 双栏 SFTP / FTP 传输':'⑥ SFTP / FTP Transfers','⑦ Cloud IDE 与选区问 AI':'⑦ Cloud IDE & Ask AI',
   '演示此步':'Demo Step','自动演示':'Auto-play','暂停':'Pause','下一步':'Next','上一步':'Previous','每步间隔':'Step interval','自动演示中 · 悬停卡片暂停':'Auto-play · Hover to pause',
-  '新建连接 → 首次指纹确认 → 分屏操作 → 端口转发与切换用户':'New connection → Verify host key → Split panes → Port forward & su',
-  'AI 排查 502 → 本任务授权 → 读取 Diff → 备份写入与回滚 → 审计链路':'Troubleshoot 502 → Task grant → Diff review → Atomic write & rollback → Logs',
+  '新建并保存连接 → 点 ▶ 连接 → 指纹核对 → 终端敲命令 → 分屏与抽屉':'New connection → Verify host key → Terminal → Splits & drawers',
+  '快捷键冲突检测 → 高频历史转别名 → 自动应用别名（零远端污染） → 无回显切用户':'Shortcut conflict guard → Frequent history to alias → Auto-inject → Echo-off su',
+  '权限胶囊 → 后台通道排查 → 内嵌工具审批 → 内嵌 Diff 预览与回滚':'Policy menu → Background channel → Tool approval → Inline Diff & rollback',
+  '沉淀知识库文档 → 管理 /skill 与 Playbook → 对话中 @ 引用知识库 + / 触发技能':'Curate knowledge docs → Manage /skill & Playbooks → Compose with @ and /',
   '开启 MCP → 三档策略 → 外部客户端调用与桌面审批 → S- 链路 ID 时间线':'Enable MCP → Policies → External call & approval → S- trace timeline',
+  '切换跨协议端点（SFTP / FTP）→ 流式传输与同名冲突处理 → 收藏快捷目录 → OSC 7 联动终端':'Switch SFTP/FTP endpoint → Stream transfer & conflict → Bookmark → OSC 7 sync',
+  '零远端 Agent 打开配置 → 文件树切 root 身份 → 同步内嵌终端 → 选区直连问 AI':'Zero-agent edit → Switch root identity → Sync terminal → Ask AI w/ selection',
+  '快捷命令与别名':'Quick Commands & Aliases','别名自动应用与高频统计':'Auto-Applied Aliases & Frequency','自动应用别名':'Auto-apply aliases','应用到当前会话':'Apply to Current Session',
+  '知识库文档（@ 引用）':'Knowledge Base Docs (@)','新增知识文档':'Add Knowledge Doc','技能与 Playbook 模板（/ 触发）':'Skills & Playbook Templates (/)','在对话中试用':'Try in Copilot',
+  '覆盖':'Overwrite','保留两份':'Keep Both','在终端打开当前目录':'Open Folder in Terminal','选区问 AI (L3-L6)':'Ask AI (L3-L6)','同步文件树身份':'Sync Tree Identity',
   '关闭':'Close','退出':'Exit','取消':'Cancel','保存':'Save','开始探索':'Start Exploring','信任并继续':'Trust & Continue','确认 SSH 主机指纹':'Verify SSH Host Fingerprint',
   '保存策略':'Save Policy','恢复默认':'Reset Default','全部恢复默认':'Reset All','点击重录':'Rebind','主题皮肤与字体（16 套皮肤）':'Themes & Fonts (16 skins)',
   '会话常驻与布局恢复':'Session Persistence & Layout','SSH 连接参数':'SSH Connection Options','可自定义组合键':'Custom Shortcuts','导出':'Export','重发':'Resend',
@@ -4495,7 +4838,8 @@ const GUIDE_EN_MAP = {
 };
 const GUIDE_EN_PATTERNS = [
   [/^步骤 (\d+) \/ (\d+) · (.+)$/, (_,a,b,c)=>`Step ${a} / ${b} · ${trGuideStr(c)}`],
-  [/^会话 \/ 终端槽位 (\d+\/\d+)$/, (_,s)=>`Slots ${s}`],
+  [/^SSH 槽位 (\d+\/\d+)$/, (_,s)=>`SSH ${s}`],
+  [/^(\d+) 客户端 · SSH 槽位 (\d+\/\d+)$/, (_,n,s)=>`${n} ${n==='1'?'client':'clients'} · SSH ${s}`],
   [/^待审批队列 \((\d+)\)$/, (_,n)=>`Approval queue (${n})`],
   [/^待审批请求（(\d+)）$/, (_,n)=>`Pending approvals (${n})`],
   [/^待审批 (\d+)$/, (_,n)=>`${n} pending`],
@@ -4599,7 +4943,7 @@ function renderAll(){
 renderAll();
 (function applyGuideDeepLink(){
   const scen = GUIDE_PARAMS.get('scenario');
-  if (scen === 'ssh' || scen === 'ai' || scen === 'mcp') {
+  if (scen && SCENARIOS[scen]) {
     startScenario(scen);
     return;
   }

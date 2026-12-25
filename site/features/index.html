@@ -42,8 +42,9 @@
         <li data-i18n="f1.l3"></li>
         <li data-i18n="f1.l4"></li>
       </ul>
-      <div style="margin-top:18px">
-        <a class="btn sm primary" data-site-href="../guide/?feature=t-split" href="../guide/?feature=t-split" data-i18n="f1.cta"></a>
+      <div style="margin-top:18px;display:flex;gap:8px;flex-wrap:wrap">
+        <a class="btn sm primary" data-site-href="../guide/?scenario=shortcuts" href="../guide/?scenario=shortcuts" data-i18n="f1.cta"></a>
+        <a class="btn sm" data-site-href="../scenarios/#shortcuts" href="../scenarios/#shortcuts" data-i18n="f1.cta2"></a>
       </div>
     </div>
     <div class="feat-panel">
@@ -96,8 +97,8 @@
         <li data-i18n="f3.l4"></li>
       </ul>
       <div style="margin-top:18px;display:flex;gap:8px;flex-wrap:wrap">
-        <a class="btn sm primary" data-site-href="../guide/?feature=i-ide" href="../guide/?feature=i-ide" data-i18n="f3.cta"></a>
-        <a class="btn sm" data-site-href="../guide/?feature=f-dual" href="../guide/?feature=f-dual" data-i18n="f3.cta2"></a>
+        <a class="btn sm primary" data-site-href="../guide/?scenario=ide" href="../guide/?scenario=ide" data-i18n="f3.cta"></a>
+        <a class="btn sm" data-site-href="../guide/?scenario=sftp" href="../guide/?scenario=sftp" data-i18n="f3.cta2"></a>
       </div>
     </div>
     <div class="feat-panel">
@@ -123,8 +124,9 @@
         <li data-i18n="f4.l3"></li>
         <li data-i18n="f4.l4"></li>
       </ul>
-      <div style="margin-top:18px">
+      <div style="margin-top:18px;display:flex;gap:8px;flex-wrap:wrap">
         <a class="btn sm primary" data-site-href="../guide/?scenario=ai" href="../guide/?scenario=ai" data-i18n="f4.cta"></a>
+        <a class="btn sm" data-site-href="../guide/?scenario=ai-skills" href="../guide/?scenario=ai-skills" data-i18n="f4.cta2"></a>
       </div>
     </div>
     <div class="feat-panel">
@@ -224,7 +226,7 @@ window.PAGE_I18N = {
     'f1.l2': '支持横向/纵向嵌套分屏、标签拖拽改名/固定/设色，以及最近关闭的 10 个标签顺序重开。',
     'f1.l3': '会话内直接启用 OSC 7 目录联动与 OSC 133/633 命令分块，无需修改服务器启动脚本。',
     'f1.l4': '后台输出圆点提醒、退出原因分类与可自定义的冲突检测快捷键。',
-    'f1.cta': '体验分屏终端 →', 'f1.sc_title': '常用快捷键（支持自定义重录）',
+    'f1.cta': '演练快捷键与别名 →', 'f1.cta2': '查看场景拆解', 'f1.sc_title': '常用快捷键（支持自定义重录）',
     'sc.new': '新建标签', 'sc.quick': '快速连接', 'sc.split_h': '左右分屏', 'sc.split_v': '上下分屏',
     'sc.reopen': '重开关闭标签', 'sc.ask': '带选区问 AI',
     'f2.tag': 'SSH 与连接管理', 'f2.title': '多级跳板机、端口转发与安全切用户',
@@ -249,7 +251,7 @@ window.PAGE_I18N = {
     'f4.l2': '标准模式自动放行安全只读管道（如 ps aux | grep nginx），其余操作需逐次或按任务审批。',
     'f4.l3': 'write_file 写入前预览 Diff，执行 CAS 校验、.bak 完整备份与原子替换，支持一键预览回滚。',
     'f4.l4': '上下文占用圆环、80% 自动压缩、@ 引用、/ 技能与最多 4 张截图粘贴。',
-    'f4.cta': '演练 AI 排查与回滚剧本 →',
+    'f4.cta': '演练 AI 排查与回滚剧本 →', 'f4.cta2': '演练知识库与技能模板 →',
     'f4.p1_k': '凭据边界', 'f4.p1_v': '桌面端隔离，不发给模型',
     'f4.p2_k': '本地 CLI', 'f4.p3_k': '写入保护', 'f4.p4_k': '独立审计',
     'f5.tag': 'MCP Server', 'f5.title': '安全连接外部 AI 客户端的远程运维中枢',
@@ -287,7 +289,7 @@ window.PAGE_I18N = {
     'f1.l2': 'Horizontal/vertical splits, drag/pin/color tabs, and reopen up to 10 closed tabs with layout preserved.',
     'f1.l3': 'In-session OSC 7 cwd tracking and OSC 133/633 command blocks without editing server dotfiles.',
     'f1.l4': 'Background output dots, exit-reason classification, and rebindable shortcuts with conflict checks.',
-    'f1.cta': 'Try Split Terminal →', 'f1.sc_title': 'Default Shortcuts (Rebindable)',
+    'f1.cta': 'Play Shortcuts & Aliases →', 'f1.cta2': 'View Scenario', 'f1.sc_title': 'Default Shortcuts (Rebindable)',
     'sc.new': 'New Tab', 'sc.quick': 'Quick Connect', 'sc.split_h': 'Split Right', 'sc.split_v': 'Split Down',
     'sc.reopen': 'Reopen Tab', 'sc.ask': 'Ask AI w/ Selection',
     'f2.tag': 'SSH & Connections', 'f2.title': 'Multi-hop ProxyJump, forwarding & safe user switching',
@@ -312,7 +314,7 @@ window.PAGE_I18N = {
     'f4.l2': 'Standard mode auto-allows safe read-only pipelines (e.g. ps aux | grep nginx); everything else asks first.',
     'f4.l3': 'Inline Diff preview before write_file, CAS check, .bak backup, atomic replace, and rollback preview.',
     'f4.l4': 'Context ring with 80% auto-compaction, @ references, / skills, and up to 4 pasted screenshots.',
-    'f4.cta': 'Play AI Diff & Rollback Scenario →',
+    'f4.cta': 'Play AI Diff & Rollback Scenario →', 'f4.cta2': 'Play Knowledge & Skills →',
     'f4.p1_k': 'Credentials', 'f4.p1_v': 'In-process only, never sent to LLM',
     'f4.p2_k': 'Local CLIs', 'f4.p3_k': 'Write Safety', 'f4.p4_k': 'Audit Logs',
     'f5.tag': 'MCP Server', 'f5.title': 'Harden external AI client access to your servers',

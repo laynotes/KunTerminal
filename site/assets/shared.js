@@ -9,6 +9,7 @@
     zh: {
       'nav.home': '首页',
       'nav.features': '功能特性',
+      'nav.scenarios': '应用场景',
       'nav.mcp': 'AI & MCP',
       'nav.demo': '交互体验',
       'nav.download': '下载',
@@ -32,6 +33,7 @@
     en: {
       'nav.home': 'Home',
       'nav.features': 'Features',
+      'nav.scenarios': 'Scenarios',
       'nav.mcp': 'AI & MCP',
       'nav.demo': 'Live Demo',
       'nav.download': 'Download',
@@ -185,6 +187,7 @@
     const navItems = [
       ['home', base, 'nav.home'],
       ['features', `${base}features/`, 'nav.features'],
+      ['scenarios', `${base}scenarios/`, 'nav.scenarios'],
       ['mcp', `${base}mcp/`, 'nav.mcp'],
       ['demo', `${base}guide/`, 'nav.demo'],
       ['download', `${base}download/`, 'nav.download'],
@@ -240,6 +243,7 @@
             <div class="footer-col">
               <h4 data-i18n="footer.product"></h4>
               <a data-site-href="${base}features/" href="${base}features/" data-i18n="nav.features"></a>
+              <a data-site-href="${base}scenarios/" href="${base}scenarios/" data-i18n="nav.scenarios"></a>
               <a data-site-href="${base}mcp/" href="${base}mcp/" data-i18n="nav.mcp"></a>
               <a data-site-href="${base}guide/" href="${base}guide/" data-i18n="nav.demo"></a>
               <a data-site-href="${base}download/" href="${base}download/" data-i18n="nav.download"></a>
