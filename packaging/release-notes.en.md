@@ -1,15 +1,15 @@
-### AI Copilot streaming compatibility, context slider, and custom providers
+### AI background SSH session reuse, stage visibility, and tool-call reliability
 
-- Hardened OpenAI-compatible SSE stream decoding to tolerate gateways that emit intermediate `finish_reason: "stop"`, trailing zero-value `function_call` stubs, empty continuation `tool.type` fields, `end_turn` / `tool_use` / `eos` / `message_stop` / `response.completed` markers, and standalone trailing usage chunks—while staying fail-closed on late tool calls.
-- Rendered partial streaming output after an interruption or error as read-only Markdown (omitting executable code actions) for cleaner readability.
-- Added a quick context-window slider (`64K`–`1M`) and `K` / `M` suffix parsing (`64k`, `128K`, `1.5M`) in the API Provider editor; custom providers now keep their dedicated custom initial badge across the provider list and model picker instead of being overridden by model or proxy URL heuristics.
+- Reuse the same authenticated SSH connection across multiple command executions and health checks within a single AI turn instead of reconnecting each time; automatically rebuild it when routing, credentials, or bastion settings change. Reconnect-and-retry only happens before a command is dispatched, preventing duplicate execution, and connections are released when the turn ends or is stopped.
+- Added live stage indicators for background command execution (connecting via SSH, reusing background connection, switching execution account, command sent and awaiting output) before switching to the scrubbed live output preview.
+- Local CLI providers now retry once with a format-correction prompt when tool-call JSON is mixed with prose, falling back safely without executing malformed calls.
 
-### MCP client presence, custom naming, and call log improvements
+### AI Markdown rendering and gpui-kit 1.1.0 upgrade
 
-- Added `stdio` presence tracking and active disconnect controls alongside custom client naming via `--client-name`, `KUN_MCP_CLIENT_NAME`, or HTTP `?client=`, showing live active/idle client state in both MCP Settings and the sidebar MCP popover.
-- Added a Client column and trace-timeline client badges to Diagnostics MCP call logs with client-name filtering, compact icon copy actions for trace IDs/commands/summaries, and live language-switch placeholder sync.
+- Normalized CommonMark emphasis boundaries for Chinese text followed immediately by closing punctuation and another CJK character (e.g. `**…）**汉字`) so bold renders reliably while leaving code blocks, inline code, escapes, and copied source text untouched.
+- Upgraded UI components to `gpui-kit 1.1.0` (keeping GPUI `0.3.0`): Markdown code blocks only scroll horizontally when wider than the pane, improved text selection, notifications and popups stay above dialogs, Enter goes to the focused control first, IME composition commits on blur, and table/dropdown polish.
 
-### Website Scenarios page and 7 interactive guide scenarios
+### MCP active-status popover navigation and update preflight improvements
 
-- Added a bilingual **Scenarios** page (`/scenarios/`) featuring a Before/After toolchain comparison and 5 interactive 3-step workflow previews covering Shortcuts & Aliases, AI Knowledge & Skills, MCP External Agents, Dual-Pane SFTP/FTP, and Cloud IDE.
-- Expanded the online interactive guide from 3 to 7 guided scenarios, adding interactive flows for auto-applied aliases, AI knowledge base & skill templates, cross-protocol SFTP/FTP transfers with conflict resolution, and Cloud IDE identity switching with Ask AI.
+- Fixed the sidebar MCP popover footer buttons ("MCP settings" and "Call logs"): they now open the corresponding Settings or Diagnostics page first and then dismiss the popover instead of only closing the popover.
+- Refined online update pre-install checks and removed false blockers: stale unsaved drafts in closed command drawers, unconfirmed or paused historical plan cards, and unexecuted approval prompts no longer block updates. Genuine blockers now show specific bilingual reasons (running AI task, open connection editor, SSH connecting or reconnecting, etc.).
