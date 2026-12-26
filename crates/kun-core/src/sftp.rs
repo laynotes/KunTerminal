@@ -26,7 +26,7 @@ pub use operations::{
     DeletePlan, create_local_dir, delete_local, preview_local_delete, rename_local,
 };
 pub use russh_sftp::protocol::SftpString as RemotePath;
-pub use text::EDITOR_FILE_LIMIT;
+pub use text::{EDITOR_FILE_LIMIT, RemoteFileLookup};
 pub use transfer::{
     ConflictPolicy, FileEndpoint, TransferConflict, TransferOptions, TransferReceipt, copy_between,
 };

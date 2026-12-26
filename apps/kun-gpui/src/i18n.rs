@@ -360,6 +360,8 @@ pub fn tr(label: &str) -> &str {
         "新建目录" => "New folder",
         "新建文件" => "New file",
         "全选" => "Select All",
+        "当前文件身份无权限读取" => "Current File Identity Has No Permission",
+        "切换身份并重试" => "Switch Identity and Retry",
         "AI助手" => "AI Assistant",
         "剪切" => "Cut",
         "粘贴" => "Paste",

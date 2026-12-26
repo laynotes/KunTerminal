@@ -290,7 +290,7 @@ fn real_shell_setup_tracks_status_and_directory_without_profile_edits() {
         await_prompt(&mut rec, false);
         rec.stream.input(true, false, false);
         writer
-            .write_all(format!("{}\r", integration_script()).as_bytes())
+            .write_all(format!("{}\r", integration_script(80, 20)).as_bytes())
             .unwrap();
         await_prompt(&mut rec, true);
         assert!(rec.stream.integrated && rec.stream.finished.is_none());

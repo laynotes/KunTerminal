@@ -9,6 +9,7 @@ use crate::feedback::Timed;
 use std::sync::Arc;
 
 use crate::i18n::tr;
+use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Position};
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, FocusHandle, PromptLevel, ScrollHandle,
@@ -16,7 +17,7 @@ use gpui_kit::{
 };
 use kun_core::CoreError;
 use kun_core::ai::SwitchActionInfo;
-use kun_core::sftp::{Directory, RemotePath, SftpConnection};
+use kun_core::sftp::{Directory, RemoteFileLookup, RemotePath, SftpConnection};
 use kun_proto::{Connection, CustomCommand, SessionInfo};
 use kun_terminal::{PtyEvent, TerminalTransport};
 
@@ -135,6 +136,7 @@ pub(crate) struct IdeState {
     pub layout: IdeLayout,
     home: Option<String>,
     pub(super) pending_open: Option<PendingIdeOpen>,
+    pub(super) pending_terminal_open: Option<PendingIdeOpen>,
     pending_directory: Option<RemotePath>,
     pending_ai_writes: Vec<RemotePath>,
     ai_refresh_observer: Option<gpui_kit::Subscription>,
@@ -146,6 +148,13 @@ pub(super) struct PendingIdeOpen {
     cwd: Option<String>,
     line: Option<u32>,
     column: Option<u32>,
+    terminal_user: String,
+}
+
+enum TerminalPathFail {
+    Missing,
+    Denied(RemotePath),
+    Unavailable,
 }
 
 #[derive(Clone, Copy)]
@@ -459,22 +468,7 @@ impl KunTerminalApp {
             ..IdeState::default()
         };
         if let Some(pending) = pending_open {
-            match resolve_terminal_path(
-                pending.cwd.as_deref(),
-                self.ide.home.as_deref(),
-                &pending.path,
-            ) {
-                Some(path) => {
-                    let name = pending
-                        .path
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned();
-                    self.open_ide_document(path, name, pending.line, pending.column, window, cx);
-                }
-                None => self.ide.feedback(false, "无法定位文件路径。", cx),
-            }
+            self.open_resolved_terminal_path(pending, window, cx);
         }
         cx.notify();
     }
@@ -490,40 +484,27 @@ impl KunTerminalApp {
         cwd: Option<String>,
         line: Option<u32>,
         column: Option<u32>,
+        term_user: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.connection_ui.progress.is_some() || self.connection_ui.confirmation.is_some() {
             return;
         }
+        let terminal_user = term_user.unwrap_or_else(|| conn.username.clone());
         let pending = PendingIdeOpen {
             connection_id: conn.id.clone(),
             path,
             cwd,
             line,
             column,
+            terminal_user,
         };
         if self.ide.matches_host(&conn) && self.ide.client.is_some() {
             if self.ide.busy {
                 return;
             }
-            let Some(path) = resolve_terminal_path(
-                pending.cwd.as_deref(),
-                self.ide.home.as_deref(),
-                &pending.path,
-            ) else {
-                self.switch_tab(super::MainTab::Ide, window, cx);
-                self.ide.feedback(false, "无法定位文件路径。", cx);
-                return;
-            };
-            let name = pending
-                .path
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or_default()
-                .to_owned();
-            self.switch_tab(super::MainTab::Ide, window, cx);
-            self.open_ide_document(path, name, pending.line, pending.column, window, cx);
+            self.open_resolved_terminal_path(pending, window, cx);
             return;
         }
         if self.ide.profile.is_some()
@@ -557,6 +538,166 @@ impl KunTerminalApp {
         if self.connection_ui.progress.is_some() {
             self.ide.pending_open = Some(pending);
         }
+    }
+
+    fn open_resolved_terminal_path(
+        &mut self,
+        pending: PendingIdeOpen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connection_ui.progress.is_some() || self.connection_ui.confirmation.is_some() {
+            return;
+        }
+        let Some(client) = self.ide.client.clone() else {
+            return;
+        };
+        let cwd = pending.cwd.clone();
+        let home = self.ide.home.clone();
+        let term_home = remote_home_for_user(&pending.terminal_user);
+        let root = self
+            .ide
+            .root
+            .as_ref()
+            .and_then(|path| path.to_str().ok().map(str::to_owned));
+        let raw = pending.path.clone();
+        let (line, column) = (pending.line, pending.column);
+        let worker_client = client.clone();
+        let work = cx.background_spawn(async move {
+            let home = home.or_else(|| {
+                worker_client
+                    .list(&RemotePath::from("."))
+                    .ok()
+                    .and_then(|dir| dir.path.to_str().ok().map(str::to_owned))
+            });
+            let candidates = terminal_path_candidates(
+                cwd.as_deref(),
+                term_home.as_deref(),
+                home.as_deref(),
+                root.as_deref(),
+                &raw,
+            );
+            for candidate in candidates {
+                match worker_client.lookup_file(&candidate) {
+                    RemoteFileLookup::Found(path) => return Ok(path),
+                    RemoteFileLookup::Missing => continue,
+                    // Stop at the first denied candidate instead of opening a same-named file elsewhere.
+                    RemoteFileLookup::Denied => return Err(TerminalPathFail::Denied(candidate)),
+                    RemoteFileLookup::Unavailable => return Err(TerminalPathFail::Unavailable),
+                }
+            }
+            let relative_search = !raw.starts_with('/')
+                && raw != "~"
+                && !raw.starts_with("~/")
+                && !is_windows_terminal_path(&raw);
+            if relative_search {
+                let mut bases: Vec<RemotePath> = Vec::new();
+                if let Some(r) = root {
+                    bases.push(RemotePath::from(r));
+                }
+                if let Some(h) = home {
+                    bases.push(RemotePath::from(h));
+                }
+                if let Some(found) = search_relative_via_sftp(&worker_client, bases, &raw)? {
+                    return Ok(found);
+                }
+            }
+            Err(TerminalPathFail::Missing)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = work.await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if !app
+                    .ide
+                    .client
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &client))
+                {
+                    return;
+                }
+                match found {
+                    Ok(path) => {
+                        let name = path
+                            .to_str()
+                            .ok()
+                            .and_then(|s| s.rsplit('/').next())
+                            .unwrap_or_default()
+                            .to_owned();
+                        app.switch_tab(super::MainTab::Ide, window, cx);
+                        app.open_ide_document(path, name, line, column, window, cx);
+                    }
+                    Err(TerminalPathFail::Missing) => {
+                        window.push_notification(
+                            crate::views::controls::warning_notification(
+                                format!(
+                                    "未找到文件：{}（当前文件树身份「{}」）",
+                                    pending.path, app.ide.user
+                                ),
+                                cx,
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(TerminalPathFail::Unavailable) => {
+                        window.push_notification(
+                            crate::views::controls::warning_notification(
+                                format!(
+                                    "检查远端路径失败（SFTP 连接异常），请稍后重试：{}",
+                                    pending.path
+                                ),
+                                cx,
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(TerminalPathFail::Denied(path)) => {
+                        let shown = path
+                            .to_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|_| path.to_string_lossy().into_owned());
+                        let detail = format!(
+                            "文件树当前身份「{}」无权读取「{}」。切换到「{}」身份后可重新读取。",
+                            app.ide.user, shown, pending.terminal_user
+                        );
+                        let answer = window.prompt(
+                            PromptLevel::Warning,
+                            tr("当前文件身份无权限读取"),
+                            Some(detail.as_str()),
+                            &[tr("取消"), tr("切换身份并重试")],
+                            cx,
+                        );
+                        cx.spawn_in(window, async move |this, cx| {
+                            if answer.await.ok() == Some(1) {
+                                let _ = this.update_in(cx, |app, window, cx| {
+                                    app.retry_terminal_open_with_identity(pending, window, cx);
+                                });
+                            }
+                        })
+                        .detach();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn retry_terminal_open_with_identity(
+        &mut self,
+        pending: PendingIdeOpen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ide_prompt(IdePromptKind::User, window, cx);
+        let Some(prompt) = self.ide.prompt.as_ref() else {
+            return;
+        };
+        if let Some(input) = prompt.input.as_ref() {
+            let suggested = pending.terminal_user.clone();
+            input.update(cx, |input, cx| input.set_value(suggested, window, cx));
+        }
+        self.ide.pending_terminal_open = Some(pending);
+        cx.notify();
     }
 
     pub(super) fn set_ide_terminal(
@@ -675,12 +816,14 @@ impl KunTerminalApp {
                     .read(cx)
                     .reported_directory()
                     .and_then(|path| path.to_str().ok().map(str::to_owned));
+                let term_user = source.read(cx).reported_user().map(str::to_owned);
                 app.open_terminal_path(
                     profile,
                     event.path.clone(),
                     cwd,
                     event.line,
                     event.column,
+                    term_user,
                     window,
                     cx,
                 );
@@ -1308,6 +1451,143 @@ fn resolve_terminal_path(cwd: Option<&str>, home: Option<&str>, raw: &str) -> Op
     Some(normalize_remote_path(&path))
 }
 
+fn should_descend_search_dir(name: &str) -> bool {
+    !name.starts_with('.')
+        && !matches!(
+            name,
+            "node_modules"
+                | "target"
+                | "vendor"
+                | "dist"
+                | "build"
+                | "__pycache__"
+                | "proc"
+                | "sys"
+                | "dev"
+        )
+}
+
+/// Bounded shallow BFS under known directories when the shell does not report
+/// OSC 7 cwd, so a bare filename like `go.mod` can still be located in `~/App/...`.
+fn search_relative_via_sftp(
+    client: &SftpConnection,
+    bases: Vec<RemotePath>,
+    rel: &str,
+) -> Result<Option<RemotePath>, TerminalPathFail> {
+    use std::collections::{HashSet, VecDeque};
+    let rel = rel.trim_matches('/').replace('\\', "/");
+    if rel.is_empty() || rel.split('/').any(|seg| seg == "..") {
+        return Err(TerminalPathFail::Missing);
+    }
+    let single_name = !rel.contains('/');
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    let mut queue: VecDeque<(RemotePath, usize)> = VecDeque::new();
+    let mut seen: HashSet<RemotePath> = HashSet::new();
+    for base in bases {
+        if seen.insert(base.clone()) {
+            queue.push_back((base, 0));
+        }
+    }
+    let mut visited = 0usize;
+    let mut denied: Option<RemotePath> = None;
+    while let Some((dir, depth)) = queue.pop_front() {
+        if visited >= 80 || std::time::Instant::now() >= deadline {
+            break;
+        }
+        visited += 1;
+        if !single_name {
+            let probe = dir.join(&rel);
+            match client.lookup_file(&probe) {
+                RemoteFileLookup::Found(path) => return Ok(Some(path)),
+                RemoteFileLookup::Denied => {
+                    if denied.is_none() {
+                        denied = Some(probe);
+                    }
+                }
+                RemoteFileLookup::Unavailable => return Err(TerminalPathFail::Unavailable),
+                RemoteFileLookup::Missing => {}
+            }
+        }
+        let Ok(listing) = client.list(&dir) else {
+            continue;
+        };
+        if single_name {
+            for entry in &listing.entries {
+                if entry.kind == kun_core::sftp::EntryKind::File && entry.name == rel {
+                    if let RemoteFileLookup::Found(path) = client.lookup_file(&entry.path) {
+                        return Ok(Some(path));
+                    }
+                }
+            }
+        }
+        if depth >= 4 {
+            continue;
+        }
+        for entry in &listing.entries {
+            if entry.kind == kun_core::sftp::EntryKind::Directory
+                && should_descend_search_dir(&entry.name)
+                && seen.insert(entry.path.clone())
+            {
+                queue.push_back((entry.path.clone(), depth + 1));
+            }
+        }
+    }
+    match denied {
+        Some(path) => Err(TerminalPathFail::Denied(path)),
+        None => Ok(None),
+    }
+}
+
+fn remote_home_for_user(user: &str) -> Option<String> {
+    if user.is_empty()
+        || user == "."
+        || user == ".."
+        || user.contains(['/', '\\', '\n', '\r', '\0', ' '])
+        || !user.is_ascii()
+    {
+        return None;
+    }
+    if user == "root" {
+        Some("/root".into())
+    } else {
+        Some(format!("/home/{user}"))
+    }
+}
+
+fn terminal_path_candidates(
+    cwd: Option<&str>,
+    term_home: Option<&str>,
+    home: Option<&str>,
+    root: Option<&str>,
+    raw: &str,
+) -> Vec<RemotePath> {
+    let trimmed = raw.trim();
+    let raw = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+    if raw.starts_with('/') || is_windows_terminal_path(raw) {
+        return resolve_terminal_path(None, home, raw).into_iter().collect();
+    }
+    let bases: Vec<Option<&str>> = if raw == "~" || raw.starts_with("~/") {
+        // For `~` prefer the terminal shell user's home over SFTP home.
+        vec![term_home, home]
+    } else {
+        [cwd, root, home, term_home].to_vec()
+    };
+    let mut out: Vec<RemotePath> = Vec::new();
+    for base in bases.into_iter().flatten() {
+        let candidate = if raw == "~" || raw.starts_with("~/") {
+            resolve_terminal_path(None, Some(base), raw)
+        } else {
+            resolve_terminal_path(Some(base), home, raw)
+        };
+        if let Some(path) = candidate
+            && !out.contains(&path)
+        {
+            out.push(path);
+        }
+    }
+    out
+}
+
 fn is_windows_terminal_path(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     bytes.len() >= 3
@@ -1391,6 +1671,57 @@ fn language_for(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_search_skips_hidden_and_heavy_directories() {
+        assert!(should_descend_search_dir("App"));
+        assert!(should_descend_search_dir("KunTerminal"));
+        assert!(!should_descend_search_dir(".cache"));
+        assert!(!should_descend_search_dir("node_modules"));
+        assert!(!should_descend_search_dir("target"));
+    }
+
+    #[test]
+    fn terminal_candidates_cover_missing_osc7_and_dedupe_bases() {
+        assert_eq!(
+            terminal_path_candidates(None, Some("/root"), Some("/home/ops"), None, "src/a.rs"),
+            vec![
+                RemotePath::from("/home/ops/src/a.rs"),
+                RemotePath::from("/root/src/a.rs"),
+            ],
+        );
+        assert_eq!(
+            terminal_path_candidates(
+                Some("/srv/app"),
+                Some("/root"),
+                Some("/home/ops"),
+                Some("/srv/app/"),
+                "a.rs",
+            ),
+            vec![
+                RemotePath::from("/srv/app/a.rs"),
+                RemotePath::from("/home/ops/a.rs"),
+                RemotePath::from("/root/a.rs"),
+            ],
+        );
+        assert_eq!(
+            terminal_path_candidates(None, Some("/root"), Some("/home/ops"), None, "~/a.rs"),
+            vec![
+                RemotePath::from("/root/a.rs"),
+                RemotePath::from("/home/ops/a.rs")
+            ],
+        );
+        assert_eq!(
+            terminal_path_candidates(None, None, None, None, "file:///etc/a.conf"),
+            vec![RemotePath::from("/etc/a.conf")],
+        );
+        assert_eq!(remote_home_for_user("root").as_deref(), Some("/root"),);
+        assert!(remote_home_for_user("../root").is_none());
+        assert_eq!(
+            terminal_path_candidates(Some("/srv"), None, None, None, "bad\npath"),
+            Vec::<RemotePath>::new(),
+        );
+    }
 
     fn resolved(cwd: Option<&str>, home: Option<&str>, raw: &str) -> Option<String> {
         resolve_terminal_path(cwd, home, raw).and_then(|path| path.into_string().ok())

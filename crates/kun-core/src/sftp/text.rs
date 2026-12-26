@@ -8,6 +8,13 @@ use crate::CoreError;
 
 pub const EDITOR_FILE_LIMIT: usize = 8 * 1024 * 1024;
 
+pub enum RemoteFileLookup {
+    Found(RemotePath),
+    Missing,
+    Denied,
+    Unavailable,
+}
+
 impl SftpConnection {
     pub fn read_text_file(&self, path: &RemotePath) -> Result<String, CoreError> {
         self.runtime.block_on(self.read_text(path))
@@ -75,6 +82,32 @@ impl SftpConnection {
             ));
         }
         Ok(content)
+    }
+
+    /// Check whether `path` is an existing file, distinguishing missing from denied.
+    pub fn lookup_file(&self, path: &RemotePath) -> RemoteFileLookup {
+        self.runtime.block_on(async {
+            match self.session.metadata(path).await {
+                Ok(meta) if !meta.is_dir() => {
+                    let resolved = self
+                        .session
+                        .canonicalize(path)
+                        .await
+                        .unwrap_or_else(|_| path.clone());
+                    RemoteFileLookup::Found(resolved)
+                }
+                Ok(_) => RemoteFileLookup::Missing,
+                Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
+                    RemoteFileLookup::Missing
+                }
+                Err(SftpError::Status(status))
+                    if status.status_code == StatusCode::PermissionDenied =>
+                {
+                    RemoteFileLookup::Denied
+                }
+                Err(_) => RemoteFileLookup::Unavailable,
+            }
+        })
     }
 
     pub fn write_text_file(

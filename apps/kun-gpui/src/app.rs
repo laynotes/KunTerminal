@@ -1212,6 +1212,8 @@ fn apply_component_palette(theme: &mut ComponentTheme, palette: &KunTheme) {
     highlight.style.editor_active_line_number = Some(palette.text);
     highlight.style.editor_gutter_background = Some(palette.surface);
     theme.highlight_theme = Arc::new(highlight);
+    // Toast and other controls read `theme.tokens` rather than `theme.colors`.
+    theme.tokens = (&theme.colors).into();
 }
 
 fn sync_component_theme(skin: ThemeSkin, window: Option<&mut Window>, cx: &mut App) {

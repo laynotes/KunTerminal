@@ -501,14 +501,18 @@ impl TerminalWorkspace {
             return;
         }
         let session = view.session_id.clone();
-        let script = integration_script();
+        let (cols, prompt_cols) = view.prompt_cursor_context();
+        let script = integration_script(cols, prompt_cols);
         let answer = window.prompt(
             PromptLevel::Warning,
             t(
                 "在当前 Bash 或 Zsh 会话启用目录联动和命令分块？",
                 "Enable folder tracking and command blocks for this Bash or Zsh session?",
             ),
-            Some(&script),
+            Some(t(
+                "仅在当前会话注入临时钩子，不修改远端启动文件，也不写入命令历史。",
+                "Injects a temporary hook into this session only. Shell startup files and command history are left unchanged.",
+            )),
             &[t("取消", "Cancel"), t("仅本次会话", "This session")],
             cx,
         );

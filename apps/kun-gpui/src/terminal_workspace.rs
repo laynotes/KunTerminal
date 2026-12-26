@@ -542,10 +542,12 @@ impl TerminalWorkspace {
                 let cwd = view
                     .reported_directory()
                     .and_then(|path| path.to_str().ok().map(str::to_owned));
+                let term_user = view.reported_user().map(str::to_owned);
                 let session = ws.recovery.session(&pane_id).cloned();
                 let path = event.path.clone();
                 let line = event.line;
                 let column = event.column;
+                let term_user = term_user.clone();
                 let app = ws.app.clone();
                 window.defer(cx, move |window, cx| {
                     let _ = app.update(cx, |app, cx| {
@@ -563,7 +565,9 @@ impl TerminalWorkspace {
                             );
                             return;
                         };
-                        app.open_terminal_path(conn, path, cwd, line, column, window, cx);
+                        app.open_terminal_path(
+                            conn, path, cwd, line, column, term_user, window, cx,
+                        );
                     });
                 });
             },

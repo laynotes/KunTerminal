@@ -107,6 +107,7 @@ impl KunTerminalApp {
             {
                 let _ = this.update(cx, |app, cx| {
                     app.ide.busy = false;
+                    app.ide.pending_terminal_open = None;
                     cx.notify();
                 });
                 return;
@@ -163,42 +164,58 @@ impl KunTerminalApp {
                     Ok::<_, CoreError>((next, user, action, directory))
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| {
-                let ide = &mut app.ide;
-                if !ide
-                    .client
-                    .as_ref()
-                    .is_some_and(|previous| Arc::ptr_eq(previous, &client))
-                {
-                    return;
-                }
-                ide.busy = false;
-                match result {
-                    Err(err) => ide.feedback(false, err.to_string(), cx),
-                    // The editor remains live while establishing SSH. Discard only
-                    // edits that were included in the user's original confirmation.
-                    Ok(_) if ide.has_unconfirmed_edits(&dirty, cx) => {
-                        ide.feedback(false, "切换期间文件又被修改，已保留原用户和文件。", cx);
+            let retry = this
+                .update(cx, |app, cx| {
+                    let ide = &mut app.ide;
+                    if !ide
+                        .client
+                        .as_ref()
+                        .is_some_and(|previous| Arc::ptr_eq(previous, &client))
+                    {
+                        ide.pending_terminal_open = None;
+                        return None;
                     }
-                    Ok((next, user, action, directory)) => {
-                        ide.client = Some(Arc::new(next));
-                        ide.user = user;
-                        ide.file_switch = action;
-                        ide.root = Some(directory.path.clone());
-                        ide.folders = vec![IdeFolder {
-                            directory,
-                            open: true,
-                        }];
-                        ide.loading.clear();
-                        ide.pending_directory = None;
-                        ide.pending_ai_writes.clear();
-                        ide.ai_refresh_observer = None;
-                        ide.documents.clear();
-                        ide.active = None;
+                    ide.busy = false;
+                    match result {
+                        Err(err) => {
+                            ide.pending_terminal_open = None;
+                            ide.feedback(false, err.to_string(), cx);
+                        }
+                        // The editor remains live while establishing SSH. Discard only
+                        // edits that were included in the user's original confirmation.
+                        Ok(_) if ide.has_unconfirmed_edits(&dirty, cx) => {
+                            ide.pending_terminal_open = None;
+                            ide.feedback(false, "切换期间文件又被修改，已保留原用户和文件。", cx);
+                        }
+                        Ok((next, user, action, directory)) => {
+                            ide.client = Some(Arc::new(next));
+                            ide.user = user;
+                            ide.file_switch = action;
+                            ide.root = Some(directory.path.clone());
+                            ide.folders = vec![IdeFolder {
+                                directory,
+                                open: true,
+                            }];
+                            ide.loading.clear();
+                            ide.pending_directory = None;
+                            ide.pending_ai_writes.clear();
+                            ide.ai_refresh_observer = None;
+                            ide.documents.clear();
+                            ide.active = None;
+                        }
                     }
-                }
-                cx.notify();
-            });
+                    let retry = ide.pending_terminal_open.take();
+                    cx.notify();
+                    retry
+                })
+                .ok()
+                .flatten();
+            if let Some(pending) = retry {
+                let _ = this.update_in(cx, |app, window, cx| {
+                    app.switch_tab(crate::app::MainTab::Ide, window, cx);
+                    app.open_resolved_terminal_path(pending, window, cx);
+                });
+            }
         })
         .detach();
     }

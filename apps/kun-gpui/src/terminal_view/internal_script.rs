@@ -79,6 +79,27 @@ pub(super) fn cmd_setup(script: &str, clear_screen: bool) -> String {
     }
 }
 
+/// Shell-integration setup for interactive Bash/Zsh: keep the tagged prefix at
+/// the start so history filtering still recognizes it, and append a cursor-up
+/// erase so the echoed pasted line never stays in scrollback.
+pub(super) fn integration_setup(script: &str, cols: usize, prompt_cols: usize) -> String {
+    let body = tagged(script, &Uuid::new_v4().simple().to_string());
+    let cols = cols.max(1);
+    let prompt_cols = prompt_cols.min(cols);
+    let mut rows = 1usize;
+    for _ in 0..6 {
+        let candidate = format!("{body}; printf '\\r\\033[{rows}A\\033[J' 2>/dev/null");
+        let next = (prompt_cols + candidate.chars().count())
+            .div_ceil(cols)
+            .max(1);
+        if next == rows {
+            return candidate;
+        }
+        rows = next;
+    }
+    format!("{body}; printf '\\r\\033[{rows}A\\033[J' 2>/dev/null")
+}
+
 pub(super) fn tagged(script: &str, id: &str) -> String {
     // Bash may have already added this line before running it. Check the
     // actual last entry for this request's unique marker and use only the
@@ -102,6 +123,20 @@ pub(super) fn tagged(script: &str, id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integration_setup_keeps_tag_prefix_and_erases_wrapped_echo() {
+        for (cols, prompt_cols) in [(80usize, 20usize), (100, 32), (50, 8)] {
+            let out = integration_setup("true", cols, prompt_cols);
+            assert!(out.starts_with(" : __KUN_INTERNAL_"), "{out}");
+            let rows = (prompt_cols + out.chars().count()).div_ceil(cols).max(1);
+            assert!(
+                out.ends_with(&format!("; printf '\\r\\033[{rows}A\\033[J' 2>/dev/null")),
+                "{out}"
+            );
+            assert!(!out.contains(['\r', '\n']), "script must stay single-line");
+        }
+    }
 
     #[test]
     fn powershell_setup_rewrites_conflicts_and_wraps_cleanly() {

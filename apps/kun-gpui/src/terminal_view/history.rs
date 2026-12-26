@@ -2,6 +2,8 @@
 //! command from keystrokes: a local submit merely arms the next echoed line.
 mod store;
 
+use kun_terminal::TerminalEngine;
+
 use std::time::Instant;
 
 use gpui_kit::{Context, EventEmitter};
@@ -25,8 +27,8 @@ const INTEGRATION: &str = concat!(
     r#"elif [ -n "${BASH_VERSION-}" ]; then PROMPT_COMMAND="__kun_precmd;${PROMPT_COMMAND-}"; PS1="${PS1}"'\[\e]133;B\a\]'; PS0='\e]133;C\a'"${PS0-}"; __kun_blocks=1; fi; fi"#
 );
 
-pub(crate) fn integration_script() -> String {
-    super::internal_script::setup(INTEGRATION)
+pub(crate) fn integration_script(cols: usize, prompt_cols: usize) -> String {
+    super::internal_script::integration_setup(INTEGRATION, cols, prompt_cols)
 }
 
 const MAX_LINE: usize = 4096;
@@ -788,6 +790,12 @@ impl TerminalView {
         if cx.has_global::<History>() {
             cx.global_mut::<History>().push(block);
         }
+    }
+
+    pub(crate) fn prompt_cursor_context(&self) -> (usize, usize) {
+        let snap = self.engine.snapshot(&self.palette());
+        let cols = snap.cols.max(1);
+        (cols, snap.cursor.col.min(cols))
     }
 
     pub(crate) fn enable_shell_integration(&mut self, script: &str, cx: &mut Context<Self>) {
