@@ -545,12 +545,18 @@ input[type=checkbox]{width:13px;height:13px;accent-color:var(--blue);cursor:poin
 @media(max-width:1100px){.page{padding:8px;overflow-x:auto}.gb-search{width:190px}}
 
 
-.ctx-menu{position:fixed;z-index:1300;min-width:166px;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:5px;box-shadow:0 12px 32px rgba(0,0,0,.22);display:flex;flex-direction:column;gap:1px}
-.ctx-item{display:flex;align-items:center;gap:9px;width:100%;padding:6px 10px;border:0;border-radius:6px;background:transparent;color:var(--ink-strong);font-size:12px;text-align:left;cursor:pointer}
-.ctx-item:hover:not(:disabled){background:var(--blue-soft);color:var(--blue-text)}
-.ctx-item:disabled{opacity:.42;cursor:default}
-.ctx-item svg,.ctx-item .ic{width:14px;height:14px;flex:none}
+.ctx-menu{position:fixed;z-index:1300;min-width:176px;box-sizing:border-box;background:var(--surface);border:1px solid var(--line-soft);border-radius:9px;padding:5px;box-shadow:0 8px 28px rgba(15,23,42,.16),0 2px 6px rgba(15,23,42,.06);display:flex;flex-direction:column;gap:0}
+.ctx-menu .ctx-item{display:flex;width:100%;height:28px;box-sizing:border-box;padding:0 9px;margin:0;border:0;border-radius:5px;background:transparent;color:var(--ink-strong);font-size:12px;font-weight:400;line-height:28px;justify-content:flex-start;align-items:center;gap:8px;text-align:left;cursor:pointer}
+.ctx-menu .ctx-item:hover:not(:disabled){background:var(--blue-soft);color:var(--blue-text)}
+.ctx-menu .ctx-item:disabled{opacity:.42;cursor:default}
+.ctx-menu .ctx-item svg,.ctx-menu .ctx-item .ic{width:14px;height:14px;flex:0 0 14px;margin:0;display:block}
+.ctx-menu .ctx-item span{display:block;line-height:1;white-space:nowrap}
 .ctx-sep{height:1px;background:var(--line-soft);margin:3px 5px}
+.ide-tree .ti{height:26px;padding-top:0;padding-bottom:0;gap:5px;font-size:12px;color:var(--ink-strong)}
+.ide-tree .ti .ti-chev{width:13px;flex:0 0 13px;display:flex;align-items:center;justify-content:center;color:var(--sub)}
+.ide-tree .ti .ti-ic{width:14px;flex:0 0 14px;display:flex;align-items:center;justify-content:center}
+.ide-tree .ti .ti-ic svg{width:14px;height:14px}
+.ide-tree .ti .ti-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .md-preview{flex:1;min-height:0;overflow:auto;padding:16px 20px 24px;background:var(--canvas);color:var(--ink);font-size:13px;line-height:1.65}
 .md-preview h2{margin:12px 0 8px;font-size:17px;color:var(--ink-strong)}
 .md-preview h3{margin:10px 0 6px;font-size:14.5px;color:var(--ink-strong)}
@@ -1021,8 +1027,8 @@ const FEATURES = [
 ];
 const READY_IDS = new Set(['s-auth','s-fwd','s-quick','s-transfer','s-status','t-split','t-term','t-pathlink','f-dual','q-drawer','q-switch','q-hist','i-ide','i-md-preview','i-ctx-menu','a-model','a-perm','a-flow','a-ctx','m-enable','m-sim','d-logs']);
 
-function switchMain(tab){ S.mainTab = tab; S.openMenu = null; S.infoPop = null; S.userMenuOpen = false; S.tabListOpen = false; }
-function switchSettings(tab){ S.mainTab = 'settings'; S.settingsTab = tab; S.openMenu = null; S.infoPop = null; S.userMenuOpen = false; S.tabListOpen = false; }
+function switchMain(tab){ S.mainTab = tab; S.ctxMenu = null; S.openMenu = null; S.infoPop = null; S.userMenuOpen = false; S.tabListOpen = false; }
+function switchSettings(tab){ S.ctxMenu = null; S.mainTab = 'settings'; S.settingsTab = tab; S.openMenu = null; S.infoPop = null; S.userMenuOpen = false; S.tabListOpen = false; }
 function goTerm(connId, customTitle){
   S.mainTab = 'terminal'; S.openMenu = null;
   let idx = connId ? S.terminals.findIndex(t=>t.connId===connId) : 0;
@@ -1749,11 +1755,23 @@ function renderIdePreview(){
   const isMd = cur === 'README.md';
   const isImg = cur.endsWith('.png');
   const rawMd = ideMdRaw();
-  const extra = (S.ideExtraTree || []).map(e =>
-    `<div class="ti" style="padding-left:${e.dir==='/etc/nginx'?'20px':'8px'}" data-act="toast-act" data-msg="${esc(e.isDir ? '目录已创建并可通过 SFTP 展开浏览' : '新建文件已在远端写入，可双击打开编辑')}">${icon(e.isDir?'folder':'file')}<span style="overflow:hidden;text-overflow:ellipsis">${esc(e.name)}</span></div>`
-  ).join('');
-  const treeRow = (path, label, depth, guide='', ctxType='tree-file') =>
-    `<div class="ti ${cur===path?'sel':''}" style="padding-left:${depth*12+8}px" ${guide?`data-guide="${guide}"`:''} data-ctx="${ctxType}" data-path="${esc(path)}" data-act="ide-open-file">${icon(path.endsWith('.png')?'grid':path.endsWith('.md')?'file':'code')}<span style="overflow:hidden;text-overflow:ellipsis">${label}</span></div>`;
+  const dirRowHtml = (path, label, depth, expanded, ctxType, guide='', isStatic=false) => {
+    const pad = 4 + depth * 14;
+    const chev = `<span class="ti-chev">${icon(expanded ? 'chevron-down' : 'chevron-right')}</span>`;
+    const ic = `<span class="ti-ic" style="color:var(--blue-text)">${icon(expanded ? 'folder-open' : 'folder')}</span>`;
+    return `<div class="ti" style="padding-left:${pad}px" ${guide?`data-guide="${guide}"`:''} data-ctx="${ctxType}" data-ctx-path="${esc(path)}" title="右键新建文件 / 新建目录">${chev}${ic}<span class="ti-name">${esc(label)}</span></div>`;
+  };
+  const fileRowHtml = (key, fullPath, label, depth, guide='', icName='file', icColor='var(--sub)', isStatic=false) => {
+    const pad = 4 + depth * 14;
+    const attrs = isStatic
+      ? `data-act="toast-act" data-msg="已在编辑器打开 ${esc(label)}"`
+      : `data-act="ide-open-file" data-path="${esc(key)}"`;
+    return `<div class="ti ${cur===key?'sel':''}" style="padding-left:${pad}px" ${guide?`data-guide="${guide}"`:''} data-ctx="tree-file" data-ctx-path="${esc(fullPath)}" ${attrs}><span class="ti-chev"></span><span class="ti-ic" style="color:${icColor}">${icon(icName)}</span><span class="ti-name">${esc(label)}</span></div>`;
+  };
+
+  const extra = (S.ideExtraTree || []).map(e => e.isDir
+    ? dirRowHtml(e.dir + '/' + e.name, e.name, 2, false, 'tree-dir')
+    : fileRowHtml(e.name, e.dir + '/' + e.name, e.name, 2, '', 'file')).join('');
 
   let tabBody = '';
   let toolbarMid = '';
@@ -1797,14 +1815,14 @@ function renderIdePreview(){
         </span>
       </div>
       <div class="mono" style="font-size:10.5px;color:var(--sub);padding:2px 4px 8px">${esc(role)}</div>
-      <div class="ti" data-ctx="tree-dir" data-path="/etc/nginx">▾ etc/nginx/（右键新建）</div>
-      ${treeRow('/etc/nginx/conf.d/upstream.conf','upstream.conf',2,'','tree-file')}
-      ${treeRow('README.md','README.md',2,'ide-md-file','tree-file')}
-      ${treeRow('logo.png','logo.png',2,'','tree-file')}
-      <div class="ti" style="padding-left:20px" data-ctx="tree-file" data-path="/etc/nginx/nginx.conf" data-act="toast-act" data-msg="已在编辑器打开 nginx.conf">nginx.conf</div>
+      ${dirRowHtml('/etc/nginx','etc/nginx/',1,true,'tree-dir')}
+      ${fileRowHtml('upstream.conf','/etc/nginx/conf.d/upstream.conf','upstream.conf',2,'','code','var(--blue-text)')}
+      ${fileRowHtml('README.md','/etc/nginx/README.md','README.md',2,'ide-md-file','file','var(--sub)')}
+      ${fileRowHtml('logo.png','/etc/nginx/logo.png','logo.png',2,'','file','var(--sub)')}
+      ${fileRowHtml('nginx.conf','/etc/nginx/nginx.conf','nginx.conf',2,'','code','var(--blue-text)',true)}
       ${extra}
-      <div class="ti" data-ctx="tree-dir" data-path="/etc/systemd/system">▸ etc/systemd/system/</div>
-      <div class="ti" data-ctx="tree-dir" data-path="/srv/www/app">▸ srv/www/app/</div>
+      ${dirRowHtml('/etc/systemd/system','etc/systemd/system/',0,false,'tree-dir')}
+      ${dirRowHtml('/srv/www/app','srv/www/app/',0,false,'tree-dir')}
       <div style="margin-top:10px;padding:6px 4px 4px;font-size:10.5px;color:var(--muted)">文件树访问身份（切换后重开文件）</div>
       <div style="display:flex;flex-direction:column;gap:4px;padding:2px 2px">
         <button class="btn xs ${role==='已保存切换动作：root'?'primary':''}" data-act="ide-id" data-v="已保存切换动作：root" data-guide="ide-identity">已保存动作 · root</button>
@@ -3878,6 +3896,7 @@ const Actions = {
     return 'no-guide';
   },
   'ide-open-file': (d) => {
+    S.ctxMenu = null;
     S.ideFile = d.path || 'upstream.conf';
     S.ideMdSource = false;
     S.ideSelectAll = false;
@@ -3889,6 +3908,7 @@ const Actions = {
     return 'no-guide';
   },
   'ide-new-entry': (d) => {
+    S.ctxMenu = null;
     S.ideExtraTree = S.ideExtraTree || [];
     const isDir = d.kind === 'dir';
     const n = S.ideExtraTree.length + 1;
@@ -5226,13 +5246,18 @@ document.addEventListener('click', e => {
   if (S.infoPop && !e.target.closest('.info-pop')) { S.infoPop = null; renderInfoPop(); }
 });
 
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && S.ctxMenu) { S.ctxMenu = null; renderModal(); e.preventDefault(); e.stopPropagation(); }
+}, true);
+window.addEventListener('blur', () => { if (S.ctxMenu) { S.ctxMenu = null; renderModal(); } });
+
 document.addEventListener('contextmenu', e => {
   const host = e.target.closest('[data-ctx]');
   if (!host) return;
   e.preventDefault();
   S.ctxMenu = {
     type: host.dataset.ctx || 'editor',
-    path: host.dataset.path || '/etc/nginx',
+    path: host.dataset.ctxPath || '/etc/nginx',
     x: e.clientX || 120,
     y: e.clientY || 120,
   };
