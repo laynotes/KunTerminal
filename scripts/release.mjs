@@ -73,6 +73,17 @@ function packages(version) {
   };
 }
 
+function activeTargets() {
+  const targets = Object.keys(packages(workspaceVersion()));
+  const configured = process.env.KUN_RELEASE_TARGETS?.trim();
+  if (!configured) return targets;
+  const selected = configured.split(',').map(name => name.trim()).filter(Boolean);
+  check(selected.length, 'KUN_RELEASE_TARGETS is empty');
+  for (const name of selected) check(targets.includes(name), 'Unknown release target: ' + name);
+  check(new Set(selected).size === selected.length, 'Duplicate release target in KUN_RELEASE_TARGETS');
+  return selected;
+}
+
 function checksum(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
@@ -99,9 +110,10 @@ function manifest(directory, option, platform, dryRun = false) {
   check(directory && (!option || (option === '--platform' && platform)), 'Expected output directory and optional --platform target');
   const version = workspaceVersion();
   const bundles = packages(version);
+  const targets = activeTargets();
   check(!platform || Object.hasOwn(bundles, platform), 'Unknown update target');
   if (!platform) {
-    const allowed = Object.values(bundles).flatMap(([, ...names]) => names);
+    const allowed = targets.flatMap(target => bundles[target].slice(1));
     for (const name of readdirSync(directory)) {
       check(allowed.includes(name), 'Unexpected release file: ' + name);
     }
@@ -121,7 +133,7 @@ function manifest(directory, option, platform, dryRun = false) {
     signatures.set(name + '.sig', value + '\n');
     return value;
   }
-  for (const target of platform ? [platform] : Object.keys(bundles)) {
+  for (const target of platform ? [platform] : targets) {
     const [format, update, ...manual] = bundles[target];
     for (const name of [update, ...manual]) {
       const path = join(directory, name);

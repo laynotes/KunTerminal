@@ -23,6 +23,11 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
 
+# Active packaging targets: macOS arm64 and Windows x64 only.
+# To re-enable the commented-out targets below, uncomment their matrix entries
+# and list them in KUN_RELEASE_TARGETS on assemble/publish so check-assets,
+# manifest and publish validate the same target set.
+
 jobs:
   plan:
     if: github.event_name != 'push' || !github.event.deleted
@@ -86,14 +91,14 @@ jobs:
         include:
           - runner: macos-15
             target: macos-aarch64
-          - runner: macos-15-intel
-            target: macos-x86_64
+          # - runner: macos-15-intel
+          #   target: macos-x86_64
           - runner: windows-2022
             target: windows-x86_64
-          - runner: ubuntu-24.04
-            target: linux-x86_64
-          - runner: ubuntu-24.04-arm
-            target: linux-aarch64
+          # - runner: ubuntu-24.04
+          #   target: linux-x86_64
+          # - runner: ubuntu-24.04-arm
+          #   target: linux-aarch64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -185,8 +190,8 @@ jobs:
         include:
           - runner: macos-15
             target: macos-aarch64
-          - runner: macos-15-intel
-            target: macos-x86_64
+          # - runner: macos-15-intel
+          #   target: macos-x86_64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -225,6 +230,9 @@ jobs:
       !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' &&
       ((needs.plan.outputs.notarize == 'true' && needs.notarize.result == 'success') ||
        (needs.plan.outputs.notarize == 'false' && needs.notarize.result == 'skipped'))
+    # Keep in sync with the active build/notarize matrix entries.
+    env:
+      KUN_RELEASE_TARGETS: macos-aarch64,windows-x86_64
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -241,7 +249,7 @@ jobs:
           pattern: packages-*
           path: packages
           merge-multiple: true
-      - name: Validate complete matrix with a throwaway key
+      - name: Validate active targets with a throwaway key
         run: |
           set -euo pipefail
           mkdir assets
@@ -267,6 +275,8 @@ jobs:
       contents: write
     environment: release
     env:
+      # Keep in sync with the active build/notarize matrix entries.
+      KUN_RELEASE_TARGETS: macos-aarch64,windows-x86_64
       KUN_ADHOC_RELEASE: ${{ needs.plan.outputs.notarize == 'false' }}
     runs-on: ubuntu-24.04
     steps:

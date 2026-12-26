@@ -30,7 +30,8 @@ function fixture(t) {
   writeFileSync(join(workspace, 'Cargo.lock'), 'version=4\n[[package]]\nname="kun-gpui"\nversion="1.2.3"\n');
   writeFileSync(join(workspace, 'src/main.rs'), 'fn main() {}');
   writeFileSync(join(workspace, 'crates/kun-core/src/daemon.rs'), 'pub const PROTOCOL_VERSION: u16 = 5;\n');
-  const { KUN_UPDATE_PRIVATE_KEY, KUN_UPDATE_PUBLIC_KEY, KUN_RELEASE_NOTES, KUN_RELEASE_NOTES_EN, KUN_ADHOC_RELEASE, ...env } = process.env;
+  const { KUN_UPDATE_PRIVATE_KEY, KUN_UPDATE_PUBLIC_KEY, KUN_RELEASE_NOTES, KUN_RELEASE_NOTES_EN,
+    KUN_ADHOC_RELEASE, KUN_RELEASE_TARGETS, ...env } = process.env;
   function run(args, error = null) {
     const result = spawnSync(process.execPath, ['scripts/release.mjs', ...args],
       {cwd: workspace, encoding: 'utf8', env});
@@ -123,6 +124,35 @@ test('the full matrix fails closed, and an explicit local platform can be signed
   run(['manifest', output, '--platform', 'macos-aarch64']);
   const manifest = JSON.parse(readFileSync(join(output, 'latest.json')));
   assert.deepEqual(Object.keys(manifest.platforms), ['macos-aarch64']);
+});
+
+test('a restricted target set signs only active platforms and publishes the matching assets', t => {
+  const files = fixture(t);
+  files.env.KUN_ADHOC_RELEASE = 'true';
+  files.env.KUN_RELEASE_TARGETS = 'macos-aarch64,windows-x86_64';
+  // Assemble downloads only artifacts produced by the active targets.
+  const subset = mkdtempSync(join(tmpdir(), 'kun-release-subset-'));
+  t.after(() => rmSync(subset, {recursive: true}));
+  const active = [
+    'KunTerminal-1.2.3-arm64.app.zip', 'KunTerminal-1.2.3-arm64.dmg', 'KunTerminal-1.2.3-arm64.pkg',
+    'KunTerminal_1.2.3_x64-setup.exe', 'KunTerminal-1.2.3-windows-x64.zip',
+  ];
+  for (const name of active) copyFileSync(join(files.output, name), join(subset, name));
+  files.run(['check-assets', subset]);
+  files.run(['manifest', subset]);
+  const feed = JSON.parse(readFileSync(join(subset, 'latest.json')));
+  assert.deepEqual(Object.keys(feed.platforms), ['macos-aarch64', 'windows-x86_64']);
+  // Assets belonging to disabled targets must be rejected.
+  writeFileSync(join(subset, 'KunTerminal_1.2.3_amd64.deb'), 'unexpected');
+  files.run(['check-assets', subset], /Unexpected release file/);
+  unlinkSync(join(subset, 'KunTerminal_1.2.3_amd64.deb'));
+  files.env.KUN_RELEASE_TARGETS = 'unknown-target';
+  files.run(['check-assets', subset], /Unknown release target/);
+
+  const {run, state} = github();
+  publish(releaseTarget(manual), subset, run);
+  assert.equal(state.draft.assets.length, 10);
+  assert.equal(state.publication.make_latest, 'true');
 });
 
 test('check the updater download size limit before reading a large package', t => {

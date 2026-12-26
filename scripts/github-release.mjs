@@ -77,8 +77,12 @@ export function publish(target, directory, run = gh) {
     fail('Missing ad hoc macOS signing notice in the signed manifest.');
   }
   const files = readdirSync(directory).sort();
-  // Eleven packages, five detached package signatures, manifest + signature and checksums.
-  if (files.length !== 20) fail('Incomplete release asset set.');
+  // macOS targets ship three packages; the others ship two. Each platform gets
+  // one detached update signature, plus latest.json, its signature and SHA256SUMS.
+  const entries = Object.values(manifest.platforms);
+  const packageCount = entries.reduce((total, item) => total + (item.format === 'app-zip' ? 3 : 2), 0);
+  const expected = packageCount + entries.length + 3;
+  if (files.length !== expected) fail('Incomplete release asset set.');
   const hashes = new Map(files.map(name => [name, 'sha256:' + createHash('sha256')
     .update(readFileSync(resolve(directory, name))).digest('hex')]));
   preflight(target, run);
