@@ -544,6 +544,24 @@ input[type=checkbox]{width:13px;height:13px;accent-color:var(--blue);cursor:poin
 .info-pop .ip-meta b{color:var(--ink)}
 @media(max-width:1100px){.page{padding:8px;overflow-x:auto}.gb-search{width:190px}}
 
+
+.ctx-menu{position:fixed;z-index:1300;min-width:166px;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:5px;box-shadow:0 12px 32px rgba(0,0,0,.22);display:flex;flex-direction:column;gap:1px}
+.ctx-item{display:flex;align-items:center;gap:9px;width:100%;padding:6px 10px;border:0;border-radius:6px;background:transparent;color:var(--ink-strong);font-size:12px;text-align:left;cursor:pointer}
+.ctx-item:hover:not(:disabled){background:var(--blue-soft);color:var(--blue-text)}
+.ctx-item:disabled{opacity:.42;cursor:default}
+.ctx-item svg,.ctx-item .ic{width:14px;height:14px;flex:none}
+.ctx-sep{height:1px;background:var(--line-soft);margin:3px 5px}
+.md-preview{flex:1;min-height:0;overflow:auto;padding:16px 20px 24px;background:var(--canvas);color:var(--ink);font-size:13px;line-height:1.65}
+.md-preview h2{margin:12px 0 8px;font-size:17px;color:var(--ink-strong)}
+.md-preview h3{margin:10px 0 6px;font-size:14.5px;color:var(--ink-strong)}
+.md-preview p{margin:6px 0}
+.md-preview pre{margin:8px 0;padding:10px 12px;background:var(--surface);border:1px solid var(--line-soft);border-radius:6px;font:12px/1.55 var(--mono);overflow-x:auto}
+.md-preview code{font-family:var(--mono);font-size:11.5px;background:var(--surface);border-radius:4px;padding:1px 4px}
+.md-preview pre code{background:transparent;padding:0}
+.md-preview blockquote{margin:8px 0;padding:6px 10px;border-left:2px solid var(--blue);background:var(--surface);color:var(--sub)}
+.md-tbl{border-collapse:collapse;margin:8px 0;font-size:12px}
+.md-tbl th,.md-tbl td{border:1px solid var(--line-soft);padding:5px 10px;text-align:left}
+.md-tbl th{background:var(--surface);color:var(--sub)}
 </style>
 </head>
 <body>
@@ -576,6 +594,8 @@ input[type=checkbox]{width:13px;height:13px;accent-color:var(--blue);cursor:poin
 <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></symbol>
 <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h8l-1 8 10-12h-8z"/></symbol>
 <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+<symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></symbol>
+<symbol id="i-paste" viewBox="0 0 24 24"><path d="M11 14h10"/><path d="M16 4h2a2 2 0 0 1 2 2v1.344"/><path d="m17 18 4-4-4-4"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113"/><rect x="8" y="2" width="8" height="4" rx="1"/></symbol>
 <symbol id="i-play" viewBox="0 0 24 24"><path d="m6 4 14 8-14 8z"/></symbol>
 <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
 <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
@@ -952,6 +972,7 @@ const FEATURES = [
     {id:'t-split', name:'横向 / 纵向分屏与比例调整', desc:'同一标签内可横向或纵向分屏；SSH 分屏新建独立会话，本地分屏新建本地 Shell，关闭窗格自动合并布局。', shortcut:'⌘⇧D 左右 · ⌘D 上下', nav:()=>goTerm('c1'), target:'[data-guide="split-h"]', ready:true},
     {id:'t-osc', name:'命令分块（OSC 133/633）与目录联动（OSC 7）', desc:'在会话内直接启用，不修改服务器启动文件；分块显示退出码、耗时和输出预览，失败自动标红，目录变化同步到 SFTP。', nav:()=>{goTerm('c1'); S.oscBlocks=true; renderAll();}, target:'[data-guide="block-strip"]'},
     {id:'t-term', name:'模拟终端交互（可直接敲命令）', desc:'在终端输入框直接敲命令回车（或点窗格右上角悬浮小提示）。试试 df -h、ps aux | grep nginx、su -（密码不回显）。', nav:()=>goTerm('c1'), target:'[data-guide="term-pane-0"]', ready:true},
+    {id:'t-pathlink', name:'终端文件路径直达 Cloud IDE（⌘/Ctrl+点击）', desc:'终端输出中的 path:line[:column] 自动识别为可点链接，按住 ⌘/Ctrl 点击在 Cloud IDE 打开对应文件并定位到行列。', shortcut:'⌘/Ctrl + 点击路径', nav:()=>{ goTerm('c1'); if (S.terminals.length) { termPush(0,'cmd',curConn().user+'@host:~$ tail -n 5 /var/log/nginx/error.log'); termPush(0,'err','  at /etc/nginx/conf.d/upstream.conf:3:16 (upstream 127.0.0.1:8081)'); } }, target:'.term-file-link', ready:true},
   ]},
   {g:'SSH 与连接管理', items:[
     {id:'s-auth', name:'新建连接、认证与主机指纹确认', desc:'支持密码、私钥、私钥口令三种认证；首次连接弹窗展示 SHA256 指纹，确认后写入 known_hosts，指纹变化会阻断连接。', nav:()=>{switchMain('connections');}, target:'[data-guide="new-conn"]', ready:true},
@@ -959,6 +980,7 @@ const FEATURES = [
     {id:'s-fwd', name:'端口转发与反向 SOCKS5', desc:'支持本地转发、远程转发、反向 SOCKS5（服务器回环端口经隧道访问本机网络）；可设连接私有或分组共享、自动启动、端口冲突检测和浏览器直达。', nav:()=>{goTerm('c1'); setDrawer('forward');}, target:'#term-drawer-slot > aside', ready:true},
     {id:'s-reconn', name:'断线自动重连（指数退避）', desc:'全局开关与按连接覆盖；默认最多重试 5 次，等待 2/4/8/16/30 秒；倒计时可立即重试或取消；认证失败或指纹变化时停止重试。', nav:()=>{goTerm('c1'); termPush(0,'info','[模拟] 网络中断，60s 心跳超时 — 正在按策略自动重连（2s 后第 1 次重试，共 5 次）…');}, target:'[data-guide="term-pane-0"]'},
     {id:'s-quick', name:'快速连接 ⌘P（拼音 / 多条件搜索）', desc:'按名称、IP、用户、分组、拼音首字母或全拼搜索，空格分隔多条件；Enter 连接已有会话，Shift+Enter 新开标签，⌘Enter 在 SFTP 打开。', shortcut:'⌘P / Ctrl+P', nav:()=>openPalette(), target:'', ready:true},
+    {id:'s-transfer', name:'连接配置导入 / 导出（OpenSSH / Xshell / Termius）', desc:'导出 KunTerminal JSON（不含密码与口令）；支持从 KunTerminal JSON、OpenSSH config、Xshell .xsh 文件/目录、Termius JSON 导入，自动去重并保留分组与跳板关系。', nav:()=>{ switchMain('connections'); S.modal={kind:'transfer',mode:'import',fmt:'OpenSSH config',result:false}; }, target:'[data-guide="transfer-modal"]', ready:true},
     {id:'s-status', name:'底部状态栏（延迟 / 用户 / 目录 / 转发）', desc:'跟随当前分屏窗格，实时显示主机 IP、30s 测量的往返延迟、当前登录用户（root 标红）、工作目录和活跃转发规则数。', nav:()=>goTerm('c1'), target:'[data-guide="term-status"]', ready:true},
   ]},
   {g:'SFTP / FTP 文件管理', items:[
@@ -971,8 +993,10 @@ const FEATURES = [
     {id:'q-hist', name:'命令历史、高频统计与转别名', desc:'加密保存最近 500 条，支持按主机/结果/收藏筛选和高频统计（默认 ≥5 次）；一键转换为快捷命令或别名；前导空格跳过记录。', nav:()=>{goTerm('c1'); setDrawer('history');}, target:'#term-drawer-slot > aside', ready:true},
   ]},
   {g:'Cloud IDE', items:[
-    {id:'i-ide', name:'远端文件树、多标签编辑与身份切换', desc:'四栏可调布局（文件树/编辑器/内嵌终端/Copilot），14+ 种语法高亮；文件树可切换已保存 su 动作、临时 sudo 或登录账号。', nav:()=>startScenario('ide'), target:'', ready:true},
-    {id:'i-ai', name:'选区问 AI、Diff 审批与备份回滚', desc:'选中代码点「问 AI」附加带行号片段；AI 写文件前展示 Diff 审批，覆盖前完整备份 .bak 并原子替换，任务结束可预览回滚。', nav:()=>startScenario('ide'), target:'', ready:true},
+    {id:'i-ide', name:'远端文件树（虚拟滚动/右键新建）、多标签与身份切换', desc:'四栏可调布局（文件树/编辑器/内嵌终端/Copilot），syntect 语法高亮与虚拟列表文件树；目录与根目录右键可直接新建文件/目录，支持已保存 su / 临时 sudo 身份切换。', nav:()=>startScenario('ide'), target:'', ready:true},
+    {id:'i-ai', name:'右键「AI助手」、Diff 审批与备份回滚', desc:'在编辑器、Markdown 预览或终端右键菜单点「AI助手」即可附加选中片段（≤8 KiB）；AI 写文件前展示 Diff 审批，覆盖前完整备份 .bak 并原子替换，任务结束可预览回滚。', nav:()=>startScenario('ide'), target:'', ready:true},
+    {id:'i-md-preview', name:'Markdown 全宽预览与图片只读预览', desc:'Markdown 文件默认渲染预览并可「查看源码」，目录树/代码块保留缩进换行；PNG / JPEG 等常见图片支持只读预览（≤8 MiB）。', nav:()=>{ switchMain('ide'); S.ideFile='README.md'; S.ideMdSource=false; }, target:'[data-guide="ide-md-preview"]', ready:true},
+    {id:'i-ctx-menu', name:'主题右键菜单与统一「AI助手」入口', desc:'源码编辑器、Markdown 预览与终端使用同一套跟随皮肤的右键菜单（图标+文字对齐、最小宽度一致），选区一键交给「AI助手」。', nav:()=>{ switchMain('ide'); S.ideFile='upstream.conf'; S.ideAiCollapsed=false; openIdeContextMenu('editor','',420,260); }, target:'[data-guide="ctx-ai-item"]', ready:true},
   ]},
   {g:'AI Copilot', items:[
     {id:'a-model', name:'多模型接入（API Provider / 本地 CLI）', desc:'支持 OpenAI 兼容接口多 Provider（模型拉取、推理强度、多模态开关、自定义 Header）和本地 Codex / Claude / Gemini / Ollama 等 CLI 自动发现。', nav:()=>{switchSettings('ai'); S.aiSettingsTab='provider'; renderAll();}, target:'[data-guide="ai-provider-card"]', ready:true},
@@ -995,7 +1019,7 @@ const FEATURES = [
     {id:'l-update', name:'自动更新、镜像排序与签名校验', desc:'Ed25519 签名 + SHA-256 完整性校验、拒绝降级；GitHub 与加速镜像可排序和测速；安装前检查未保存文件与传输任务。', nav:()=>switchSettings('about'), target:'#view-host'},
   ]},
 ];
-const READY_IDS = new Set(['s-auth','s-fwd','s-quick','s-status','t-split','t-term','f-dual','q-drawer','q-switch','q-hist','i-ide','a-model','a-perm','a-flow','a-ctx','m-enable','m-sim','d-logs']);
+const READY_IDS = new Set(['s-auth','s-fwd','s-quick','s-transfer','s-status','t-split','t-term','t-pathlink','f-dual','q-drawer','q-switch','q-hist','i-ide','i-md-preview','i-ctx-menu','a-model','a-perm','a-flow','a-ctx','m-enable','m-sim','d-logs']);
 
 function switchMain(tab){ S.mainTab = tab; S.openMenu = null; S.infoPop = null; S.userMenuOpen = false; S.tabListOpen = false; }
 function switchSettings(tab){ S.mainTab = 'settings'; S.settingsTab = tab; S.openMenu = null; S.infoPop = null; S.userMenuOpen = false; S.tabListOpen = false; }
@@ -1208,6 +1232,8 @@ function renderConnectionsView(){
           <div class="conn-search">${icon('search')}<input id="conn-search-input" placeholder="搜索名称、IP、用户名或分组" value="${esc(S.termFilter)}" autocomplete="off"></div>
           <button class="ib ${S.compactRows?'on':''}" title="切换紧凑行高（44px / 66px）" data-act="toggle-row-density">${icon('rows2')}</button>
           <button class="ib" title="列设置" data-act="toast-act" data-msg="列设置：可显示/隐藏标签、协议端口、跳板机、认证方式、最近连接列">${icon('grid')}</button>
+          <button class="btn sm" style="height:28px;padding:0 10px" data-act="open-transfer" data-mode="import">导入</button>
+          <button class="btn sm" style="height:28px;padding:0 10px" data-act="open-transfer" data-mode="export">导出</button>
           <button class="btn primary sm" style="height:28px;padding:0 11px" data-act="new-conn" data-guide="new-conn">${icon('plus')}新建连接</button>
         </div>
       </div>
@@ -1247,8 +1273,12 @@ function promptStr(paneIdx){
   const disp = cwd===home ? '~' : (cwd.startsWith(home+'/') ? '~'+cwd.slice(home.length) : cwd);
   return `${user}@${t?(S.connections.find(c=>c.id===t.connId)||{}).host||'host':'host'}:${disp} $ `;
 }
+function linkifyTermLine(text){
+  return esc(text).replace(/((?:\/[\w.@+-]+)+\.[A-Za-z0-9]+:\d+(?::\d+)?)/g, m =>
+    `<span class="term-file-link" data-act="term-path-link" data-ref="${m}" title="按住 ⌘/Ctrl 点击在 Cloud IDE 中打开定位（演示可直接点击）" style="color:#3b82f6;text-decoration:underline;text-underline-offset:2px;cursor:pointer">${m}</span>`);
+}
 function paneOutputHtml(lines, paneIdx){
-  return lines.map((l,i) => `<div class="tline ${l.cls||''}" data-l="${i}">${esc(l.text)}</div>`).join('');
+  return lines.map((l,i) => `<div class="tline ${l.cls||''}" data-l="${i}">${linkifyTermLine(l.text)}</div>`).join('');
 }
 function terminalViewHtml(){
   if (!S.terminals.length) {
@@ -1350,6 +1380,9 @@ function simCommand(raw, user, cwd){
   } else if (cmd === 'free -m' || cmd === 'free -h') {
     push('out','               total        used        free      shared  buff/cache   available');
     push('out','Mem:           15884        4120        8420          64        3344       11320');
+  } else if (cmd.startsWith('tail ') && cmd.includes('error.log')) {
+    push('out', '2026/12/26 09:45:11 [notice] upstream check reported config location:');
+    push('err', '  at /etc/nginx/conf.d/upstream.conf:3:16 (upstream 127.0.0.1:8081)  ← 按住 ⌘/Ctrl 点击路径可在 Cloud IDE 打开定位');
   } else if (cmd.includes('ps aux')) {
     push('out','USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND');
     push('out','root      1420  0.0  0.1  24680  3812 ?        Ss   Dec20   0:00 nginx: master process /usr/sbin/nginx');
@@ -1630,19 +1663,148 @@ function renderSftpPreview(){
   </div>`;
 }
 
+function ideCurrentFile(){ return S.ideFile || 'upstream.conf'; }
+function openIdeContextMenu(type, path, x, y){
+  S.ctxMenu = {type, path: path || '/etc/nginx', x, y};
+}
+function ideMdRaw(){
+  return '# KunTerminal 部署说明\n\n纯 Rust + GPUI 的桌面终端与 Cloud IDE。\n\n## 目录结构\n\nKunTerminal/\n├── apps/\n│   └── kun-gpui/      # GPUI 桌面端\n├── crates/\n│   └── kun-core/      # SSH / SFTP 核心\n└── Cargo.toml\n\n## 本地构建\n\ncd apps/kun-gpui\ncargo run\n\n| 模块 | 入口 | 说明 |\n| --- | --- | --- |\n| 连接 | src/app/connections.rs | 导入 / 导出 |\n| IDE | src/views/ide.rs | 预览与编辑 |\n\n> 提示：Markdown 预览支持右键复制、全选和「AI助手」。';
+}
+function ideMarkdownPreviewHtml(){
+  const tree = 'KunTerminal/\n├── apps/\n│   └── kun-gpui/      # GPUI 桌面端\n├── crates/\n│   └── kun-core/      # SSH / SFTP 核心\n└── Cargo.toml';
+  const cmds = 'cd apps/kun-gpui\ncargo run';
+  return `<div class="md-preview" id="ide-md-preview-body" data-guide="ide-md-preview" data-ctx="markdown">
+    <h2 style="margin-top:0">KunTerminal 部署说明</h2>
+    <p>纯 Rust + GPUI 的桌面终端与 Cloud IDE。预览按可用宽度铺满，两侧边距收窄；目录树与命令行自动保留换行与缩进。</p>
+    <h3>目录结构（保留树形缩进）</h3>
+    <pre><code>${esc(tree)}</code></pre>
+    <h3>本地构建</h3>
+    <pre><code>${esc(cmds)}</code></pre>
+    <table class="md-tbl"><tr><th>模块</th><th>入口</th><th>说明</th></tr><tr><td>连接</td><td><code>src/app/connections.rs</code></td><td>导入 / 导出</td></tr><tr><td>IDE</td><td><code>src/views/ide.rs</code></td><td>预览与编辑</td></tr></table>
+    <blockquote>提示：在预览上<strong>右键</strong>可选「复制」「AI助手」「全选」；点击工具栏「查看源码」可切回原文编辑。</blockquote>
+  </div>`;
+}
+function ideImagePreviewHtml(){
+  return `<div style="flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:var(--canvas);overflow:auto;padding:18px">
+    <div style="width:220px;height:150px;border-radius:12px;background:linear-gradient(135deg,#1e3a8a,#3b82f6 55%,#38bdf8);box-shadow:0 12px 30px rgba(30,58,138,.22);display:flex;align-items:center;justify-content:center;color:#fff">
+      <svg width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M12 15h5"/></svg>
+    </div>
+    <div class="mono" style="font-size:11.5px;color:var(--sub)">512 × 512 · logo.png · 只读预览</div>
+    <div style="font-size:11px;color:var(--muted)">支持 PNG / JPEG / GIF / WebP / BMP / TIFF / ICO（单文件不超过 8 MiB）</div>
+  </div>`;
+}
+function ctxMenuHtml(){
+  const c = S.ctxMenu;
+  if (!c) return '';
+  const items = [];
+  const sep = () => items.push({sep:true});
+  if (c.type === 'tree-root' || c.type === 'tree-dir') {
+    const dir = c.path || '/etc/nginx';
+    items.push({label:'新建文件', icon:'plus', act:'ide-new-entry', kind:'file', dir});
+    items.push({label:'新建目录', icon:'folder', act:'ide-new-entry', kind:'dir', dir});
+    sep();
+    items.push({label:'复制路径', icon:'copy', act:'ide-copy-path', path:c.path});
+    items.push({label:'重命名', icon:'edit', act:'ide-rename-entry'});
+    sep();
+    items.push({label:'删除…', icon:'trash', act:'ide-delete-entry'});
+  } else if (c.type === 'tree-file') {
+    items.push({label:'复制路径', icon:'copy', act:'ide-copy-path', path:c.path});
+    items.push({label:'重命名', icon:'edit', act:'ide-rename-entry'});
+    sep();
+    items.push({label:'删除…', icon:'trash', act:'ide-delete-entry'});
+  } else if (c.type === 'editor') {
+    items.push({label:'AI助手', icon:'sparkles', act:'ide-ask-ai', guide:'ctx-ai-item'});
+    sep();
+    items.push({label:'剪切', icon:'scissors', act:'ide-ctx-edit', mode:'cut'});
+    items.push({label:'复制', icon:'copy', act:'ide-ctx-edit', mode:'copy'});
+    items.push({label:'粘贴', icon:'paste', act:'ide-ctx-edit', mode:'paste'});
+    sep();
+    items.push({label:'全选', icon:'check', act:'ide-select-all'});
+  } else {
+    items.push({label:'复制', icon:'copy', act:'ide-md-copy'});
+    items.push({label:'AI助手', icon:'sparkles', act:'ide-md-ai'});
+    sep();
+    items.push({label:'全选', icon:'check', act:'ide-select-all'});
+  }
+  const rows = items.map(it => {
+    if (it.sep) return '<div class="ctx-sep"></div>';
+    const ds = [
+      it.act ? `data-act="${it.act}"` : '',
+      it.mode ? `data-mode="${it.mode}"` : '',
+      it.kind ? `data-kind="${it.kind}"` : '',
+      it.dir ? `data-dir="${esc(it.dir)}"` : '',
+      it.path ? `data-path="${esc(it.path)}"` : '',
+      it.guide ? `data-guide="${it.guide}"` : '',
+    ].join(' ');
+    return `<button type="button" class="ctx-item" ${ds} ${it.disabled?'disabled':''}>${icon(it.icon)}<span>${it.label}</span></button>`;
+  }).join('');
+  const left = Math.max(8, Math.min(c.x, window.innerWidth - 196));
+  const top = Math.max(8, Math.min(c.y, window.innerHeight - (items.length*30 + 40)));
+  return `<div class="ctx-menu" style="left:${left}px;top:${top}px">${rows}</div>`;
+}
+
 function renderIdePreview(){
   const role = S.ideIdentity || '登录账号 ops';
+  const cur = ideCurrentFile();
+  const isMd = cur === 'README.md';
+  const isImg = cur.endsWith('.png');
+  const rawMd = ideMdRaw();
+  const extra = (S.ideExtraTree || []).map(e =>
+    `<div class="ti" style="padding-left:${e.dir==='/etc/nginx'?'20px':'8px'}" data-act="toast-act" data-msg="${esc(e.isDir ? '目录已创建并可通过 SFTP 展开浏览' : '新建文件已在远端写入，可双击打开编辑')}">${icon(e.isDir?'folder':'file')}<span style="overflow:hidden;text-overflow:ellipsis">${esc(e.name)}</span></div>`
+  ).join('');
+  const treeRow = (path, label, depth, guide='', ctxType='tree-file') =>
+    `<div class="ti ${cur===path?'sel':''}" style="padding-left:${depth*12+8}px" ${guide?`data-guide="${guide}"`:''} data-ctx="${ctxType}" data-path="${esc(path)}" data-act="ide-open-file">${icon(path.endsWith('.png')?'grid':path.endsWith('.md')?'file':'code')}<span style="overflow:hidden;text-overflow:ellipsis">${label}</span></div>`;
+
+  let tabBody = '';
+  let toolbarMid = '';
+  if (isImg) {
+    toolbarMid = `<span class="tag gray">只读图片预览</span>`;
+    tabBody = ideImagePreviewHtml();
+  } else if (isMd && !S.ideMdSource) {
+    toolbarMid = `<span style="font-size:10.5px;color:var(--muted);margin-left:4px">Markdown 预览 · 右键可复制 / AI助手 / 全选</span>`;
+    tabBody = ideMarkdownPreviewHtml();
+  } else if (isMd && S.ideMdSource) {
+    toolbarMid = `<span class="mono" style="font-size:11px;color:var(--sub)">README.md · 源码模式</span>`;
+    tabBody = `<div class="code-area" data-ctx="editor">${esc(rawMd)}</div>`;
+  } else {
+    const hl = line => (S.ideSelectAll || (S.ideHighlightLine ? S.ideHighlightLine===line : line>=3 && line<=6))
+      ? ' style="background:rgba(37,99,235,.12)"' : '';
+    tabBody = `<div class="code-area" data-ctx="editor" data-guide="ide-code-area">
+<div${hl(1)}><span style="color:var(--muted)"> 1</span>  <span style="color:#2563eb">upstream</span> backend_app {</div>
+<div${hl(2)}><span style="color:var(--muted)"> 2</span>      <span style="color:var(--muted)"># 生产网关业务后端（选区 L3-L6）</span></div>
+<div${hl(3)}><span style="color:var(--muted)"> 3</span>      <span style="color:#2563eb">server</span> 127.0.0.1:<span style="color:#dc2626">8081</span> max_fails=3;${S.ideHighlightLine===3?'<span style="margin-left:10px;color:var(--blue-text);font-size:10px">← 已定位 L3:C16</span>':''}</div>
+<div${hl(4)}><span style="color:var(--muted)"> 4</span>      <span style="color:#2563eb">keepalive</span> <span style="color:#059669">32</span>;</div>
+<div${hl(5)}><span style="color:var(--muted)"> 5</span>  }</div>
+<div${hl(6)}><span style="color:var(--muted)"> 6</span>  </div>
+<div${hl(7)}><span style="color:var(--muted)"> 7</span>  <span style="color:#2563eb">server</span> { listen <span style="color:#059669">80</span>; location / { proxy_pass http://backend_app; } }</div>
+      </div>`;
+  }
+
+  const askBtn = isImg ? '' : isMd
+    ? `<button class="btn xs" data-act="ide-md-ai" data-guide="ide-md-ai">${icon('sparkles')}AI助手</button>`
+    : `<button class="btn xs primary" data-act="ide-ask-ai" data-guide="ide-ask-ai">${icon('sparkles')}选区问 AI (L3-L6)</button>`;
+  const mdToggleBtn = isMd
+    ? `<button class="btn xs ghost" data-act="ide-md-toggle" data-guide="ide-md-toggle">${icon('code')}${S.ideMdSource?'预览':'查看源码'}</button>`
+    : '';
+
   $('#view-host').innerHTML = `<div class="ide-shell">
-    <aside class="ide-tree">
+    <aside class="ide-tree" data-ctx="tree-root" data-path="/home/ops">
       <div style="display:flex;align-items:center;justify-content:space-between;padding:3px 4px 8px;font-weight:600;color:var(--ink-strong);font-size:12px">
-        <span>资源管理器</span><button class="ib" style="width:22px;height:22px" title="收起文件树" data-act="toast-act" data-msg="点击工具栏文件树图标可收起/展开侧栏">${icon('folder')}</button>
+        <span>资源管理器</span>
+        <span style="display:flex;gap:4px;align-items:center">
+          <button class="ib" style="width:22px;height:22px" title="在根目录新建文件或目录（也可在文件树右键）" data-act="ide-tree-menu" data-guide="ide-new-entry">${icon('plus')}</button>
+          <button class="ib" style="width:22px;height:22px" title="收起文件树" data-act="toast-act" data-msg="点击工具栏文件树图标可收起/展开侧栏">${icon('folder')}</button>
+        </span>
       </div>
       <div class="mono" style="font-size:10.5px;color:var(--sub);padding:2px 4px 8px">${esc(role)}</div>
-      <div class="ti">▾ etc/nginx/</div>
-      <div class="ti sel" style="padding-left:20px">upstream.conf</div>
-      <div class="ti" style="padding-left:20px" data-act="toast-act" data-msg="已在编辑器打开 nginx.conf">nginx.conf</div>
-      <div class="ti">▸ etc/systemd/system/</div>
-      <div class="ti">▸ srv/www/app/</div>
+      <div class="ti" data-ctx="tree-dir" data-path="/etc/nginx">▾ etc/nginx/（右键新建）</div>
+      ${treeRow('/etc/nginx/conf.d/upstream.conf','upstream.conf',2,'','tree-file')}
+      ${treeRow('README.md','README.md',2,'ide-md-file','tree-file')}
+      ${treeRow('logo.png','logo.png',2,'','tree-file')}
+      <div class="ti" style="padding-left:20px" data-ctx="tree-file" data-path="/etc/nginx/nginx.conf" data-act="toast-act" data-msg="已在编辑器打开 nginx.conf">nginx.conf</div>
+      ${extra}
+      <div class="ti" data-ctx="tree-dir" data-path="/etc/systemd/system">▸ etc/systemd/system/</div>
+      <div class="ti" data-ctx="tree-dir" data-path="/srv/www/app">▸ srv/www/app/</div>
       <div style="margin-top:10px;padding:6px 4px 4px;font-size:10.5px;color:var(--muted)">文件树访问身份（切换后重开文件）</div>
       <div style="display:flex;flex-direction:column;gap:4px;padding:2px 2px">
         <button class="btn xs ${role==='已保存切换动作：root'?'primary':''}" data-act="ide-id" data-v="已保存切换动作：root" data-guide="ide-identity">已保存动作 · root</button>
@@ -1654,23 +1816,17 @@ function renderIdePreview(){
     </aside>
     <div class="ide-ed">
       <div style="height:32px;display:flex;align-items:stretch;border-bottom:1px solid var(--line);background:var(--surface)">
-        <div style="display:flex;align-items:center;gap:6px;padding:0 12px;border-right:1px solid var(--line-soft);background:var(--canvas);font:11.5px var(--mono);color:var(--ink)">upstream.conf <span style="color:var(--muted)">×</span></div>
+        <div style="display:flex;align-items:center;gap:6px;padding:0 12px;border-right:1px solid var(--line-soft);background:var(--canvas);font:11.5px var(--mono);color:var(--ink)">${esc(cur)} <span style="color:var(--muted)">×</span></div>
       </div>
       <div style="height:36px;display:flex;align-items:center;padding:0 10px;gap:6px;border-bottom:1px solid var(--line-soft);font-size:11px;color:var(--sub);background:var(--surface)">
-        <button class="ib" title="保存 (⌘S)" data-act="toast-act" data-msg="文件已原子保存（已自动创建 .bak 备份）">💾</button>
-        <span class="mono">/etc/nginx/conf.d/upstream.conf</span>
+        ${isImg ? '' : '<button class="ib" title="保存 (⌘S)" data-act="toast-act" data-msg="文件已原子保存（已自动创建 .bak 备份）">💾</button>'}
+        <span class="mono" style="font-size:10.5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${isMd?'README.md':(isImg?'assets/logo.png':'/etc/nginx/conf.d/upstream.conf')}</span>
+        ${toolbarMid}
         <span style="margin-left:auto"></span>
-        <button class="btn xs primary" data-act="ide-ask-ai" data-guide="ide-ask-ai">${icon('sparkles')}选区问 AI (L3-L6)</button>
+        ${mdToggleBtn}
+        ${askBtn}
       </div>
-      <div class="code-area">
-<div><span style="color:var(--muted)"> 1</span>  <span style="color:#2563eb">upstream</span> backend_app {</div>
-<div><span style="color:var(--muted)"> 2</span>      <span style="color:var(--muted)"># 生产网关业务后端（选区 L3-L6）</span></div>
-<div style="background:rgba(37,99,235,.1)"><span style="color:var(--muted)"> 3</span>      <span style="color:#2563eb">server</span> 127.0.0.1:<span style="color:#dc2626">8081</span> max_fails=3;</div>
-<div style="background:rgba(37,99,235,.1)"><span style="color:var(--muted)"> 4</span>      <span style="color:#2563eb">keepalive</span> <span style="color:#059669">32</span>;</div>
-<div style="background:rgba(37,99,235,.1)"><span style="color:var(--muted)"> 5</span>  }</div>
-<div style="background:rgba(37,99,235,.1)"><span style="color:var(--muted)"> 6</span>  </div>
-<div><span style="color:var(--muted)"> 7</span>  <span style="color:#2563eb">server</span> { listen <span style="color:#059669">80</span>; location / { proxy_pass http://backend_app; } }</div>
-      </div>
+      ${tabBody}
       <div class="ide-term-panel">
         <div class="ide-term-bar">
           <button class="ide-term-toggle" data-act="ide-toggle-term" title="点击展开或收起内嵌终端">
@@ -1681,8 +1837,9 @@ function renderIdePreview(){
           <button class="btn xs ghost" style="color:#93c5fd;padding:0 5px;flex:none" data-act="ide-sync-term" data-guide="ide-sync-term">同步文件树身份</button>
         </div>
         ${S.ideTermCollapsed ? '' : `<div class="ide-term-body">
-          <div>ops@prod-gw-01:/etc/nginx/conf.d$ tail -n 2 /var/log/nginx/error.log</div>
+          <div>ops@prod-gw-01:/etc/nginx/conf.d$ tail -n 5 /var/log/nginx/error.log</div>
           <div style="color:var(--term-red)">connect() failed (111: Connection refused) while connecting to upstream: http://127.0.0.1:8081</div>
+          <div><span class="term-file-link" data-act="term-path-link" data-ref="/etc/nginx/conf.d/upstream.conf:3:16" style="color:#93c5fd;text-decoration:underline;cursor:pointer">/etc/nginx/conf.d/upstream.conf:3:16</span> <span style="color:var(--muted)">（⌘/Ctrl 点击路径直达编辑器对应行列）</span></div>
         </div>`}
       </div>
     </div>
@@ -2668,6 +2825,48 @@ function paletteHtml(){
 function modalHtml(){
   const m = S.modal;
   if (!m) return '';
+  if (m.kind==='transfer') {
+    const fmts = ['KunTerminal JSON','OpenSSH config','Xshell .xsh','Termius JSON'];
+    const modes = [['import','导入配置'],['export','导出配置']].map(([k,l]) =>
+      `<button type="button" class="pill-opt ${m.mode===k?'on':''}" data-act="transfer-mode" data-m="${k}">${l}</button>`).join('');
+    let body = '';
+    if (m.mode === 'import') {
+      body = `
+        <div class="fg-label">选择来源格式（支持文件或目录批量导入）</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px">${fmts.map(f=>`<button type="button" class="pill-opt ${m.fmt===f?'on':''}" data-act="transfer-fmt" data-f="${f}">${f}</button>`).join('')}</div>
+        <div class="setting-hint" style="padding:8px 10px;border:1px solid var(--line-soft);border-radius:8px;background:var(--canvas)">
+          · 自动去重（按主机、端口、用户名匹配），重复项默认跳过<br>
+          · 自动保留分组结构与 ProxyJump 跳板机关系（缺失跳板自动补建占位连接）<br>
+          · 安全边界：不读取也不写入任何密码或私钥口令，导入后按需补填凭据
+        </div>
+        ${m.result ? `<div class="setting-hint" style="padding:9px 11px;border:1px solid rgba(5,150,105,.3);background:rgba(16,185,129,.08);border-radius:8px;color:var(--green)">
+          ✔ 已解析 <b>${esc(m.fmt)}</b>：识别 8 台主机 → <b>新增 5 台、跳过 3 台重复</b>；恢复 <b>2 个分组</b>与 <b>3 条跳板链</b>；导入凭据 0 个（符合不迁移密码/口令约束）。
+        </div>` : ''}`;
+    } else {
+      body = `
+        <div class="fg-label">导出格式：KunTerminal JSON（v1，含分组、标签、跳板与排序）</div>
+        <div class="setting-hint" style="padding:8px 10px;border:1px solid rgba(220,38,38,.2);background:rgba(220,38,38,.05);border-radius:8px;color:#b91c1c">
+          安全保护：导出文件不会包含密码、私钥口令或私钥内容。
+        </div>
+        <pre class="mono" style="margin:0;padding:10px;background:var(--canvas);border:1px solid var(--line-soft);border-radius:8px;font-size:10.5px;max-height:140px;overflow:auto">{
+  "format": "kunterminal-connections", "version": 1,
+  "groups": ["业务-预发布", "基础设施"],
+  "connections": [{ "name": "预发布网关", "host": "10.0.3.25", "user": "ops", "password": null }]
+}</pre>`;
+    }
+    return openModal(`
+      <div class="m-head" data-guide="transfer-modal"><b>连接配置导入 / 导出</b><button class="ib" data-act="close-modal" title="关闭">${icon('x')}</button></div>
+      <div class="m-body" style="gap:12px">
+        <div style="display:flex;gap:6px">${modes}</div>
+        ${body}
+      </div>
+      <div class="m-foot">
+        <button class="btn" data-act="close-modal">关闭</button>
+        ${m.mode==='import'
+          ? `<button class="btn primary" data-act="transfer-run-import" data-guide="conn-import-run">${icon('upload')}模拟选择文件并导入</button>`
+          : `<button class="btn primary" data-act="transfer-run-export" data-guide="conn-export-run">${icon('download')}导出 JSON 文件</button>`}
+      </div>`, '');
+  }
   if (m.kind==='connEditor') {
     const d = m.data;
     const label = txt => `<label class="fg-label">${txt}</label>`;
@@ -2875,7 +3074,7 @@ function mcpPopoverHtml(){
   </div>`;
 }
 function renderModal(){
-  $('#modal-root').innerHTML = (S.paletteOpen ? paletteHtml() : '') + modalHtml() + mcpPopoverHtml();
+  $('#modal-root').innerHTML = (S.paletteOpen ? paletteHtml() : '') + modalHtml() + mcpPopoverHtml() + ctxMenuHtml();
   if (typeof localizeGuideDom === 'function') localizeGuideDom($('#modal-root'));
   if (S.paletteOpen) setTimeout(()=>{ const i=$('#palette-input'); if(i){i.focus(); i.setSelectionRange(i.value.length,i.value.length);} },0);
   if (S.modal && S.modal.kind==='keyCapture') setTimeout(()=>{ const i=$('#key-cap-input'); if(i){i.focus(); i.addEventListener('keydown',ev=>{ ev.preventDefault(); if(ev.key.length>1 && !['Shift','Control','Meta','Alt'].includes(ev.key)) return; const combo=[ev.metaKey?'⌘':'',ev.ctrlKey?'Ctrl+':'',ev.shiftKey?'⇧':'',ev.key.toUpperCase()].join(''); applyKeyCombo(combo); });} },0);
@@ -3650,10 +3849,106 @@ const Actions = {
   'sftp-row': (d) => { toast(`已选中远端条目：${d.n}（支持右键传输/重命名/权限编辑）`, 'info'); return 'raw'; },
   'sftp-download': (d) => { toast(`已开始流式下载 ${d.n} → 本地下载目录（可在传输队列取消/重试）`); return 'raw'; },
   'sftp-to-term': () => { goTerm('c1'); termPush(0,'cmd',`${curConn().user}@host:~$ cd /srv/www/${curConn().name}`); termPush(0,'out','目录已与 SFTP 当前远端路径同步（OSC 7 双向联动）'); },
+  'term-path-link': (d) => {
+    const ref = d.ref || '/etc/nginx/conf.d/upstream.conf:3:16';
+    const m = ref.match(/^([^:]+):(\d+)(?::(\d+))?$/);
+    const path = m ? m[1] : ref;
+    S.ideFile = path.endsWith('.md') ? path : 'upstream.conf';
+    S.ideMdSource = false;
+    S.ideSelectAll = false;
+    S.ideHighlightLine = m ? Number(m[2]) : 3;
+    S.ideTermCollapsed = false;
+    switchMain('ide');
+    toast(`已在 Cloud IDE 打开 ${path} 并定位到第 ${m?m[2]:3} 行${m&&m[3]?'第 '+m[3]+' 列':''}`);
+    return 'no-guide';
+  },
+  'open-transfer': (d) => { S.modal = {kind:'transfer', mode:d.mode||'import', fmt:'OpenSSH config', result:false}; },
+  'transfer-mode': (d) => { if (S.modal && S.modal.kind==='transfer') { S.modal.mode = d.m; S.modal.result = false; } },
+  'transfer-fmt': (d) => { if (S.modal && S.modal.kind==='transfer') { S.modal.fmt = d.f; S.modal.result = false; } },
+  'transfer-run-import': () => {
+    if (S.modal && S.modal.kind==='transfer') S.modal.result = true;
+    toast('导入完成（模拟）：新增 5 台连接、跳过 3 台重复，未写入任何密码或口令');
+    return 'no-guide';
+  },
+  'transfer-run-export': () => {
+    const payload = {format:'kunterminal-connections', version:1, groups:['业务-预发布','基础设施'],
+      connections:S.connections.slice(0,4).map(c=>({name:c.name, host:c.host, port:c.port, username:c.user, group:c.group, jump:c.jump||null, password:null, passphrase:null}))};
+    downloadText('kunterminal-connections.json', JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+    toast('已导出 KunTerminal JSON（不含密码与私钥口令）');
+    return 'no-guide';
+  },
+  'ide-open-file': (d) => {
+    S.ideFile = d.path || 'upstream.conf';
+    S.ideMdSource = false;
+    S.ideSelectAll = false;
+    if (S.ideFile !== 'upstream.conf') S.ideHighlightLine = 0;
+  },
+  'ide-tree-menu': (d, btn) => {
+    const r = btn.getBoundingClientRect();
+    openIdeContextMenu('tree-root', '/etc/nginx', r.left, r.bottom + 4);
+    return 'no-guide';
+  },
+  'ide-new-entry': (d) => {
+    S.ideExtraTree = S.ideExtraTree || [];
+    const isDir = d.kind === 'dir';
+    const n = S.ideExtraTree.length + 1;
+    const name = isDir ? `deploy.d` : `notes.md`;
+    const dir = d.dir || '/etc/nginx';
+    if (!S.ideExtraTree.some(e => e.name === name && e.isDir === isDir)) {
+      S.ideExtraTree.push({name, isDir, dir});
+    }
+    toast(`已沿用「${S.ideIdentity || '登录账号 ops'}」身份在 ${dir} 通过 SFTP 新建${isDir?'目录':'文件'} ${name}`);
+  },
+  'ide-copy-path': (d) => {
+    const p = d.path || (S.ctxMenu && S.ctxMenu.path) || '/etc/nginx';
+    S.ctxMenu = null;
+    try { if (navigator.clipboard) navigator.clipboard.writeText(p); } catch(_) {}
+    toast(`已复制远端路径：${p}`);
+    return 'no-guide';
+  },
+  'ide-rename-entry': () => { S.ctxMenu = null; toast('已打开重命名弹窗（确认后走 SFTP rename 原子改名）', 'info'); return 'no-guide'; },
+  'ide-delete-entry': () => { S.ctxMenu = null; toast('删除需弹出影响范围预览并二次确认，未执行远端删除', 'info'); return 'no-guide'; },
+  'ide-ctx-edit': (d) => {
+    S.ctxMenu = null;
+    if (d.mode === 'copy' || d.mode === 'cut') {
+      try { if (navigator.clipboard) navigator.clipboard.writeText('server 127.0.0.1:8081 max_fails=3;'); } catch(_) {}
+      toast(d.mode === 'cut' ? '已剪切选中配置行到剪贴板' : '已复制选中内容到剪贴板');
+    } else {
+      toast('已把剪贴板文本插入光标处（模拟）');
+    }
+    return 'no-guide';
+  },
+  'ide-select-all': () => {
+    S.ctxMenu = null; S.ideSelectAll = true;
+    setTimeout(() => { const el = document.querySelector('.code-area,.md-preview'); if (el) { try { window.getSelection().selectAllChildren(el); } catch(_){} } }, 30);
+    toast('已全选当前文档内容');
+    return 'no-guide';
+  },
+  'ide-md-toggle': () => { S.ideMdSource = !S.ideMdSource; },
+  'ide-md-copy': () => {
+    S.ctxMenu = null;
+    try { if (navigator.clipboard) navigator.clipboard.writeText('KunTerminal/ 目录结构与本地构建说明'); } catch(_) {}
+    toast('已复制 Markdown 预览中的选中内容');
+    return 'no-guide';
+  },
+  'ide-md-ai': () => {
+    S.ctxMenu = null;
+    S.ideAiCollapsed = false;
+    const chip = 'README.md · 预览选区';
+    if (!S.ai.attachments.includes(chip)) S.ai.attachments.push(chip);
+    if (!S.ai.draft) S.ai.draft = '结合目录结构说明 kun-gpui 与 kun-core 的职责划分。';
+    S.drawer = 'ai';
+    renderAll();
+    setTimeout(()=>$('#ai-input')?.focus(), 20);
+    toast('已将 Markdown 预览选区附加到 AI 助手');
+    return 'raw';
+  },
   'ide-id': (d) => { S.ideIdentity = d.v; toast(`文件树身份已切换为「${d.v}」，打开的文件已按新账号重开`); },
   'ide-toggle-term': () => { S.ideTermCollapsed = !S.ideTermCollapsed; },
   'ide-sync-term': () => { toast(`内嵌终端已同步为「${S.ideIdentity || '登录账号 ops'}」并切到 /etc/nginx/conf.d`); return 'raw'; },
   'ide-ask-ai': () => {
+    S.ctxMenu = null;
+    S.ideFile = 'upstream.conf';
     S.ideAiCollapsed = false;
     if (!S.ai.attachments.includes('upstream.conf#L3-L6')) S.ai.attachments.push('upstream.conf#L3-L6');
     S.ai.draft = '为什么 upstream.conf 里 upstream 指向 8081 会导致 502？请帮我定位并修复。';
@@ -4495,8 +4790,8 @@ const SCENARIOS = {
   },
 
   ide: {
-    title: '⑦ Cloud IDE 与选区问 AI',
-    goal: '零远端 Agent 打开配置 → 文件树切 root 身份 → 同步内嵌终端 → 选区直连问 AI',
+    title: '⑦ Cloud IDE：预览、身份切换与 AI 助手',
+    goal: '切 root 身份 → 同步终端 → Markdown 预览 → 右键/按钮选区直达「AI助手」与 Diff 写回',
     nextKey: 'ssh',
     prepare(){
       if (S.ai.runToken) S.ai.runToken.cancelled = true;
@@ -4504,20 +4799,27 @@ const SCENARIOS = {
       S.ideIdentity = '登录账号 ops';
       S.ideAiCollapsed = false;
       S.ideTermCollapsed = false;
+      S.ideFile = 'upstream.conf'; S.ideMdSource = false; S.ideHighlightLine = 0; S.ctxMenu = null;
       switchMain('ide');
     },
     steps: [
       { title:'文件树切换为已保存 root 身份', target:'[data-guide="ide-identity"]', on:'ide-id',
-        text:'Cloud IDE 不向生产服务器安装任何远端 Agent，直接通过 SSH/sftp-server 浏览和编辑（14+ 语言高亮）。修改 /etc/nginx 配置时，点击左侧「已保存动作 · root」（或临时 sudo）切换文件树身份。',
-        ensure(){ switchMain('ide'); },
+        text:'Cloud IDE 不向生产服务器安装任何远端 Agent，直接通过 SSH/sftp-server 浏览和编辑（syntect 语法高亮 + 虚拟列表文件树）。修改 /etc/nginx 配置时，点击左侧「已保存动作 · root」切换身份；目录上右键还能直接新建文件/目录。',
+        ensure(){ switchMain('ide'); S.ideFile='upstream.conf'; },
         demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="ide-identity"]'), 40); } },
       { title:'一键同步内嵌终端身份与目录', target:'[data-guide="ide-sync-term"]', on:'ide-sync-term',
-        text:'底部内嵌 SSH 终端与编辑器共用当前连接的别名。点击「同步文件树身份」即可把内嵌终端同步到相同账号和当前目录。',
-        ensure(){ switchMain('ide'); },
+        text:'底部内嵌 SSH 终端与编辑器共用当前连接的别名。点击「同步文件树身份」即可把内嵌终端同步到相同账号和当前目录；内嵌终端里的 path:line:col 路径也可 ⌘/Ctrl 点击直接跳回编辑器。',
+        ensure(){ switchMain('ide'); S.ideFile='upstream.conf'; },
         demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="ide-sync-term"]'), 40); } },
-      { title:'选中配置代码一键「选区问 AI」', target:'[data-guide="ide-ask-ai"]', on:'ide-ask-ai',
-        text:'在编辑器里框选第 3–6 行可疑 upstream 配置，点击「选区问 AI (L3-L6)」：自动将带行号代码片段（≤8 KiB）与当前账号附加到右侧共享的 Copilot 草稿中。',
-        ensure(){ switchMain('ide'); S.ideAiCollapsed = false; },
+      { title:'打开 README.md 看 Markdown 渲染预览', target:'[data-guide="ide-md-file"]', on:'ide-open-file',
+        match: d => (d.path||'') === 'README.md',
+        missHint:'请点击左侧文件树中的 README.md 查看渲染预览',
+        text:'点击文件树中的 README.md：默认以全宽 Markdown 渲染（收窄左右留白，目录树与命令块保留换行和缩进）。右侧文件也可打开图片只读预览；点工具栏「查看源码」可切回原文。',
+        ensure(){ switchMain('ide'); },
+        demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="ide-md-file"]'), 40); } },
+      { title:'右键菜单或按钮选区直连「AI助手」', target:'[data-guide="ide-ask-ai"]', on:['ide-ask-ai','ide-md-ai'],
+        text:'已回到 upstream.conf：在编辑器里右键点击「AI助手」（图标+文字统一的主题菜单，保留剪切/复制/粘贴/全选），或点右上角「选区问 AI (L3-L6)」，自动将带行号代码片段（≤8 KiB）附加到右侧 Copilot。Markdown 预览里右键「AI助手」也可。',
+        ensure(){ switchMain('ide'); S.ideFile='upstream.conf'; S.ideAiCollapsed = false; },
         demo(){ this.ensure(); renderAll(); setTimeout(()=>clickTarget('[data-guide="ide-ask-ai"]'), 40); } },
       { title:'发送给 Copilot 启动排查与 Diff 写回', target:'[data-guide="ai-send"]', on:'ai-send',
         text:'点击右侧 Copilot 输入框的蓝色「↑」发送！AI 会沿用文件树身份执行排查并生成 Diff 审批，写回成功后编辑器自动刷新同一账号下已打开的标签页。',
@@ -4917,10 +5219,24 @@ document.addEventListener('click', e => {
   }
 
   // Click on blank space closes transient popups
+  if (S.ctxMenu && !e.target.closest('.ctx-menu')) { S.ctxMenu = null; renderModal(); }
   if (S.openMenu && !e.target.closest('.menubar')) { S.openMenu = null; renderTitlebar(); }
   const gres = $('#gb-results');
   if (gres && !gres.hidden && !e.target.closest('.gb-search')) gres.hidden = true;
   if (S.infoPop && !e.target.closest('.info-pop')) { S.infoPop = null; renderInfoPop(); }
+});
+
+document.addEventListener('contextmenu', e => {
+  const host = e.target.closest('[data-ctx]');
+  if (!host) return;
+  e.preventDefault();
+  S.ctxMenu = {
+    type: host.dataset.ctx || 'editor',
+    path: host.dataset.path || '/etc/nginx',
+    x: e.clientX || 120,
+    y: e.clientY || 120,
+  };
+  renderModal();
 });
 
 document.addEventListener('input', e => {
@@ -5221,6 +5537,40 @@ const GUIDE_EN_MAP = {
   '已复制版本信息':'Version info copied','已复制 Bearer Token':'Bearer token copied','已复制 HTTP 端点':'HTTP endpoint copied','已复制链路 ID':'Trace ID copied',
   '已收起到左下角 MCP 侧栏图标，点击图标可随时恢复审批':'Minimized to the bottom-left MCP icon. Click it anytime to resume approval.',
   '已拒绝队列中的全部 MCP 审批请求':'Denied all queued MCP approval requests','已撤销全部手动授权':'Revoked all manual grants','已授权当前全部 SSH 连接':'Granted all current SSH connections',
+  // Release additions: IDE preview, context menus, import/export, path links
+  'AI助手':'AI Assistant',
+  '新建文件':'New File',
+  '新建目录':'New Folder',
+  '复制路径':'Copy Path',
+  '剪切':'Cut',
+  '粘贴':'Paste',
+  '全选':'Select All',
+  '导入':'Import',
+  '导出':'Export',
+  '查看源码':'View Source',
+  '预览':'Preview',
+  '只读图片预览':'Read-only Image Preview',
+  '在根目录新建文件或目录（也可在文件树右键）':'New file or folder in root (or right-click tree)',
+  '文件树切换为已保存 root 身份':'Switch file tree to saved root identity',
+  '一键同步内嵌终端身份与目录':'Sync embedded terminal identity & directory',
+  '打开 README.md 看 Markdown 渲染预览':'Open README.md for Markdown preview',
+  '右键菜单或按钮选区直连「AI助手」':'Send selection to AI Assistant via context menu',
+  '发送给 Copilot 启动排查与 Diff 写回':'Send to Copilot for triage & Diff write-back',
+  '⑦ Cloud IDE：预览、身份切换与 AI 助手':'⑦ Cloud IDE: Preview, Identity & AI Assistant',
+  '切 root 身份 → 同步终端 → Markdown 预览 → 右键/按钮选区直达「AI助手」与 Diff 写回':'Switch root identity → Sync terminal → Markdown preview → Selection to AI Assistant → Diff write-back',
+  '连接配置导入 / 导出（OpenSSH / Xshell / Termius）':'Connection Import / Export (OpenSSH / Xshell / Termius)',
+  '终端文件路径直达 Cloud IDE（⌘/Ctrl+点击）':'Terminal Path Links to Cloud IDE (⌘/Ctrl+Click)',
+  'Markdown 全宽预览与图片只读预览':'Full-width Markdown Preview & Image Preview',
+  '主题右键菜单与统一「AI助手」入口':'Themed Context Menus with Unified AI Assistant',
+  '连接配置导入 / 导出':'Connection Import / Export',
+  '导入配置':'Import Connections',
+  '导出配置':'Export Connections',
+  '选择来源格式（支持文件或目录批量导入）':'Source format (file or folder batch import)',
+  '导出格式：KunTerminal JSON（v1，含分组、标签、跳板与排序）':'Export format: KunTerminal JSON (v1, groups/tags/jumps/order)',
+  '模拟选择文件并导入':'Simulate Import from File',
+  '导出 JSON 文件':'Export JSON File',
+  '轻量 Cloud IDE':'Cloud IDE',
+
 };
 const GUIDE_EN_PATTERNS = [
   [/^步骤 (\d+) \/ (\d+) · (.+)$/, (_,a,b,c)=>`Step ${a} / ${b} · ${trGuideStr(c)}`],
