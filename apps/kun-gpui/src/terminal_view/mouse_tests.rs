@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use super::*;
 use gpui_kit::test::{TestEventExt, TestWindowExt};
-use gpui_kit::{InputEvent, TestAppContext, VisualTestContext};
+use gpui_kit::{InputEvent, Modifiers, TestAppContext, VisualTestContext};
 use kun_terminal::PtyError;
 
 #[derive(Default)]
@@ -84,6 +84,35 @@ fn observe_ask_ai(
         .detach();
     });
     events
+}
+
+#[gpui_kit::test]
+fn ctrl_click_emits_file_path_and_location_in_ssh_terminal(cx: &mut TestAppContext) {
+    let (pane, _, cx) = terminal(cx);
+    let (send, events) = async_channel::unbounded();
+    cx.update(|_, app| {
+        app.subscribe(&pane, move |_, event: &OpenTerminalPath, _| {
+            send.try_send(event.clone()).unwrap();
+        })
+        .detach();
+        pane.update(app, |view, cx| {
+            view.engine.feed(b"\x1b[Hsrc/main.rs:12:5: error");
+            cx.notify();
+        });
+    });
+    let at = cx.update(|_, app| cell(pane.read(app), 2, 0));
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::control());
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::control());
+    cx.run_until_parked();
+    assert_eq!(
+        events.try_recv().unwrap(),
+        OpenTerminalPath {
+            session_id: "session".into(),
+            path: "src/main.rs".into(),
+            line: Some(12),
+            column: Some(5),
+        }
+    );
 }
 
 #[gpui_kit::test]
@@ -543,8 +572,5 @@ fn multiline_paste_confirmation_and_theme_and_visual_bell_work(cx: &mut TestAppC
     });
     cx.simulate_prompt_answer(crate::i18n::tr("粘贴"));
     cx.run_until_parked();
-    assert_eq!(
-        *transport.0.lock().unwrap(),
-        [b"echo 1\recho 2".to_vec()]
-    );
+    assert_eq!(*transport.0.lock().unwrap(), [b"echo 1\recho 2".to_vec()]);
 }

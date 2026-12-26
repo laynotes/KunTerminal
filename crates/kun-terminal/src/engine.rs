@@ -45,6 +45,13 @@ pub struct SnapshotCell {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalFileLink {
+    pub path: String,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalSnapshot {
     pub cols: usize,
     pub rows: usize,
@@ -231,6 +238,27 @@ impl AlacrittyEngine {
         if let Some(link) = grid[point].hyperlink() {
             return web_link(link.uri()).map(str::to_owned);
         }
+        web_link(&self.token_at(column, row)?).map(str::to_owned)
+    }
+
+    pub fn file_link_at(&self, column: usize, row: usize) -> Option<TerminalFileLink> {
+        if column >= self.cols || row >= self.rows {
+            return None;
+        }
+        let grid = self.term.grid();
+        let point = viewport_to_point(grid.display_offset(), Point::new(row, Column(column)));
+        if grid[point].hyperlink().is_some() {
+            return None;
+        }
+        parse_file_link(&self.token_at(column, row)?)
+    }
+
+    fn token_at(&self, column: usize, row: usize) -> Option<String> {
+        if column >= self.cols || row >= self.rows {
+            return None;
+        }
+        let grid = self.term.grid();
+        let point = viewport_to_point(grid.display_offset(), Point::new(row, Column(column)));
         let line = &grid[point.line];
         let separator = |c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`');
         if separator(line[point.column].c) {
@@ -248,12 +276,12 @@ impl AlacrittyEngine {
             Point::new(point.line, Column(start)),
             Point::new(point.line, Column(end - 1)),
         );
-        web_link(
+        Some(
             token
                 .trim_start_matches(['(', '[', '{'])
-                .trim_end_matches([')', ']', '}', '.', ',', ';', '!', '?']),
+                .trim_end_matches([')', ']', '}', '.', ',', ';', '!', '?'])
+                .to_owned(),
         )
-        .map(str::to_owned)
     }
 
     pub fn new(cols: usize, rows: usize) -> Self {
@@ -315,6 +343,81 @@ fn web_link(text: &str) -> Option<&str> {
         .strip_prefix("https://")
         .or_else(|| text.strip_prefix("http://"))?;
     (!rest.is_empty() && !text.chars().any(|c| c.is_control() || c.is_whitespace())).then_some(text)
+}
+
+fn parse_file_link(token: &str) -> Option<TerminalFileLink> {
+    let token = token.trim_end_matches(':');
+    let mut rest = token;
+    let mut numbers = Vec::new();
+    while numbers.len() < 2 {
+        let Some((before, number)) = split_trailing_number(rest) else {
+            break;
+        };
+        numbers.push(number);
+        rest = before;
+    }
+    let (path, line, column) = match numbers.as_slice() {
+        [line] => (rest, Some(*line), None),
+        [column, line] => (rest, Some(*line), Some(*column)),
+        [] => (token, None, None),
+        _ => return None,
+    };
+    if !is_path_like(path) {
+        return None;
+    }
+    Some(TerminalFileLink {
+        path: path.to_owned(),
+        line,
+        column,
+    })
+}
+
+fn split_trailing_number(text: &str) -> Option<(&str, u32)> {
+    let (before, digits) = text.rsplit_once(':')?;
+    if digits.is_empty() || before.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = digits.parse::<u32>().ok()?;
+    (number > 0).then_some((before, number))
+}
+
+fn is_path_like(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > 4096
+        || path.contains("://")
+        || path.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return true;
+    }
+    if path.starts_with('/')
+        || path.starts_with("./")
+        || path.starts_with("../")
+        || path.starts_with("~/")
+        || path.starts_with(".\\")
+        || path.starts_with("..\\")
+    {
+        return true;
+    }
+    if path.contains('/') || path.contains('\\') {
+        return true;
+    }
+    let Some((stem, extension)) = path.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && !extension.is_empty()
+        && extension.len() <= 10
+        && extension
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
 impl TerminalEngine for AlacrittyEngine {
@@ -521,6 +624,49 @@ mod tests {
         assert_eq!(
             engine.link_at(2, 1).as_deref(),
             Some("https://example.com/link")
+        );
+    }
+
+    #[test]
+    fn detects_file_links_with_line_and_column() {
+        let mut engine = AlacrittyEngine::new(64, 6);
+        engine.feed(
+            b"src/main.rs:12:5: error\r\nmain.rs\r\nhttps://example.com/a:12\r\n/tmp/a.rs:3\r\nC:\\src\\b.rs:8:2\r\n",
+        );
+
+        assert_eq!(
+            engine.file_link_at(2, 0),
+            Some(TerminalFileLink {
+                path: "src/main.rs".into(),
+                line: Some(12),
+                column: Some(5),
+            })
+        );
+        assert_eq!(
+            engine.file_link_at(0, 1),
+            Some(TerminalFileLink {
+                path: "main.rs".into(),
+                line: None,
+                column: None,
+            })
+        );
+        assert_eq!(engine.file_link_at(0, 2), None);
+        assert_eq!(engine.link_at(0, 2).as_deref(), Some("https://example.com/a:12"));
+        assert_eq!(
+            engine.file_link_at(0, 3),
+            Some(TerminalFileLink {
+                path: "/tmp/a.rs".into(),
+                line: Some(3),
+                column: None,
+            })
+        );
+        assert_eq!(
+            engine.file_link_at(0, 4),
+            Some(TerminalFileLink {
+                path: "C:\\src\\b.rs".into(),
+                line: Some(8),
+                column: Some(2),
+            })
         );
     }
 

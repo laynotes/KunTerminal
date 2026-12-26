@@ -9,9 +9,20 @@ fn document(text: &str, window: &mut Window, cx: &mut App) -> IdeDocument {
     IdeDocument {
         path: RemotePath::from("/etc/site.conf"),
         name: "site.conf".into(),
-        editor,
+        kind: IdeDocumentKind::Text,
+        editor: Some(editor),
         saved: text.to_owned(),
         saving: false,
+        preview: false,
+        image: None,
+        preview_text: None,
+    }
+}
+
+impl IdeDocument {
+    #[cfg(test)]
+    fn test_editor(&self) -> &Entity<EditorState> {
+        self.editor.as_ref().expect("text document")
     }
 }
 
@@ -25,22 +36,22 @@ fn excerpts_capture_utf8_selections_and_scrub_secrets_before_slicing(cx: &mut Te
             let i = text.find(needle).unwrap();
             (i..i + needle.len(), false)
         };
-        doc.editor.update(cx, |editor, cx| {
+        doc.test_editor().update(cx, |editor, cx| {
             editor.set_selections(vec![selection("unsafe"), selection("好 world\n"), selection("fragile")], cx);
         });
-        let (label, excerpt) = doc.ai_snippet(&IdeAiSource::capture(&doc.editor, cx), cx).unwrap();
+        let (label, excerpt) = doc.ai_snippet(&IdeAiSource::capture(&doc.test_editor(), cx), cx).unwrap();
         assert_eq!(label, "site.conf · L2–6");
         assert_eq!(excerpt, "/etc/site.conf\n2 | 好 world\n3 | [REDACTED]\n6 | [REDACTED]\n");
-        doc.editor.update(cx, |editor, cx| {
+        doc.test_editor().update(cx, |editor, cx| {
             editor.set_value(format!("{{\"api_key\":\"unsafe\"}}\n{}", "好".repeat(5000)), window, cx);
         });
-        let (label, excerpt) = doc.ai_snippet(&IdeAiSource::capture(&doc.editor, cx), cx).unwrap();
+        let (label, excerpt) = doc.ai_snippet(&IdeAiSource::capture(&doc.test_editor(), cx), cx).unwrap();
         assert!(!excerpt.contains("unsafe"));
         assert!(label.contains(tr("已截断")));
         assert!(excerpt.contains("2 | 好"));
         assert!(excerpt.len() <= 8192);
         doc.path = RemotePath::from("/home/login/.ssh/id_ed25519");
-        assert!(doc.ai_snippet(&IdeAiSource::capture(&doc.editor, cx), cx).is_err());
+        assert!(doc.ai_snippet(&IdeAiSource::capture(&doc.test_editor(), cx), cx).is_err());
     });
 }
 
@@ -72,15 +83,15 @@ fn reload_requires_matching_identity_and_keeps_edits_made_during_read(cx: &mut T
         assert!(!ide.matches_ai_write("demo", Some("other")));
         assert!(!ide.matches_ai_write("demo", None));
         let mut doc = document("old", window, cx);
-        let start = doc.editor.read(cx).value();
+        let start = doc.test_editor().read(cx).value();
         assert!(doc.apply_reload(&start, "new".into(), window, cx));
         assert!(!doc.dirty(cx));
-        let start = doc.editor.read(cx).value();
-        doc.editor
+        let start = doc.test_editor().read(cx).value();
+        doc.test_editor()
             .update(cx, |editor, cx| editor.set_value("edited", window, cx));
         assert!(!doc.apply_reload(&start, "remote".into(), window, cx));
         assert_eq!(doc.saved, "new");
-        assert_eq!(doc.editor.read(cx).value().as_ref(), "edited");
+        assert_eq!(doc.test_editor().read(cx).value().as_ref(), "edited");
     });
 }
 
@@ -145,15 +156,15 @@ fn popup_keeps_the_advertised_selection_and_rejects_edits(cx: &mut TestAppContex
     cx.update(gpui_kit::init);
     cx.add_empty_window().update(|window, cx| {
         let doc = document("line one\nselected\nline three", window, cx);
-        doc.editor
+        doc.test_editor()
             .update(cx, |editor, cx| editor.set_selected_range(9..17, cx));
-        let snapshot = IdeAiSource::capture(&doc.editor, cx);
-        doc.editor
+        let snapshot = IdeAiSource::capture(&doc.test_editor(), cx);
+        doc.test_editor()
             .update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
         let (label, excerpt) = doc.ai_snippet(&snapshot, cx).unwrap();
         assert_eq!(label, "site.conf · L2");
         assert_eq!(excerpt, "/etc/site.conf\n2 | selected\n");
-        doc.editor
+        doc.test_editor()
             .update(cx, |editor, cx| editor.set_value("changed", window, cx));
         assert!(doc.ai_snippet(&snapshot, cx).is_err());
     });
@@ -165,7 +176,7 @@ fn attach_row_accepts_mouse_and_keyboard_without_inserting_a_prompt(cx: &mut Tes
     cx.simulate_resize(size(px(1360.), px(800.)));
     cx.run_until_parked();
     cx.update(|window, cx| {
-        let editor = app.read(cx).ide.documents[0].editor.clone();
+        let editor = app.read(cx).ide.documents[0].test_editor().clone();
         editor.update(cx, |editor, cx| {
             editor.set_value("skip\nsecond\nthird", window, cx);
             editor.focus(window, cx);
@@ -202,7 +213,7 @@ fn attach_row_accepts_mouse_and_keyboard_without_inserting_a_prompt(cx: &mut Tes
         window.render_frame(cx);
         assert!(window.find_all("ai-file-preview").is_empty());
         window.click("ai-clear-file", cx);
-        let editor = app.read(cx).ide.documents[0].editor.clone();
+        let editor = app.read(cx).ide.documents[0].test_editor().clone();
         editor.update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
         window.render_frame(cx);
         assert!(window.find_all("ai-clear-file").is_empty());
@@ -255,11 +266,12 @@ fn ask_ai_targets_the_originating_editor_and_checks_write_conflicts(cx: &mut Tes
         window.render_frame(cx);
         assert!(window.find("ide-ask-ai").visible());
         app.update(cx, |app, cx| {
-            let stale = IdeAiSource::capture(&document("old", window, cx).editor, cx);
+            let stale =
+                IdeAiSource::capture(&document("old", window, cx).test_editor().clone(), cx);
             app.handle_ide_action(IdeAction::AskAi(stale, IdeQuestion::Explain), window, cx);
             assert!(app.ide.layout.ai_collapsed);
             assert!(!app.ide_ai_write_conflict("demo", "/etc/site.conf", cx));
-            let editor = app.ide.documents[0].editor.clone();
+            let editor = app.ide.documents[0].test_editor().clone();
             editor.update(cx, |editor, cx| editor.set_value("edited", window, cx));
             assert!(app.ide_ai_write_conflict("demo", "/etc/site.conf", cx));
             assert!(!app.ide_ai_write_conflict("other", "/etc/site.conf", cx));
@@ -296,7 +308,10 @@ fn ask_ai_targets_the_originating_editor_and_checks_write_conflicts(cx: &mut Tes
         assert!(ide.pending_ai_writes.is_empty());
         assert!(ide.ai_refresh_observer.is_none());
         assert!(ide.documents[0].dirty(cx));
-        assert_eq!(ide.documents[0].editor.read(cx).value().as_ref(), "edited");
+        assert_eq!(
+            ide.documents[0].test_editor().read(cx).value().as_ref(),
+            "edited"
+        );
     });
 }
 
@@ -383,4 +398,165 @@ fn ide_ai_resizes_persists_and_closes_without_a_pty(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.find_all("ide-ai-sidebar").is_empty());
     });
+}
+
+#[gpui_kit::test]
+fn editor_uses_themed_context_menu_for_copy_and_ai(cx: &mut TestAppContext) {
+    use gpui_kit::MouseButton;
+    use gpui_kit::test::TestEventExt;
+    let (_dir, app, cx) = ai_editor(cx);
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let editor = app.ide.documents[0].test_editor().clone();
+            editor.update(cx, |editor, cx| {
+                editor.set_selected_range(7..11, cx); // "8080"
+            });
+        });
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find("ide-editor-context").bounds();
+        window.pointer_down(bounds.center(), MouseButton::Right, cx);
+        window.pointer_up(bounds.center(), MouseButton::Right, cx);
+    });
+    cx.run_until_parked();
+    let menu_visible = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let visible = window.find_all("popup-menu").iter().any(|el| el.visible());
+        if visible {
+            window.press("down", cx);
+            window.press("enter", cx);
+        }
+        visible
+    });
+    cx.run_until_parked();
+    assert!(
+        menu_visible,
+        "themed context menu should open on right click"
+    );
+    let excerpt = cx.update(|_, cx| {
+        let panel = app.read(cx).terminal_workspace.read(cx).ai_panel.clone();
+        panel.read(cx).ide_draft_for_test(cx).1
+    });
+    assert_eq!(excerpt.as_deref(), Some("/etc/site.conf\n1 | 8080\n"));
+    let draft = cx.update(|_, cx| {
+        let panel = app.read(cx).terminal_workspace.read(cx).ai_panel.clone();
+        panel.read(cx).ide_draft_for_test(cx).0
+    });
+    assert!(draft.is_empty());
+
+    // Reopen and choose Copy to confirm FocusHandle action dispatch reaches the editor.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find("ide-editor-context").bounds();
+        window.pointer_down(bounds.center(), MouseButton::Right, cx);
+        window.pointer_up(bounds.center(), MouseButton::Right, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx); // AI
+        window.press("down", cx); // Cut
+        window.press("down", cx); // Copy
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    let copied = cx.update(|_, cx| {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    });
+    assert_eq!(copied, "8080");
+}
+
+#[gpui_kit::test]
+fn markdown_preview_right_click_copies_selection_and_sends_to_ai(cx: &mut TestAppContext) {
+    use gpui_kit::MouseButton;
+    use gpui_kit::component::text::TextViewState;
+    use gpui_kit::test::TestEventExt;
+    let (_dir, app, cx) = ai_editor(cx);
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    let path = RemotePath::from("/README.md");
+    let source = "# 标题\n\nalpha beta gamma\n\ndelta epsilon\n";
+    let preview = cx.update(|window, cx| {
+        let editor = cx.new(|cx| EditorState::new(window, cx).default_value(source.to_owned()));
+        let prepared = crate::views::ide::normalize_markdown_blocks(source);
+        let preview = cx.new(|cx| TextViewState::markdown(&prepared, cx));
+        let p = preview.clone();
+        app.update(cx, |app, _| {
+            app.ide.documents.clear();
+            app.ide.documents.push(IdeDocument {
+                path: path.clone(),
+                name: "README.md".into(),
+                kind: IdeDocumentKind::Markdown,
+                editor: Some(editor),
+                saved: source.into(),
+                saving: false,
+                preview: true,
+                image: None,
+                preview_text: Some(preview.clone()),
+            });
+            app.ide.active = Some(path.clone());
+        });
+        window.render_frame(cx);
+        p
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        preview.update(cx, |state, cx| state.select_all(cx));
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.update(|window, cx| {
+        let bounds = window.find("ide-markdown-preview").bounds();
+        window.pointer_down(bounds.center(), MouseButton::Right, cx);
+        window.pointer_up(bounds.center(), MouseButton::Right, cx);
+    });
+    cx.run_until_parked();
+    let menu_visible = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let visible = window.find("popup-menu").visible();
+        if visible {
+            window.press("down", cx);
+            window.press("enter", cx);
+        }
+        visible
+    });
+    assert!(menu_visible, "context menu should open on right click");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert!(copied.contains("alpha beta gamma"), "copied: {copied:?}");
+    });
+
+    // Selection snapshot for the preview AI action attaches the chosen text.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.attach_ide_text_snippet(&path, "delta epsilon", window, cx);
+        });
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+    let ai_open_and_excerpt = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let panel = app.read(cx).terminal_workspace.read(cx).ai_panel.clone();
+        (
+            !app.read(cx).ide.layout.ai_collapsed,
+            panel.read(cx).ide_draft_for_test(cx).1,
+        )
+    });
+    assert!(ai_open_and_excerpt.0);
+    assert!(
+        ai_open_and_excerpt
+            .1
+            .is_some_and(|e| e.contains("delta epsilon"))
+    );
 }

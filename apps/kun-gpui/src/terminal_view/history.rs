@@ -54,9 +54,11 @@ struct Stream {
     shell_change: Option<(Transition, Option<String>)>,
     switch_exit: Option<String>,
     line: String,
+    cursor: usize,
     overflow: bool,
     carriage: bool,
     prompt: Option<String>,
+    continuation: Option<String>,
     integrated: bool,
     dirty: bool,
     in_command: bool,
@@ -94,6 +96,13 @@ impl Running {
         self.output.clear();
         self.hidden = true;
     }
+
+    fn append_command_line(&mut self, line: &str) {
+        if self.command.len() + line.len() + 1 <= MAX_LINE {
+            self.command.push('\n');
+            self.command.push_str(line);
+        }
+    }
 }
 
 impl Stream {
@@ -103,14 +112,97 @@ impl Stream {
 
     fn reset_line(&mut self) {
         self.line.clear();
+        self.cursor = 0;
         self.carriage = false;
         self.overflow = false;
+    }
+
+    fn move_left(&mut self, count: usize) {
+        for _ in 0..count {
+            let Some(previous) = self.line[..self.cursor]
+                .char_indices()
+                .next_back()
+                .map(|(index, _)| index)
+            else {
+                break;
+            };
+            self.cursor = previous;
+        }
+    }
+
+    fn move_right(&mut self, count: usize) {
+        for _ in 0..count {
+            let Some(current) = self.line[self.cursor..].chars().next() else {
+                break;
+            };
+            self.cursor += current.len_utf8();
+        }
+    }
+
+    fn move_to_column(&mut self, column: usize) {
+        // shortcut: counts characters, not terminal cell widths; refine for wide-glyph editing.
+        let target = column.saturating_sub(1);
+        self.cursor = self
+            .line
+            .char_indices()
+            .nth(target)
+            .map(|(index, _)| index)
+            .unwrap_or(self.line.len());
+    }
+
+    fn erase_in_line(&mut self, mode: usize) {
+        match mode {
+            0 => self.line.truncate(self.cursor),
+            1 => {
+                let end = self.line[self.cursor..]
+                    .chars()
+                    .next()
+                    .map(|c| self.cursor + c.len_utf8())
+                    .unwrap_or(self.cursor);
+                self.line = self.line[end..].to_owned();
+                self.cursor = 0;
+            }
+            2 | 3 => self.reset_line(),
+            _ => {}
+        }
+    }
+
+    fn insert_spaces(&mut self, count: usize) {
+        let room = MAX_LINE.saturating_sub(self.line.len());
+        if count > room {
+            self.overflow = true;
+        }
+        let count = count.min(room);
+        let spaces = " ".repeat(count);
+        self.line.insert_str(self.cursor, &spaces);
+    }
+
+    fn delete_chars(&mut self, count: usize) {
+        let start = self.cursor;
+        let mut end = start;
+        for (offset, ch) in self.line[start..].char_indices().take(count) {
+            end = start + offset + ch.len_utf8();
+        }
+        self.line.replace_range(start..end, "");
+    }
+
+    fn erase_chars(&mut self, count: usize) {
+        let start = self.cursor;
+        let mut end = start;
+        for (offset, ch) in self.line[start..].char_indices().take(count) {
+            end = start + offset + ch.len_utf8();
+        }
+        if end > start {
+            let spaces = " ".repeat(self.line[start..end].chars().count());
+            self.line.replace_range(start..end, &spaces);
+        }
     }
 
     fn forget(&mut self) {
         self.submitted = None;
         self.running = None;
         self.finished = None;
+        self.continuation = None;
         self.in_command = false;
     }
 
@@ -124,9 +216,10 @@ impl Stream {
             }
             self.line
                 .strip_prefix(self.prompt.as_deref()?)
-                .map(str::to_owned)
+                .map(|command| command.trim_end().to_owned())
         });
         self.prompt = None;
+        self.continuation = None;
         if let Some(command) = text.filter(|s| store::allowed(s, "")) {
             self.running = Some(Running {
                 start,
@@ -161,7 +254,23 @@ impl Stream {
             }
             self.finish(None);
             self.prompt = Some(self.line.clone());
+            self.continuation = None;
             self.dirty = false;
+        }
+    }
+
+    fn detect_continuation(&mut self) {
+        if self.integrated || self.alt || self.prompt.is_some() || self.continuation.is_some() {
+            return;
+        }
+        let Some(run) = &self.running else {
+            return;
+        };
+        if !command_continues(&run.command) {
+            return;
+        }
+        if let Some(len) = continuation_prompt_prefix(&self.line) {
+            self.continuation = Some(self.line[..len].to_owned());
         }
     }
 
@@ -175,12 +284,18 @@ impl Stream {
         if cancel {
             self.submitted = None;
             self.prompt = None;
+            self.continuation = None;
         } else if submit && self.prompt.is_some() && enabled && !self.alt {
             self.submitted = Some(Instant::now());
         }
         if let Some(run) = &mut self.running {
             // Interleaved stdin can contain answers to interactive queries.
-            run.hide();
+            // A continuation line is still part of the command being typed.
+            let continuing =
+                !cancel && (self.continuation.is_some() || command_continues(&run.command));
+            if !continuing {
+                run.hide();
+            }
         }
         self.dirty = true;
     }
@@ -217,11 +332,39 @@ impl Stream {
         self.inspect_switch_echo();
         if self.submitted.is_some() {
             self.begin(None);
-        } else if let Some(run) = &mut self.running {
+        } else if !self.take_continuation()
+            && let Some(run) = &mut self.running
+        {
             run.append(&self.line, self.overflow);
         }
         self.prompt = None;
         self.reset_line();
+    }
+
+    fn take_continuation(&mut self) -> bool {
+        let Some(run) = &self.running else {
+            return false;
+        };
+        let prefix = if let Some(prefix) = self.continuation.take() {
+            Some(prefix)
+        } else if command_continues(&run.command) {
+            continuation_prompt_prefix(&self.line).map(|len| self.line[..len].to_owned())
+        } else {
+            None
+        };
+        let Some(prefix) = prefix else {
+            return false;
+        };
+        let text = self
+            .line
+            .strip_prefix(&prefix)
+            .unwrap_or(&self.line)
+            .trim_end()
+            .to_owned();
+        if let Some(run) = &mut self.running {
+            run.append_command_line(&text);
+        }
+        true
     }
 }
 
@@ -233,10 +376,26 @@ impl Perform for Stream {
         if self.carriage {
             self.reset_line();
         }
-        if self.line.len() < MAX_LINE {
-            self.line.push(c);
-        } else {
-            self.overflow = true;
+        if self.cursor > self.line.len() {
+            self.cursor = self.line.len();
+        }
+        if self.cursor == self.line.len() {
+            if self.line.len() < MAX_LINE {
+                self.line.push(c);
+                self.cursor = self.line.len();
+            } else {
+                self.overflow = true;
+            }
+        } else if let Some(existing) = self.line[self.cursor..].chars().next() {
+            let end = self.cursor + existing.len_utf8();
+            let mut encoded = [0u8; 4];
+            let replacement = c.encode_utf8(&mut encoded);
+            if self.line.len() - (end - self.cursor) + replacement.len() <= MAX_LINE {
+                self.line.replace_range(self.cursor..end, replacement);
+                self.cursor += replacement.len();
+            } else {
+                self.overflow = true;
+            }
         }
         if !self.dirty && self.prompt.is_some() && !c.is_whitespace() {
             self.prompt = None;
@@ -248,9 +407,7 @@ impl Perform for Stream {
             b'\r' => self.carriage = true,
             b'\n' => self.newline(),
             b'\t' => self.print(' '),
-            8 => {
-                self.line.pop();
-            }
+            8 | 0x7f => self.move_left(1),
             _ => {}
         }
     }
@@ -259,6 +416,7 @@ impl Perform for Stream {
         if intermediate == b"?" && matches!(params.iter().next(), Some([1049] | [1047] | [47])) {
             self.alt = action == 'h';
             self.watch_switch = false;
+            self.continuation = None;
             self.in_command = false;
             self.reset_line();
             self.prompt = None;
@@ -267,9 +425,18 @@ impl Perform for Stream {
                 run.hide();
             }
         }
-        if matches!(action, 'A' | 'B' | 'C' | 'D' | 'H' | 'G' | 'P' | '@') {
-            // Non-linear edits cannot be accurately reconstructed by appending bytes.
-            self.overflow = true;
+        match action {
+            'C' => self.move_right(csi_parameter(params, 0, 1)),
+            'D' => self.move_left(csi_parameter(params, 0, 1)),
+            'G' => self.move_to_column(csi_parameter(params, 0, 1)),
+            'H' | 'f' => self.move_to_column(csi_parameter(params, 1, 1)),
+            'K' => self.erase_in_line(csi_mode(params)),
+            'J' if matches!(csi_mode(params), 2 | 3) => self.overflow = true,
+            'P' => self.delete_chars(csi_parameter(params, 0, 1)),
+            '@' => self.insert_spaces(csi_parameter(params, 0, 1)),
+            'X' => self.erase_chars(csi_parameter(params, 0, 1)),
+            'A' | 'B' => self.overflow = true,
+            _ => {}
         }
     }
 
@@ -388,6 +555,67 @@ impl Perform for Stream {
     }
 }
 
+fn command_continues(command: &str) -> bool {
+    let trimmed = command.trim_end_matches(|c| c == ' ' || c == '\t');
+    if trimmed.chars().rev().take_while(|c| *c == '\\').count() % 2 == 1 {
+        return true;
+    }
+    let mut single = false;
+    let mut double = false;
+    let mut escaped = false;
+    let mut depth = 0i32;
+    for c in command.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if single {
+            if c == '\'' {
+                single = false;
+            }
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '\'' if !double => single = true,
+            '"' => double = !double,
+            '(' | '[' | '{' if !double => depth += 1,
+            ')' | ']' | '}' if !double => depth -= 1,
+            _ => {}
+        }
+    }
+    single || double || depth > 0
+}
+
+// shortcut: common PS2 markers plus shell quotes and brackets; full shell grammar (if/for, pipes) is not parsed.
+fn continuation_prompt_prefix(line: &str) -> Option<usize> {
+    let leading = line.len() - line.trim_start_matches(|c| c == ' ' || c == '\t').len();
+    let text = &line[leading..];
+    for marker in ["... ", ">>> ", ">> ", "> "] {
+        if text.starts_with(marker) {
+            return Some(leading + marker.len());
+        }
+    }
+    matches!(text, "..." | ">>>" | ">>" | ">").then_some(leading + text.len())
+}
+
+fn csi_parameter(params: &vte::Params, index: usize, default: usize) -> usize {
+    params
+        .iter()
+        .nth(index)
+        .and_then(|values| values.first().copied())
+        .map(|value| (value as usize).max(1))
+        .unwrap_or(default)
+}
+
+fn csi_mode(params: &vte::Params) -> usize {
+    params
+        .iter()
+        .next()
+        .and_then(|values| values.first().copied())
+        .unwrap_or(0) as usize
+}
+
 impl Recorder {
     pub(super) fn forget(&mut self) {
         self.stream.forget();
@@ -395,6 +623,7 @@ impl Recorder {
 
     fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.stream, bytes);
+        self.stream.detect_continuation();
         self.stream.detect_idle();
     }
 

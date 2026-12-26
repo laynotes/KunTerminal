@@ -112,6 +112,74 @@ fn ordinary_shell_uses_only_echo_and_does_not_guess_exit_codes() {
 }
 
 #[test]
+fn echo_fallback_handles_cursor_and_line_editing() {
+    for (input, command, output) in [
+        (
+            b"echo abc\x08 \x08d\r\nabd\r\n$ ".as_slice(),
+            "echo abd",
+            "abd",
+        ),
+        (
+            b"echo hllo\x08\x08\x1b[1@e\r\nhlelo\r\n$ ".as_slice(),
+            "echo hlelo",
+            "hlelo",
+        ),
+        (
+            b"echo abc\x08\x08\x08\x08\x08\x08\x08\x08\x1b[Kpwd\r\n/tmp\r\n$ ".as_slice(),
+            "pwd",
+            "/tmp",
+        ),
+        (
+            b"echo abc\x1b[8D        \x1b[8Dp\x08pwd\r\npwd\r\n$ ".as_slice(),
+            "pwd",
+            "pwd",
+        ),
+    ] {
+        let mut rec = Recorder::default();
+        rec.feed(b"$ ");
+        submit(&mut rec, input);
+        let block = rec.stream.finished.take().unwrap();
+        assert_eq!(block.command, command, "{input:?}");
+        assert_eq!(block.output.trim_end(), output, "{input:?}");
+    }
+}
+
+#[test]
+fn echo_fallback_reconstructs_multiline_continuation_prompt() {
+    let mut rec = Recorder::default();
+    rec.feed(b"user@host $ ");
+    rec.stream.input(false, false, true);
+    rec.stream.input(true, false, true);
+    rec.feed(b"echo one \\\r\n> ");
+    assert!(rec.stream.continuation.as_deref() == Some("> "));
+    rec.stream.input(false, false, true);
+    rec.stream.input(true, false, true);
+    rec.feed(b"two\r\none two\r\nuser@host $ ");
+    let block = rec.stream.finished.take().unwrap();
+    assert_eq!(block.command, "echo one \\\ntwo");
+    assert_eq!(block.output.trim_end(), "one two");
+
+    let mut quoted = Recorder::default();
+    quoted.feed(b"user@host $ ");
+    submit(
+        &mut quoted,
+        b"echo \"one\r\n> two\"\r\none two\r\nuser@host $ ",
+    );
+    let block = quoted.stream.finished.take().unwrap();
+    assert_eq!(block.command, "echo \"one\ntwo\"");
+    assert_eq!(block.output.trim_end(), "one two");
+}
+
+#[test]
+fn cursor_edits_keep_echo_line_within_limit() {
+    let mut rec = Recorder::default();
+    rec.feed(b"$ ");
+    rec.feed(b"\x1b[65535@");
+    assert!(rec.stream.line.len() <= MAX_LINE);
+    assert!(rec.stream.overflow);
+}
+
+#[test]
 fn sensitive_commands_and_prompt_answers_are_excluded() {
     for command in [
         " echo private",

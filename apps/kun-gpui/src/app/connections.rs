@@ -4,7 +4,7 @@ mod organize;
 pub(crate) use organize::{BatchAction, McpAccess};
 
 use crate::feedback::{FormError, Timed};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -21,7 +21,7 @@ use super::{Feedback, KunTerminalApp, MainTab};
 use crate::i18n::{Message, tr};
 use crate::terminal_view::TerminalSessionStatus;
 use crate::views::connections::marks::Mark;
-use crate::views::connections::{ConnectionEditor, GroupEditor, group_color};
+use crate::views::connections::{ConnectionEditor, ConnectionTransfer, GroupEditor, group_color};
 
 // Notify other windows without sharing a profile or any of its credentials.
 struct MarksChanged {
@@ -85,6 +85,9 @@ pub(crate) enum ConnectionAction {
     SetDraftMark(Mark, bool),
     OpenLocal,
     OpenGuide,
+    OpenTransfer,
+    ImportConnections,
+    ExportConnections,
     New,
     NewInGroup(String),
     Edit(String),
@@ -185,6 +188,7 @@ pub(crate) struct ConnectionUi {
     batch_slots: Arc<tokio::sync::Semaphore>,
     pub editor: Option<ConnectionEditor>,
     pub group_editor: Option<GroupEditor>,
+    pub transfer: Option<ConnectionTransfer>,
     pub confirmation: Option<ConnectionConfirmation>,
     pub modal_focus: FocusHandle,
     pub progress: Option<&'static str>,
@@ -273,6 +277,7 @@ impl ConnectionUi {
             batch_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             editor: None,
             group_editor: None,
+            transfer: None,
             confirmation: None,
             modal_focus: cx.focus_handle(),
             progress: None,
@@ -350,6 +355,14 @@ impl KunTerminalApp {
                     .update(cx, |ws, cx| ws.open_new_local_tab(window, cx));
             }
             ConnectionAction::OpenGuide => self.open_interactive_guide(cx),
+            ConnectionAction::OpenTransfer => {
+                self.connection_ui.return_focus = window.focused(cx);
+                let transfer = ConnectionTransfer::new(window, cx);
+                transfer.focus(window, cx);
+                self.connection_ui.transfer = Some(transfer);
+            }
+            ConnectionAction::ImportConnections => self.import_connections_dialog(cx),
+            ConnectionAction::ExportConnections => self.export_connections_dialog(cx),
             ConnectionAction::New => {
                 let default_group = self
                     .connection_ui
@@ -693,8 +706,13 @@ impl KunTerminalApp {
             ConnectionAction::Cancel => {
                 if let Some(confirmation) = self.connection_ui.confirmation.take() {
                     if let ConnectionConfirmation::HostKey { request, .. } = confirmation {
+                        if request.operation == SshOperation::IdeFiles {
+                            self.ide.pending_open = None;
+                        }
                         self.report_ssh_result(&request, false, "已取消主机指纹确认".into(), cx);
                     }
+                } else if self.connection_ui.transfer.is_some() {
+                    self.connection_ui.transfer = None;
                 } else if self.connection_ui.group_editor.is_some() {
                     self.connection_ui.group_editor = None;
                 } else {
@@ -1020,6 +1038,7 @@ impl KunTerminalApp {
         if self.connection_ui.progress.is_some() || self.connection_ui.confirmation.is_some() {
             return;
         }
+        self.ide.pending_open = None;
         if let Some(conn) = self
             .saved_connection(id)
             .filter(|conn| !is_ftp(conn))
@@ -1275,6 +1294,194 @@ impl KunTerminalApp {
             window.blur(cx);
         }
         self.focus_sftp_conflict(window, cx);
+    }
+
+    fn set_transfer_message(&mut self, success: bool, message: String, cx: &mut Context<Self>) {
+        if let Some(transfer) = &mut self.connection_ui.transfer {
+            transfer.message = Some(Feedback {
+                success,
+                message: message.into(),
+            });
+            cx.notify();
+        }
+    }
+
+    fn import_connections_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(raw) = self
+            .connection_ui
+            .transfer
+            .as_ref()
+            .map(|transfer| transfer.import_path.read(cx).value().trim().to_owned())
+        else {
+            return;
+        };
+        if raw.is_empty() {
+            self.set_transfer_message(false, "请填写导入路径。".into(), cx);
+            return;
+        }
+        let path = kun_core::config::transfer::expand_path(&raw);
+        match kun_core::config::transfer::import_connections_from_path(&path)
+            .and_then(|import| self.apply_connection_import(import, cx))
+        {
+            Ok(message) => self.set_transfer_message(true, message, cx),
+            Err(err) => self.set_transfer_message(false, err.to_string(), cx),
+        }
+    }
+
+    fn apply_connection_import(
+        &mut self,
+        import: kun_core::config::transfer::ConnectionImport,
+        cx: &mut Context<Self>,
+    ) -> Result<String, CoreError> {
+        let key_of = |conn: &Connection| {
+            (
+                conn.host.trim().to_lowercase(),
+                conn.port,
+                conn.username.trim().to_lowercase(),
+            )
+        };
+        let mut existing: HashMap<(String, i32, String), String> = self
+            .config_info
+            .state
+            .connections
+            .iter()
+            .map(|conn| (key_of(conn), conn.id.clone()))
+            .collect();
+        let mut added = 0usize;
+        let mut skipped = import.skipped;
+        let mut failed = 0usize;
+        let mut remap: HashMap<String, String> = HashMap::new();
+        let mut pending: Vec<Connection> = Vec::new();
+        let mut unresolved: HashSet<String> = HashSet::new();
+        for conn in import.connections {
+            let key = key_of(&conn);
+            if let Some(existing_id) = existing.get(&key) {
+                remap.insert(conn.id.clone(), existing_id.clone());
+                skipped += 1;
+            } else {
+                unresolved.insert(conn.id.clone());
+                pending.push(conn);
+            }
+        }
+        // Jump targets may appear after their dependents and may themselves be
+        // skipped as duplicates. Save in dependency order and remap to existing ids.
+        loop {
+            if pending.is_empty() {
+                break;
+            }
+            let mut progressed = false;
+            let mut deferred = Vec::new();
+            for mut conn in pending {
+                if conn.jump_mode == JumpHostMode::Custom && !conn.jump_host_id.is_empty() {
+                    if let Some(mapped) = remap.get(&conn.jump_host_id) {
+                        conn.jump_host_id = mapped.clone();
+                    } else if unresolved.contains(&conn.jump_host_id) {
+                        deferred.push(conn);
+                        continue;
+                    }
+                }
+                let original_id = conn.id.clone();
+                let key = key_of(&conn);
+                match self.config_store.save_connection(conn) {
+                    Ok(saved) => {
+                        remap.insert(original_id.clone(), saved.id.clone());
+                        existing.insert(key, saved.id.clone());
+                        unresolved.remove(&original_id);
+                        self.config_info.state.connections.push(saved);
+                        added += 1;
+                        progressed = true;
+                    }
+                    Err(_) => {
+                        unresolved.remove(&original_id);
+                        failed += 1;
+                        progressed = true;
+                    }
+                }
+            }
+            pending = deferred;
+            if !pending.is_empty() && !progressed {
+                failed += pending.len();
+                break;
+            }
+        }
+        for group in import.groups {
+            let group = group.trim();
+            if group.is_empty()
+                || self
+                    .config_info
+                    .state
+                    .connection_groups
+                    .iter()
+                    .any(|existing| existing.trim() == group)
+            {
+                continue;
+            }
+            if let Ok(groups) = self.config_store.add_connection_group(group) {
+                self.config_info.state.connection_groups = groups;
+            }
+        }
+        self.config_info.loaded_from_disk = true;
+        self.config_info.warning = None;
+        self.refresh_after_route_edit(cx);
+        if added == 0 && failed == 0 {
+            return Err(CoreError::Validation(if crate::i18n::english() {
+                format!("No connections imported: {skipped} duplicate or invalid item(s) skipped.")
+            } else {
+                format!("没有导入连接：已跳过 {skipped} 个重复或无效项。")
+            }));
+        }
+        let mut message = if crate::i18n::english() {
+            format!("Imported {added} connection(s).")
+        } else {
+            format!("已导入 {added} 个连接。")
+        };
+        if skipped > 0 {
+            message.push_str(&if crate::i18n::english() {
+                format!(" Skipped {skipped} duplicate or invalid item(s).")
+            } else {
+                format!("跳过 {skipped} 个重复或无效项。")
+            });
+        }
+        if failed > 0 {
+            message.push_str(&if crate::i18n::english() {
+                format!(" Failed to save {failed} connection(s).")
+            } else {
+                format!("{failed} 个连接保存失败。")
+            });
+        }
+        Ok(message)
+    }
+
+    fn export_connections_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(raw) = self
+            .connection_ui
+            .transfer
+            .as_ref()
+            .map(|transfer| transfer.export_path.read(cx).value().trim().to_owned())
+        else {
+            return;
+        };
+        if raw.is_empty() {
+            self.set_transfer_message(false, "请填写导出文件路径。".into(), cx);
+            return;
+        }
+        let path = kun_core::config::transfer::expand_path(&raw);
+        let result = kun_core::config::transfer::export_connections_to_path(
+            &path,
+            &self.config_info.state.connections,
+            &self.config_info.state.connection_groups,
+        );
+        match result {
+            Ok(count) => {
+                let message = if crate::i18n::english() {
+                    format!("Exported {count} connection(s) to {}.", path.display())
+                } else {
+                    format!("已导出 {count} 个连接到 {}。", path.display())
+                };
+                self.set_transfer_message(true, message, cx);
+            }
+            Err(err) => self.set_transfer_message(false, err.to_string(), cx),
+        }
     }
 
     fn save_connection(&mut self, conn: Connection, window: &mut Window, cx: &mut Context<Self>) {
@@ -1827,7 +2034,7 @@ impl KunTerminalApp {
             }
             Ok(SshOutcome::IdeFiles(client, directory)) => {
                 self.record_connection_time(&request.conn.id, cx);
-                self.set_ide_connection(request.conn, client, directory, cx);
+                self.set_ide_connection(request.conn, client, directory, window, cx);
             }
             Ok(SshOutcome::Sftp(side, client, home, directory)) => {
                 self.record_connection_time(&request.conn.id, cx);
@@ -1849,6 +2056,9 @@ impl KunTerminalApp {
                 }
             }
             Err(err) => {
+                if request.operation == SshOperation::IdeFiles {
+                    self.ide.pending_open = None;
+                }
                 let detail = err.to_string();
                 let message = match request.operation {
                     SshOperation::Sftp(side) => Message::EndpointFailure {

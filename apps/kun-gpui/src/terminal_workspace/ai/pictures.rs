@@ -60,7 +60,7 @@ impl Render for Picture {
 }
 
 // Decode one frame off the UI thread, bounded independently of the encoded file size.
-pub(super) fn decode(bytes: &[u8], edge: u32) -> Option<Arc<RenderImage>> {
+pub(crate) fn decode(bytes: &[u8], edge: u32) -> Option<Arc<RenderImage>> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;

@@ -12,6 +12,12 @@ English · [简体中文](../06-roadmap.md)
 - [x] AI multi-provider model selection, local CLI discovery, and code operations.
 - [x] FTP / SFTP quick folders and recent access.
 - [x] Ed25519-signed in-app updates and macOS / Windows / Linux release pipeline.
+- [x] Split layout presets (two columns, two rows, main + two, 2×2 grid) and same-host split directory inheritance via OSC 7.
+- [x] Named workspace snapshots: save the active tab's split layout, ratios, and pane titles; keep multiple snapshots, restore as a new tab, and delete; keep automatic `layout.json` restore and fall back to a local terminal with a notice when a connection config is missing.
+- [x] Pane zoom: zoom the current pane via shortcut or menu, and restore the original split ratios and focus on repeat.
+- [x] Cross-window pane moves: move a pane to a new window or into another window's split via menu, keeping its session and scroll position.
+- [x] Connection import / export: KunTerminal export JSON, OpenSSH config, Xshell `.xsh` files or directories, and Termius JSON; imported connections are deduplicated and keep groups and jump-host links, while passwords and key passphrases are never exported or imported.
+- [x] Shell integration enhancements: echo-only sessions reconstruct multi-line continuation commands and handle in-line cursor editing (backspace, left/right movement, insert/delete, line erase); Cmd/Ctrl-click a `path:line[:column]` or recognized path in an SSH terminal to open and locate it in Cloud IDE (relative paths resolve via OSC 7 cwd and remote home).
 
 ## Planned
 
@@ -34,17 +40,16 @@ English · [简体中文](../06-roadmap.md)
 - [ ] Support iTerm2 Inline Images display.
 - [ ] Images scroll with output and keep their position after pane resize; corrupted or oversized images show a placeholder without affecting subsequent text.
 
-### Named Workspaces and Layout Snapshots
+### Workspace Snapshot Enhancements
 
-- [ ] Save the current window, tabs, split ratios, and focus as a named snapshot while keeping automatic `layout.json` restore.
-- [ ] Support multiple saved workspaces with rename, update, delete, and quick switching.
-- [ ] On restore, prefer re-attaching sessions still running; mark panes whose connection config is missing while restoring the rest normally.
+- [ ] Save all tabs in the window, split ratios, and the focused pane (currently only the active tab is saved and focus returns to the first pane).
+- [ ] Rename and update existing snapshots (currently only create, restore, and delete are supported).
+- [ ] Prefer re-attaching sessions still running on restore; mark panes with missing connection configs individually while restoring the rest (currently they all fall back to local terminals with a shared notice).
 
-### Cross-Window Drag and Drop and Pane Zoom
+### Cross-Window Drag and Drop
 
-- [ ] Drag a whole tab to another window, preserving its session, split layout, and scroll position.
-- [ ] Drag a single pane to another window with drop preview; canceling keeps the original layout.
-- [ ] Zoom the current pane via shortcut or menu, and restore split ratios and focus on repeat.
+- [ ] Drag a whole tab to another window, preserving its session, split layout, and scroll position (multi-pane tabs can currently move only the focused pane via the menu).
+- [ ] Drag a single pane to another window with drop preview; canceling keeps the original layout (currently only menu moves to a new window or another window's split are supported).
 
 ### Output Marks
 
@@ -57,7 +62,9 @@ English · [简体中文](../06-roadmap.md)
 - [ ] Record output timing and terminal size changes; export `.cast` files playable by asciinema, verifying Chinese, colors, and window resizing.
 - [ ] Keyboard input is not recorded by default; warn to check output for sensitive information before export; recordings can be linked to audit records or AI reports.
 
-### Shell Integration Enhancements
+## Pending Fixes
 
-- [ ] Handle multi-line input and complex cursor editing more completely in echo-only terminal scenarios.
-- [ ] Click an error location to jump to the corresponding output line, and open recognized file paths and line numbers in the editor.
+- [x] Skin switcher background does not follow the theme: the skin toggle button at the bottom of the left navigation bar keeps a light gray rounded background after switching to a dark skin, clashing with the sidebar / theme colors; render it with the active skin's semantic colors, including hover and selected states.
+- [x] Cloud IDE file tree context menu lacks "New Folder" and "New File": it currently offers only Copy Path, Rename, and Delete; support creating folders / files in directories and at the root, respecting the file tree's identity switching and remote write flow.
+- [x] Refactor context menus and add selection-to-AI actions: terminal and editor selection menus should offer "Send to AI Assistant" and similar actions while keeping Copy / Paste / Select All; Markdown rendered preview should also support selecting a region to copy or send to the AI assistant.
+- [x] Markdown rendering is incomplete with excessive left / right whitespace: code blocks and directory trees are not laid out as Markdown (line breaks and indentation collapse into plain text), and large blank margins remain on both sides; complete the rendering and narrow the side padding so content uses the available width.

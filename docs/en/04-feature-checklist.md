@@ -15,6 +15,8 @@ The items below reflect capabilities already implemented in the workspace.
 - [x] Background tab new-output dot, disconnected hollow dot. [Output alerts](../../apps/kun-gpui/src/terminal_view/output.rs)
 - [x] Exit reason classification: idle logout, network interruption, heartbeat timeout, normal exit, non-zero exit code, signal termination, and unknown. [Exit classification](../../crates/kun-terminal/src/exit.rs)
 - [x] Bash / Zsh directory tracking (OSC 7) and command blocks (OSC 133 / 633), enabled per session without modifying remote startup files. [Shell integration](../../apps/kun-gpui/src/terminal_view/history.rs)
+- [x] Echo-only fallback: reconstruct multi-line continuation commands and handle in-line cursor editing (backspace, left/right movement, insert/delete, line erase). [Shell integration](../../apps/kun-gpui/src/terminal_view/history.rs)
+- [x] Cmd/Ctrl-click a recognized file path and line (`path:line[:column]`) in an SSH terminal to open and locate it in Cloud IDE. [Path links](../../crates/kun-terminal/src/engine.rs)
 
 ## SSH and Connection Management
 
@@ -26,6 +28,7 @@ The items below reflect capabilities already implemented in the workspace.
 - [x] SSH auto-reconnect on disconnect: global switch and per-connection override, retry count and backoff interval, countdown, retry now / cancel, preserve panes and output. [Reconnect policy](../../apps/kun-gpui/src/terminal_workspace/reconnect.rs)
 - [x] Quick connect: search by name, host, IP, user, group, pinyin initials, and full pinyin; filter recent / favorites; keyboard navigation. [Quick connect](../../apps/kun-gpui/src/app/quick_open.rs)
 - [x] Connection manager: groups, drag organization, multi-select bulk actions, favorite / pin / production tag, undo move, sorting, column settings, copy address / SSH command, connection test, and OS detection. [Connection manager](../../apps/kun-gpui/src/app/connections.rs)
+- [x] Connection import / export: KunTerminal JSON, OpenSSH config, Xshell `.xsh` files or directories, Termius JSON; imports are deduplicated and keep groups and jump-host links, and passwords or key passphrases are never exported or imported. [Config migration](../../crates/kun-core/src/config/transfer.rs)
 - [x] Each filter and group saves its sort order across windows. Sort by recent connections or restore the current list’s defaults. [Connection sorting](../../apps/kun-gpui/src/views/connections/columns.rs)
 - [x] Status bar: copy host, jump to SFTP, forward count, round-trip latency, current user and directory. [Status bar](../../apps/kun-gpui/src/terminal_workspace/status.rs)
 
@@ -53,6 +56,7 @@ The items below reflect capabilities already implemented in the workspace.
 - [x] File tree, multi-tab editor, and embedded SSH terminal; collapsible with adjustable dividers. [IDE view](../../apps/kun-gpui/src/views/ide.rs)
 - [x] Remote file tree management, open / edit / save text files, check for remote changes on save. [IDE actions](../../apps/kun-gpui/src/app/ide.rs)
 - [x] Syntax highlighting: Rust, Go, JS / TS, Python, Shell, JSON, YAML, TOML, HTML, CSS, SQL, Markdown, C / C++, Java. [Language mapping](../../apps/kun-gpui/src/app/ide.rs)
+- [x] Rendered Markdown preview with source toggle; read-only preview for images (PNG / JPEG / GIF / WebP / BMP / TIFF / ICO). [IDE view](../../apps/kun-gpui/src/views/ide.rs)
 - [x] Choose saved `sudo`, direct or two-step `su`, temporary `sudo`, or the login user in the file tree. [Account switching](../../apps/kun-gpui/src/app/ide/identity.rs) · [SFTP channel](../../crates/kun-core/src/sftp/switch.rs)
 - [x] Apply host aliases and login commands in the embedded terminal and sync the file tree’s saved action and directory. [Terminal actions](../../apps/kun-gpui/src/app/ide.rs)
 - [x] Resize and collapse the AI panel, retain its layout, and share chats and tool approvals with Terminal by connection. [Copilot](../../apps/kun-gpui/src/terminal_workspace/ai/host.rs)

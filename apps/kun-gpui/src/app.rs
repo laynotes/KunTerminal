@@ -645,10 +645,8 @@ impl KunTerminalApp {
             .find(|w| w.window_id() == self.window_id)
         {
             let _ = handle.update(cx, |_, window, cx| {
-                window.push_notification(
-                    crate::views::controls::error_notification(message, cx),
-                    cx,
-                );
+                window
+                    .push_notification(crate::views::controls::error_notification(message, cx), cx);
             });
         }
     }
@@ -1012,7 +1010,10 @@ impl KunTerminalApp {
             )
             .child(self.quick_open_button(theme, window, cx))
             .child(div().h(px(4.0)))
-            .child(
+            .child({
+                // Blend with text color so hover darkens light sidebars and
+                // lightens dark ones without flashing a bright card.
+                let hover_bg = theme.sidebar.blend(theme.text.opacity(0.08));
                 toolbar_icon(
                     icon_button(
                         "sidebar-theme-toggle-btn",
@@ -1026,8 +1027,11 @@ impl KunTerminalApp {
                         }),
                     ),
                     theme,
-                    theme.warning_text(),
+                    theme.text,
                 )
+                .tint(hover_bg, theme.text)
+                .bg(theme.sidebar)
+                .text_color(theme.secondary_text())
                 .with_size(px(24.0))
                 .w(px(40.0))
                 .h(px(40.0))
@@ -1040,8 +1044,8 @@ impl KunTerminalApp {
                         ThemeMode::Light => AppearanceMode::Dark,
                     };
                     this.set_appearance_mode(next, window, cx);
-                })),
-            )
+                }))
+            })
     }
 }
 
@@ -1418,6 +1422,7 @@ impl Render for KunTerminalApp {
                 self.current_tab == MainTab::Sftp
                     && self.connection_ui.editor.is_none()
                     && self.connection_ui.group_editor.is_none()
+                    && self.connection_ui.transfer.is_none()
                     && self.connection_ui.confirmation.is_none(),
                 |el| el.children(render_transfer_conflict(&self.sftp, &theme, cx)),
             )

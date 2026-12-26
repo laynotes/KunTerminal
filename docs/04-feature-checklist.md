@@ -15,6 +15,8 @@
 - [x] 后台标签新输出圆点、断开状态空心圆点。 [输出提醒](../apps/kun-gpui/src/terminal_view/output.rs)
 - [x] 退出原因分类：空闲注销、网络中断、心跳超时、正常退出、非零退出码、信号终止与未知。 [退出分类](../crates/kun-terminal/src/exit.rs)
 - [x] Bash / Zsh 目录联动（OSC 7）与命令分块（OSC 133 / 633），会话内启用，不修改远端启动文件。 [Shell 集成](../apps/kun-gpui/src/terminal_view/history.rs)
+- [x] 仅回显回退：重建续行多行命令并处理行内光标编辑（退格、左右移动、插入 / 删除、清行）。 [Shell 集成](../apps/kun-gpui/src/terminal_view/history.rs)
+- [x] SSH 终端内 Cmd/Ctrl 点击可识别的文件路径与行号（`path:line[:column]`），在 Cloud IDE 打开并定位。 [路径跳转](../crates/kun-terminal/src/engine.rs)
 
 ## SSH 与连接管理
 
@@ -26,6 +28,7 @@
 - [x] SSH 断线自动重连：全局开关与按连接覆盖、重试次数与退避间隔、倒计时、立即重试 / 取消、保留窗格与输出。 [重连策略](../apps/kun-gpui/src/terminal_workspace/reconnect.rs)
 - [x] 快速连接：按名称、主机、IP、用户、分组、拼音首字母与全拼搜索，筛选最近 / 收藏，键盘操作。 [快速连接](../apps/kun-gpui/src/app/quick_open.rs)
 - [x] 连接管理：分组、拖拽整理、多选批量操作、收藏 / 置顶 / 生产标记、撤销移动、排序、列设置、复制地址 / SSH 命令、连接测试与系统探测。 [连接管理](../apps/kun-gpui/src/app/connections.rs)
+- [x] 连接配置导入 / 导出：KunTerminal JSON、OpenSSH config、Xshell `.xsh` 文件或目录、Termius JSON；导入时去重并保留分组与跳板关系，不导出或导入密码与私钥口令。 [配置迁移](../crates/kun-core/src/config/transfer.rs)
 - [x] 各筛选视图和分组独立保存排序，支持按最近连接排序、恢复当前列表默认顺序及多窗口同步。[连接排序](../apps/kun-gpui/src/views/connections/columns.rs)
 - [x] 状态栏：主机复制、SFTP 跳转、转发数量、往返延迟、当前用户与目录。 [状态栏](../apps/kun-gpui/src/terminal_workspace/status.rs)
 
@@ -53,6 +56,7 @@
 - [x] 文件树、多标签编辑器与内嵌 SSH 终端布局，可收起与调整分割线。 [IDE 视图](../apps/kun-gpui/src/views/ide.rs)
 - [x] 远端文件树管理、文本文件打开 / 编辑 / 保存、保存时检查远端变化。 [IDE 操作](../apps/kun-gpui/src/app/ide.rs)
 - [x] 语法高亮：Rust、Go、JS / TS、Python、Shell、JSON、YAML、TOML、HTML、CSS、SQL、Markdown、C / C++、Java。 [语言映射](../apps/kun-gpui/src/app/ide.rs)
+- [x] Markdown 渲染预览与源码切换；图片文件（PNG / JPEG / GIF / WebP / BMP / TIFF / ICO）只读预览。 [IDE 视图](../apps/kun-gpui/src/views/ide.rs)
 - [x] 文件树支持已保存的 `sudo`、直接和两跳 `su`、临时 `sudo` 与切回登录用户。 [身份切换](../apps/kun-gpui/src/app/ide/identity.rs) · [SFTP 通道](../crates/kun-core/src/sftp/switch.rs)
 - [x] 内嵌终端复用主机别名和登录命令，可同步文件树的已保存身份和当前目录。 [终端操作](../apps/kun-gpui/src/app/ide.rs)
 - [x] 右侧 AI 助手可收起、拖动调宽并记住布局，与终端按连接共享对话和工具审批。 [Copilot](../apps/kun-gpui/src/terminal_workspace/ai/host.rs)

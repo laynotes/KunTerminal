@@ -13,7 +13,7 @@ mod host;
 mod ide;
 mod model;
 mod model_picker;
-mod pictures;
+pub(crate) mod pictures;
 mod plan_card;
 mod policy;
 mod queue;
@@ -123,7 +123,9 @@ impl Copilot {
     }
 
     pub(super) fn is_active_turn_running(&self) -> bool {
-        self.rollback_job.as_ref().is_some_and(|job| job.scope == self.active_scope)
+        self.rollback_job
+            .as_ref()
+            .is_some_and(|job| job.scope == self.active_scope)
             || self.executions.contains_key(&self.active_scope)
             || self
                 .turns
@@ -357,7 +359,9 @@ impl AiPanel {
         self.bind_host(host, window, cx);
         self.copilot.attached_snippet = Some(event.text.clone());
         // An explicit selection replaces the live @selection reference.
-        self.copilot.context_chips.retain(|chip| chip.kind != model::ContextChipKind::TerminalSelection);
+        self.copilot
+            .context_chips
+            .retain(|chip| chip.kind != model::ContextChipKind::TerminalSelection);
         self.copilot.sub_drawer = None;
         self.copilot.autocomplete = None;
         self.copilot.autocomplete_index = 0;
@@ -425,19 +429,17 @@ impl AiPanel {
                 .find(|v| v["connectionId"].as_str() == Some(id))
                 .cloned()
         });
-        let default_switch = switches
-            .first()
-            .map(|s| s.strategy_display.clone());
+        let default_switch = switches.first().map(|s| s.strategy_display.clone());
 
         let sub_drawer_el = match state.sub_drawer {
             Some(SubDrawer::Memory) => {
                 let notes = host_memory
                     .as_ref()
                     .and_then(|m| m["facts"]["notes"].as_str())
-                    .unwrap_or(tr("暂无主机记忆，可在 AI 设置 → 主机记忆中自动采集或添加。"));
-                let os = host_memory
-                    .as_ref()
-                    .and_then(|m| m["facts"]["os"].as_str());
+                    .unwrap_or(tr(
+                        "暂无主机记忆，可在 AI 设置 → 主机记忆中自动采集或添加。",
+                    ));
+                let os = host_memory.as_ref().and_then(|m| m["facts"]["os"].as_str());
                 let app = self.app.clone();
                 Some(
                     div()
@@ -789,9 +791,7 @@ mod markdown_tests {
     #[test]
     fn normalizes_cjk_punctuation_bold_boundaries_without_touching_code() {
         assert_eq!(
-            normalize_cjk_emphasis(
-                "**关联的完整性服务（`dbencry`）**上一轮检查也正常："
-            ),
+            normalize_cjk_emphasis("**关联的完整性服务（`dbencry`）**上一轮检查也正常："),
             "**关联的完整性服务（`dbencry`）** 上一轮检查也正常："
         );
         assert_eq!(

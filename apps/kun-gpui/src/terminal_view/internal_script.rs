@@ -109,7 +109,9 @@ mod tests {
         let cleared = powershell_setup(raw, true, 120, 20);
         assert!(cleared.starts_with("Clear-Host; "));
         assert!(cleared.ends_with(PS_DONE_SUFFIX));
-        assert!(cleared.contains("[Console]::Write(\"$([char]27)]777;KunAliasExists;ll$([char]7)\")"));
+        assert!(
+            cleared.contains("[Console]::Write(\"$([char]27)]777;KunAliasExists;ll$([char]7)\")")
+        );
         assert!(!cleared.contains("Write-Output '__KUN_ALIAS_EXISTS__"));
 
         let erased = powershell_setup(raw, false, 80, 20);
@@ -121,7 +123,10 @@ mod tests {
             "{erased}"
         );
         assert!(erased.ends_with(PS_DONE_SUFFIX));
-        assert_eq!(cmd_setup("doskey ll=dir $*", true), "cls & doskey ll=dir $*");
+        assert_eq!(
+            cmd_setup("doskey ll=dir $*", true),
+            "cls & doskey ll=dir $*"
+        );
         assert_eq!(cmd_setup("doskey ll=dir $*", false), "doskey ll=dir $*");
     }
 }

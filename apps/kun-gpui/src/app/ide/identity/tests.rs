@@ -97,9 +97,13 @@ fn discard_confirmation_does_not_cover_edits_made_while_connecting(cx: &mut Test
         ide.documents.push(IdeDocument {
             path: RemotePath::from("/note"),
             name: "note".into(),
-            editor: editor.clone(),
+            kind: IdeDocumentKind::Text,
+            editor: Some(editor.clone()),
             saved: "saved".into(),
             saving: false,
+            preview: false,
+            image: None,
+            preview_text: None,
         });
         let confirmed = ide.dirty_files(cx);
         assert_eq!(confirmed.len(), 1);

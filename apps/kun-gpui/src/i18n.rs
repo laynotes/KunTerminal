@@ -116,9 +116,7 @@ pub fn tr(label: &str) -> &str {
         "主题、语言、传输与会话服务" => {
             "Theme, language, transfers and session service"
         }
-        "主题、语言、动效与会话服务" => {
-            "Theme, language, motion and session service"
-        }
+        "主题、语言、动效与会话服务" => "Theme, language, motion and session service",
         "语言与通用" => "Language & general",
         "SFTP 最大并行传输数" => "Max SFTP parallel transfers",
         "同时执行的 SFTP 上传或下载任务上限，修改后即时生效。" => {
@@ -327,6 +325,13 @@ pub fn tr(label: &str) -> &str {
         "字体预览" => "Font preview",
         "恢复 14px" => "Reset to 14 px",
         "保存" => "Save",
+        "保存中" => "Saving",
+        "预览" => "Preview",
+        "查看源码" => "View source",
+        "无法显示该图片，仅支持 PNG、JPEG、GIF、WebP、BMP、TIFF 或 ICO。" => {
+            "Cannot display this image. Supported: PNG, JPEG, GIF, WebP, BMP, TIFF or ICO."
+        }
+        "无法显示该图片。" => "Cannot display this image.",
         "取消" => "Cancel",
         "确定" => "OK",
         "请输入整数。" => "Enter a whole number.",
@@ -353,6 +358,11 @@ pub fn tr(label: &str) -> &str {
         "删除" => "Delete",
         "重命名" => "Rename",
         "新建目录" => "New folder",
+        "新建文件" => "New file",
+        "全选" => "Select All",
+        "AI助手" => "AI Assistant",
+        "剪切" => "Cut",
+        "粘贴" => "Paste",
         "确认删除" => "Confirm deletion",
         "文件或目录名" => "File or folder name",
         "显示隐藏文件" => "Show hidden files",
@@ -590,25 +600,41 @@ pub fn tr(label: &str) -> &str {
         "正在统计选中的文件和目录…" => "Counting selected files and folders…",
         "删除预览未完成。" => "The deletion preview is unavailable.",
         "崩溃连接、AI 运维与 MCP 调用日志" => "Crashes, AI ops and MCP call logs",
-        "本地记录崩溃与连接事件，以及分开落盘的 AI 运维日志（logs/ai/）与 MCP 调用日志（logs/mcp/）。" => "Local crash & connection events, plus separately stored AI ops (logs/ai/) and MCP call logs (logs/mcp/).",
+        "本地记录崩溃与连接事件，以及分开落盘的 AI 运维日志（logs/ai/）与 MCP 调用日志（logs/mcp/）。" => {
+            "Local crash & connection events, plus separately stored AI ops (logs/ai/) and MCP call logs (logs/mcp/)."
+        }
         "崩溃与连接" => "Crashes & connections",
         "AI 运维日志" => "AI ops logs",
         "MCP 调用日志" => "MCP call logs",
         "保留策略" => "Retention",
         "日志保留策略" => "Log retention policy",
-        "独立存储，策略对 AI 与 MCP 日志分别生效" => "Stored separately; policy applies independently to AI and MCP logs",
-        "保留脱敏后的命令与输出预览；链路 ID 映射对话任务 ID。" => "Keeps redacted commands and output previews; Trace ID maps to task ID.",
-        "仅记录工具与调用摘要，不含输出正文；链路 ID 映射客户端会话 ID。" => "Records tool and summary only (no output body); Trace ID maps to session ID.",
+        "独立存储，策略对 AI 与 MCP 日志分别生效" => {
+            "Stored separately; policy applies independently to AI and MCP logs"
+        }
+        "保留脱敏后的命令与输出预览；链路 ID 映射对话任务 ID。" => {
+            "Keeps redacted commands and output previews; Trace ID maps to task ID."
+        }
+        "仅记录工具与调用摘要，不含输出正文；链路 ID 映射客户端会话 ID。" => {
+            "Records tool and summary only (no output body); Trace ID maps to session ID."
+        }
         "保留时长" => "Retention days",
         "天" => "days",
         "单文件大小上限" => "Max file size",
-        "将分别清理 logs/ai/ 与 logs/mcp/ 中超出保留天数的文件；各自单文件超过上限时自动滚动新建文件。" => "Prunes expired files separately from logs/ai/ and logs/mcp/; rotates into a new file when either exceeds the limit.",
+        "将分别清理 logs/ai/ 与 logs/mcp/ 中超出保留天数的文件；各自单文件超过上限时自动滚动新建文件。" => {
+            "Prunes expired files separately from logs/ai/ and logs/mcp/; rotates into a new file when either exceeds the limit."
+        }
         "保存策略" => "Save policy",
         "恢复默认" => "Reset defaults",
         "保留策略已保存" => "Retention policy saved",
-        "保留时长必须是 1 到 3650 之间的整数。" => "Retention days must be an integer between 1 and 3650.",
-        "单文件大小上限必须是 1 到 1024 MB 之间的整数。" => "Max file size must be an integer between 1 and 1024 MB.",
-        "保存保留策略失败，请检查配置目录权限。" => "Failed to save retention policy. Check config directory permissions.",
+        "保留时长必须是 1 到 3650 之间的整数。" => {
+            "Retention days must be an integer between 1 and 3650."
+        }
+        "单文件大小上限必须是 1 到 1024 MB 之间的整数。" => {
+            "Max file size must be an integer between 1 and 1024 MB."
+        }
+        "保存保留策略失败，请检查配置目录权限。" => {
+            "Failed to save retention policy. Check config directory permissions."
+        }
         "全部主机" => "All hosts",
         "存储：" => "Storage: ",
         "清除筛选" => "Clear filters",
@@ -618,13 +644,23 @@ pub fn tr(label: &str) -> &str {
         "MCP 内部对应会话 ID" => "Maps internally to MCP session ID",
         "调用工具 / 摘要" => "Tool / Summary",
         "暂无调用记录" => "No call logs yet",
-        "AI 运维执行的工具与命令会写入 logs/ai/。" => "Tools and commands run by AI ops are saved to logs/ai/.",
-        "外部 MCP 客户端调用会写入 logs/mcp/。" => "Calls from external MCP clients are saved to logs/mcp/.",
+        "AI 运维执行的工具与命令会写入 logs/ai/。" => {
+            "Tools and commands run by AI ops are saved to logs/ai/."
+        }
+        "外部 MCP 客户端调用会写入 logs/mcp/。" => {
+            "Calls from external MCP clients are saved to logs/mcp/."
+        }
         "未找到匹配的日志" => "No matching logs",
         "试试其他关键词或主机" => "Try another keyword or host",
-        "搜索链路 ID (任务)、命令、主机或模型" => "Search Trace ID (task), command, host or model",
-        "搜索链路 ID (会话)、工具、主机或摘要" => "Search Trace ID (session), tool, host or summary",
-        "搜索链路 ID (会话)、客户端、工具、主机或摘要" => "Search Trace ID (session), client, tool, host or summary",
+        "搜索链路 ID (任务)、命令、主机或模型" => {
+            "Search Trace ID (task), command, host or model"
+        }
+        "搜索链路 ID (会话)、工具、主机或摘要" => {
+            "Search Trace ID (session), tool, host or summary"
+        }
+        "搜索链路 ID (会话)、客户端、工具、主机或摘要" => {
+            "Search Trace ID (session), client, tool, host or summary"
+        }
         "内部映射：任务 ID" => "Maps to: Task ID",
         "内部映射：会话 ID" => "Maps to: Session ID",
         "AI 运维" => "AI ops",
@@ -652,12 +688,36 @@ pub fn tr(label: &str) -> &str {
         "调用摘要" => "Call summary",
         "查看同链路" => "View trace",
         "查看链路时间线" => "View timeline",
-        "历史日志未记录链路 ID（无法自动关联时间线）" => "Legacy log without Trace ID (cannot link timeline)",
+        "历史日志未记录链路 ID（无法自动关联时间线）" => {
+            "Legacy log without Trace ID (cannot link timeline)"
+        }
         "超时" => "Timed out",
         "已拒绝" => "Denied",
         "匹配" => "Matched",
         "共" => "Total",
         "处理中…" => "Working…",
+        "导入 / 导出" => "Import / export",
+        "导入 / 导出连接" => "Import / export connections",
+        "导入连接" => "Import connections",
+        "导出连接" => "Export connections",
+        "导入" => "Import",
+        "导出" => "Export",
+        "文件或目录路径，例如 ~/.ssh/config" => {
+            "File or directory path, e.g. ~/.ssh/config"
+        }
+        "导出文件路径" => "Export file path",
+        "可填写文件，或填写包含 .xsh 会话文件的目录。" => {
+            "Enter a file, or a directory containing .xsh session files."
+        }
+        "支持 KunTerminal 导出 JSON、OpenSSH config、Xshell .xsh 文件或目录、Termius 导出 JSON。密码和私钥口令不会导出或导入。" => {
+            "Supports KunTerminal export JSON, OpenSSH config, Xshell .xsh files or directories, and Termius export JSON. Passwords and key passphrases are not exported or imported."
+        }
+        "导出仅包含连接配置、分组与跳板关系，不包含密码、私钥口令和本机状态。" => {
+            "Exports connection settings, groups, and jump host links only — not passwords, key passphrases, or local state."
+        }
+        "请填写导入路径。" => "Enter an import path.",
+        "请填写导出文件路径。" => "Enter an export file path.",
+        "无法定位文件路径。" => "Could not resolve the file path.",
         _ => ai::translate(label)
             .or_else(|| ai_context::translate(label))
             .or_else(|| files::translate(label))

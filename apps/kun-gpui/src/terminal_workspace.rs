@@ -530,6 +530,45 @@ impl TerminalWorkspace {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &pane,
+            window,
+            |ws, source, event: &crate::terminal_view::OpenTerminalPath, window, cx| {
+                let view = source.read(cx);
+                let Some(connection_id) = view.connection_id.clone() else {
+                    return;
+                };
+                let pane_id = view.pane_id.clone();
+                let cwd = view
+                    .reported_directory()
+                    .and_then(|path| path.to_str().ok().map(str::to_owned));
+                let session = ws.recovery.session(&pane_id).cloned();
+                let path = event.path.clone();
+                let line = event.line;
+                let column = event.column;
+                let app = ws.app.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = app.update(cx, |app, cx| {
+                        let Some(conn) = app.saved_ssh_connection(&connection_id).filter(|conn| {
+                            session
+                                .as_ref()
+                                .is_none_or(|session| files::same_server(session, conn))
+                        }) else {
+                            window.push_notification(
+                                warning_notification(
+                                    crate::i18n::tr("SSH 连接配置已移除或目标已更改，请重新连接。"),
+                                    cx,
+                                ),
+                                cx,
+                            );
+                            return;
+                        };
+                        app.open_terminal_path(conn, path, cwd, line, column, window, cx);
+                    });
+                });
+            },
+        )
+        .detach();
         self.panes.insert(id, pane);
     }
 
@@ -1370,9 +1409,11 @@ impl TerminalWorkspace {
                                     false,
                                     theme,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.equalize_active_splits(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.equalize_active_splits(cx);
+                                    },
+                                )),
                             )
                         })
                         .child(self.render_layout_popover(theme, window, cx))
@@ -1435,42 +1476,43 @@ impl Render for TerminalWorkspace {
             .and_then(|id| self.tabs.iter().find(|t| t.id == id));
 
         let available = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
-        let content = match active_tab {
-            Some(tab) => {
-                let tab_pane_ids = tab.layout.pane_ids();
-                let multi_pane = tab_pane_ids.len() > 1;
-                let mut title_map = HashMap::new();
-                self.pane_title_map(&tab.layout, &mut title_map);
-                let zoomed_node = self
-                    .active_zoomed_pane()
-                    .filter(|_| multi_pane)
-                    .and_then(|z| splits::find_pane_node(&tab.layout, z));
-                if let Some(node) = zoomed_node {
-                    self.render_layout_node(
-                        node,
-                        &tab.focused_pane_id,
-                        true,
-                        true,
-                        &tab_pane_ids,
-                        &title_map,
-                        &theme,
-                        window,
-                        cx,
-                    )
-                } else {
-                    self.render_layout_node(
-                        &tab.layout,
-                        &tab.focused_pane_id,
-                        multi_pane,
-                        false,
-                        &tab_pane_ids,
-                        &title_map,
-                        &theme,
-                        window,
-                        cx,
-                    )
+        let content =
+            match active_tab {
+                Some(tab) => {
+                    let tab_pane_ids = tab.layout.pane_ids();
+                    let multi_pane = tab_pane_ids.len() > 1;
+                    let mut title_map = HashMap::new();
+                    self.pane_title_map(&tab.layout, &mut title_map);
+                    let zoomed_node = self
+                        .active_zoomed_pane()
+                        .filter(|_| multi_pane)
+                        .and_then(|z| splits::find_pane_node(&tab.layout, z));
+                    if let Some(node) = zoomed_node {
+                        self.render_layout_node(
+                            node,
+                            &tab.focused_pane_id,
+                            true,
+                            true,
+                            &tab_pane_ids,
+                            &title_map,
+                            &theme,
+                            window,
+                            cx,
+                        )
+                    } else {
+                        self.render_layout_node(
+                            &tab.layout,
+                            &tab.focused_pane_id,
+                            multi_pane,
+                            false,
+                            &tab_pane_ids,
+                            &title_map,
+                            &theme,
+                            window,
+                            cx,
+                        )
+                    }
                 }
-            }
                 None => div()
                     .flex_1()
                     .flex()

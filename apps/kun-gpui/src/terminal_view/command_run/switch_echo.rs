@@ -229,10 +229,26 @@ mod tests {
     #[test]
     fn direct_root_and_sudo_scripts_compact_to_accurate_summaries() {
         for (plan, has_password, expected) in [
-            (SwitchPlan::new(SwitchStrategy::DirectSu, "root"), true, "su - root"),
-            (SwitchPlan::new(SwitchStrategy::DirectSu, "deploy"), true, "su - deploy"),
-            (SwitchPlan::new(SwitchStrategy::Sudo, "root"), false, "sudo -i"),
-            (SwitchPlan::new(SwitchStrategy::Sudo, "deploy"), true, "sudo -iu deploy"),
+            (
+                SwitchPlan::new(SwitchStrategy::DirectSu, "root"),
+                true,
+                "su - root",
+            ),
+            (
+                SwitchPlan::new(SwitchStrategy::DirectSu, "deploy"),
+                true,
+                "su - deploy",
+            ),
+            (
+                SwitchPlan::new(SwitchStrategy::Sudo, "root"),
+                false,
+                "sudo -i",
+            ),
+            (
+                SwitchPlan::new(SwitchStrategy::Sudo, "deploy"),
+                true,
+                "sudo -iu deploy",
+            ),
         ] {
             let (script, mut switch) = Handshake::new(plan, has_password);
             let live = switch

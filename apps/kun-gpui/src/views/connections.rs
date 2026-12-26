@@ -310,6 +310,57 @@ fn build_group_sidebar_items(
     items
 }
 
+pub(crate) struct ConnectionTransfer {
+    pub import_path: Entity<InputState>,
+    pub export_path: Entity<InputState>,
+    pub message: Option<Feedback>,
+}
+
+impl ConnectionTransfer {
+    pub fn new(window: &mut Window, cx: &mut Context<KunTerminalApp>) -> Self {
+        let import_path = cx.new(|cx| InputState::new(window, cx));
+        crate::i18n::placeholder(
+            &import_path,
+            "文件或目录路径，例如 ~/.ssh/config",
+            window,
+            cx,
+        );
+        let export_path = cx
+            .new(|cx| InputState::new(window, cx).default_value("~/KunTerminal-connections.json"));
+        crate::i18n::placeholder(&export_path, "导出文件路径", window, cx);
+        cx.subscribe_in(
+            &import_path,
+            window,
+            |app, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    app.handle_connection_action(ConnectionAction::ImportConnections, window, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &export_path,
+            window,
+            |app, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    app.handle_connection_action(ConnectionAction::ExportConnections, window, cx);
+                }
+            },
+        )
+        .detach();
+        Self {
+            import_path,
+            export_path,
+            message: None,
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.import_path.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+}
+
 pub(crate) struct GroupEditor {
     pub color: Option<crate::persistence::TabColor>,
     pub renaming: Option<String>,
@@ -947,6 +998,14 @@ pub(crate) fn render_connections_view(
                         )
                         .child(state.columns.order_menu(&state.filter, theme, cx))
                         .child(state.columns.menu(&state.filter, cx))
+                        .child(
+                            dispatch_button(
+                                compact_button("connection-transfer", tr("导入 / 导出")),
+                                ConnectionAction::OpenTransfer,
+                                cx,
+                            )
+                            .disabled(busy),
+                        )
                         .child(
                             dispatch_button(
                                 compact_button("connection-add", tr("新建连接"))
@@ -2691,7 +2750,13 @@ pub(crate) fn render_connection_modal(
             )
         }
         None => {
-            if let Some(group_editor) = &state.group_editor {
+            if let Some(transfer) = &state.transfer {
+                (
+                    tr("导入 / 导出连接"),
+                    connection_transfer_body(transfer, theme, cx).into_any_element(),
+                    connection_transfer_footer(cx),
+                )
+            } else if let Some(group_editor) = &state.group_editor {
                 let title = if group_editor.renaming.is_some() {
                     if crate::i18n::english() {
                         "Edit group"
@@ -2813,6 +2878,114 @@ pub(crate) fn render_connection_modal(
             )
             .map(|el| enter_backdrop(el, "connection-overlay-enter", cx)),
     )
+}
+
+fn connection_transfer_body(
+    transfer: &ConnectionTransfer,
+    theme: &KunTheme,
+    cx: &Context<KunTerminalApp>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.secondary_text())
+                .child(tr(
+                    "支持 KunTerminal 导出 JSON、OpenSSH config、Xshell .xsh 文件或目录、Termius 导出 JSON。密码和私钥口令不会导出或导入。",
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr("导入连接")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&transfer.import_path).small()),
+                        )
+                        .child(dispatch_button(
+                            compact_button("connection-import", tr("导入")).primary(),
+                            ConnectionAction::ImportConnections,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(tr("可填写文件，或填写包含 .xsh 会话文件的目录。")),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr("导出连接")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&transfer.export_path).small()),
+                        )
+                        .child(dispatch_button(
+                            compact_button("connection-export", tr("导出")).primary(),
+                            ConnectionAction::ExportConnections,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.secondary_text())
+                        .child(tr("导出仅包含连接配置、分组与跳板关系，不包含密码、私钥口令和本机状态。")),
+                ),
+        )
+        .children(render_feedback(
+            "connection-transfer-feedback-enter",
+            None,
+            transfer.message.as_ref(),
+            theme,
+            cx,
+        ))
+}
+
+fn connection_transfer_footer(cx: &mut Context<KunTerminalApp>) -> AnyElement {
+    div()
+        .flex()
+        .justify_end()
+        .child(dispatch_button(
+            compact_button("connection-transfer-close", tr("关闭")),
+            ConnectionAction::Cancel,
+            cx,
+        ))
+        .into_any_element()
 }
 
 fn group_editor_body(

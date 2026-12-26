@@ -9,9 +9,10 @@ use crate::feedback::Timed;
 use std::sync::Arc;
 
 use crate::i18n::tr;
-use gpui_kit::component::input::{EditorState, InputEvent, InputState};
+use gpui_kit::component::input::{EditorState, InputEvent, InputState, Position};
 use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, PromptLevel, ScrollHandle, Window,
+    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, PromptLevel, ScrollHandle,
+    UniformListScrollHandle, Window,
 };
 use kun_core::CoreError;
 use kun_core::ai::SwitchActionInfo;
@@ -50,6 +51,7 @@ pub(crate) enum IdeAction {
     ResizeAi(f32),
     ResizeTerminal(f32),
     Prompt(IdePromptKind),
+    TogglePreview(RemotePath),
     Apply,
     Cancel,
 }
@@ -69,17 +71,38 @@ pub(crate) struct IdeFolder {
     pub open: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdeDocumentKind {
+    Text,
+    Markdown,
+    Image,
+}
+
+enum Opened {
+    Text(String),
+    Image(Option<crate::views::ide::IdeImage>),
+}
+
 pub(crate) struct IdeDocument {
     pub path: RemotePath,
     pub name: String,
-    pub editor: Entity<EditorState>,
+    pub kind: IdeDocumentKind,
+    /// Text documents only; image previews carry no editor.
+    pub editor: Option<Entity<EditorState>>,
     saved: String,
     pub saving: bool,
+    /// Markdown documents start in rendered preview; toggle switches to source.
+    pub preview: bool,
+    pub image: Option<Arc<crate::views::ide::IdeImage>>,
+    /// Rendered preview read-only state (for selection/copy/context menu).
+    pub preview_text: Option<Entity<gpui_kit::component::text::TextViewState>>,
 }
 
 impl IdeDocument {
     pub fn dirty(&self, cx: &App) -> bool {
-        self.editor.read(cx).value().as_ref() != self.saved
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).value().as_ref() != self.saved)
     }
 }
 
@@ -102,6 +125,7 @@ pub(crate) struct IdeState {
     pub documents: Vec<IdeDocument>,
     pub active: Option<RemotePath>,
     pub tab_scroll: ScrollHandle,
+    pub tree_scroll: UniformListScrollHandle,
     pub terminal: Option<Entity<TerminalView>>,
     pub busy: bool,
     pub loading: Vec<RemotePath>,
@@ -109,9 +133,19 @@ pub(crate) struct IdeState {
     pub prompt: Option<IdePrompt>,
     pub host_search: Option<Entity<InputState>>,
     pub layout: IdeLayout,
+    home: Option<String>,
+    pub(super) pending_open: Option<PendingIdeOpen>,
     pending_directory: Option<RemotePath>,
     pending_ai_writes: Vec<RemotePath>,
     ai_refresh_observer: Option<gpui_kit::Subscription>,
+}
+
+pub(super) struct PendingIdeOpen {
+    connection_id: String,
+    path: String,
+    cwd: Option<String>,
+    line: Option<u32>,
+    column: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -236,11 +270,15 @@ impl KunTerminalApp {
                 }
             }
             IdeAction::Open(path, name) if !self.ide.busy => {
-                self.open_ide_document(path, name, window, cx)
+                self.open_ide_document(path, name, None, None, window, cx)
             }
             IdeAction::Focus(path) => {
                 if let Some(doc) = self.ide.documents.iter().find(|doc| doc.path == path) {
-                    cx.focus_view(&doc.editor, window);
+                    if !(doc.kind == IdeDocumentKind::Markdown && doc.preview)
+                        && let Some(editor) = doc.editor.as_ref()
+                    {
+                        cx.focus_view(editor, window);
+                    }
                     self.ide.active = Some(path);
                     self.ide.reveal_active_tab();
                 }
@@ -296,7 +334,9 @@ impl KunTerminalApp {
                         .iter()
                         .find(|doc| self.ide.active.as_ref() == Some(&doc.path))
                     {
-                        cx.focus_view(&doc.editor, window);
+                        if let Some(editor) = doc.editor.as_ref() {
+                            cx.focus_view(editor, window);
+                        }
                     } else {
                         window.focus(&self.root_focus, cx);
                     }
@@ -357,6 +397,18 @@ impl KunTerminalApp {
             IdeAction::Prompt(kind) if !self.ide.busy && self.ide.client.is_some() => {
                 self.ide_prompt(kind, window, cx)
             }
+            IdeAction::TogglePreview(path) => {
+                if let Some(doc) = self.ide.documents.iter_mut().find(|doc| doc.path == path) {
+                    if doc.kind == IdeDocumentKind::Markdown {
+                        doc.preview = !doc.preview;
+                        if !doc.preview {
+                            if let Some(editor) = doc.editor.as_ref() {
+                                cx.focus_view(editor, window);
+                            }
+                        }
+                    }
+                }
+            }
             IdeAction::Apply if !self.ide.busy => self.apply_ide_prompt(window, cx),
             IdeAction::Cancel if !self.ide.busy => {
                 self.dismiss_ide_prompt(window, cx);
@@ -371,8 +423,20 @@ impl KunTerminalApp {
         profile: Connection,
         client: SftpConnection,
         directory: Directory<RemotePath>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pending_open = self
+            .ide
+            .pending_open
+            .take()
+            .filter(|pending| pending.connection_id == profile.id);
+        for doc in &self.ide.documents {
+            if let Some(image) = doc.image.as_ref() {
+                cx.drop_image(image.image.clone(), Some(window));
+            }
+        }
+        let home = directory.path.to_str().ok().map(str::to_owned);
         if let Some(terminal) = self.ide.terminal.take() {
             let _ = self.backend.close_session(&terminal.read(cx).session_id);
             ConnectedProfiles::refresh(cx);
@@ -391,13 +455,108 @@ impl KunTerminalApp {
                 terminal_collapsed: true,
                 ..self.ide.layout
             },
+            home,
             ..IdeState::default()
         };
+        if let Some(pending) = pending_open {
+            match resolve_terminal_path(
+                pending.cwd.as_deref(),
+                self.ide.home.as_deref(),
+                &pending.path,
+            ) {
+                Some(path) => {
+                    let name = pending
+                        .path
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.open_ide_document(path, name, pending.line, pending.column, window, cx);
+                }
+                None => self.ide.feedback(false, "无法定位文件路径。", cx),
+            }
+        }
         cx.notify();
     }
 
     pub(crate) fn ide_terminal(&self) -> Option<Entity<TerminalView>> {
         self.ide.terminal.clone()
+    }
+
+    pub(crate) fn open_terminal_path(
+        &mut self,
+        conn: Connection,
+        path: String,
+        cwd: Option<String>,
+        line: Option<u32>,
+        column: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connection_ui.progress.is_some() || self.connection_ui.confirmation.is_some() {
+            return;
+        }
+        let pending = PendingIdeOpen {
+            connection_id: conn.id.clone(),
+            path,
+            cwd,
+            line,
+            column,
+        };
+        if self.ide.matches_host(&conn) && self.ide.client.is_some() {
+            if self.ide.busy {
+                return;
+            }
+            let Some(path) = resolve_terminal_path(
+                pending.cwd.as_deref(),
+                self.ide.home.as_deref(),
+                &pending.path,
+            ) else {
+                self.switch_tab(super::MainTab::Ide, window, cx);
+                self.ide.feedback(false, "无法定位文件路径。", cx);
+                return;
+            };
+            let name = pending
+                .path
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            self.switch_tab(super::MainTab::Ide, window, cx);
+            self.open_ide_document(path, name, pending.line, pending.column, window, cx);
+            return;
+        }
+        if self.ide.profile.is_some()
+            && !self.ide.matches_host(&conn)
+            && self.ide.documents.iter().any(|doc| doc.dirty(cx))
+        {
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                tr("切换主机？"),
+                Some(tr("切换后会关闭当前文件，未保存的修改将丢弃。")),
+                &[tr("取消"), tr("切换")],
+                cx,
+            );
+            let id = conn.id.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                if answer.await.ok() == Some(1) {
+                    let _ = this.update_in(cx, |app, window, cx| {
+                        app.switch_tab(super::MainTab::Ide, window, cx);
+                        app.begin_ide_request(&id, false, window, cx);
+                        if app.connection_ui.progress.is_some() {
+                            app.ide.pending_open = Some(pending);
+                        }
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+        self.switch_tab(super::MainTab::Ide, window, cx);
+        self.begin_ide_request(&conn.id.clone(), false, window, cx);
+        if self.connection_ui.progress.is_some() {
+            self.ide.pending_open = Some(pending);
+        }
     }
 
     pub(super) fn set_ide_terminal(
@@ -502,6 +661,32 @@ impl KunTerminalApp {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &terminal,
+            window,
+            |app, source, event: &crate::terminal_view::OpenTerminalPath, window, cx| {
+                if app.ide.terminal.as_ref() != Some(source) {
+                    return;
+                }
+                let Some(profile) = app.ide.profile.clone() else {
+                    return;
+                };
+                let cwd = source
+                    .read(cx)
+                    .reported_directory()
+                    .and_then(|path| path.to_str().ok().map(str::to_owned));
+                app.open_terminal_path(
+                    profile,
+                    event.path.clone(),
+                    cwd,
+                    event.line,
+                    event.column,
+                    window,
+                    cx,
+                );
+            },
+        )
+        .detach();
         self.ide.terminal = Some(terminal);
         self.ide.layout.terminal_collapsed = false;
         cx.notify();
@@ -575,10 +760,38 @@ impl KunTerminalApp {
         &mut self,
         path: RemotePath,
         name: String,
+        line: Option<u32>,
+        column: Option<u32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.ide.documents.iter().any(|doc| doc.path == path) {
+        let existing = self
+            .ide
+            .documents
+            .iter()
+            .find(|doc| doc.path == path)
+            .map(|doc| {
+                (
+                    doc.editor.clone(),
+                    doc.kind == IdeDocumentKind::Markdown && doc.preview,
+                )
+            });
+        if let Some((editor, markdown_preview)) = existing {
+            if let Some(editor) = editor {
+                if markdown_preview && (line.is_some() || column.is_some()) {
+                    if let Some(doc) = self.ide.documents.iter_mut().find(|doc| doc.path == path) {
+                        doc.preview = false;
+                    }
+                }
+                let position = cursor_position(&editor.read(cx).value(), line, column);
+                self.handle_ide_action(IdeAction::Focus(path), window, cx);
+                if let Some(position) = position {
+                    editor.update(cx, |editor, cx| {
+                        editor.set_cursor_position(position, window, cx)
+                    });
+                }
+                return;
+            }
             self.handle_ide_action(IdeAction::Focus(path), window, cx);
             return;
         }
@@ -588,31 +801,82 @@ impl KunTerminalApp {
         self.ide.busy = true;
         self.ide.message = None;
         let input = path.clone();
-        let work = cx.background_spawn(async move { client.read_text_file(&input) });
+        let image = crate::views::ide::is_image_name(&name);
+        let work = cx.background_spawn(async move {
+            if image {
+                client
+                    .read_bytes_file(&input)
+                    .map(|bytes| Opened::Image(crate::views::ide::IdeImage::new(&bytes)))
+            } else {
+                client.read_text_file(&input).map(Opened::Text)
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |app, window, cx| {
                 app.ide.busy = false;
                 match result {
-                    Ok(saved) => {
+                    Ok(Opened::Text(saved)) => {
                         let language = language_for(&name);
+                        let markdown = crate::views::ide::is_markdown_name(&name);
+                        let preview = markdown && line.is_none() && column.is_none();
                         let editor = cx.new(|cx| {
                             EditorState::new(window, cx)
                                 .language(language)
                                 .default_value(saved.clone())
                         });
                         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-                        cx.focus_view(&editor, window);
+                        if let Some(position) = cursor_position(&saved, line, column) {
+                            editor.update(cx, |editor, cx| {
+                                editor.set_cursor_position(position, window, cx)
+                            });
+                        } else if !preview {
+                            cx.focus_view(&editor, window);
+                        }
+                        app.ide.active = Some(path.clone());
+                        let preview_text = markdown.then(|| {
+                            let source = saved.clone();
+                            cx.new(|cx| {
+                                gpui_kit::component::text::TextViewState::markdown(&source, cx)
+                            })
+                        });
+                        app.ide.documents.push(IdeDocument {
+                            path,
+                            name,
+                            kind: if markdown {
+                                IdeDocumentKind::Markdown
+                            } else {
+                                IdeDocumentKind::Text
+                            },
+                            editor: Some(editor),
+                            saved,
+                            saving: false,
+                            preview,
+                            image: None,
+                            preview_text,
+                        });
+                        app.ide.reveal_active_tab();
+                    }
+                    Ok(Opened::Image(Some(image))) => {
                         app.ide.active = Some(path.clone());
                         app.ide.documents.push(IdeDocument {
                             path,
                             name,
-                            editor,
-                            saved,
+                            kind: IdeDocumentKind::Image,
+                            editor: None,
+                            saved: String::new(),
                             saving: false,
+                            preview: false,
+                            image: Some(Arc::new(image)),
+                            preview_text: None,
                         });
                         app.ide.reveal_active_tab();
                     }
+                    Ok(Opened::Image(None)) => app.ide.feedback(
+                        false,
+                        "无法显示该图片，仅支持 PNG、JPEG、GIF、WebP、BMP、TIFF 或 ICO。",
+                        cx,
+                    ),
                     Err(err) => app.ide.feedback(false, err.to_string(), cx),
                 }
                 cx.notify();
@@ -679,7 +943,16 @@ impl KunTerminalApp {
                     .position(|doc| &doc.path == active)
             })
             .unwrap_or(0);
-        self.ide.documents.retain(|doc| !paths.contains(&doc.path));
+        self.ide.documents.retain(|doc| {
+            if paths.contains(&doc.path) {
+                if let Some(image) = doc.image.as_ref() {
+                    cx.drop_image(image.image.clone(), Some(window));
+                }
+                false
+            } else {
+                true
+            }
+        });
         if self
             .ide
             .active
@@ -688,7 +961,9 @@ impl KunTerminalApp {
         {
             let next = active_index.min(self.ide.documents.len().saturating_sub(1));
             self.ide.active = self.ide.documents.get(next).map(|doc| {
-                cx.focus_view(&doc.editor, window);
+                if let Some(editor) = doc.editor.as_ref() {
+                    cx.focus_view(editor, window);
+                }
                 doc.path.clone()
             });
         }
@@ -738,8 +1013,45 @@ impl KunTerminalApp {
         let Some(doc) = self.ide.documents.iter().find(|doc| doc.path == path) else {
             return;
         };
-        let original = doc.editor.read(cx).value();
-        let editor = doc.editor.entity_id();
+        let Some(editor_ref) = doc.editor.as_ref() else {
+            // Image previews have no editor; re-read the bytes in place.
+            let name = doc.name.clone();
+            self.ide.busy = true;
+            let input = path.clone();
+            let work = cx.background_spawn(async move {
+                client
+                    .read_bytes_file(&input)
+                    .map(|bytes| crate::views::ide::IdeImage::new(&bytes))
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let result = work.await;
+                let _ = this.update_in(cx, |app, window, cx| {
+                    app.ide.busy = false;
+                    match result {
+                        Ok(Some(image)) => {
+                            if let Some(doc) = app
+                                .ide
+                                .documents
+                                .iter_mut()
+                                .find(|doc| doc.path == path && doc.name == name)
+                            {
+                                if let Some(old) = doc.image.replace(Arc::new(image)) {
+                                    cx.drop_image(old.image.clone(), Some(window));
+                                }
+                                app.ide.feedback(true, "已重新读取远端文件。", cx);
+                            }
+                        }
+                        Ok(None) => app.ide.feedback(false, "无法显示该图片。", cx),
+                        Err(err) => app.ide.feedback(false, err.to_string(), cx),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        };
+        let original = editor_ref.read(cx).value();
+        let editor = editor_ref.entity_id();
         self.ide.busy = true;
         let input = path.clone();
         let work = cx.background_spawn(async move { client.read_text_file(&input) });
@@ -749,12 +1061,10 @@ impl KunTerminalApp {
                 app.ide.busy = false;
                 match result {
                     Ok(text) => {
-                        if let Some(doc) = app
-                            .ide
-                            .documents
-                            .iter_mut()
-                            .find(|doc| doc.path == path && doc.editor.entity_id() == editor)
-                        {
+                        if let Some(doc) = app.ide.documents.iter_mut().find(|doc| {
+                            doc.path == path
+                                && doc.editor.as_ref().is_some_and(|e| e.entity_id() == editor)
+                        }) {
                             if doc.apply_reload(&original, text, window, cx) {
                                 app.ide.feedback(true, "已重新读取远端文件。", cx);
                             } else {
@@ -788,7 +1098,10 @@ impl KunTerminalApp {
         if !doc.dirty(cx) {
             return;
         }
-        let value = doc.editor.read(cx).value().to_string();
+        let Some(editor) = doc.editor.as_ref() else {
+            return;
+        };
+        let value = editor.read(cx).value().to_string();
         let expected = doc.saved.clone();
         let input = path.clone();
         doc.saving = true;
@@ -977,6 +1290,55 @@ fn remote_parent(path: &RemotePath) -> RemotePath {
     RemotePath::from(&path.as_bytes()[..split.max(1).min(path.len())])
 }
 
+fn resolve_terminal_path(cwd: Option<&str>, home: Option<&str>, raw: &str) -> Option<RemotePath> {
+    if raw.is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let path = if raw == "~" {
+        home?.trim_end_matches('/').to_owned()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        format!("{}/{}", home?.trim_end_matches('/'), rest)
+    } else if raw.starts_with('/') {
+        raw.to_owned()
+    } else if is_windows_terminal_path(raw) {
+        format!("/{}", raw.replace('\\', "/"))
+    } else {
+        format!("{}/{}", cwd?.trim_end_matches('/'), raw.replace('\\', "/"))
+    };
+    Some(normalize_remote_path(&path))
+}
+
+fn is_windows_terminal_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+fn normalize_remote_path(path: &str) -> RemotePath {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    format!("/{}", parts.join("/")).into()
+}
+
+fn cursor_position(value: &str, line: Option<u32>, column: Option<u32>) -> Option<Position> {
+    let line = line?;
+    let last_line = value.split('\n').count().saturating_sub(1) as u32;
+    Some(Position::new(
+        line.saturating_sub(1).min(last_line),
+        column.map_or(0, |column| column.saturating_sub(1)),
+    ))
+}
+
 fn language_for(name: &str) -> &'static str {
     match name
         .rsplit('.')
@@ -987,20 +1349,89 @@ fn language_for(name: &str) -> &'static str {
     {
         "rs" => "rust",
         "go" => "go",
-        "js" | "jsx" => "javascript",
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
         "ts" | "tsx" => "typescript",
-        "py" => "python",
+        "py" | "pyi" => "python",
         "sh" | "bash" | "zsh" => "bash",
         "json" => "json",
         "yaml" | "yml" => "yaml",
         "toml" => "toml",
-        "html" => "html",
-        "css" => "css",
+        "html" | "htm" => "html",
+        "css" | "scss" | "less" => "css",
         "sql" => "sql",
-        "md" => "markdown",
+        "md" | "markdown" => "markdown",
         "c" | "h" => "c",
-        "cpp" | "hpp" => "cpp",
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
         "java" => "java",
+        "kt" | "kts" => "kotlin",
+        "swift" => "swift",
+        "rb" => "ruby",
+        "php" => "php",
+        "lua" => "lua",
+        "zig" => "zig",
+        "cs" => "csharp",
+        "scala" => "scala",
+        "dart" => "dart",
+        "r" => "r",
+        "pl" => "perl",
+        "diff" | "patch" => "diff",
+        "xml" | "svg" | "plist" => "xml",
+        "ini" | "cfg" | "conf" => "ini",
+        "dockerfile" => "dockerfile",
+        "makefile" | "mk" => "makefile",
+        "proto" => "proto",
+        "graphql" | "gql" => "graphql",
+        "vue" => "vue",
+        "svelte" => "svelte",
+        "txt" | "log" => "plaintext",
         _ => "plaintext",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolved(cwd: Option<&str>, home: Option<&str>, raw: &str) -> Option<String> {
+        resolve_terminal_path(cwd, home, raw).and_then(|path| path.into_string().ok())
+    }
+
+    #[test]
+    fn resolves_terminal_file_paths() {
+        assert_eq!(
+            resolved(Some("/home/me/app"), Some("/home/me"), "src/main.rs"),
+            Some("/home/me/app/src/main.rs".into())
+        );
+        assert_eq!(
+            resolved(Some("/home/me/app"), Some("/home/me"), "../lib.rs"),
+            Some("/home/me/lib.rs".into())
+        );
+        assert_eq!(
+            resolved(None, Some("/home/me"), "~/x.rs"),
+            Some("/home/me/x.rs".into())
+        );
+        assert_eq!(
+            resolved(None, Some("/home/me"), "~"),
+            Some("/home/me".into())
+        );
+        assert_eq!(
+            resolved(None, Some("/home/me"), "C:\\src\\main.rs"),
+            Some("/C:/src/main.rs".into())
+        );
+        assert_eq!(resolved(None, None, "relative.rs"), None);
+        assert_eq!(resolved(Some("/home/me"), None, "bad\npath"), None);
+    }
+
+    #[test]
+    fn clamps_cursor_position_from_terminal_line_numbers() {
+        assert_eq!(
+            cursor_position("a\nb\nc", Some(2), Some(5)),
+            Some(Position::new(1, 4))
+        );
+        assert_eq!(
+            cursor_position("a\nb", Some(99), None),
+            Some(Position::new(1, 0))
+        );
+        assert_eq!(cursor_position("a", None, Some(2)), None);
     }
 }

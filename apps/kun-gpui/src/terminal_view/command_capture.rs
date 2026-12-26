@@ -365,7 +365,10 @@ impl TerminalView {
             ));
         }
         // Preserve the previous byte ceiling at the default line count.
-        let bytes = lines.saturating_mul(8_000).div_ceil(120).clamp(8_000, 256_000);
+        let bytes = lines
+            .saturating_mul(8_000)
+            .div_ceil(120)
+            .clamp(8_000, 256_000);
         let body = self.engine.recent_text(lines, bytes);
         if header.is_empty() {
             body

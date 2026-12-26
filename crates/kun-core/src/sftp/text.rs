@@ -43,6 +43,40 @@ impl SftpConnection {
             .map_err(|_| CoreError::Validation("该文件不是 UTF-8 文本。".into()))
     }
 
+    /// Read a small binary file (image preview). Bounded by [`EDITOR_FILE_LIMIT`].
+    pub fn read_bytes_file(&self, path: &RemotePath) -> Result<Vec<u8>, CoreError> {
+        self.runtime.block_on(self.read_bytes(path))
+    }
+
+    async fn read_bytes(&self, path: &RemotePath) -> Result<Vec<u8>, CoreError> {
+        let err = |err| file_error("读取远端文件", path, err);
+        let meta = self.session.metadata(path).await.map_err(err)?;
+        if meta.is_dir()
+            || meta
+                .size
+                .is_some_and(|size| size > EDITOR_FILE_LIMIT as u64)
+        {
+            return Err(CoreError::Validation(
+                "编辑器只打开 8 MiB 以内的文件。".into(),
+            ));
+        }
+        let mut input = self.session.open(path).await.map_err(err)?;
+        let mut content = Vec::new();
+        let read = (&mut input)
+            .take(EDITOR_FILE_LIMIT as u64 + 1)
+            .read_to_end(&mut content)
+            .await;
+        let close = input.close().await;
+        read.map_err(|err| file_error("读取远端文件", path, err))?;
+        close.map_err(|err| file_error("关闭远端文件", path, err))?;
+        if content.len() > EDITOR_FILE_LIMIT {
+            return Err(CoreError::Validation(
+                "编辑器只打开 8 MiB 以内的文件。".into(),
+            ));
+        }
+        Ok(content)
+    }
+
     pub fn write_text_file(
         &self,
         path: &RemotePath,

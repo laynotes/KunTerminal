@@ -69,8 +69,9 @@ impl IdeDocument {
         let denied = "此文件路径不支持作为 AI 附件。";
         let path = self.path.to_str().map_err(|_| denied)?;
         validate_ai_file_path(path).map_err(|_| denied)?;
-        let editor = self.editor.read(cx);
-        if source.editor != self.editor.entity_id() || editor.text() != &source.text {
+        let entity = self.editor.as_ref().ok_or("此文件不支持作为 AI 附件。")?;
+        let editor = entity.read(cx);
+        if source.editor != entity.entity_id() || editor.text() != &source.text {
             return Err("文件内容已变化，请重新打开「问 AI」菜单。");
         }
         let text = editor.value();
@@ -161,12 +162,14 @@ impl IdeDocument {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        if self.saving || self.editor.read(cx).value() != *original {
+        let Some(editor) = self.editor.as_ref() else {
+            return false;
+        };
+        if self.saving || editor.read(cx).value() != *original {
             return false;
         }
         self.saved = text.clone();
-        self.editor
-            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+        editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
         true
     }
 }
@@ -195,7 +198,11 @@ impl KunTerminalApp {
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.ide.documents.iter().find(|doc| {
-            self.ide.active.as_ref() == Some(&doc.path) && doc.editor.entity_id() == source.editor
+            self.ide.active.as_ref() == Some(&doc.path)
+                && doc
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.entity_id() == source.editor)
         }) else {
             return;
         };
@@ -215,6 +222,47 @@ impl KunTerminalApp {
         }
         panel.update(cx, |panel, cx| {
             panel.attach_ide_snippet(host, question.prompt(), label, snippet, window, cx);
+        });
+    }
+
+    pub(crate) fn attach_ide_text_snippet(
+        &mut self,
+        path: &RemotePath,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || self.ide.prompt.is_some() {
+            return;
+        }
+        let Some(doc) = self
+            .ide
+            .documents
+            .iter()
+            .find(|doc| &doc.path == path && self.ide.active.as_ref() == Some(&doc.path))
+        else {
+            return;
+        };
+        let Ok(path_str) = path.to_str() else {
+            self.ide
+                .feedback(false, "此文件路径不支持作为 AI 附件。", cx);
+            return;
+        };
+        let snippet: String = format!("{}\n{}\n", redact(path_str), text.trim())
+            .chars()
+            .take(MAX_SNIPPET_BYTES)
+            .collect();
+        let label = redact(&doc.name);
+        let host = AiHost::for_ide(&self.ide, cx);
+        let panel = self.terminal_workspace.read(cx).ai_panel.clone();
+        if self.ide.layout.ai_collapsed {
+            self.ide.layout.ai_collapsed = false;
+            self.ide.reveal_active_tab();
+            self.record_layout(cx);
+        }
+        panel.update(cx, |panel, cx| {
+            panel.attach_ide_snippet(host, "", label, snippet, window, cx);
         });
     }
 

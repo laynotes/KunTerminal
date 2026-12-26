@@ -1793,7 +1793,10 @@ fn switch_compacts_fragmented_readline_and_zsh_echo_only(cx: &mut TestAppContext
         let (command, ready) = s.start_switch(true, cx);
         // ED 2 sends the old viewport to scrollback, which ai_context also
         // reads. Clear it with ED 3 so each shell must emit exactly one echo.
-        s.output("\x1b[2J\x1b[3J\x1b[HLast login: today\r\n[clog@MCDCAP ~]$ ", cx);
+        s.output(
+            "\x1b[2J\x1b[3J\x1b[HLast login: today\r\n[clog@MCDCAP ~]$ ",
+            cx,
+        );
         for packet in wrapped_switch_echo(&command, zsh).as_bytes().chunks(11) {
             s.output(std::str::from_utf8(packet).unwrap(), cx);
         }
@@ -1843,7 +1846,9 @@ fn restored_switch_echo_is_compact_without_replaying_the_handshake(cx: &mut Test
     });
 }
 
-fn new_switch_session(cx: &mut TestAppContext) -> (Session, tempfile::TempDir, &mut VisualTestContext) {
+fn new_switch_session(
+    cx: &mut TestAppContext,
+) -> (Session, tempfile::TempDir, &mut VisualTestContext) {
     let dir = tempfile::tempdir().unwrap();
     let store = ConfigStore::at(dir.path().join("config.json"));
     store

@@ -30,7 +30,8 @@ impl IdeState {
         self.documents
             .iter()
             .filter_map(|doc| {
-                let text = doc.editor.read(cx).value();
+                let editor = doc.editor.as_ref()?;
+                let text = editor.read(cx).value();
                 (text.as_ref() != doc.saved).then(|| (doc.path.clone(), text))
             })
             .collect()

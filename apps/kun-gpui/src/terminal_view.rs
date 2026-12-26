@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::Icon;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, Font, FontStyle,
@@ -59,6 +59,16 @@ pub enum TerminalSessionStatus {
     Active,
     Closed,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenTerminalPath {
+    pub session_id: String,
+    pub path: String,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+}
+
+impl gpui_kit::EventEmitter<OpenTerminalPath> for TerminalView {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridCellPoint {
@@ -415,8 +425,7 @@ impl TerminalView {
                     .await;
                 let keep_going = this
                     .update(cx, |view, cx| {
-                        if !view.prefs.cursor_blink
-                            || view.status != TerminalSessionStatus::Active
+                        if !view.prefs.cursor_blink || view.status != TerminalSessionStatus::Active
                         {
                             view.cursor_blink_visible = true;
                             view.cursor_blink_task = None;
@@ -541,6 +550,22 @@ impl TerminalView {
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         true
+    }
+
+    pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
+        let (cols, rows) = (self.engine.cols(), self.engine.rows());
+        if cols == 0 || rows == 0 {
+            return;
+        }
+        self.selection = Some(TerminalSelection {
+            anchor: GridCellPoint { col: 0, row: 0 },
+            head: GridCellPoint {
+                col: cols - 1,
+                row: rows - 1,
+            },
+        });
+        self.selection_offer = None;
+        cx.notify();
     }
 
     pub fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -720,6 +745,19 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
+        if (event.modifiers.platform || event.modifiers.control)
+            && self.connection_id.is_some()
+            && let Some(link) = self.engine.file_link_at(cell.col, cell.row)
+        {
+            cx.emit(OpenTerminalPath {
+                session_id: self.session_id.clone(),
+                path: link.path,
+                line: link.line,
+                column: link.column,
+            });
+            cx.stop_propagation();
+            return;
+        }
 
         if event.click_count == 2 {
             self.selection =
@@ -764,9 +802,11 @@ impl TerminalView {
             && self
                 .last_bounds
                 .is_some_and(|bounds| bounds.contains(&event.position))
-            && self
-                .point_to_cell(event.position)
-                .is_some_and(|cell| self.engine.link_at(cell.col, cell.row).is_some());
+            && self.point_to_cell(event.position).is_some_and(|cell| {
+                self.engine.link_at(cell.col, cell.row).is_some()
+                    || (self.connection_id.is_some()
+                        && self.engine.file_link_at(cell.col, cell.row).is_some())
+            });
         if self.hovered_link != hovered_link {
             self.hovered_link = hovered_link;
             cx.notify();
@@ -1196,7 +1236,8 @@ impl Element for TerminalElement {
             ..gpui_kit::font("")
         };
         let font_px = px(font_size);
-        let line_height = px((font_size * (line_height_percent.clamp(100, 200) as f32 / 100.0)).ceil());
+        let line_height =
+            px((font_size * (line_height_percent.clamp(100, 200) as f32 / 100.0)).ceil());
 
         let measure_run = TextRun {
             len: 10,
@@ -1733,6 +1774,7 @@ impl Render for TerminalView {
                 let search_target = entity.clone();
                 let clear_target = entity.clone();
                 let mut menu = menu
+                    .min_w(px(160.))
                     .item(
                         PopupMenuItem::new(crate::i18n::tr("复制"))
                             .icon(Icon::new(IconName::Copy))
@@ -1745,7 +1787,7 @@ impl Render for TerminalView {
                     )
                     .item(
                         PopupMenuItem::new(crate::i18n::tr("粘贴"))
-                            .icon(Icon::new(IconName::CornerDownRight))
+                            .icon(Icon::new(IconName::ClipboardPaste))
                             .disabled(!can_paste)
                             .on_click(move |_, window, cx| {
                                 let _ = paste_target.update(cx, |view, cx| {
@@ -1755,7 +1797,7 @@ impl Render for TerminalView {
                     );
                 if can_ask_ai {
                     menu = menu.item(
-                        PopupMenuItem::new(crate::i18n::tr("问 AI"))
+                        PopupMenuItem::new(crate::i18n::tr("AI助手"))
                             .icon(Icon::new(IconName::Sparkles))
                             .on_click(move |_, _, cx| {
                                 let _ = ask_target.update(cx, |view, cx| {
@@ -1764,25 +1806,35 @@ impl Render for TerminalView {
                             }),
                     );
                 }
-                menu.separator()
-                    .item(
-                        PopupMenuItem::new(crate::i18n::tr("搜索缓冲区"))
-                            .icon(Icon::new(IconName::Search))
-                            .on_click(move |_, window, cx| {
-                                let _ = search_target.update(cx, |view, cx| {
-                                    view.open_search(window, cx);
-                                });
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new(crate::i18n::tr("清空终端"))
-                            .icon(Icon::new(IconName::Eraser))
-                            .on_click(move |_, _, cx| {
-                                let _ = clear_target.update(cx, |view, cx| {
-                                    view.clear_buffer(cx);
-                                });
-                            }),
-                    )
+                let select_target = entity.clone();
+                menu.item(
+                    PopupMenuItem::new(crate::i18n::tr("全选"))
+                        .icon(Icon::new(IconName::Check))
+                        .on_click(move |_, _, cx| {
+                            let _ = select_target.update(cx, |view, cx| {
+                                view.select_all(cx);
+                            });
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(crate::i18n::tr("搜索缓冲区"))
+                        .icon(Icon::new(IconName::Search))
+                        .on_click(move |_, window, cx| {
+                            let _ = search_target.update(cx, |view, cx| {
+                                view.open_search(window, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(crate::i18n::tr("清空终端"))
+                        .icon(Icon::new(IconName::Eraser))
+                        .on_click(move |_, _, cx| {
+                            let _ = clear_target.update(cx, |view, cx| {
+                                view.clear_buffer(cx);
+                            });
+                        }),
+                )
             })
             .into_any_element()
         } else {

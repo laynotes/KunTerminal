@@ -32,6 +32,13 @@ fn main() {
     );
     println!("cargo:rustc-env=KUN_UPDATE_PUBLIC_KEY={key}");
 
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var("PROFILE").as_deref() == Ok("debug")
+    {
+        // Debug builds' __eh_frame exceeds Apple ld's 16 MB compact-unwind limit.
+        println!("cargo:rustc-link-arg=-Wl,-no_compact_unwind");
+    }
+
     if cfg!(target_os = "windows") {
         let manifest_dir =
             std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo");

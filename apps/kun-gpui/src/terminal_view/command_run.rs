@@ -7,7 +7,9 @@ pub(super) use switch_echo::compact_replay;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use switch_user::{Handshake, Signal};
-pub(crate) use switch_user::{SwitchPlan, resolve_switch, su_target, switch_password, valid_su_user};
+pub(crate) use switch_user::{
+    SwitchPlan, resolve_switch, su_target, switch_password, valid_su_user,
+};
 
 use gpui_kit::{AnyElement, Context, Task, div, prelude::*, px};
 use kun_proto::{CommandStep, CustomCommand};
@@ -225,8 +227,7 @@ impl CommandRun {
         let mut switch = None;
         let remaining: VecDeque<_> = if let Some(plan) = resolve_switch(&command) {
             if command.switch_user.is_some() {
-                let password =
-                    switch_password(&command).map_err(|_| "请重新设置快捷命令密码")?;
+                let password = switch_password(&command).map_err(|_| "请重新设置快捷命令密码")?;
                 if password
                     .as_deref()
                     .is_some_and(|pw| pw.chars().any(char::is_control))
@@ -394,12 +395,7 @@ impl TerminalView {
             && (matches!(self.shell_os.as_str(), "windows" | "macos")
                 || (self.connection_id.is_none() && !cfg!(target_os = "linux")))
         {
-            self.show_switch_feedback(
-                switch.unsupported_label(),
-                switch.target.clone(),
-                false,
-                cx,
-            );
+            self.show_switch_feedback(switch.unsupported_label(), switch.target.clone(), false, cx);
             return;
         }
         // For a switch we can send the non-secret bootstrap as soon as SSH

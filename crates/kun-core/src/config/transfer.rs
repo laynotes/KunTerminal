@@ -1,0 +1,1012 @@
+//! Portable connection import/export and migrations from common SSH clients.
+//! Exports never include passwords or key passphrases.
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use kun_proto::{Connection, JumpHostMode};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::session::CoreError;
+
+pub const EXPORT_FORMAT: &str = "kunterminal-connections";
+pub const EXPORT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Default)]
+pub struct ConnectionImport {
+    pub connections: Vec<Connection>,
+    pub groups: Vec<String>,
+    pub skipped: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ExportFile {
+    format: String,
+    version: u32,
+    #[serde(default)]
+    groups: Vec<String>,
+    #[serde(default)]
+    connections: Vec<Connection>,
+}
+
+fn clean_for_export(conn: &Connection) -> Connection {
+    let mut conn = conn.clone();
+    conn.password.clear();
+    conn.passphrase.clear();
+    conn.login_command_id.clear();
+    conn.last_connected.clear();
+    conn.status.clear();
+    conn.demo = false;
+    conn.mcp_allowed = false;
+    conn.mcp_policy = None;
+    conn
+}
+
+pub fn export_connections(connections: &[Connection], groups: &[String]) -> String {
+    let file = ExportFile {
+        format: EXPORT_FORMAT.into(),
+        version: EXPORT_VERSION,
+        groups: groups.to_vec(),
+        connections: connections
+            .iter()
+            .filter(|conn| !conn.demo)
+            .map(clean_for_export)
+            .collect(),
+    };
+    let mut text = serde_json::to_string_pretty(&file).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+pub fn expand_path(raw: &str) -> PathBuf {
+    let raw = raw.trim();
+    if raw == "~" {
+        return dirs::home_dir().unwrap_or_else(|| PathBuf::from(raw));
+    }
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+pub fn export_connections_to_path(
+    path: &Path,
+    connections: &[Connection],
+    groups: &[String],
+) -> Result<usize, CoreError> {
+    if path.as_os_str().is_empty() {
+        return Err(CoreError::Validation("请填写导出文件路径".into()));
+    }
+    if path.exists() {
+        let existing = fs::read_to_string(path).unwrap_or_default();
+        let ours = serde_json::from_str::<Value>(&existing)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("format")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .is_some_and(|format| format == EXPORT_FORMAT);
+        if !ours {
+            return Err(CoreError::Validation(
+                "目标文件已存在且不是 KunTerminal 导出文件，请更换路径。".into(),
+            ));
+        }
+    }
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|err| CoreError::Internal(format!("创建导出目录失败: {err}")))?;
+    }
+    let text = export_connections(connections, groups);
+    fs::write(path, text).map_err(|err| CoreError::Internal(format!("写入导出文件失败: {err}")))?;
+    Ok(connections.iter().filter(|conn| !conn.demo).count())
+}
+
+pub fn import_connections_from_path(path: &Path) -> Result<ConnectionImport, CoreError> {
+    if !path.exists() {
+        return Err(CoreError::Validation(format!(
+            "找不到导入路径: {}",
+            path.display()
+        )));
+    }
+    if path.is_dir() {
+        return import_connections_from_dir(path);
+    }
+    let bytes =
+        fs::read(path).map_err(|err| CoreError::Internal(format!("读取导入文件失败: {err}")))?;
+    let text = decode_text(&bytes);
+    let name = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(str::to_owned);
+    parse_import_named(&text, name.as_deref())
+}
+
+fn import_connections_from_dir(path: &Path) -> Result<ConnectionImport, CoreError> {
+    let mut files = Vec::new();
+    collect_files(path, &mut files);
+    files.sort();
+    let xsh: Vec<_> = files
+        .iter()
+        .filter(|file| {
+            file.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("xsh"))
+        })
+        .collect();
+    if !xsh.is_empty() {
+        let mut out = ConnectionImport::default();
+        let mut seen = BTreeSet::new();
+        for file in xsh {
+            let bytes = fs::read(file)
+                .map_err(|err| CoreError::Internal(format!("读取 Xshell 会话失败: {err}")))?;
+            let text = decode_text(&bytes);
+            let name = file
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_owned);
+            match parse_xshell_session(&text, name.as_deref()) {
+                Some(conn) => {
+                    if !push_unique(&mut out, conn, &mut seen) {
+                        out.skipped += 1;
+                    }
+                }
+                None => out.skipped += 1,
+            }
+        }
+        if out.connections.is_empty() {
+            return Err(CoreError::Validation(
+                "目录中的 Xshell 会话中没有可导入的 SSH 连接".into(),
+            ));
+        }
+        return Ok(finalize_import(out));
+    }
+    for name in ["config", "ssh_config"] {
+        let candidate = path.join(name);
+        if candidate.is_file() {
+            return import_connections_from_path(&candidate);
+        }
+    }
+    Err(CoreError::Validation(
+        "目录中未找到 Xshell .xsh 文件或 OpenSSH config".into(),
+    ))
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            collect_files(&path, out);
+        } else if kind.is_file() && out.len() < 5000 {
+            out.push(path);
+        }
+    }
+}
+
+fn decode_text(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return utf16(&bytes[2..], true);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return utf16(&bytes[2..], false);
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if bytes.len().is_multiple_of(2) && bytes.len() >= 4 {
+        let zeros_even = bytes.iter().step_by(2).filter(|b| **b == 0).count();
+        let zeros_odd = bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
+        let half = bytes.len() / 2;
+        if zeros_odd * 2 > half && zeros_even * 4 < half {
+            return utf16(bytes, true);
+        }
+        if zeros_even * 2 > half && zeros_odd * 4 < half {
+            return utf16(bytes, false);
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn utf16(bytes: &[u8], little: bool) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|chunk| {
+            if little {
+                u16::from_le_bytes([chunk[0], chunk[1]])
+            } else {
+                u16::from_be_bytes([chunk[0], chunk[1]])
+            }
+        })
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+pub fn parse_import(text: &str) -> Result<ConnectionImport, CoreError> {
+    parse_import_named(text, None)
+}
+
+fn parse_import_named(
+    text: &str,
+    file_name: Option<&str>,
+) -> Result<ConnectionImport, CoreError> {
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Validation("导入内容为空".into()));
+    }
+    if looks_like_xshell(trimmed) {
+        let mut out = ConnectionImport::default();
+        let mut seen = BTreeSet::new();
+        let conn = parse_xshell_session(trimmed, file_name)
+            .ok_or_else(|| CoreError::Validation("无法识别 Xshell 会话内容".into()))?;
+        push_unique(&mut out, conn, &mut seen);
+        Ok(finalize_import(out))
+    } else if trimmed.starts_with('{')
+        || (trimmed.starts_with('[')
+            && trimmed[1..]
+                .trim_start()
+                .starts_with(['{', '"', '[', ']']))
+    {
+        parse_json_import(trimmed)
+    } else {
+        let mut out = parse_openssh_config(trimmed);
+        if out.connections.is_empty() && out.skipped == 0 {
+            return Err(CoreError::Validation(
+                "无法识别导入格式，请选择 KunTerminal 导出 JSON、OpenSSH config、Xshell .xsh 或 Termius 导出 JSON".into(),
+            ));
+        }
+        out.groups = collect_groups(&out.connections);
+        Ok(finalize_import(out))
+    }
+}
+
+fn collect_groups(connections: &[Connection]) -> Vec<String> {
+    let mut groups = BTreeSet::new();
+    for conn in connections {
+        let group = conn.group.trim();
+        if !group.is_empty() {
+            groups.insert(group.to_owned());
+        }
+    }
+    groups.into_iter().collect()
+}
+
+fn finalize_import(mut import: ConnectionImport) -> ConnectionImport {
+    let ids: HashMap<String, String> = import
+        .connections
+        .iter()
+        .filter(|conn| !conn.id.is_empty())
+        .map(|conn| (conn.id.clone(), format!("conn-{}", Uuid::new_v4())))
+        .collect();
+    for conn in &mut import.connections {
+        let old_id = std::mem::take(&mut conn.id);
+        if let Some(new_id) = ids.get(&old_id) {
+            conn.id = new_id.clone();
+        } else {
+            conn.id = format!("conn-{}", Uuid::new_v4());
+        }
+        if conn.jump_mode == JumpHostMode::Custom {
+            if let Some(new_jump) = ids.get(&conn.jump_host_id) {
+                conn.jump_host_id = new_jump.clone();
+            } else {
+                conn.jump_mode = JumpHostMode::Direct;
+                conn.jump_host_id.clear();
+            }
+        }
+        conn.password.clear();
+        conn.passphrase.clear();
+        conn.login_command_id.clear();
+        conn.last_connected.clear();
+        conn.status = "disconnected".into();
+        conn.demo = false;
+        conn.mcp_allowed = false;
+        conn.mcp_policy = None;
+        if conn.protocol.trim().is_empty() {
+            conn.protocol = "ssh".into();
+        }
+        if conn.port <= 0 || conn.port > 65535 {
+            conn.port = 22;
+        }
+        if conn.auth_type != "key" {
+            conn.auth_type = "password".into();
+        }
+        if conn.username.trim().is_empty() {
+            conn.username = crate::ai::local_username();
+        }
+        if conn.os_type.trim().is_empty() {
+            conn.os_type = "auto".into();
+        }
+    }
+    let mut groups: BTreeSet<String> = import.groups.into_iter().collect();
+    for conn in &import.connections {
+        if !conn.group.trim().is_empty() {
+            groups.insert(conn.group.trim().to_owned());
+        }
+    }
+    import.groups = groups.into_iter().collect();
+    import
+}
+
+fn push_unique(out: &mut ConnectionImport, conn: Connection, seen: &mut BTreeSet<String>) -> bool {
+    if conn.host.trim().is_empty() {
+        return false;
+    }
+    let key = format!(
+        "{}|{}|{}",
+        conn.host.trim().to_lowercase(),
+        conn.port,
+        conn.username.trim().to_lowercase()
+    );
+    if !seen.insert(key) {
+        return false;
+    }
+    out.connections.push(conn);
+    true
+}
+
+// ---------------------------------------------------------------------------
+// JSON: KunTerminal exports and Termius-style exports
+
+fn parse_json_import(text: &str) -> Result<ConnectionImport, CoreError> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|err| CoreError::Validation(format!("JSON 解析失败: {err}")))?;
+    if value
+        .get("format")
+        .and_then(Value::as_str)
+        .is_some_and(|format| format == EXPORT_FORMAT)
+    {
+        let file: ExportFile = serde_json::from_value(value)
+            .map_err(|err| CoreError::Validation(format!("KunTerminal 导出格式无效: {err}")))?;
+        let total = file.connections.len();
+        let mut out = ConnectionImport {
+            connections: file.connections,
+            groups: file.groups,
+            skipped: 0,
+        };
+        out.connections.retain(|conn| !conn.host.trim().is_empty());
+        out.skipped += total.saturating_sub(out.connections.len());
+        out.groups.extend(collect_groups(&out.connections));
+        out.groups.sort();
+        out.groups.dedup();
+        return Ok(finalize_import(out));
+    }
+    let hosts = json_hosts(&value).ok_or_else(|| {
+        CoreError::Validation("JSON 中没有可识别的连接或 hosts 列表".into())
+    })?;
+    let mut out = ConnectionImport::default();
+    let mut seen = BTreeSet::new();
+    for host in hosts {
+        match json_host_connection(host) {
+            Some(conn) => {
+                if !push_unique(&mut out, conn, &mut seen) {
+                    out.skipped += 1;
+                }
+            }
+            None => out.skipped += 1,
+        }
+    }
+    if out.connections.is_empty() {
+        return Err(CoreError::Validation("JSON 中没有可导入的连接".into()));
+    }
+    out.groups = collect_groups(&out.connections);
+    Ok(finalize_import(out))
+}
+
+fn json_hosts(value: &Value) -> Option<&Vec<Value>> {
+    match value {
+        Value::Array(items) => Some(items),
+        Value::Object(map) => {
+            for key in ["hosts", "servers", "connections"] {
+                if let Some(Value::Array(items)) = map.get(key) {
+                    return Some(items);
+                }
+            }
+            for key in ["data", "export", "vault"] {
+                if let Some(nested) = map.get(key)
+                    && let Some(items) = json_hosts(nested)
+                {
+                    return Some(items);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn value_string(value: &Value, keys: &[&str]) -> Option<String> {
+    let map = value.as_object()?;
+    for key in keys {
+        let Some(value) = map.get(*key) else {
+            continue;
+        };
+        let text = match value {
+            Value::String(text) => text.trim().to_owned(),
+            Value::Number(number) => number.to_string(),
+            _ => continue,
+        };
+        if !text.is_empty() {
+            return Some(text);
+        }
+    }
+    None
+}
+
+fn value_port(value: &Value) -> i32 {
+    value
+        .as_object()
+        .and_then(|map| map.get("port"))
+        .and_then(|port| match port {
+            Value::Number(number) => number.as_i64(),
+            Value::String(text) => text.trim().parse::<i64>().ok(),
+            _ => None,
+        })
+        .filter(|port| (1..=65535).contains(port))
+        .map(|port| port as i32)
+        .unwrap_or(22)
+}
+
+fn json_host_connection(value: &Value) -> Option<Connection> {
+    let host = value_string(
+        value,
+        &["address", "host", "hostname", "hostAddress", "ip", "server"],
+    )?;
+    let name = value_string(value, &["label", "name", "alias", "title"])
+        .unwrap_or_else(|| host.clone());
+    let username = value_string(value, &["username", "user", "userName", "loginName"])
+        .unwrap_or_else(|| crate::ai::local_username());
+    let group = value_string(value, &["group", "folder", "groupName"]).unwrap_or_default();
+    let identity = value_string(value, &["identity", "identityPath", "privateKeyPath", "key"]);
+    let auth_type = if identity.is_some() { "key" } else { "password" };
+    Some(Connection {
+        id: value_string(value, &["id", "uuid"]).unwrap_or_default(),
+        name,
+        host,
+        port: value_port(value),
+        username,
+        auth_type: auth_type.into(),
+        private_key_path: identity
+            .filter(|path| path.starts_with('/') || path.starts_with('~') || path.contains('\\'))
+            .unwrap_or_default(),
+        protocol: "ssh".into(),
+        group,
+        ..Connection::default()
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Xshell .xsh sessions
+
+fn looks_like_xshell(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.trim()
+            .eq_ignore_ascii_case("[CONNECTION]")
+            || line.trim().to_ascii_lowercase().starts_with("[connection:")
+    })
+}
+
+fn parse_xshell_session(text: &str, file_name: Option<&str>) -> Option<Connection> {
+    let mut section = String::new();
+    let mut values: HashMap<String, String> = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim().to_owned();
+        if value.is_empty() {
+            continue;
+        }
+        let scoped = format!("{section}.{key}");
+        values.entry(scoped).or_insert(value);
+    }
+    let get = |section: &str, keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|key| {
+            values
+                .get(&format!("{section}.{}", key.to_lowercase()))
+                .cloned()
+        })
+    };
+    let host = get(
+        "connection",
+        &["host", "hostname", "hostnameorip", "address"],
+    )?;
+    let protocol = get("connection", &["protocol"])
+        .unwrap_or_else(|| "SSH".into())
+        .to_ascii_lowercase();
+    let protocol = if protocol.contains("ftp") { "ftp" } else { "ssh" };
+    let port = get("connection", &["port"])
+        .and_then(|port| port.parse::<i32>().ok())
+        .filter(|port| (1..=65535).contains(port))
+        .unwrap_or(if protocol == "ftp" { 21 } else { 22 });
+    let username = get(
+        "connection:authentication",
+        &["username", "user", "loginusername"],
+    )
+    .or_else(|| get("connection", &["username", "user"]))
+    .unwrap_or_else(|| crate::ai::local_username());
+    let identity = get(
+        "connection:authentication",
+        &["userkey", "identityfile", "privatekey", "keyfile"],
+    );
+    let name = file_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| host.clone());
+    Some(Connection {
+        id: String::new(),
+        name,
+        host,
+        port,
+        username,
+        auth_type: if identity.is_some() { "key" } else { "password" }.into(),
+        private_key_path: identity.unwrap_or_default(),
+        protocol: protocol.into(),
+        ..Connection::default()
+    })
+}
+
+// ---------------------------------------------------------------------------
+// OpenSSH config
+
+#[derive(Default)]
+struct OpenSshHost {
+    alias: String,
+    skip: bool,
+    hostname: Option<String>,
+    user: Option<String>,
+    port: Option<i32>,
+    identity: Option<String>,
+    proxy_jump: Option<String>,
+}
+
+fn finish_open_ssh_block(
+    current: &mut Option<OpenSshHost>,
+    hosts: &mut Vec<OpenSshHost>,
+    skipped: &mut usize,
+) {
+    let Some(host) = current.take() else {
+        return;
+    };
+    if host.skip || host.alias.is_empty() {
+        *skipped += 1;
+    } else {
+        hosts.push(host);
+    }
+}
+
+fn parse_openssh_config(text: &str) -> ConnectionImport {
+    let mut hosts: Vec<OpenSshHost> = Vec::new();
+    let mut current: Option<OpenSshHost> = None;
+    let mut skipped_blocks = 0usize;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut tokens = split_ssh_tokens(line);
+        if tokens.is_empty() {
+            continue;
+        }
+        if let Some((keyword, value)) = tokens[0].split_once('=') {
+            let keyword = keyword.to_owned();
+            let value = value.to_owned();
+            tokens[0] = keyword;
+            tokens.insert(1, value);
+        }
+        let keyword = tokens[0].to_ascii_lowercase();
+        let args = &tokens[1..];
+        match keyword.as_str() {
+            "host" => {
+                finish_open_ssh_block(&mut current, &mut hosts, &mut skipped_blocks);
+                let patterns: Vec<&str> = args.iter().map(String::as_str).collect();
+                let concrete: Vec<&str> = patterns
+                    .iter()
+                    .copied()
+                    .filter(|pattern| {
+                        !pattern.is_empty()
+                            && !pattern.contains('*')
+                            && !pattern.contains('?')
+                            && !pattern.starts_with('!')
+                    })
+                    .collect();
+                current = Some(OpenSshHost {
+                    alias: concrete.first().copied().unwrap_or_default().to_owned(),
+                    skip: concrete.is_empty() || concrete.len() != patterns.len(),
+                    ..OpenSshHost::default()
+                });
+            }
+            "match" => {
+                finish_open_ssh_block(&mut current, &mut hosts, &mut skipped_blocks);
+                current = Some(OpenSshHost {
+                    skip: true,
+                    ..OpenSshHost::default()
+                });
+            }
+            "hostname" | "user" | "port" | "identityfile" | "proxyjump" => {
+                let Some(host) = current.as_mut() else {
+                    continue;
+                };
+                if host.skip {
+                    continue;
+                }
+                let value = args.join(" ");
+                match keyword.as_str() {
+                    "hostname" if host.hostname.is_none() => host.hostname = Some(value),
+                    "user" if host.user.is_none() => host.user = Some(value),
+                    "port" if host.port.is_none() => {
+                        host.port = value.parse::<i32>().ok().filter(|p| (1..=65535).contains(p));
+                    }
+                    "identityfile" if host.identity.is_none() => host.identity = Some(value),
+                    "proxyjump" if host.proxy_jump.is_none() => host.proxy_jump = Some(value),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    finish_open_ssh_block(&mut current, &mut hosts, &mut skipped_blocks);
+    let mut import = ConnectionImport {
+        skipped: skipped_blocks,
+        ..ConnectionImport::default()
+    };
+    let mut by_alias: HashMap<String, usize> = HashMap::new();
+    for (index, host) in hosts.iter().enumerate() {
+        let username = host
+            .user
+            .clone()
+            .filter(|user| !user.trim().is_empty())
+            .unwrap_or_else(|| crate::ai::local_username());
+        let hostname = host.hostname.clone().unwrap_or_else(|| host.alias.clone());
+        let private_key_path = host
+            .identity
+            .as_deref()
+            .map(|path| expand_ssh_tokens(path, &hostname, &username))
+            .unwrap_or_default();
+        let conn = Connection {
+            id: format!("openssh-{index}"),
+            name: host.alias.clone(),
+            host: hostname,
+            port: host.port.unwrap_or(22),
+            username,
+            auth_type: if private_key_path.is_empty() {
+                "password".into()
+            } else {
+                "key".into()
+            },
+            private_key_path,
+            protocol: "ssh".into(),
+            ..Connection::default()
+        };
+        by_alias.insert(host.alias.to_lowercase(), import.connections.len());
+        import.connections.push(conn);
+    }
+    for (index, host) in hosts.iter().enumerate() {
+        let Some(raw) = host.proxy_jump.as_deref() else {
+            continue;
+        };
+        let raw = raw.trim();
+        if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
+            continue;
+        }
+        let mut previous: Option<String> = None;
+        for hop in raw.split(',').map(str::trim).filter(|hop| !hop.is_empty()) {
+            let hop_id = resolve_openssh_hop(hop, &hosts, &by_alias, &mut import, index);
+            let Some(hop_id) = hop_id else {
+                previous = None;
+                break;
+            };
+            if let Some(previous_id) = &previous
+                && let Some(existing) = import.connections.iter_mut().find(|c| c.id == hop_id)
+            {
+                existing.jump_mode = JumpHostMode::Custom;
+                existing.jump_host_id = previous_id.clone();
+            }
+            previous = Some(hop_id);
+        }
+        if let Some(last) = previous
+            && let Some(target) = import.connections.get_mut(index)
+        {
+            target.jump_mode = JumpHostMode::Custom;
+            target.jump_host_id = last;
+        }
+    }
+    import
+}
+
+fn resolve_openssh_hop(
+    hop: &str,
+    hosts: &[OpenSshHost],
+    by_alias: &HashMap<String, usize>,
+    import: &mut ConnectionImport,
+    current: usize,
+) -> Option<String> {
+    let (user, host_port) = hop
+        .split_once('@')
+        .map(|(user, host)| (Some(user), host))
+        .unwrap_or((None, hop));
+    let (host, port) = split_host_port(host_port);
+    if let Some(index) = by_alias.get(&hop.to_lowercase()).copied()
+        && index != current
+    {
+        return Some(import.connections.get(index)?.id.clone());
+    }
+    if let Some(index) = by_alias.get(&host.to_lowercase()).copied()
+        && index != current
+    {
+        return Some(import.connections.get(index)?.id.clone());
+    }
+    if hosts.iter().any(|h| h.alias.eq_ignore_ascii_case(host)) {
+        return None;
+    }
+    let id = format!("openssh-hop-{}", Uuid::new_v4());
+    import.connections.push(Connection {
+        id: id.clone(),
+        name: host.to_owned(),
+        host: host.to_owned(),
+        port: port.unwrap_or(22),
+        username: user
+            .map(str::to_owned)
+            .unwrap_or_else(|| crate::ai::local_username()),
+        auth_type: "password".into(),
+        protocol: "ssh".into(),
+        ..Connection::default()
+    });
+    Some(id)
+}
+
+fn split_host_port(raw: &str) -> (&str, Option<i32>) {
+    if let Some(rest) = raw.strip_prefix('[')
+        && let Some((host, tail)) = rest.split_once(']')
+    {
+        let port = tail
+            .strip_prefix(':')
+            .and_then(|port| port.parse::<i32>().ok())
+            .filter(|port| (1..=65535).contains(port));
+        return (host, port);
+    }
+    if let Some((host, port)) = raw.rsplit_once(':') {
+        let parsed = port.parse::<i32>().ok().filter(|p| (1..=65535).contains(p));
+        if let Some(parsed) = parsed {
+            return (host, Some(parsed));
+        }
+    }
+    (raw, None)
+}
+
+fn expand_ssh_tokens(path: &str, host: &str, user: &str) -> String {
+    path.replace("%h", host)
+        .replace("%r", user)
+        .replace("%d", &dirs::home_dir().unwrap_or_default().to_string_lossy())
+}
+
+fn split_ssh_tokens(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for ch in line.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => current.push(ch),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch == '#' => break,
+            None if ch.is_whitespace() => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            None => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_conn(id: &str, name: &str) -> Connection {
+        Connection {
+            id: id.into(),
+            name: name.into(),
+            host: format!("{name}.example"),
+            port: 22,
+            username: "ops".into(),
+            password: "p@ssw0rd!zz".into(),
+            passphrase: "key-phrase-zz".into(),
+            auth_type: "password".into(),
+            protocol: "ssh".into(),
+            ..Connection::default()
+        }
+    }
+
+    #[test]
+    fn export_redacts_secrets_and_import_remaps_ids_and_jumps() {
+        let mut jump = sample_conn("jump-1", "Bastion");
+        jump.jump_mode = JumpHostMode::Direct;
+        jump.login_command_id = "local-cmd-1".into();
+        let mut target = sample_conn("target-1", "App");
+        target.jump_mode = JumpHostMode::Custom;
+        target.jump_host_id = "jump-1".into();
+        let text = export_connections(&[jump.clone(), target.clone()], &["prod".into()]);
+        assert!(!text.contains("p@ssw0rd!zz") && !text.contains("key-phrase-zz"));
+        assert!(!text.contains("local-cmd-1"));
+        assert!(!text.contains("jump-1") || text.contains("\"jump-1\""));
+
+        let imported = parse_import(&text).unwrap();
+        assert_eq!(imported.connections.len(), 2);
+        assert!(imported.connections.iter().all(|c| c.password.is_empty()));
+        assert!(imported.connections.iter().all(|c| c.login_command_id.is_empty()));
+        let target = imported
+            .connections
+            .iter()
+            .find(|c| c.name == "App")
+            .unwrap();
+        let jump = imported
+            .connections
+            .iter()
+            .find(|c| c.name == "Bastion")
+            .unwrap();
+        assert_ne!(target.id, "target-1");
+        assert_eq!(target.jump_mode, JumpHostMode::Custom);
+        assert_eq!(target.jump_host_id, jump.id);
+        assert_eq!(imported.groups, vec!["prod".to_string()]);
+    }
+
+    #[test]
+    fn openssh_config_parses_hosts_keys_and_proxy_jump() {
+        let text = r#"
+Host web
+    HostName 10.0.0.10
+    User deploy
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519
+
+Host db
+    HostName db.internal
+    User ops
+    ProxyJump bastion
+
+Host bastion
+    HostName 10.0.0.1
+    User jump
+
+Host *
+    User ignored
+
+Match host nope
+    User ignored
+"#;
+        let import = parse_import(text).unwrap();
+        let names: Vec<_> = import.connections.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"web"));
+        assert!(names.contains(&"db"));
+        assert!(names.contains(&"bastion"));
+        assert!(!names.contains(&"*"));
+        assert_eq!(import.skipped, 2);
+        let web = import.connections.iter().find(|c| c.name == "web").unwrap();
+        assert_eq!(web.host, "10.0.0.10");
+        assert_eq!(web.port, 2222);
+        assert_eq!(web.username, "deploy");
+        assert_eq!(web.auth_type, "key");
+        assert!(web.private_key_path.contains(".ssh/id_ed25519"));
+        let db = import.connections.iter().find(|c| c.name == "db").unwrap();
+        let bastion = import
+            .connections
+            .iter()
+            .find(|c| c.name == "bastion")
+            .unwrap();
+        assert_eq!(db.jump_mode, JumpHostMode::Custom);
+        assert_eq!(db.jump_host_id, bastion.id);
+    }
+
+    #[test]
+    fn xshell_session_imports_basic_fields_and_ignores_passwords() {
+        let text = "[CONNECTION]\r\nProtocol=SSH\r\nHost=192.168.1.20\r\nPort=2200\r\n\r\n[CONNECTION:AUTHENTICATION]\r\nUserName=admin\r\nPassword=encrypted\r\nUserKey=C:\\keys\\id_rsa\r\n";
+        let import = parse_import(text).unwrap();
+        assert_eq!(import.connections.len(), 1);
+        let conn = &import.connections[0];
+        assert_eq!(conn.name, "192.168.1.20");
+        assert_eq!(conn.host, "192.168.1.20");
+        assert_eq!(conn.port, 2200);
+        assert_eq!(conn.username, "admin");
+        assert_eq!(conn.auth_type, "key");
+        assert!(conn.private_key_path.contains("id_rsa"));
+        assert!(conn.password.is_empty());
+    }
+
+    #[test]
+    fn termius_json_imports_hosts() {
+        let text = r#"{
+            "hosts": [
+                {"label": "Gateway", "address": "gateway.example", "port": 2222, "username": "root"},
+                {"label": "NoUser", "address": "no-user.example"}
+            ]
+        }"#;
+        let import = parse_import(text).unwrap();
+        assert_eq!(import.connections.len(), 2);
+        let gateway = import
+            .connections
+            .iter()
+            .find(|c| c.name == "Gateway")
+            .unwrap();
+        assert_eq!(gateway.host, "gateway.example");
+        assert_eq!(gateway.port, 2222);
+        assert_eq!(gateway.username, "root");
+        assert!(!import.connections[1].username.is_empty());
+    }
+
+    #[test]
+    fn import_path_reads_directory_of_xsh_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("prod.xsh");
+        fs::write(
+            &file,
+            "[CONNECTION]\nProtocol=SSH\nHost=prod.example\nPort=22\n[CONNECTION:AUTHENTICATION]\nUserName=root\n",
+        )
+        .unwrap();
+        let import = import_connections_from_path(dir.path()).unwrap();
+        assert_eq!(import.connections.len(), 1);
+        assert_eq!(import.connections[0].name, "prod");
+    }
+
+    #[test]
+    fn decodes_utf16_xshell_files() {
+        let text = "[CONNECTION]\nProtocol=SSH\nHost=win.example\n[CONNECTION:AUTHENTICATION]\nUserName=ops\n";
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_text(&bytes), text);
+    }
+
+    #[test]
+    fn export_refuses_to_overwrite_non_export_file_and_allows_reexport() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        fs::write(&path, "important").unwrap();
+        let conns = [sample_conn("a", "A")];
+        assert!(export_connections_to_path(&path, &conns, &[]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "important");
+        let out = dir.path().join("out.json");
+        assert_eq!(export_connections_to_path(&out, &conns, &[]).unwrap(), 1);
+        assert_eq!(export_connections_to_path(&out, &conns, &[]).unwrap(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_directory_skips_symlinked_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        fs::write(
+            sessions.join("prod.xsh"),
+            "[CONNECTION]\nProtocol=SSH\nHost=prod.example\nPort=22\n[CONNECTION:AUTHENTICATION]\nUserName=root\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(dir.path(), sessions.join("loop")).unwrap();
+        let import = import_connections_from_path(dir.path()).unwrap();
+        assert_eq!(import.connections.len(), 1);
+        assert_eq!(import.connections[0].name, "prod");
+    }
+}

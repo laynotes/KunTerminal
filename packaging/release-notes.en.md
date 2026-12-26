@@ -1,15 +1,21 @@
-### AI background SSH session reuse, stage visibility, and tool-call reliability
+### Connection import / export and multi-client migration
 
-- Reuse the same authenticated SSH connection across multiple command executions and health checks within a single AI turn instead of reconnecting each time; automatically rebuild it when routing, credentials, or bastion settings change. Reconnect-and-retry only happens before a command is dispatched, preventing duplicate execution, and connections are released when the turn ends or is stopped.
-- Added live stage indicators for background command execution (connecting via SSH, reusing background connection, switching execution account, command sent and awaiting output) before switching to the scrubbed live output preview.
-- Local CLI providers now retry once with a format-correction prompt when tool-call JSON is mixed with prose, falling back safely without executing malformed calls.
+- Export connections to KunTerminal JSON and import from KunTerminal JSON, OpenSSH `ssh_config`, Xshell `.xsh` files or folders, and Termius JSON; imports deduplicate entries while preserving groups and jump-host relationships.
+- Passwords and key passphrases are never exported or imported; add credentials in the connection editor after migration.
 
-### AI Markdown rendering and gpui-kit 1.1.0 upgrade
+### Cloud IDE: image preview, Markdown rendering, and performance
 
-- Normalized CommonMark emphasis boundaries for Chinese text followed immediately by closing punctuation and another CJK character (e.g. `**…）**汉字`) so bold renders reliably while leaving code blocks, inline code, escapes, and copied source text untouched.
-- Upgraded UI components to `gpui-kit 1.1.0` (keeping GPUI `0.3.0`): Markdown code blocks only scroll horizontally when wider than the pane, improved text selection, notifications and popups stay above dialogs, Enter goes to the focused control first, IME composition commits on blur, and table/dropdown polish.
+- Added read-only preview for remote images (PNG / JPEG / GIF / WebP / BMP / TIFF / ICO, up to 8 MiB) alongside a Markdown rendered preview with source toggle, and enabled `syntect` syntax highlighting support.
+- Markdown preview now uses the full available width with compact side padding and refined headings, code blocks, tables, inline code, and blockquotes; unfenced directory trees and command runs keep their line breaks and indentation, and virtualized scrolling is restored to avoid lag on long documents.
+- The file tree uses virtualized rows for smoother expansion and scrolling in large directories, and right-clicking directory rows, the empty-folder hint, or blank root space offers New File and New Folder directly.
 
-### MCP active-status popover navigation and update preflight improvements
+### Unified context menus and selection-to-AI actions
 
-- Fixed the sidebar MCP popover footer buttons ("MCP settings" and "Call logs"): they now open the corresponding Settings or Diagnostics page first and then dismiss the popover instead of only closing the popover.
-- Refined online update pre-install checks and removed false blockers: stale unsaved drafts in closed command drawers, unconfirmed or paused historical plan cards, and unexecuted approval prompts no longer block updates. Genuine blockers now show specific bilingual reasons (running AI task, open connection editor, SSH connecting or reconnecting, etc.).
+- Source editor, Markdown preview, and terminal context menus now use theme-matched custom menus with consistent icon-plus-label alignment and a uniform minimum width; a new "AI Assistant" item attaches the current selection to the AI panel with automatic redaction.
+- The source editor menu combines Cut / Copy / Paste / Select All with "AI Assistant" instead of the OS-native dark menu; Markdown preview supports selecting text to copy, Select All, and sending selections to AI; the terminal menu adds Select All.
+
+### SSH terminal path links, echo fallback, and visual polish
+
+- Hold `Cmd` / `Ctrl` and click a file path or `path:line[:column]` reference in an SSH terminal to open it in Cloud IDE at the exact line and column.
+- Improved echo-only fallback when OSC 133 / 633 command blocks are unavailable: reconstructs multi-line continuation commands and handles inline cursor edits (backspace, left/right movement, insert/delete, clear line) for more accurate history and command capture.
+- The sidebar bottom skin toggle now matches light and dark sidebar backgrounds and blends icon colors on hover without a gray box or orange tint, and an MIT `LICENSE` file is included.

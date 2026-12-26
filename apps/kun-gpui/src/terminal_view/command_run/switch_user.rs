@@ -82,7 +82,8 @@ impl Handshake {
         } else {
             String::new()
         };
-        let line = kun_core::switch_user::switch_interactive_script(plan, nonce, &filter, has_password);
+        let line =
+            kun_core::switch_user::switch_interactive_script(plan, nonce, &filter, has_password);
         if tagged {
             internal_script::tagged(&line, nonce)
         } else {

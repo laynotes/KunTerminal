@@ -145,7 +145,9 @@ impl TerminalView {
                 .child(div().min_w_0().truncate().child(path.clone()))
                 .child(
                     micro_button("sftp-enter-directory", tr("进入目录"))
-                        .disabled(!self.available_for_directory_command() || !self.history_at_prompt())
+                        .disabled(
+                            !self.available_for_directory_command() || !self.history_at_prompt(),
+                        )
                         .on_click(cx.listener(|view, _, window, cx| {
                             if view.available_for_directory_command()
                                 && view.history_at_prompt()
