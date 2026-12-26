@@ -208,3 +208,105 @@ fn terminal_selection_opens_the_owning_chat_preserving_draft_and_focus(cx: &mut 
         );
     });
 }
+
+#[gpui_kit::test]
+fn update_block_ignores_dormant_plans_and_unrun_approvals_but_blocks_live_work(
+    cx: &mut TestAppContext,
+) {
+    use super::super::model::{InlinePlan, PlanPhase, TurnStatus};
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(AiProviders::default());
+    });
+    cx.add_empty_window().update(|window, cx| {
+        let panel = cx.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+        panel.update(cx, |panel, _cx| {
+            // An unstarted Waiting/Paused plan proposal is a dormant UI card, not running work.
+            let mut turn = Turn::new_user_turn(
+                "plan".into(),
+                None,
+                vec![],
+                None,
+                None,
+                vec![],
+                AiExecutionChannel::BackgroundSsh,
+            );
+            turn.inline_plan = Some(InlinePlan::new("plan".into(), None, None, vec![]));
+            // Production attaches a proposed plan on a completed model turn.
+            turn.status = TurnStatus::Completed;
+            let turn_id = turn.id;
+            panel.copilot.turns.push(turn);
+            assert!(panel.busy(), "legacy busy() still counts dormant plans");
+            assert!(
+                panel.update_block_reason().is_none(),
+                "an unstarted Waiting plan proposal must not block updates"
+            );
+
+            panel.copilot.turns[0].inline_plan.as_mut().unwrap().phase = PlanPhase::Paused;
+            assert!(panel.update_block_reason().is_none());
+
+            // An actively running plan step must block updates even though turn.status is Completed.
+            panel.copilot.turns[0].inline_plan.as_mut().unwrap().phase = PlanPhase::Running;
+            let reason = panel
+                .update_block_reason()
+                .expect("PlanPhase::Running in active scope must block update");
+            assert!(crate::i18n::error(reason).contains("AI"));
+            panel.copilot.turns[0].inline_plan.as_mut().unwrap().phase = PlanPhase::Completed;
+            assert!(panel.update_block_reason().is_none());
+
+            // A running plan step in a background saved scope must also block updates.
+            let mut bg_turn = Turn::new_user_turn(
+                "bg-plan".into(),
+                None,
+                vec![],
+                None,
+                None,
+                vec![],
+                AiExecutionChannel::BackgroundSsh,
+            );
+            bg_turn.status = TurnStatus::Completed;
+            let mut bg_plan = InlinePlan::new("bg-plan".into(), None, None, vec![]);
+            bg_plan.phase = PlanPhase::Running;
+            bg_turn.inline_plan = Some(bg_plan);
+            let mut bg_scope = super::super::SavedScopeState::default();
+            bg_scope.turns.push(bg_turn);
+            panel
+                .copilot
+                .saved_scopes
+                .insert("conn:bg".into(), bg_scope);
+            assert!(
+                panel.update_block_reason().is_some(),
+                "PlanPhase::Running in a background scope must block update"
+            );
+            panel.copilot.saved_scopes.clear();
+            assert!(panel.update_block_reason().is_none());
+
+            // A live running turn status blocks with a specific reason.
+            panel.copilot.turns[0].status = TurnStatus::RunningTool;
+            assert!(panel.update_block_reason().is_some());
+            panel.copilot.turns[0].status = TurnStatus::Completed;
+            assert!(panel.update_block_reason().is_none());
+
+            // Live execution handles block even in a non-active background scope.
+            panel.copilot.executions.insert(
+                "conn:hidden".into(),
+                ActiveExecution::new(
+                    (&panel.copilot).into(),
+                    turn_id,
+                    Some("hidden".into()),
+                    "Hidden host".into(),
+                    false,
+                    vec![],
+                    None,
+                ),
+            );
+            assert!(
+                panel.update_block_reason().is_some(),
+                "live execution in a background scope must block update"
+            );
+            panel.copilot.executions.clear();
+            assert!(panel.update_block_reason().is_none());
+        });
+    });
+}

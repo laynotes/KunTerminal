@@ -167,6 +167,7 @@ impl AiPanel {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn busy(&self) -> bool {
         self.copilot.busy()
             || self.copilot.saved_scopes.values().any(|scope| {
@@ -176,6 +177,36 @@ impl AiPanel {
                         .iter()
                         .any(|t| t.inline_plan.as_ref().is_some_and(|plan| plan.pending()))
             })
+    }
+
+    /// Reason to block an app update/restart (canonical Chinese message translated
+    /// dynamically by `i18n::error`). Unlike `busy()`, only genuinely live work
+    /// counts: dormant `Waiting`/`Paused` plan proposals, unexecuted approval
+    /// prompts, and snapshots of inactive scopes do not run anything and must
+    /// not block installation invisibly from the Settings tab.
+    pub(crate) fn update_block_reason(&self) -> Option<&'static str> {
+        let has_running_plan = |turns: &[super::model::Turn]| {
+            turns.iter().any(|t| {
+                t.inline_plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.phase == super::model::PlanPhase::Running)
+            })
+        };
+        if self.copilot.rollback_job.is_some() {
+            Some("AI 助手正在回滚文件更改，请等待完成后再安装更新。")
+        } else if !self.copilot.executions.is_empty()
+            || self.copilot.turns.iter().any(|t| t.status.is_running())
+            || has_running_plan(&self.copilot.turns)
+            || self
+                .copilot
+                .saved_scopes
+                .values()
+                .any(|scope| has_running_plan(&scope.turns))
+        {
+            Some("AI 助手有正在执行的任务或回复，请先停止或等待完成后再安装更新。")
+        } else {
+            None
+        }
     }
 
     pub(crate) fn mount(

@@ -137,6 +137,7 @@ impl Copilot {
             .any(|t| t.inline_plan.as_ref().is_some_and(|p| p.pending()))
     }
 
+    #[cfg(test)]
     pub(super) fn busy(&self) -> bool {
         self.rollback_job.is_some()
             || !self.executions.is_empty()

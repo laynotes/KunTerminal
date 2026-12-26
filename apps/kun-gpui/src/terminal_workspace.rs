@@ -309,15 +309,30 @@ impl TerminalWorkspace {
             .collect()
     }
 
-    pub(crate) fn update_blocked(&self, cx: &App) -> bool {
-        self.port_forward_modal_open()
-            || self.command_panel.has_draft()
-            || self.ai_panel.read(cx).busy()
-            || self.panes.values().any(|p| {
-                let view = p.read(cx);
-                (view.connection_id.is_some() && view.status == TerminalSessionStatus::Connecting)
-                    || self.retry_token(&view.pane_id).is_some()
-            })
+    /// Specific reason to defer an app update (canonical Chinese message
+    /// translated dynamically by `i18n::error`), or `None` when nothing visible
+    /// or actively running would be interrupted. Dormant drafts in a closed
+    /// drawer are ignored because Settings replaces the workspace view.
+    pub(crate) fn update_block_reason(&self, cx: &App) -> Option<&'static str> {
+        if self.port_forward_modal_open() {
+            return Some("端口转发配置窗口尚未关闭，请先关闭后再安装更新。");
+        }
+        if self.drawer == Some(Drawer::Commands) && self.command_panel.has_draft() {
+            return Some("快捷命令面板有未保存的草稿，请先保存或按 Esc 取消草稿。");
+        }
+        if let Some(reason) = self.ai_panel.read(cx).update_block_reason() {
+            return Some(reason);
+        }
+        for pane in self.panes.values() {
+            let view = pane.read(cx);
+            if view.connection_id.is_some() && view.status == TerminalSessionStatus::Connecting {
+                return Some("有 SSH 会话正在建立连接，请稍候连接完成或关闭该标签后再安装更新。");
+            }
+            if self.retry_token(&view.pane_id).is_some() {
+                return Some("有会话正在执行自动重连，请稍候或取消重连后再安装更新。");
+            }
+        }
+        None
     }
 
     pub fn tab_count(&self) -> usize {

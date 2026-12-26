@@ -294,6 +294,56 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "无法保存更新包，请检查目录权限。" => {
             "Could not save the update package. Check folder permissions."
         }
+        "应用正在退出。" => "The app is quitting.",
+        "请先完成所有窗口中的文件传输和文件操作。" => {
+            "Finish file transfers and file operations in all windows first."
+        }
+        "请先保存所有窗口中的 Cloud IDE 文件并完成当前操作。" => {
+            "Finish Cloud IDE operations and save your files in all windows first."
+        }
+        "后台会话服务正在停止，请稍候再安装更新。" => {
+            "The background session service is still stopping. Try again shortly."
+        }
+        "连接或分组编辑窗口尚未关闭，请先保存或关闭后再安装更新。" => {
+            "A connection or group editor is still open. Save or close it before updating."
+        }
+        "有连接确认窗口尚未处理，请先确认或取消后再安装更新。" => {
+            "A connection confirmation dialog is still open. Confirm or cancel it before updating."
+        }
+        "有连接操作正在进行，请等待完成后再安装更新。" => {
+            "A connection operation is in progress. Wait for it to finish before updating."
+        }
+        "端口转发配置窗口尚未关闭，请先关闭后再安装更新。" => {
+            "The port forwarding dialog is still open. Close it before updating."
+        }
+        "快捷命令面板有未保存的草稿，请先保存或按 Esc 取消草稿。" => {
+            "The command drawer has an unsaved draft. Save it or press Esc to discard it."
+        }
+        "AI 助手正在回滚文件更改，请等待完成后再安装更新。" => {
+            "AI is rolling back file changes. Wait for it to finish before updating."
+        }
+        "AI 助手有正在执行的任务或回复，请先停止或等待完成后再安装更新。" => {
+            "An AI task or reply is still running. Stop it or wait for it to finish before updating."
+        }
+        "有 SSH 会话正在建立连接，请稍候连接完成或关闭该标签后再安装更新。" => {
+            "An SSH session is still connecting. Wait for it or close its tab before updating."
+        }
+        "有会话正在执行自动重连，请稍候或取消重连后再安装更新。" => {
+            "A session is retrying its connection. Wait for it or cancel reconnecting first."
+        }
+        "文件连接正在建立，请稍后再试。" => {
+            "A file connection is opening. Try again later."
+        }
+        "没有可用于安装更新的窗口。" => {
+            "No application window is available for this update."
+        }
+        "请先保存工作，并在「基础设置」中停止后台会话服务后重试。" => {
+            "Save your work and stop the background session service in General settings before retrying."
+        }
+        "窗口、会话或端口转发已变化，请重新确认安装。" => {
+            "Windows, sessions or forwards changed. Confirm installation again."
+        }
+        "保存布局失败" => "Could not save window layout",
         "连接 AI 服务失败" => "Could not connect to the AI service",
         "拉取模型列表超时。" => "Fetching models timed out.",
         "模型列表返回无效 JSON。" => "The model list response is not valid JSON.",

@@ -19,7 +19,7 @@ impl Restart {
     fn inspect(cx: &App) -> Result<Self, String> {
         let runtime = cx.global::<DesktopRuntime>();
         if runtime.quitting {
-            return Err(t("应用正在退出。", "The app is quitting.").into());
+            return Err("应用正在退出。".into());
         }
         let mut plan = Self {
             daemon: runtime.backend.is_daemon(),
@@ -37,11 +37,7 @@ impl Restart {
                 || !app.sftp.conflicts.is_empty()
                 || app.sftp.file_operation.is_some()
             {
-                return Err(t(
-                    "请先完成所有窗口中的文件传输和文件操作。",
-                    "Finish file transfers and file operations in all windows first.",
-                )
-                .into());
+                return Err("请先完成所有窗口中的文件传输和文件操作。".into());
             }
             if app
                 .ide
@@ -51,25 +47,23 @@ impl Restart {
                 || app.ide.busy
                 || app.ide.prompt.is_some()
             {
-                return Err(t(
-                    "请先保存所有窗口中的 Cloud IDE 文件并完成当前操作。",
-                    "Finish Cloud IDE operations and save your files in all windows first.",
-                )
-                .into());
+                return Err("请先保存所有窗口中的 Cloud IDE 文件并完成当前操作。".into());
             }
             let ws = app.terminal_workspace.read(cx);
-            if app.preferences.daemon_stopping
-                || app.connection_ui.editor.is_some()
-                || app.connection_ui.group_editor.is_some()
-                || app.connection_ui.confirmation.is_some()
-                || app.connection_ui.progress.is_some()
-                || ws.update_blocked(cx)
-            {
-                return Err(t(
-                    "请先完成连接、编辑或正在进行的终端任务。",
-                    "Finish pending connections, edits or terminal tasks first.",
-                )
-                .into());
+            if app.preferences.daemon_stopping {
+                return Err("后台会话服务正在停止，请稍候再安装更新。".into());
+            }
+            if app.connection_ui.editor.is_some() || app.connection_ui.group_editor.is_some() {
+                return Err("连接或分组编辑窗口尚未关闭，请先保存或关闭后再安装更新。".into());
+            }
+            if app.connection_ui.confirmation.is_some() {
+                return Err("有连接确认窗口尚未处理，请先确认或取消后再安装更新。".into());
+            }
+            if app.connection_ui.progress.is_some() {
+                return Err("有连接操作正在进行，请等待完成后再安装更新。".into());
+            }
+            if let Some(reason) = ws.update_block_reason(cx) {
+                return Err(reason.into());
             }
             plan.sessions.extend(ws.open_sessions(cx));
             if let Some(terminal) = &app.ide.terminal {
@@ -81,21 +75,13 @@ impl Restart {
             for side in [Side::Left, Side::Right] {
                 let pane = app.sftp.pane(side);
                 if pane.connecting {
-                    return Err(t(
-                        "文件连接正在建立，请稍后再试。",
-                        "A file connection is opening. Try again later.",
-                    )
-                    .into());
+                    return Err("文件连接正在建立，请稍后再试。".into());
                 }
                 plan.file_connections += usize::from(pane.remote.is_some());
             }
         }
         if plan.windows == 0 {
-            return Err(t(
-                "没有可用于安装更新的窗口。",
-                "No application window is available for this update.",
-            )
-            .into());
+            return Err("没有可用于安装更新的窗口。".into());
         }
         plan.sessions.sort();
         Ok(plan)
@@ -126,18 +112,14 @@ impl Restart {
 
 fn check_service(running: bool, protocol: u16) -> Result<(), String> {
     if running && protocol != PROTOCOL_VERSION {
-        return Err(t("请先保存工作，并在「基础设置」中停止后台会话服务后重试。","Save your work and stop the background session service in General settings before retrying.").into());
+        return Err("请先保存工作，并在「基础设置」中停止后台会话服务后重试。".into());
     }
     Ok(())
 }
 
 fn check_unchanged(approved: &Restart, cx: &App) -> Result<(), String> {
     if Restart::inspect(cx)? != *approved {
-        return Err(t(
-            "窗口、会话或端口转发已变化，请重新确认安装。",
-            "Windows, sessions or forwards changed. Confirm installation again.",
-        )
-        .into());
+        return Err("窗口、会话或端口转发已变化，请重新确认安装。".into());
     }
     Ok(())
 }
@@ -215,12 +197,9 @@ impl Center {
             cx.update(|cx| {
                 let result = prepared.and_then(|prepared| {
                     check_unchanged(&approved, cx)?;
-                    cx.global_mut::<DesktopRuntime>().flush().map_err(|e| {
-                        format!(
-                            "{} {e}",
-                            t("保存布局失败。", "Could not save window layout.")
-                        )
-                    })?;
+                    cx.global_mut::<DesktopRuntime>()
+                        .flush()
+                        .map_err(|e| format!("保存布局失败：{e}"))?;
                     update_install::launch(prepared)
                 });
                 Self::finish_install(result, cx);
