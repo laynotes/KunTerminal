@@ -221,13 +221,12 @@ impl KunTerminalApp {
         let job = transfer.job;
         let status = match result {
             Ok(receipt) => {
-                self.push_log(
-                    "success",
-                    crate::i18n::Message::Named("已传输", receipt.name.clone()),
-                    cx,
-                );
                 if let Some(warning) = receipt.cleanup_warning {
-                    self.push_log("warning", warning, cx);
+                    use gpui_kit::component::WindowExt;
+                    window.push_notification(
+                        crate::views::controls::warning_notification(warning, cx),
+                        cx,
+                    );
                 }
                 let pane = self.sftp.pane(job.target.side);
                 let expected_id = job.target_remote.as_ref().map(|remote| remote.id.as_str());
@@ -249,7 +248,6 @@ impl KunTerminalApp {
             Err(_) if transfer.progress.is_cancelled() => TransferStatus::Cancelled,
             Err(err) => {
                 let reason = err.to_string();
-                self.push_log("danger", job.failure_message(&reason), cx);
                 TransferStatus::Failed(reason)
             }
         };

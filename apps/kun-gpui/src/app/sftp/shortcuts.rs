@@ -425,7 +425,11 @@ impl KunTerminalApp {
         }
         self.persist_sftp_shortcuts(cx);
         self.close_shortcut_editor(window, cx);
-        self.push_log("success", Message::Named("已保存", name), cx);
+        use gpui_kit::component::WindowExt;
+        window.push_notification(
+            crate::views::controls::notice_notification(Message::Named("已保存", name).text(), cx),
+            cx,
+        );
         cx.notify();
     }
 
@@ -560,9 +564,8 @@ impl KunTerminalApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if let Err(err) = cx.global_mut::<DesktopRuntime>().flush() {
-                    app.push_log(
-                        "warning",
-                        Message::Failure("保存窗口布局失败。", err.to_string()),
+                    app.notify_warning(
+                        Message::Failure("保存窗口布局失败。", err.to_string()).text(),
                         cx,
                     );
                 }

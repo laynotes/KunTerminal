@@ -15,11 +15,10 @@ pub(crate) mod shortcuts;
 pub(crate) mod updates;
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion;
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{
     ActiveTheme, Icon, Selectable, Sizable, Theme as ComponentTheme,
     ThemeMode as ComponentThemeMode, WindowExt,
@@ -34,13 +33,13 @@ use self::connections::{ConnectedProfiles, ConnectionUi};
 use self::menu_bar::AppMenuBar as TitleMenuBar;
 use self::preferences::PreferenceInputs;
 use self::sftp::SftpUi;
-use crate::i18n::{Message, tr};
+use crate::i18n::Message;
 use crate::persistence::{AutoApplyAliases, DesktopRuntime, SavedBounds, SavedWindow};
 use crate::terminal_workspace::TerminalWorkspace;
 use crate::terminal_workspace::ai::PanelEvent;
 use crate::theme::{AppearanceMode, KunTheme, ThemeChoice, ThemeMode, ThemeSkin};
 use crate::views::connections::{render_connection_modal, render_connections_view};
-use crate::views::controls::{icon_button, micro_button, toolbar_icon};
+use crate::views::controls::{icon_button, toolbar_icon};
 use crate::views::ide::render_ide_view;
 use crate::views::settings::{SettingsTab, render_settings_view};
 use crate::views::sftp::{
@@ -131,13 +130,6 @@ pub enum MainTab {
     Settings,
 }
 
-#[derive(Clone)]
-struct ConsoleLog {
-    time: String,
-    level: String,
-    message: Message,
-}
-
 pub(crate) struct Feedback {
     pub success: bool,
     pub message: Message,
@@ -158,8 +150,6 @@ pub struct KunTerminalApp {
     ide: ide::IdeState,
     backend: Arc<dyn SessionBackend>,
     terminal_workspace: Entity<TerminalWorkspace>,
-    console_expanded: bool,
-    logs: Vec<ConsoleLog>,
     layout_id: String,
     window_id: gpui_kit::WindowId,
     layout_bounds: SavedBounds,
@@ -321,6 +311,7 @@ impl KunTerminalApp {
         let app_weak = cx.entity().downgrade();
         let init_app = app_weak.clone();
 
+        crate::terminal_view::TerminalPreferences::init(&config_info.state.settings, cx);
         let terminal_workspace = cx.new(|cx| {
             let mut ws = TerminalWorkspace::new(
                 Arc::clone(&backend),
@@ -331,15 +322,6 @@ impl KunTerminalApp {
                 window,
                 cx,
             );
-            ws.set_on_log(move |level, msg, cx| {
-                let app_weak = app_weak.clone();
-                let level = level.to_string();
-                cx.defer(move |cx| {
-                    if let Some(app) = app_weak.upgrade() {
-                        app.update(cx, |this, cx| this.push_log(&level, msg, cx));
-                    }
-                });
-            });
             ws.set_font_family(&config_info.state.settings.terminal_font_family, cx);
             ws.set_port_forwards(port_forwards_state);
             ws
@@ -431,39 +413,25 @@ impl KunTerminalApp {
         })
         .detach();
 
-        let mut logs = vec![ConsoleLog {
-            time: formatted_hms(),
-            level: "info".to_string(),
-            message: if backend.is_daemon() {
-                "KunTerminal 会话服务已连接"
-            } else {
-                "KunTerminal 核心已启动（同进程模式）"
-            }
-            .into(),
-        }];
+        let mut startup_warnings = Vec::new();
         if let Some(error) = startup_error {
             crate::diagnostics::record(crate::diagnostics::Kind::ServiceError);
-            logs.push(ConsoleLog {
-                time: formatted_hms(),
-                level: "warning".into(),
-                message: error.into(),
-            });
+            startup_warnings.push(error);
         }
-        if config_info.loaded_from_disk {
-            logs.push(ConsoleLog {
-                time: formatted_hms(),
-                level: "success".to_string(),
-                message: Message::LoadedConfig(
-                    config_info.path.display().to_string(),
-                    config_info.state.connections.len(),
-                ),
-            });
-        } else if let Some(warn) = &config_info.warning {
+        if !config_info.loaded_from_disk
+            && let Some(warn) = &config_info.warning
+        {
             crate::diagnostics::record(crate::diagnostics::Kind::ConfigError);
-            logs.push(ConsoleLog {
-                time: formatted_hms(),
-                level: "warning".to_string(),
-                message: warn.clone().into(),
+            startup_warnings.push(warn.clone());
+        }
+        if !startup_warnings.is_empty() {
+            window.defer(cx, move |window, cx| {
+                for warning in startup_warnings {
+                    window.push_notification(
+                        crate::views::controls::warning_notification(warning, cx),
+                        cx,
+                    );
+                }
             });
         }
 
@@ -506,8 +474,6 @@ impl KunTerminalApp {
             ide: ide::IdeState::new(panels, window, cx),
             backend,
             terminal_workspace,
-            console_expanded: false,
-            logs,
             layout_id,
             window_id,
             layout_bounds,
@@ -645,9 +611,8 @@ impl KunTerminalApp {
                     .await;
                 let _ = this.update(cx, |app, cx| {
                     if let Err(err) = cx.global_mut::<DesktopRuntime>().flush() {
-                        app.push_log(
-                            "warning",
-                            Message::Failure("保存窗口布局失败。", err.to_string()),
+                        app.notify_warning(
+                            Message::Failure("保存窗口布局失败。", err.to_string()).text(),
                             cx,
                         );
                     }
@@ -656,16 +621,36 @@ impl KunTerminalApp {
         }
     }
 
-    fn push_log(&mut self, level: &str, message: impl Into<Message>, cx: &mut Context<Self>) {
-        self.logs.push(ConsoleLog {
-            time: formatted_hms(),
-            level: level.to_string(),
-            message: message.into(),
-        });
-        if self.logs.len() > 200 {
-            self.logs.drain(0..50);
+    pub(crate) fn notify_warning(&self, message: impl Into<SharedString>, cx: &mut App) {
+        let message = message.into();
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .find(|w| w.window_id() == self.window_id)
+        {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.push_notification(
+                    crate::views::controls::warning_notification(message, cx),
+                    cx,
+                );
+            });
         }
-        cx.notify();
+    }
+
+    pub(crate) fn notify_error(&self, message: impl Into<SharedString>, cx: &mut App) {
+        let message = message.into();
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .find(|w| w.window_id() == self.window_id)
+        {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.push_notification(
+                    crate::views::controls::error_notification(message, cx),
+                    cx,
+                );
+            });
+        }
     }
 
     fn handle_window_appearance_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -696,12 +681,7 @@ impl KunTerminalApp {
         if current.appearance == mode {
             return;
         }
-        let log_message = match mode {
-            AppearanceMode::Dark => "已切换为深色主题",
-            AppearanceMode::Light => "已切换为浅色主题",
-            AppearanceMode::System => "已切换为跟随系统主题",
-        };
-        self.apply_theme_choice(current.with_appearance(mode), Some(log_message), window, cx);
+        self.apply_theme_choice(current.with_appearance(mode), window, cx);
     }
 
     fn set_theme_skin(&mut self, skin: ThemeSkin, window: &mut Window, cx: &mut Context<Self>) {
@@ -710,13 +690,12 @@ impl KunTerminalApp {
         if next == current {
             return;
         }
-        self.apply_theme_choice(next, None, window, cx);
+        self.apply_theme_choice(next, window, cx);
     }
 
     fn apply_theme_choice(
         &mut self,
         next: ThemeChoice,
-        log_message: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -779,7 +758,6 @@ impl KunTerminalApp {
                             crate::views::controls::error_notification(message.text(), cx),
                             cx,
                         );
-                        app.push_log("warning", message, cx);
                     }
                     Err(_) => {}
                 }
@@ -787,9 +765,6 @@ impl KunTerminalApp {
             });
         });
         cx.global_mut::<Appearance>().pending = Some(save);
-        if let Some(log_message) = log_message {
-            self.push_log("info", log_message, cx);
-        }
         cx.notify();
     }
 
@@ -1068,168 +1043,6 @@ impl KunTerminalApp {
                 })),
             )
     }
-
-    fn render_console_footer(
-        &self,
-        theme: &KunTheme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let (height_transition, rot_transition) = {
-            let motion = cx.theme().motion_tokens();
-            (
-                motion::Transition::new(motion.duration_slow).easing(motion.easing_move.clone()),
-                motion::Transition::new(motion.duration_normal).easing(motion.easing_move.clone()),
-            )
-        };
-        let height = motion::transition(
-            "console-height",
-            px(if self.console_expanded { 220.0 } else { 36.0 }),
-            height_transition,
-            window,
-            cx,
-        );
-        let chevron_rot = motion::transition(
-            "console-chevron-rot",
-            if self.console_expanded {
-                0.5_f32
-            } else {
-                0.0_f32
-            },
-            rot_transition,
-            window,
-            cx,
-        );
-        div()
-            .w_full()
-            .flex_shrink_0()
-            .h(height)
-            .bg(theme.surface)
-            .border_t_1()
-            .border_color(theme.line)
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(
-                div()
-                    .id("console-footer-header")
-                    .h(px(36.0))
-                    .px(px(16.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .when(self.console_expanded, |el| {
-                        el.border_b_1().border_color(theme.line)
-                    })
-                    .hover(|h| h.bg(theme.surface_hover))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.console_expanded = !this.console_expanded;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(div().size(px(7.0)).rounded_full().bg(theme.accent_text()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui_kit::FontWeight::BOLD)
-                                    .text_color(theme.muted)
-                                    .child(format!(
-                                        "{} ({})",
-                                        tr("通信监视控制台"),
-                                        self.logs.len()
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .text_xs()
-                            .text_color(theme.muted)
-                            .child(
-                                micro_button("console-clear-btn", tr("清空"))
-                                    .ghost()
-                                    .tint(theme.danger_soft, theme.error_text())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.logs.clear();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .child(
-                                        Icon::new(IconName::ChevronUp)
-                                            .size(px(13.0))
-                                            .rotate(gpui_kit::percentage(chevron_rot)),
-                                    )
-                                    .child(if self.console_expanded {
-                                        tr("收起")
-                                    } else {
-                                        tr("展开")
-                                    }),
-                            ),
-                    ),
-            )
-            .when(height > px(36.0), |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .p(px(12.0))
-                        .bg(theme.canvas)
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .overflow_hidden()
-                        .children(self.logs.iter().rev().take(12).rev().map(|log| {
-                            let level_color = match log.level.as_str() {
-                                "success" => theme.success_text(),
-                                "warning" => theme.warning_text(),
-                                "danger" => theme.error_text(),
-                                _ => theme.accent_text(),
-                            };
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .text_xs()
-                                .child(
-                                    div()
-                                        .text_color(theme.muted)
-                                        .child(format!("[{}]", log.time)),
-                                )
-                                .child(
-                                    div()
-                                        .font_weight(gpui_kit::FontWeight::BOLD)
-                                        .text_color(level_color)
-                                        .child(match log.level.as_str() {
-                                            "success" => tr("[成功]"),
-                                            "warning" => tr("[警告]"),
-                                            "danger" => tr("[错误]"),
-                                            _ => tr("[信息]"),
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .truncate()
-                                        .text_color(theme.text)
-                                        .child(log.message.text()),
-                                )
-                        })),
-                )
-            })
-    }
 }
 
 fn apply_component_palette(theme: &mut ComponentTheme, palette: &KunTheme) {
@@ -1255,7 +1068,7 @@ fn apply_component_palette(theme: &mut ComponentTheme, palette: &KunTheme) {
     colors.input = palette.line;
     colors.ring = palette.primary;
     colors.caret = palette.accent_text();
-    colors.selection = palette.primary_soft;
+    colors.selection = palette.selection;
     colors.scrollbar_thumb = palette.muted.opacity(0.65);
     colors.scrollbar_thumb_hover = palette.secondary_text();
 
@@ -1407,23 +1220,9 @@ fn sync_component_theme(skin: ThemeSkin, window: Option<&mut Window>, cx: &mut A
     ComponentTheme::update(cx, |theme| apply_component_palette(theme, &palette));
 }
 
-fn formatted_hms() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let day_secs = secs % 86_400;
-    let h = day_secs / 3_600;
-    let m = (day_secs % 3_600) / 60;
-    let s = day_secs % 60;
-    format!("{h:02}:{m:02}:{s:02}")
-}
-
 impl Render for KunTerminalApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = KunTheme::for_skin(self.active_skin);
-        let show_console =
-            self.current_tab != MainTab::Terminal && self.current_tab != MainTab::Ide;
 
         let main_content: AnyElement = match self.current_tab {
             MainTab::Terminal => self.terminal_workspace.clone().into_any_element(),
@@ -1612,10 +1411,7 @@ impl Render for KunTerminalApp {
                                     .overflow_hidden()
                                     .child(main_content)
                                     .children(self.render_font_hud(&theme)),
-                            )
-                            .when(show_console, |el| {
-                                el.child(self.render_console_footer(&theme, window, cx))
-                            }),
+                            ),
                     ),
             )
             .when(
@@ -1787,6 +1583,7 @@ mod tests {
             assert_eq!(colors.danger, palette.error_text());
             assert_eq!(colors.link, palette.accent_text());
             assert_eq!(colors.list_highlight_foreground, palette.accent_text());
+            assert_eq!(colors.selection, palette.selection);
             assert_eq!(colors.progress_bar, palette.primary);
             assert_eq!(colors.slider_bar, palette.primary);
             assert_eq!(colors.popover, palette.surface);

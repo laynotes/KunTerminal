@@ -1,4 +1,5 @@
 mod mcp;
+mod terminal;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{TestSupportExt, motion};
@@ -7,8 +8,6 @@ use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, NumberInput};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::select::Select;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable};
 use gpui_kit::{
@@ -16,11 +15,11 @@ use gpui_kit::{
 };
 use kun_core::ConfigLoadResult;
 
-use super::controls::{compact_button, icon_button, list_button, toggle_button};
+use super::controls::{compact_button, list_button, toggle_button};
 use crate::app::{KunTerminalApp, preferences::PreferenceInputs};
 use crate::i18n::tr;
 use crate::terminal_view::history::History;
-use crate::theme::{AppearanceMode, KunTheme, ThemeChoice, ThemeSkin};
+use crate::theme::{AppearanceMode, KunTheme, ThemeChoice, ThemeMode, ThemeSkin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -74,13 +73,13 @@ pub fn render_settings_view(
         (
             SettingsTab::Basic,
             crate::i18n::tr("基础设置"),
-            crate::i18n::tr("主题、语言、连接与会话服务"),
+            crate::i18n::tr("主题、语言、动效与会话服务"),
             IconName::SlidersHorizontal,
         ),
         (
             SettingsTab::Terminal,
             crate::i18n::tr("终端设置"),
-            crate::i18n::tr("字号与字体"),
+            crate::i18n::tr("字体、外观、交互与 SSH 传输"),
             IconName::Terminal,
         ),
         (
@@ -267,14 +266,13 @@ pub fn render_settings_view(
                                         config_info,
                                         on_set_appearance,
                                         on_set_skin,
+                                        on_select_tab,
                                     ))
                                     .child(render_preferences(
                                         theme,
                                         config_info,
                                         preferences,
                                         app.clone(),
-                                        true,
-                                        cx,
                                     ))
                                     .child(render_session_service_card(
                                         theme,
@@ -284,24 +282,15 @@ pub fn render_settings_view(
                                         app,
                                     ))
                                     .into_any_element(),
-                                SettingsTab::Terminal => div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(12.0))
-                                    .child(render_terminal_panel(
-                                        theme,
-                                        font_size,
-                                        on_set_font_size,
-                                    ))
-                                    .child(render_preferences(
-                                        theme,
-                                        config_info,
-                                        preferences,
-                                        app,
-                                        false,
-                                        cx,
-                                    ))
-                                    .into_any_element(),
+                                SettingsTab::Terminal => terminal::render(
+                                    theme,
+                                    font_size,
+                                    config_info,
+                                    preferences,
+                                    app,
+                                    cx,
+                                    on_set_font_size,
+                                ),
                                 SettingsTab::QuickActions => div()
                                     .flex()
                                     .flex_col()
@@ -427,173 +416,48 @@ fn render_preferences(
     info: &ConfigLoadResult,
     inputs: &PreferenceInputs,
     app: WeakEntity<KunTerminalApp>,
-    general: bool,
-    cx: &App,
 ) -> AnyElement {
     let saved = &info.state.settings;
-    let error = if general {
-        inputs.connection_error.or(inputs.error.as_deref())
-    } else {
-        inputs.error.as_deref()
-    };
-    let form = if general {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(setting_row(
-                theme,
-                tr("界面语言"),
-                div()
-                    .flex()
-                    .gap(px(6.0))
-                    .children([("zh", "中文"), ("en", "English")].map(|(value, title)| {
-                        let app = app.clone();
-                        toggle_button(value, title, saved.language == value, theme).on_click(
-                            move |_, _, cx| {
-                                let _ = app.update(cx, |app, cx| app.set_language(value, cx));
-                            },
-                        )
-                    })),
-            ))
-            .child(setting_row(
-                theme,
-                tr("界面动效"),
-                Switch::new("interface-animations")
-                    .small()
-                    .checked(info.state.settings.enable_animate)
-                    .tooltip(tr("开启后遵循系统的减少动态效果设置"))
-                    .on_change({
-                        let app = app.clone();
-                        move |enabled, _, cx| {
-                            let _ = app.update(cx, |app, cx| app.set_animations(*enabled, cx));
-                        }
-                    }),
-            ))
-            .child(setting_row(
-                theme,
-                tr("SSH 心跳发送间隔（秒）"),
-                Input::new(&inputs.keepalive)
-                    .small()
-                    .w(px(110.0))
-                    .aria_label(tr("SSH 心跳发送间隔（秒）")),
-            ))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.secondary_text())
-                    .child(tr("心跳维持网络连接，无法延长 Shell 的输入时限。新间隔对新建的 SSH 和 SFTP 连接生效。")),
-            )
-            .child(setting_row(
-                theme,
-                tr("SSH 自动重连"),
-                Switch::new("ssh-auto-reconnect")
-                    .small()
-                    .checked(saved.ssh_reconnect.enabled)
-                    .on_change({
-                        let app = app.clone();
-                        move |on, _, cx| {
-                            let _ = app.update(cx, |app, cx| app.set_auto_reconnect(*on, cx));
-                        }
-                    }),
-            ))
-            .child(div().text_xs().text_color(theme.secondary_text())
-                .child(tr("仅在网络中断或心跳超时后重试，间隔逐次加倍。可在单个 SSH 连接中覆盖开关。")))
-            .child(div().flex().flex_wrap().gap(px(12.)).children([
-                ("最多重试次数", &inputs.attempts),
-                ("初始间隔（秒）", &inputs.initial_delay),
-                ("最大间隔（秒）", &inputs.max_delay),
-            ].map(|(label, field)| {
-                div().flex_1().min_w(px(112.)).flex().flex_col().gap(px(4.))
-                    .text_xs().text_color(theme.secondary_text()).child(tr(label))
-                    .child(Input::new(field).small().aria_label(tr(label)))
-            })))
-            .child(setting_row(
-                theme,
-                tr("最大并行传输数"),
-                Input::new(&inputs.transfers)
-                    .small()
-                    .w(px(110.0))
-                    .aria_label(tr("最大并行传输数")),
-            ))
-    } else if let Some(font) = &inputs.font {
-        let family = font.preview_family(cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div().w_full().h(px(34.0)).child(
-                    Select::new(&font.select)
-                        .w_full()
-                        .accessibility_label(tr("终端字体"))
-                        .placeholder(tr("选择终端字体"))
-                        .search_placeholder(tr("搜索等宽字体"))
-                        .menu_max_h(px(340.0))
-                        .empty(|_, _| div().p(px(12.0)).text_sm().child(tr("没有匹配的字体"))),
-                ),
-            )
-            .when(font.is_custom(cx), |form| {
-                form.child(Input::new(&font.custom).aria_label(tr("自定义字体组合")))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.secondary_text())
-                            .child(tr("可填写多个字体，按顺序尝试。")),
+    let error = inputs.error.as_deref();
+    let form = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(setting_row(
+            theme,
+            tr("界面语言"),
+            div()
+                .flex()
+                .gap(px(6.0))
+                .children([("zh", "中文"), ("en", "English")].map(|(value, title)| {
+                    let app = app.clone();
+                    toggle_button(value, title, saved.language == value, theme).on_click(
+                        move |_, _, cx| {
+                            let _ = app.update(cx, |app, cx| app.set_language(value, cx));
+                        },
                     )
-            })
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.line_soft)
-                    .bg(theme.canvas)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.secondary_text())
-                            .truncate()
-                            .child(format!("{} · {family}", tr("字体预览"))),
-                    )
-                    .child(
-                        div()
-                            .font_family(family)
-                            .font_features(crate::terminal_fonts::grid_features())
-                            .text_size(px(saved.terminal_font_size as f32))
-                            .text_color(theme.text)
-                            .truncate()
-                            .child(if crate::i18n::english() {
-                                "AaBb  0O  1lI  0123456789  {} []  =>  ~/src"
-                            } else {
-                                "中文  AaBb  0O  1lI  0123456789  {} []  =>  ~/src"
-                            }),
-                    ),
-            )
-    } else {
-        div()
-            .h(px(34.0))
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .text_sm()
-            .text_color(theme.secondary_text())
-            .child(Spinner::new().with_size(px(14.0)))
-            .child(tr("正在加载字体库…"))
-    };
+                })),
+        ))
+        .child(div().h(px(1.0)).bg(theme.line_soft))
+        .child(described_row(
+            theme,
+            tr("界面动效"),
+            tr("开启后遵循系统的减少动态效果设置"),
+            Switch::new("interface-animations")
+                .small()
+                .accessibility_label(tr("界面动效"))
+                .checked(saved.enable_animate)
+                .on_change({
+                    let app = app.clone();
+                    move |enabled, _, cx| {
+                        let _ = app.update(cx, |app, cx| app.set_animations(*enabled, cx));
+                    }
+                })
+                .into_any_element(),
+        ));
     setting_card(
         theme,
-        if general {
-            "语言与连接"
-        } else {
-            tr("终端字体")
-        },
+        "语言与通用",
         form.when_some(error, |el, error| {
             el.child(
                 div()
@@ -607,6 +471,37 @@ fn render_preferences(
         })
         .into_any_element(),
     )
+}
+
+pub(super) fn described_row(
+    theme: &KunTheme,
+    title: &'static str,
+    hint: &'static str,
+    control: AnyElement,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(220.0))
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .text_xs()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(title),
+                )
+                .child(div().text_color(theme.secondary_text()).child(hint)),
+        )
+        .child(control)
 }
 
 fn setting_row(
@@ -782,13 +677,14 @@ fn render_basic_panel(
     config_info: &ConfigLoadResult,
     on_set_appearance: impl Fn(AppearanceMode, &mut Window, &mut App) + Clone + 'static,
     on_set_skin: impl Fn(ThemeSkin, &mut Window, &mut App) + Clone + 'static,
+    on_select_tab: impl Fn(SettingsTab, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
     let follow_system_hint = if cfg!(target_os = "macos") {
-        tr("选「跟随系统」时，macOS 切换浅色 / 深色模式，界面跟着变。")
+        tr("浅色和深色皮肤分别保存；选「跟随系统」时，macOS 切换浅色 / 深色模式，界面跟着变。")
     } else if cfg!(target_os = "windows") {
-        tr("选「跟随系统」时，Windows 切换浅色 / 深色模式，界面跟着变。")
+        tr("浅色和深色皮肤分别保存；选「跟随系统」时，Windows 切换浅色 / 深色模式，界面跟着变。")
     } else {
-        tr("选「跟随系统」时，系统切换浅色 / 深色模式，界面跟着变。")
+        tr("浅色和深色皮肤分别保存；选「跟随系统」时，系统切换浅色 / 深色模式，界面跟着变。")
     };
 
     let appearance_switcher = div()
@@ -840,7 +736,10 @@ fn render_basic_panel(
             }),
         );
 
-    let theme_card = div()
+    let independent_terminal_skin = ThemeSkin::from_id(&config_info.state.settings.terminal_theme);
+    let light_is_active = theme.mode == ThemeMode::Light;
+
+    div()
         .rounded(px(10.0))
         .bg(theme.surface)
         .border_1()
@@ -866,9 +765,9 @@ fn render_basic_panel(
                         .child(
                             div()
                                 .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::BOLD)
                                 .text_color(theme.text)
-                                .child(tr("应用外观")),
+                                .child(tr("主题与皮肤")),
                         )
                         .child(
                             div()
@@ -883,6 +782,8 @@ fn render_basic_panel(
             tr("浅色皮肤"),
             &ThemeSkin::LIGHT,
             theme_choice.light_skin,
+            light_is_active,
+            tr("浅色模式预设"),
             true,
             theme,
             on_set_skin.clone(),
@@ -891,72 +792,51 @@ fn render_basic_panel(
             tr("深色皮肤"),
             &ThemeSkin::DARK,
             theme_choice.dark_skin,
+            !light_is_active,
+            tr("深色模式预设"),
             false,
             theme,
             on_set_skin,
-        ));
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme.text)
-                                .child(tr("主题与皮肤")),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.secondary_text())
-                                .child(tr("浅色和深色皮肤分别保存，随明暗模式生效。")),
-                        ),
-                )
-                .child(theme_card),
-        )
-        .child(setting_card(
-            theme,
-            crate::i18n::tr("配置文件"),
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_strong)
-                        .child(format!("{}: {}", tr("路径"), config_info.path.display())),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.secondary_text())
-                        .child(format!(
-                            "{}: {}  ·  {}: {}",
-                            tr("状态"),
-                            if config_info.loaded_from_disk {
-                                crate::i18n::tr("已加载本地配置")
-                            } else {
-                                crate::i18n::tr("使用默认参数")
-                            },
-                            tr("连接数"),
-                            config_info.state.connections.len()
-                        )),
-                )
-                .into_any_element(),
         ))
+        .when_some(independent_terminal_skin, |el, term_skin| {
+            let notice = if crate::i18n::english() {
+                format!(
+                    "Terminal canvas currently uses “{}” independently of the app skin.",
+                    tr(term_skin.label())
+                )
+            } else {
+                format!(
+                    "终端画布当前独立使用「{}」，不随应用皮肤切换。",
+                    tr(term_skin.label())
+                )
+            };
+            el.child(
+                div()
+                    .px(px(16.0))
+                    .py(px(10.0))
+                    .bg(theme.canvas)
+                    .border_t_1()
+                    .border_color(theme.line_soft)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.secondary_text())
+                            .child(notice),
+                    )
+                    .child(
+                        compact_button("basic-open-terminal-theme", tr("前往终端设置"))
+                            .ghost()
+                            .on_click(move |_, window, cx| {
+                                on_select_tab(SettingsTab::Terminal, window, cx);
+                            }),
+                    ),
+            )
+        })
         .into_any_element()
 }
 
@@ -964,10 +844,35 @@ fn render_skin_section(
     title: &'static str,
     skins: &[ThemeSkin],
     active_skin: ThemeSkin,
+    is_active_group: bool,
+    inactive_badge: &'static str,
     bottom_border: bool,
     theme: &KunTheme,
     on_set_skin: impl Fn(ThemeSkin, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
+    let badge = if is_active_group {
+        div()
+            .px(px(6.0))
+            .py(px(1.5))
+            .rounded(px(4.0))
+            .bg(theme.primary_soft)
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.accent_text())
+            .child(tr("当前生效"))
+    } else {
+        div()
+            .px(px(6.0))
+            .py(px(1.5))
+            .rounded(px(4.0))
+            .bg(theme.canvas)
+            .border_1()
+            .border_color(theme.line_soft)
+            .text_xs()
+            .text_color(theme.secondary_text())
+            .child(inactive_badge)
+    };
+
     div()
         .p(px(16.0))
         .when(bottom_border, |el| {
@@ -978,10 +883,21 @@ fn render_skin_section(
         .gap(px(10.0))
         .child(
             div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child(title),
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if is_active_group {
+                            theme.text
+                        } else {
+                            theme.secondary_text()
+                        })
+                        .child(title),
+                )
+                .child(badge),
         )
         .child(
             div()
@@ -991,7 +907,7 @@ fn render_skin_section(
                 .children(skins.iter().copied().map(|skin| {
                     let selected = skin == active_skin;
                     let cb = on_set_skin.clone();
-                    render_skin_card(skin, selected, theme, move |window, cx| {
+                    render_skin_card(skin, selected, is_active_group, theme, move |window, cx| {
                         cb(skin, window, cx)
                     })
                 })),
@@ -1002,11 +918,14 @@ fn render_skin_section(
 fn render_skin_card(
     skin: ThemeSkin,
     selected: bool,
+    is_active_group: bool,
     theme: &KunTheme,
     on_select: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let preview = skin.preview();
     let hover_bg = theme.surface_hover;
+    let active_selected = selected && is_active_group;
+    let preset_selected = selected && !is_active_group;
     div()
         .id(SharedString::from(format!("skin-card-{}", skin.id())))
         .w(px(150.0))
@@ -1017,8 +936,13 @@ fn render_skin_card(
         .flex()
         .flex_col()
         .gap(px(7.0))
-        .when(selected, |el| {
+        .when(active_selected, |el| {
             el.bg(theme.primary_soft).border_color(theme.primary)
+        })
+        .when(preset_selected, |el| {
+            el.bg(theme.canvas)
+                .border_color(theme.muted_strong)
+                .hover(move |h| h.bg(hover_bg))
         })
         .when(!selected, |el| {
             el.bg(theme.surface)
@@ -1085,17 +1009,25 @@ fn render_skin_card(
                                 .gap(px(4.0))
                                 .child(
                                     div()
-                                        .w(px(68.0))
+                                        .w(px(62.0))
                                         .h(px(4.0))
                                         .rounded(px(2.0))
                                         .bg(preview.text.opacity(0.85)),
                                 )
                                 .child(
                                     div()
-                                        .w(px(84.0))
-                                        .h(px(3.0))
-                                        .rounded(px(1.5))
-                                        .bg(preview.muted.opacity(0.75)),
+                                        .w(px(74.0))
+                                        .px(px(3.0))
+                                        .py(px(2.0))
+                                        .rounded(px(2.0))
+                                        .bg(preview.selection)
+                                        .child(
+                                            div()
+                                                .w(px(54.0))
+                                                .h(px(3.0))
+                                                .rounded(px(1.5))
+                                                .bg(preview.text.opacity(0.9)),
+                                        ),
                                 ),
                         )
                         .child(
@@ -1125,8 +1057,10 @@ fn render_skin_card(
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .text_color(if selected {
+                        .text_color(if active_selected {
                             theme.accent_text()
+                        } else if preset_selected {
+                            theme.secondary_text()
                         } else {
                             theme.text
                         })
@@ -1137,56 +1071,16 @@ fn render_skin_card(
                         Icon::new(IconName::Check)
                             .size(px(12.0))
                             .flex_shrink_0()
-                            .text_color(theme.accent_text()),
+                            .text_color(if active_selected {
+                                theme.accent_text()
+                            } else {
+                                theme.secondary_text()
+                            }),
                     )
                 }),
         )
         .on_click(move |_, window, cx| on_select(window, cx))
         .into_any_element()
-}
-
-fn render_terminal_panel(
-    theme: &KunTheme,
-    font_size: f32,
-    on_set_font_size: impl Fn(f32, &mut Window, &mut App) + Clone + 'static,
-) -> AnyElement {
-    let dec_cb = on_set_font_size.clone();
-    let inc_cb = on_set_font_size.clone();
-    setting_card(
-        theme,
-        "终端字号",
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                icon_button("font-dec-btn", IconName::Minus, tr("减小字号"))
-                    .outline()
-                    .disabled(font_size <= 10.0)
-                    .on_click(move |_, window, cx| dec_cb(font_size - 1.0, window, cx)),
-            )
-            .child(
-                div()
-                    .w(px(48.0))
-                    .text_center()
-                    .text_sm()
-                    .font_family("monospace")
-                    .child(format!("{} px", font_size.round() as i32)),
-            )
-            .child(
-                icon_button("font-inc-btn", IconName::Plus, tr("增大字号"))
-                    .outline()
-                    .disabled(font_size >= 32.0)
-                    .on_click(move |_, window, cx| inc_cb(font_size + 1.0, window, cx)),
-            )
-            .child(
-                compact_button("font-reset-btn", tr("恢复 14px"))
-                    .ghost()
-                    .disabled(font_size == 14.0)
-                    .on_click(move |_, window, cx| on_set_font_size(14.0, window, cx)),
-            )
-            .into_any_element(),
-    )
 }
 
 fn render_about_panel(
@@ -1256,6 +1150,79 @@ fn render_about_panel(
                 tr("已识别旧配置命令数"),
                 config_info.state.commands.commands.len().to_string(),
             ))
+            .child(div().h(px(1.)).bg(theme.line_soft))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(220.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(tr("配置文件")),
+                                    )
+                                    .child(div().text_color(theme.secondary_text()).child(
+                                        if config_info.loaded_from_disk {
+                                            tr("已加载本地配置")
+                                        } else {
+                                            tr("使用默认参数")
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .font_family("monospace")
+                                    .text_color(theme.secondary_text())
+                                    .child(config_info.path.display().to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                compact_button("about-copy-config-path", tr("复制路径"))
+                                    .icon(IconName::Copy)
+                                    .on_click({
+                                        let app = app.clone();
+                                        move |_, window, cx| {
+                                            let _ = app.update(cx, |app, cx| {
+                                                app.copy_config_path(window, cx);
+                                            });
+                                        }
+                                    }),
+                            )
+                            .child(
+                                compact_button("about-open-config-dir", tr("打开目录"))
+                                    .icon(IconName::FolderOpen)
+                                    .on_click({
+                                        let app = app.clone();
+                                        move |_, _, cx| {
+                                            let _ = app.update(cx, |app, cx| {
+                                                app.open_config_dir(cx);
+                                            });
+                                        }
+                                    }),
+                            ),
+                    ),
+            )
             .child(div().h(px(1.)).bg(theme.line_soft))
             .child(
                 div()

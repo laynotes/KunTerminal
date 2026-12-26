@@ -565,6 +565,44 @@ impl<'de> Deserialize<'de> for CallLogRetentionSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalCursorStyle {
+    #[default]
+    Block,
+    Underline,
+    Beam,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalRightClickAction {
+    #[default]
+    Paste,
+    Menu,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalBellMode {
+    #[default]
+    None,
+    Visual,
+    Sound,
+}
+
+pub const DEFAULT_TERMINAL_LINE_HEIGHT_PERCENT: u16 = 125;
+pub const DEFAULT_TERMINAL_SCROLLBACK_LINES: u32 = 10_000;
+
+fn default_terminal_line_height_percent() -> u16 {
+    DEFAULT_TERMINAL_LINE_HEIGHT_PERCENT
+}
+
+fn default_terminal_scrollback_lines() -> u32 {
+    DEFAULT_TERMINAL_SCROLLBACK_LINES
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -578,6 +616,30 @@ pub struct Settings {
     pub terminal_font_size: i32,
     #[serde(default = "default_font_family")]
     pub terminal_font_family: String,
+    #[serde(default = "default_terminal_line_height_percent")]
+    pub terminal_line_height_percent: u16,
+    #[serde(default)]
+    pub terminal_cursor_style: TerminalCursorStyle,
+    #[serde(default)]
+    pub terminal_cursor_blink: bool,
+    #[serde(default = "default_true")]
+    pub terminal_copy_on_select: bool,
+    #[serde(default)]
+    pub terminal_right_click_action: TerminalRightClickAction,
+    #[serde(default = "default_terminal_scrollback_lines")]
+    pub terminal_scrollback_lines: u32,
+    #[serde(default)]
+    pub terminal_confirm_multiline_paste: bool,
+    #[serde(default = "default_true")]
+    pub terminal_selection_ask_ai: bool,
+    #[serde(default = "default_true")]
+    pub terminal_option_as_meta: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub terminal_shell: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub terminal_theme: String,
+    #[serde(default)]
+    pub terminal_bell: TerminalBellMode,
     #[serde(default = "default_true")]
     pub enable_animate: bool,
     #[serde(default = "default_true")]
@@ -646,6 +708,18 @@ impl Default for Settings {
             max_transfers: default_max_transfers(),
             terminal_font_size: default_font_size(),
             terminal_font_family: default_font_family(),
+            terminal_line_height_percent: default_terminal_line_height_percent(),
+            terminal_cursor_style: TerminalCursorStyle::default(),
+            terminal_cursor_blink: false,
+            terminal_copy_on_select: true,
+            terminal_right_click_action: TerminalRightClickAction::default(),
+            terminal_scrollback_lines: default_terminal_scrollback_lines(),
+            terminal_confirm_multiline_paste: false,
+            terminal_selection_ask_ai: true,
+            terminal_option_as_meta: true,
+            terminal_shell: String::new(),
+            terminal_theme: String::new(),
+            terminal_bell: TerminalBellMode::default(),
             enable_animate: true,
             auto_apply_aliases: true,
             local_home: String::new(),

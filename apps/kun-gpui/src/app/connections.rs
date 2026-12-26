@@ -977,7 +977,14 @@ impl KunTerminalApp {
         if let Some(conn) = self.saved_ssh_connection(connection_id) {
             self.connect_in_new_tab(conn, window, cx);
         } else {
-            self.push_log("warning", "原连接配置已移除，无法复制终端。", cx);
+            use gpui_kit::component::WindowExt;
+            window.push_notification(
+                crate::views::controls::warning_notification(
+                    tr("原连接配置已移除，无法复制终端。"),
+                    cx,
+                ),
+                cx,
+            );
         }
     }
 
@@ -1739,11 +1746,6 @@ impl KunTerminalApp {
                 record_failure(error, request.operation, true);
                 self.terminal_workspace
                     .update(cx, |ws, cx| ws.retry_failed(pane_id, error, cx));
-                self.push_log(
-                    "warning",
-                    Message::Failure("自动重连失败。", error.to_string()),
-                    cx,
-                );
                 return;
             }
         } else {
@@ -1802,11 +1804,6 @@ impl KunTerminalApp {
                         }
                         let conn_id = request.conn.id.clone();
                         self.record_connection_time(&conn_id, cx);
-                        self.push_log(
-                            "success",
-                            Message::Named("SSH 已连接到", request.conn.name),
-                            cx,
-                        );
                         if let Ok(route) = route {
                             self.update_port_forwards_cache(route.port_forwards.clone());
                             self.terminal_workspace.update(cx, |ws, cx| {
@@ -1876,9 +1873,8 @@ impl KunTerminalApp {
             .strftime("%Y-%m-%d %H:%M:%S%.3f")
             .to_string();
         if let Err(err) = self.config_store.touch_connection(id, &time) {
-            self.push_log(
-                "warning",
-                Message::Failure("写入最近连接时间失败。", err.to_string()),
+            self.notify_warning(
+                Message::Failure("写入最近连接时间失败。", err.to_string()).text(),
                 cx,
             );
         }
@@ -1908,11 +1904,6 @@ impl KunTerminalApp {
             request.operation,
             SshOperation::IdeFiles | SshOperation::IdeTerminal
         ) {
-            self.push_log(
-                if success { "success" } else { "danger" },
-                message.clone(),
-                cx,
-            );
             self.ide.feedback(success, message, cx);
         } else if let SshOperation::Sftp(side) = request.operation {
             self.report_endpoint_result(side, success, message, cx);
@@ -1921,7 +1912,6 @@ impl KunTerminalApp {
             self.terminal_workspace.update(cx, |ws, cx| {
                 ws.ssh_failed(pane_id, &text, cx);
             });
-            self.push_log("danger", message, cx);
         } else {
             self.report_connection_result(
                 success,
@@ -1939,11 +1929,6 @@ impl KunTerminalApp {
         in_editor: bool,
         cx: &mut Context<Self>,
     ) {
-        self.push_log(
-            if success { "success" } else { "danger" },
-            message.clone(),
-            cx,
-        );
         let feedback = Feedback { success, message };
         if in_editor && let Some(editor) = &mut self.connection_ui.editor {
             editor.feedback = Some(Timed::new(feedback, cx, |app| {

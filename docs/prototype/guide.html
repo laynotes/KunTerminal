@@ -10,7 +10,7 @@
   --bg:#e5e7eb; --canvas:#f3f4f6; --surface:#ffffff; --soft:#f9fafb; --s-strong:#f8fafc;
   --rail:#e5e7eb; --ink:#374151; --ink-strong:#111827; --sub:#5c6573; --muted:#9ca3af;
   --stroke:#d1d5db; --line:#d1d5db; --line-soft:#e5e7eb; --muted-soft:rgba(156,163,175,.14);
-  --blue:#1e3a8a; --blue-strong:#172c6b; --blue-text:#1e3a8a; --blue-soft:#dbeafe; --blue-wash:#eff6ff;
+  --blue:#1e3a8a; --blue-strong:#172c6b; --blue-text:#1e3a8a; --blue-soft:#dbeafe; --blue-wash:#eff6ff; --selection:rgba(37,99,235,.24);
   --term-bg:#131822; --term-bg-alt:#18202d; --term-fg:#d7e0ee; --term-sub:#7d8da6; --term-green:#4ade80; --term-red:#f87171; --term-cyan:#7dd3fc; --term-yellow:#fbbf24;
   --green:#10b981; --green-t:#047857; --green-bg:rgba(16,185,129,.12); --red:#ef4444; --red-t:#b91c1c; --red-bg:#fef2f2; --amber:#f59e0b; --amber-t:#92400e; --amber-bg:#fffbeb;
   --purple:#6d28d9; --purple-bg:#f3e8ff;
@@ -21,11 +21,12 @@
   --bg:#0b0f17; --canvas:#11161f; --surface:#18202c; --soft:#1b2431; --s-strong:#202a38;
   --rail:#161d27; --ink:#d5deeb; --ink-strong:#eef3fb; --sub:#9aa8bc; --muted:#68778d;
   --stroke:#334155; --line:#2b3647; --line-soft:#232d3c; --muted-soft:rgba(148,163,184,.14);
-  --blue:#60a5fa; --blue-strong:#93c5fd; --blue-text:#93c5fd; --blue-soft:rgba(59,130,246,.22); --blue-wash:rgba(59,130,246,.1);
+  --blue:#60a5fa; --blue-strong:#93c5fd; --blue-text:#93c5fd; --blue-soft:rgba(59,130,246,.22); --blue-wash:rgba(59,130,246,.1); --selection:rgba(37,99,235,.60);
   --green:#34d399; --green-t:#34d399; --green-bg:rgba(16,185,129,.16); --red:#f87171; --red-t:#fca5a5; --red-bg:rgba(239,68,68,.15); --amber:#fbbf24; --amber-t:#fcd34d; --amber-bg:rgba(245,158,11,.14);
   --shadow:0 20px 60px rgba(0,0,0,.5);
 }
 *{box-sizing:border-box}
+::selection{background:var(--selection);color:var(--ink-strong)}
 [hidden]{display:none!important}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font:12px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
 button,input,select,textarea{font:inherit;color:inherit;margin:0}
@@ -159,17 +160,6 @@ svg.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;str
 .kt-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 .kt-content-row{flex:1;min-height:0;display:flex}
 .kt-view{flex:1;min-width:0;min-height:0;overflow:hidden;position:relative;background:var(--canvas)}
-
-/* Communication console footer (36px collapsed / 220px expanded; non-terminal & non-IDE) */
-.console-footer{flex:none;background:var(--surface);border-top:1px solid var(--line);height:36px;display:flex;flex-direction:column;overflow:hidden;transition:height .15s}
-.console-footer.open{height:220px}
-.cf-head{height:36px;flex:none;display:flex;align-items:center;padding:0 16px;gap:8px;font-size:12px;font-weight:600;color:var(--ink);cursor:pointer}
-.cf-head .cf-dot{width:7px;height:7px;border-radius:50%;background:var(--blue)}
-.cf-head .cf-sub{font-weight:400;color:var(--muted);font-size:11px;margin-left:6px}
-.cf-head .cf-chev{margin-left:auto;color:var(--muted);transition:transform .15s}
-.console-footer.open .cf-chev{transform:rotate(180deg)}
-.cf-body{border-top:1px solid var(--line-soft);padding:10px 16px;font:11px/1.7 var(--mono);color:var(--sub);overflow:auto;flex:1;background:var(--surface)}
-.cf-body .ok{color:var(--blue-text)}
 
 /* Common GPUI controls */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:5px 11px;border-radius:6px;border:1px solid var(--line);background:var(--surface);font-size:12px;font-weight:500;color:var(--ink);white-space:nowrap}
@@ -386,6 +376,48 @@ input[type=checkbox]{width:13px;height:13px;accent-color:var(--blue);cursor:poin
 .set-aside button.on .sa-txt small{color:var(--sub)}
 .set-aside button.on::before{content:"";position:absolute;left:-12px;top:12px;width:3px;height:22px;border-radius:0 2px 2px 0;background:var(--blue)}
 .set-main{flex:1;min-width:0;overflow-y:auto;padding:16px 20px;background:var(--canvas);display:flex;flex-direction:column;gap:12px}
+.set-div{height:1px;background:var(--line-soft)}
+.skin-card-wrap{background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+.skin-card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:16px;border-bottom:1px solid var(--line-soft)}
+.skin-section{padding:16px;display:flex;flex-direction:column;gap:10px}
+.skin-section.b-bottom{border-bottom:1px solid var(--line-soft)}
+.skin-sec-badge{padding:1.5px 6px;border-radius:4px;font-size:11px;font-weight:500}
+.skin-sec-badge.active{background:var(--blue-soft);color:var(--blue-text)}
+.skin-sec-badge.preset{background:var(--canvas);border:1px solid var(--line-soft);color:var(--sub)}
+.skin-grid{display:flex;flex-wrap:wrap;gap:10px}
+.skin-card{width:150px;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);display:flex;flex-direction:column;align-items:stretch;gap:7px;text-align:left;cursor:pointer}
+.skin-card:hover{background:var(--soft)}
+.skin-card.active{background:var(--blue-soft);border-color:var(--blue)}
+.skin-card.active:hover{background:var(--blue-soft)}
+.skin-card.preset{background:var(--canvas);border-color:var(--sub)}
+.skin-thumb{height:54px;width:100%;border-radius:6px;overflow:hidden;border:1px solid var(--line);display:flex}
+.skin-thumb-side{width:28px;height:100%;flex:none;padding:5px;display:flex;flex-direction:column;gap:4px;border-right:1px solid var(--line)}
+.skin-thumb-main{flex:1;min-width:0;height:100%;padding:6px;display:flex;flex-direction:column;justify-content:space-between}
+.skin-sel-bar{width:74px;padding:2px 3px;border-radius:2px}
+.skin-dots{display:flex;align-items:center;gap:4px}
+.skin-dots i{width:6px;height:6px;border-radius:50%;display:block}
+.skin-foot{padding:10px 16px;background:var(--canvas);border-top:1px solid var(--line-soft);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--sub)}
+.term-preview-box{border-radius:8px;border:1px solid var(--line-soft);overflow:hidden;display:flex;flex-direction:column}
+.term-preview-head{padding:6px 12px;background:var(--canvas);border-bottom:1px solid var(--line-soft);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--sub)}
+.term-preview-body{padding:12px 14px;overflow-x:auto;display:flex;flex-direction:column}
+.term-preview-line{display:flex;align-items:center;white-space:pre}
+@keyframes ktBlink{0%,49%{opacity:1}50%,100%{opacity:0}}
+.cursor-blink{animation:ktBlink 1.1s steps(1) infinite}
+.term-swatch-chip{height:26px;padding:0 8px;border-radius:6px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:11.5px;display:inline-flex;align-items:center;gap:6px}
+.term-swatch-chip:hover{background:var(--soft)}
+.term-swatch-chip.on{background:var(--blue-soft);border-color:var(--blue);color:var(--blue-text);font-weight:600}
+.term-swatch-dot{width:14px;height:14px;border-radius:3px;border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;flex:none}
+.term-swatch-dot i{width:5px;height:5px;border-radius:50%;display:block}
+.num-step{display:inline-flex;align-items:center;height:28px;border:1px solid var(--line);border-radius:6px;background:var(--surface);overflow:hidden;flex:none}
+.num-step button{width:26px;height:100%;color:var(--sub)}
+.num-step button:hover:not(:disabled){background:var(--muted-soft);color:var(--ink)}
+.num-step span{min-width:54px;padding:0 6px;text-align:center;font:12px var(--mono);color:var(--ink)}
+.ssh-inset{padding:12px;border-radius:6px;background:var(--canvas);border:1px solid var(--line-soft);display:flex;flex-wrap:wrap;align-items:flex-end;gap:16px}
+.ide-term-panel{flex:none;border-top:1px solid var(--line);background:var(--term-bg);color:var(--term-fg);display:flex;flex-direction:column}
+.ide-term-bar{height:28px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 12px;background:var(--term-bg-alt);border-bottom:1px solid rgba(148,163,184,.16);font:11px/1 var(--mono);color:var(--term-sub)}
+.ide-term-toggle{flex:1;min-width:0;justify-content:flex-start;height:100%;color:var(--term-sub);font:11px/1 var(--mono);gap:6px;overflow:hidden;white-space:nowrap}
+.ide-term-toggle:hover{color:var(--term-fg)}
+.ide-term-body{height:88px;padding:7px 12px;font:11px/1.6 var(--mono);overflow:auto}
 .u-tabs{display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .u-tabs button{padding:8px 2px;border-bottom:2px solid transparent;font-size:12px;font-weight:600;color:var(--sub)}
 .u-tabs button.on{color:var(--blue-text);border-bottom-color:var(--blue)}
@@ -572,6 +604,8 @@ input[type=checkbox]{width:13px;height:13px;accent-color:var(--blue);cursor:poin
 <symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
 <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
 <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9.5 2A2.5 2.5 0 0 0 7 4.5c-1.8.3-3 1.7-3 3.5 0 .8.2 1.5.6 2.1A4 4 0 0 0 4 13.5c0 2.5 2 4.5 4.5 4.5H10V4.5C10 3 9.8 2 9.5 2zM14.5 2A2.5 2.5 0 0 1 17 4.5c1.8.3 3 1.7 3 3.5 0 .8-.2 1.5-.6 2.1A4 4 0 0 1 20 13.5c0 2.5-2 4.5-4.5 4.5H14V4.5c0-1.5.2-2.5.5-2.5z"/></symbol>
+<symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+<symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
 </defs></svg>
 
 <div class="page">
@@ -588,7 +622,6 @@ input[type=checkbox]{width:13px;height:13px;accent-color:var(--blue);cursor:poin
             <div class="kt-view" id="view-host"></div>
             <aside class="kt-drawer" id="drawer-host" hidden></aside>
           </div>
-          <footer class="console-footer" id="console-footer"></footer>
         </div>
       </div>
       <div class="coach-layer" id="coach-layer"></div>
@@ -720,8 +753,77 @@ const S = {
     {id:uid(), traceId:'HTTP-SEC', time:'10:04:15', host:'', action:'HTTP_403_ORIGIN', summary:'POST /mcp · 非白名单 Origin: https://evil.example (403 Forbidden)', status:'denied', ms:1, client:'127.0.0.1:53124', transport:'http', queueMs:0},
   ],
   traceView: null, // {kind:'ai'|'mcp', traceId}
-  consoleOpen: false,
+  appearance: 'light',
+  lightSkin: 'paper',
+  darkSkin: 'tokyo-night',
+  enableAnimate: true,
+  ideTermCollapsed: false,
+  termPrefs: {
+    font: 'Maple Mono CN',
+    fontSize: 14,
+    lineHeight: 125,
+    cursorStyle: 'block',
+    cursorBlink: false,
+    termTheme: '',
+    copyOnSelect: true,
+    rightClick: 'paste',
+    confirmMultiline: false,
+    selectionAskAi: true,
+    optionAsMeta: true,
+    scrollback: 10000,
+    bell: 'none',
+    shell: '',
+    localHome: '',
+    keepalive: 45,
+    autoReconnect: false,
+    attempts: 5,
+    initialDelay: 2,
+    maxDelay: 30,
+    maxTransfers: 5,
+  },
 };
+
+const SKINS = [
+  {id:'paper',label:'纸白',mode:'light',sidebar:'#e5e7eb',canvas:'#f3f4f6',surface:'#ffffff',soft:'#f9fafb',line:'#d1d5db',lineSoft:'#e5e7eb',text:'#374151',sub:'#5c6573',muted:'#9ca3af',primary:'#1e3a8a',primarySoft:'#dbeafe',accentText:'#1e3a8a',selection:'rgba(37,99,235,0.24)',dots:['#1e3a8a','#059669','#d97706'],term:{bg:'#ffffff',fg:'#1f2937',cursor:'#1f2937',sel:'#dbeafe',g:'#059669',b:'#1e40af',c:'#0891b2',y:'#d97706',m:'#be185d'}},
+  {id:'solarized-light',label:'Solarized',mode:'light',sidebar:'#eee8d5',canvas:'#fdf6e3',surface:'#fffdf5',soft:'#f7f0dc',line:'#dcd5c1',lineSoft:'#e8e1cd',text:'#073642',sub:'#586e75',muted:'#93a1a1',primary:'#1969a6',primarySoft:'rgba(38,139,210,0.13)',accentText:'#165c91',selection:'rgba(38,139,210,0.28)',dots:['#268bd2','#859900','#b58900'],term:{bg:'#fdf6e3',fg:'#073642',cursor:'#586e75',sel:'#eee8d5',g:'#859900',b:'#268bd2',c:'#2aa198',y:'#b58900',m:'#d33682'}},
+  {id:'ayu-light',label:'Ayu',mode:'light',sidebar:'#f0f2f5',canvas:'#fafafa',surface:'#ffffff',soft:'#f3f4f6',line:'#d9dce0',lineSoft:'#e8eaee',text:'#272b33',sub:'#5c6773',muted:'#8a9199',primary:'#b45309',primarySoft:'rgba(242,151,24,0.14)',accentText:'#9a4306',selection:'rgba(242,151,24,0.30)',dots:['#399ee6','#86b300','#f29718'],term:{bg:'#fafafa',fg:'#272b33',cursor:'#f29718',sel:'#e1effa',g:'#6b9400',b:'#2980cc',c:'#2da392',y:'#c77700',m:'#a37acc'}},
+  {id:'github-light',label:'GitHub',mode:'light',sidebar:'#eef1f5',canvas:'#f6f8fa',surface:'#ffffff',soft:'#f3f4f6',line:'#d0d7de',lineSoft:'#e5e9f0',text:'#1f2328',sub:'#57606a',muted:'#8c959f',primary:'#0969da',primarySoft:'#ddf4ff',accentText:'#0969da',selection:'rgba(9,105,218,0.24)',dots:['#0969da','#1a7f37','#9a6700'],term:{bg:'#ffffff',fg:'#1f2328',cursor:'#0969da',sel:'#ddf4ff',g:'#1a7f37',b:'#0969da',c:'#1b7c83',y:'#9a6700',m:'#8250df'}},
+  {id:'catppuccin-latte',label:'Catppuccin Latte',mode:'light',sidebar:'#dce0e8',canvas:'#eff1f5',surface:'#fafbfd',soft:'#e6e9ef',line:'#bcc0cc',lineSoft:'#dce0e8',text:'#4c4f69',sub:'#5c5f77',muted:'#8c8fa1',primary:'#7c2ae8',primarySoft:'#ede9fe',accentText:'#6e22d4',selection:'rgba(124,42,232,0.24)',dots:['#1e66f5','#40a02b','#fe640b'],term:{bg:'#eff1f5',fg:'#4c4f69',cursor:'#dc8a78',sel:'#acb0be',g:'#40a02b',b:'#1e66f5',c:'#179299',y:'#df8e1d',m:'#ea76cb'}},
+  {id:'rose-pine-dawn',label:'Rosé Pine Dawn',mode:'light',sidebar:'#f2e9e1',canvas:'#faf4ed',surface:'#fffaf3',soft:'#f4ede4',line:'#dfdad9',lineSoft:'#ebe3dc',text:'#4b466a',sub:'#5f5b78',muted:'#9893a5',primary:'#6e5888',primarySoft:'rgba(144,122,169,0.13)',accentText:'#5d4876',selection:'rgba(144,122,169,0.29)',dots:['#286983','#56949f','#ea9d34'],term:{bg:'#faf4ed',fg:'#4b466a',cursor:'#575279',sel:'#dfdad9',g:'#286983',b:'#56949f',c:'#d7827e',y:'#ea9d34',m:'#907aa9'}},
+  {id:'everforest-light',label:'Everforest',mode:'light',sidebar:'#efebd4',canvas:'#fdf6e3',surface:'#fffbef',soft:'#f4f0d9',line:'#d8d3ba',lineSoft:'#eae4cb',text:'#434d53',sub:'#56646c',muted:'#829181',primary:'#5b6b00',primarySoft:'rgba(141,161,1,0.13)',accentText:'#4e5c00',selection:'rgba(141,161,1,0.28)',dots:['#3a94c5','#8da101','#dfa000'],term:{bg:'#fdf6e3',fg:'#434d53',cursor:'#5c6a72',sel:'#eae4ca',g:'#768700',b:'#3a94c5',c:'#35a77c',y:'#b58000',m:'#df69ba'}},
+  {id:'graphite',label:'石墨',mode:'dark',sidebar:'#141416',canvas:'#1a1a1d',surface:'#222226',soft:'#2a2a30',line:'#34343d',lineSoft:'#2a2a31',text:'#f4f4f5',sub:'#d4d4d8',muted:'#9ca3af',primary:'#2563eb',primarySoft:'rgba(59,130,246,0.18)',accentText:'#93c5fd',selection:'rgba(37,99,235,0.60)',dots:['#60a5fa','#34d399','#fbbf24'],term:{bg:'#1a1a1d',fg:'#f4f4f5',cursor:'#f4f4f5',sel:'#264f78',g:'#34d399',b:'#60a5fa',c:'#38bdf8',y:'#fbbf24',m:'#c084fc'}},
+  {id:'tokyo-night',label:'Tokyo Night',mode:'dark',sidebar:'#16161e',canvas:'#1a1b26',surface:'#24283b',soft:'#2d324a',line:'#3b4261',lineSoft:'#292e42',text:'#c0caf5',sub:'#a9b1d6',muted:'#9aa5ce',primary:'#7aa2f7',primarySoft:'rgba(122,162,247,0.14)',accentText:'#89b4fa',selection:'rgba(53,88,168,0.80)',dots:['#7aa2f7','#9ece6a','#e0af68'],term:{bg:'#1a1b26',fg:'#c0caf5',cursor:'#c0caf5',sel:'#33467c',g:'#9ece6a',b:'#7aa2f7',c:'#7dcfff',y:'#e0af68',m:'#bb9af7'}},
+  {id:'dracula',label:'Dracula',mode:'dark',sidebar:'#21222c',canvas:'#282a36',surface:'#303342',soft:'#393c4e',line:'#44475a',lineSoft:'#383a4d',text:'#f8f8f2',sub:'#d6daf0',muted:'#a4b0d6',primary:'#bd93f9',primarySoft:'rgba(189,147,249,0.14)',accentText:'#caa9fa',selection:'rgba(124,92,191,0.72)',dots:['#bd93f9','#50fa7b','#f1fa8c'],term:{bg:'#282a36',fg:'#f8f8f2',cursor:'#f8f8f2',sel:'#44475a',g:'#50fa7b',b:'#bd93f9',c:'#8be9fd',y:'#f1fa8c',m:'#ff79c6'}},
+  {id:'catppuccin-mocha',label:'Catppuccin Mocha',mode:'dark',sidebar:'#181825',canvas:'#1e1e2e',surface:'#26263a',soft:'#313244',line:'#45475a',lineSoft:'#313244',text:'#cdd6f4',sub:'#bac2de',muted:'#a6adc8',primary:'#cba6f7',primarySoft:'rgba(203,166,247,0.14)',accentText:'#d5b8fa',selection:'rgba(108,79,168,0.77)',dots:['#89b4fa','#a6e3a1','#f9e2af'],term:{bg:'#1e1e2e',fg:'#cdd6f4',cursor:'#f5e0dc',sel:'#45475a',g:'#a6e3a1',b:'#89b4fa',c:'#94e2d5',y:'#f9e2af',m:'#f5c2e7'}},
+  {id:'nord',label:'Nord',mode:'dark',sidebar:'#242933',canvas:'#2e3440',surface:'#3b4252',soft:'#434c5e',line:'#4c566a',lineSoft:'#434c5e',text:'#eceff4',sub:'#d8dee9',muted:'#b8c3d4',primary:'#88c0d0',primarySoft:'rgba(136,192,208,0.11)',accentText:'#a6dae8',selection:'rgba(62,111,168,0.80)',dots:['#88c0d0','#a3be8c','#ebcb8b'],term:{bg:'#2e3440',fg:'#eceff4',cursor:'#d8dee9',sel:'#434c5e',g:'#a3be8c',b:'#81a1c1',c:'#88c0d0',y:'#ebcb8b',m:'#b48ead'}},
+  {id:'gruvbox-dark',label:'Gruvbox',mode:'dark',sidebar:'#1d2021',canvas:'#282828',surface:'#32302f',soft:'#3c3836',line:'#504945',lineSoft:'#3c3836',text:'#ebdbb2',sub:'#d5c4a1',muted:'#bdae93',primary:'#fabd2f',primarySoft:'rgba(250,189,47,0.14)',accentText:'#fabd2f',selection:'rgba(133,89,20,0.80)',dots:['#83a598','#b8bb26','#fabd2f'],term:{bg:'#282828',fg:'#ebdbb2',cursor:'#ebdbb2',sel:'#504945',g:'#b8bb26',b:'#83a598',c:'#689d6a',y:'#fabd2f',m:'#b16286'}},
+  {id:'rose-pine',label:'Rosé Pine',mode:'dark',sidebar:'#14121f',canvas:'#191724',surface:'#211f30',soft:'#2a273d',line:'#403d52',lineSoft:'#2d2a3e',text:'#e0def4',sub:'#c7c3de',muted:'#a39ec0',primary:'#c4a7e7',primarySoft:'rgba(196,167,231,0.14)',accentText:'#d0b9ec',selection:'rgba(117,82,163,0.77)',dots:['#9ccfd8','#31748f','#f6c177'],term:{bg:'#191724',fg:'#e0def4',cursor:'#e0def4',sel:'#403d52',g:'#31748f',b:'#9ccfd8',c:'#ebbcba',y:'#f6c177',m:'#c4a7e7'}},
+  {id:'kanagawa',label:'Kanagawa',mode:'dark',sidebar:'#16161d',canvas:'#1f1f28',surface:'#2a2a37',soft:'#363646',line:'#434357',lineSoft:'#333344',text:'#dcd7ba',sub:'#c8c093',muted:'#a4a396',primary:'#7e9cd8',primarySoft:'rgba(126,156,216,0.14)',accentText:'#95b0e4',selection:'rgba(54,100,148,0.80)',dots:['#7e9cd8','#98bb6c','#e6c384'],term:{bg:'#1f1f28',fg:'#dcd7ba',cursor:'#c8c093',sel:'#2d4f67',g:'#98bb6c',b:'#7e9cd8',c:'#7aa89f',y:'#e6c384',m:'#957fb8'}},
+  {id:'everforest-dark',label:'Everforest',mode:'dark',sidebar:'#232a2e',canvas:'#2d353b',surface:'#343f44',soft:'#3d484d',line:'#4f585e',lineSoft:'#404a50',text:'#e6dec8',sub:'#d3c6aa',muted:'#a7b4aa',primary:'#a7c080',primarySoft:'rgba(167,192,128,0.14)',accentText:'#b5cb92',selection:'rgba(46,109,136,0.85)',dots:['#7fbbb3','#a7c080','#dbbc7f'],term:{bg:'#2d353b',fg:'#d3c6aa',cursor:'#d3c6aa',sel:'#4f585e',g:'#a7c080',b:'#7fbbb3',c:'#83c092',y:'#dbbc7f',m:'#d699b6'}},
+];
+const LIGHT_SKINS = SKINS.filter(s => s.mode === 'light');
+const DARK_SKINS = SKINS.filter(s => s.mode === 'dark');
+function getSkin(id){ return SKINS.find(s => s.id === id) || SKINS[0]; }
+function activeSkinObj(){ return getSkin(S.theme === 'dark' ? S.darkSkin : S.lightSkin); }
+function applyActiveSkinVars(){
+  const sk = activeSkinObj();
+  const st = document.documentElement.style;
+  st.setProperty('--bg', sk.sidebar);
+  st.setProperty('--rail', sk.sidebar);
+  st.setProperty('--canvas', sk.canvas);
+  st.setProperty('--surface', sk.surface);
+  st.setProperty('--soft', sk.soft);
+  st.setProperty('--line', sk.line);
+  st.setProperty('--line-soft', sk.lineSoft);
+  st.setProperty('--ink', sk.text);
+  st.setProperty('--ink-strong', sk.text);
+  st.setProperty('--sub', sk.sub);
+  st.setProperty('--muted', sk.muted);
+  st.setProperty('--blue', sk.primary);
+  st.setProperty('--blue-soft', sk.primarySoft);
+  st.setProperty('--blue-text', sk.accentText);
+  st.setProperty('--selection', sk.selection);
+}
 
 function nowTime(){ return new Date().toTimeString().slice(0,8); }
 function curConn(){ const t = S.terminals[S.activeTermIdx]; return S.connections.find(c => c.id === (t && t.connId)) || S.connections[0]; }
@@ -843,22 +945,6 @@ function termStatusHtml(){
   </div>`;
 }
 
-function renderStatusBar(){
-  const cf = $('#console-footer');
-  if (!cf) return;
-  const show = S.mainTab !== 'terminal' && S.mainTab !== 'ide';
-  cf.hidden = !show;
-  if (!show) return;
-  cf.className = 'console-footer' + (S.consoleOpen ? ' open' : '');
-  cf.innerHTML = `<div class="cf-head" data-act="toggle-console">
-      <span class="cf-dot"></span><span>通信监视控制台</span>
-      <span class="cf-sub">SSH 通道与 SFTP 事件 · 点击${S.consoleOpen?'收起':'展开'}</span>
-      <span class="cf-chev">${icon('chevron-down')}</span>
-    </div>
-    ${S.consoleOpen ? `<div class="cf-body">
-      ${(S.consoleLines || ['[09:41:02] SSH 通道已就绪 · 复用桌面端加密凭据，凭据不出进程','[09:41:03] SFTP v3 子系统协商成功 · 缓冲 32 KB · 并发队列 3','[09:41:08] 通道心跳 OK · RTT 24 ms · 窗口大小 2 MB']).map(l=>`<div class="ok">${esc(l)}</div>`).join('')}
-    </div>` : ''}`;
-}
 /* ---------------- Feature catalog (covers all 13 domains) ---------------- */
 const FEATURES = [
   {g:'终端与标签', items:[
@@ -904,7 +990,7 @@ const FEATURES = [
   ]},
   {g:'会话常驻、外观与更新', items:[
     {id:'l-daemon', name:'后台会话常驻与布局恢复', desc:'可选开启独立会话服务（混合帧 IPC、Attach/Detach 与输出回放）；关闭窗口后 SSH 会话不中断，重开自动恢复分屏比例与布局。', nav:()=>switchSettings('basic'), target:'[data-guide="daemon-card"]'},
-    {id:'l-theme', name:'16 套皮肤、内置字体与深色切换', desc:'7 浅 + 9 深皮肤、跟随系统外观，内置 Maple Mono CN 等 4 款等宽字体；左侧栏底部月亮按钮可立即切换明暗主题。', nav:()=>switchSettings('terminal'), target:'[data-guide="theme-preview"]'},
+    {id:'l-theme', name:'16 套皮肤、内置字体与深色切换', desc:'7 浅 + 9 深皮肤（当前生效与预设分组清晰区分、选区高亮实时预览），支持独立终端配色方案与 Maple Mono CN 等 4 款等宽字体；左侧栏底部月亮按钮可立即切换明暗主题。', nav:()=>switchSettings('basic'), target:'[data-guide="theme-preview"]'},
     {id:'l-shortcut', name:'自定义快捷键与冲突检测', desc:'在「快捷操作」页按会话/终端/视图录制快捷键，校验组合冲突并立即生效，支持单项或全部恢复默认。', nav:()=>switchSettings('quick'), target:'#view-host'},
     {id:'l-update', name:'自动更新、镜像排序与签名校验', desc:'Ed25519 签名 + SHA-256 完整性校验、拒绝降级；GitHub 与加速镜像可排序和测速；安装前检查未保存文件与传输任务。', nav:()=>switchSettings('about'), target:'#view-host'},
   ]},
@@ -1585,10 +1671,19 @@ function renderIdePreview(){
 <div style="background:rgba(37,99,235,.1)"><span style="color:var(--muted)"> 6</span>  </div>
 <div><span style="color:var(--muted)"> 7</span>  <span style="color:#2563eb">server</span> { listen <span style="color:#059669">80</span>; location / { proxy_pass http://backend_app; } }</div>
       </div>
-      <div style="height:112px;flex:none;border-top:1px solid var(--line);background:var(--term-bg);color:var(--term-fg);padding:7px 12px;font:11px/1.6 var(--mono);overflow:auto">
-        <div style="display:flex;justify-content:space-between;color:var(--term-sub)"><span>内嵌 SSH 终端 · ${esc(role)} · /etc/nginx/conf.d</span><button class="btn xs ghost" style="color:#93c5fd;padding:0 5px" data-act="ide-sync-term" data-guide="ide-sync-term">同步文件树身份</button></div>
-        <div>ops@prod-gw-01:/etc/nginx/conf.d$ tail -n 2 /var/log/nginx/error.log</div>
-        <div style="color:var(--term-red)">connect() failed (111: Connection refused) while connecting to upstream: http://127.0.0.1:8081</div>
+      <div class="ide-term-panel">
+        <div class="ide-term-bar">
+          <button class="ide-term-toggle" data-act="ide-toggle-term" title="点击展开或收起内嵌终端">
+            ${icon(S.ideTermCollapsed?'chevron-right':'chevron-down')}
+            ${icon('terminal')}
+            <span>终端 · 内嵌 SSH 终端 · ${esc(role)} · /etc/nginx/conf.d</span>
+          </button>
+          <button class="btn xs ghost" style="color:#93c5fd;padding:0 5px;flex:none" data-act="ide-sync-term" data-guide="ide-sync-term">同步文件树身份</button>
+        </div>
+        ${S.ideTermCollapsed ? '' : `<div class="ide-term-body">
+          <div>ops@prod-gw-01:/etc/nginx/conf.d$ tail -n 2 /var/log/nginx/error.log</div>
+          <div style="color:var(--term-red)">connect() failed (111: Connection refused) while connecting to upstream: http://127.0.0.1:8081</div>
+        </div>`}
       </div>
     </div>
     <aside class="ide-ai-inline" id="ide-ai-inline" ${S.ideAiCollapsed?'hidden':''}>${aiDrawerHtml()}</aside>
@@ -1605,8 +1700,8 @@ function renderView(){
 }
 /* ---------------- Settings view (settings.rs / mcp.rs / diagnostics.rs / ai_settings.rs) ---------------- */
 const SET_TABS = [
-  ['basic','settings','基础设置','主题、语言、连接与会话服务'],
-  ['terminal','terminal','终端设置','字体、外观与终端交互'],
+  ['basic','settings','基础设置','主题、语言、动效与会话服务'],
+  ['terminal','terminal','终端设置','字体、外观、交互与 SSH 传输'],
   ['quick','zap','快捷操作','命令历史、别名与键盘快捷键'],
   ['ai','bot','AI 设置','模型服务、上下文、技能与权限策略'],
   ['mcp','link','MCP 服务','本机接入、HTTP 传输与访问控制'],
@@ -1638,30 +1733,239 @@ function sectionHeaderHtml(ic, title, right=''){
     <div style="display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:var(--ink-strong)">${icon(ic)}<span>${title}</span></div>${right}</div>`;
 }
 
+function numStepHtml(key, val, min, max, step, label=''){
+  return `<div class="num-step">
+    <button type="button" ${val<=min?'disabled':''} data-act="tp-step" data-k="${key}" data-d="${-step}" data-min="${min}" data-max="${max}" title="减小">${icon('minus')}</button>
+    <span>${esc(label || val)}</span>
+    <button type="button" ${val>=max?'disabled':''} data-act="tp-step" data-k="${key}" data-d="${step}" data-min="${min}" data-max="${max}" title="增大">${icon('plus')}</button>
+  </div>`;
+}
+
+function skinCardHtml(sk, selected, isActiveGroup){
+  const cls = selected ? (isActiveGroup ? 'active' : 'preset') : '';
+  const nameColor = selected ? (isActiveGroup ? 'var(--blue-text)' : 'var(--sub)') : 'var(--ink)';
+  return `<button class="skin-card ${cls}" data-act="select-skin" data-id="${sk.id}">
+    <div class="skin-thumb" style="border-color:${sk.line}">
+      <div class="skin-thumb-side" style="background:${sk.sidebar};border-color:${sk.line}">
+        <div style="width:16px;height:4px;border-radius:2px;background:${sk.primary}"></div>
+        <div style="width:12px;height:3px;border-radius:1.5px;background:${sk.muted};opacity:.65"></div>
+        <div style="width:14px;height:3px;border-radius:1.5px;background:${sk.muted};opacity:.45"></div>
+      </div>
+      <div class="skin-thumb-main" style="background:${sk.canvas}">
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <div style="width:62px;height:4px;border-radius:2px;background:${sk.text};opacity:.85"></div>
+          <div class="skin-sel-bar" style="background:${sk.selection}"><div style="width:54px;height:3px;border-radius:1.5px;background:${sk.text};opacity:.9"></div></div>
+        </div>
+        <div class="skin-dots">${sk.dots.map(c=>`<i style="background:${c}"></i>`).join('')}</div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+      <span style="font-size:11.5px;font-weight:${selected?600:500};color:${nameColor};overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(sk.label)}</span>
+      ${selected ? `<span style="color:${isActiveGroup?'var(--blue-text)':'var(--sub)'};display:flex">${icon('check')}</span>` : ''}
+    </div>
+  </button>`;
+}
+
+function skinSectionHtml(title, list, activeId, isActiveGroup, inactiveBadge, bottomBorder){
+  return `<div class="skin-section ${bottomBorder?'b-bottom':''}">
+    <div style="display:flex;align-items:center;gap:8px">
+      <b style="font-size:12px;font-weight:600;color:${isActiveGroup?'var(--ink)':'var(--sub)'}">${title}</b>
+      <span class="skin-sec-badge ${isActiveGroup?'active':'preset'}">${isActiveGroup?'当前生效':inactiveBadge}</span>
+    </div>
+    <div class="skin-grid">${list.map(sk => skinCardHtml(sk, sk.id===activeId, isActiveGroup)).join('')}</div>
+  </div>`;
+}
+
 function settingsMainHtml(){
   const t = S.settingsTab;
+  const tp = S.termPrefs;
   if (t==='mcp') return mcpSettingsHtml();
   if (t==='diagnostics') return diagnosticsHtml();
   if (t==='ai') return aiSettingsHtml();
-  if (t==='basic') return `<div class="card" id="daemon-card" data-guide="daemon-card" style="padding:14px;display:flex;flex-direction:column;gap:6px">
-      ${sectionHeaderHtml('server','会话常驻与布局恢复')}
-      <div class="switch-row"><div><b>后台会话常驻（独立会话服务 + 本机 IPC）</b><small>开启后关闭窗口应用保持常驻，SSH 与本地会话继续运行；退出应用才停止后台服务。</small></div><span class="toggle ${S.daemonMode?'on':''}" data-act="toggle-daemon"></span></div>
-      <div class="switch-row"><div><b>重开应用自动恢复布局</b><small>layout.json 保存窗口尺寸、标签、分屏比例与焦点窗格。</small></div><span style="color:var(--blue-text);font-weight:600;font-size:12px">已开启</span></div>
-      <div style="margin-top:4px"><button class="btn sm" data-act="demo-restore-layout">模拟关闭窗口并重开恢复</button><span style="margin-left:10px;font-size:11.5px;color:var(--sub)">${esc(S.daemonMsg||'')}</span></div>
-    </div>
-    <div class="card" style="padding:14px"><div style="padding-bottom:6px">${sectionHeaderHtml('settings','SSH 连接参数')}</div>
-      <div class="switch-row"><div><b>SSH 心跳间隔</b><small>默认 45 秒，保存时校验数值有效性</small></div><input type="number" value="45" style="width:90px"></div>
-      <div class="switch-row"><div><b>断线自动重连</b><small>默认最多 5 次，间隔 2 / 4 / 8 / 16 / 30 秒</small></div><span class="toggle on" data-act="noop"></span></div>
-    </div>`;
-  if (t==='terminal') return `<div class="card" data-guide="theme-preview" style="padding:14px">
-      ${sectionHeaderHtml('sun','主题皮肤与字体（16 套皮肤）')}
-      <div style="display:flex;gap:10px;flex-wrap:wrap;margin:6px 0 12px">
-        ${[['浅色蓝白','#e8efff','#1e3a8a'],['深色海军蓝','#182130','#6fa0ff'],['护眼墨绿','#17231e','#58d6a4'],['日落紫','#221a30','#c39bff'],['暖白纸张','#f7f2e7','#8c5a22'],['纯黑对比','#000000','#7ee787']].map(([n,bg,fg],i)=>`<button class="card" style="padding:8px 12px;background:${bg};color:${fg};border-color:${i===0?'var(--blue)':'var(--line)'}" data-act="skin-preview" data-theme="${i%2?'dark':'light'}">${n}</button>`).join('')}
+  if (t==='basic') {
+    const isLight = S.theme !== 'dark';
+    const indSkin = tp.termTheme ? getSkin(tp.termTheme) : null;
+    const modeNote = S.daemonMode ? '当前运行模式：独立会话服务' : '当前运行模式：进程内会话';
+    return `<div class="skin-card-wrap" data-guide="theme-preview">
+        <div class="skin-card-head">
+          <div style="display:flex;flex-direction:column;gap:3px">
+            <b style="font-size:13px;font-weight:700;color:var(--ink-strong)">主题与皮肤</b>
+            <small style="font-size:11.5px;color:var(--sub)">浅色和深色皮肤分别保存；选「跟随系统」时，macOS 切换浅色 / 深色模式，界面跟着变。</small>
+          </div>
+          <div class="seg">
+            ${[['light','sun','浅色'],['dark','moon','深色'],['system','monitor','跟随系统']].map(([m,ic,l])=>`<button class="${S.appearance===m?'on':''}" data-act="set-appearance" data-m="${m}">${icon(ic)}<span>${l}</span></button>`).join('')}
+          </div>
+        </div>
+        ${skinSectionHtml('浅色皮肤', LIGHT_SKINS, S.lightSkin, isLight, '浅色模式预设', true)}
+        ${skinSectionHtml('深色皮肤', DARK_SKINS, S.darkSkin, !isLight, '深色模式预设', false)}
+        ${indSkin ? `<div class="skin-foot">
+          <span>终端画布当前独立使用「${esc(indSkin.label)}」，不随应用皮肤切换。</span>
+          <button class="btn xs ghost" data-act="set-tab" data-k="terminal">前往终端设置</button>
+        </div>` : ''}
       </div>
-      <div class="switch-row"><div><b>终端等宽字体</b><small>内置 4 款，支持系统字体组合与即时预览，默认关闭编程连字</small></div>
-        <select onchange="toast('终端字体已切换并立即应用到当前窗口（模拟）')"><option>Maple Mono CN（推荐中文混排）</option><option>JetBrains Mono</option><option>Fira Code</option><option>Source Code Pro</option></select></div>
-      <div class="switch-row"><div><b>界面语言</b><small>界面、提示与日志实时切换；保留服务器别名、路径和 AI 回复原文</small></div><button class="btn sm" data-act="lang-demo">简体中文 / English</button></div>
-    </div>`;
+      <div class="card" style="padding:16px;display:flex;flex-direction:column;gap:12px">
+        ${sectionHeaderHtml('settings','语言与通用')}
+        <div class="switch-row" style="padding:2px 0">
+          <div><b>界面语言</b></div>
+          <div style="display:flex;gap:6px">
+            <button class="pill-opt ${S.lang==='zh'?'on':''}" data-act="set-lang-val" data-v="zh">中文</button>
+            <button class="pill-opt ${S.lang==='en'?'on':''}" data-act="set-lang-val" data-v="en">English</button>
+          </div>
+        </div>
+        <div class="set-div"></div>
+        <div class="switch-row" style="padding:2px 0">
+          <div><b>界面动效</b><small>开启后遵循系统的减少动态效果设置</small></div>
+          <span class="toggle ${S.enableAnimate?'on':''}" data-act="toggle-animate"></span>
+        </div>
+      </div>
+      <div class="card" id="daemon-card" data-guide="daemon-card" style="padding:16px;display:flex;flex-direction:column;gap:10px">
+        ${sectionHeaderHtml('server','会话服务')}
+        <div class="switch-row" style="padding:0">
+          <div><b>后台会话常驻</b><small>开启后会在后台保留本地和 SSH 会话：关闭窗口时应用常驻系统托盘（macOS 为 Dock），可随时打开窗口并回放输出；点击「退出」会停止后台服务并关闭全部会话。默认关闭以在同进程运行，不残留后台进程。</small></div>
+          <span class="toggle ${S.daemonMode?'on':''}" data-act="toggle-daemon"></span>
+        </div>
+        <div style="padding:9px 11px;border-radius:6px;background:var(--canvas);border:1px solid var(--line-soft);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px">
+          <div style="display:flex;flex-direction:column;gap:2px">
+            <span style="color:var(--ink)">${modeNote}</span>
+            <span style="color:var(--sub)">${esc(S.daemonMsg || '重开应用自动恢复布局（layout.json）')}</span>
+          </div>
+          <button class="btn xs" data-act="demo-restore-layout">模拟关闭窗口并重开恢复</button>
+        </div>
+      </div>`;
+  }
+  if (t==='terminal') {
+    const appSk = activeSkinObj();
+    const effSk = tp.termTheme ? getSkin(tp.termTheme) : appSk;
+    const trm = effSk.term;
+    const lhRatio = (tp.lineHeight / 100).toFixed(2);
+    const lhPx = Math.ceil(tp.fontSize * tp.lineHeight / 100);
+    const previewSkinLabel = tp.termTheme ? effSk.label : `跟随应用皮肤 (${effSk.label})`;
+    const cw = Math.max(6, Math.round(tp.fontSize * 0.6));
+    const ch = Math.max(12, Math.round(tp.fontSize * 1.1));
+    const cursorStyleCss = tp.cursorStyle==='beam'
+      ? `width:2px;height:${ch}px;background:${trm.cursor}`
+      : tp.cursorStyle==='underline'
+      ? `width:${cw}px;height:2px;margin-top:${Math.max(9,Math.round(tp.fontSize*0.9))}px;background:${trm.cursor}`
+      : `width:${cw}px;height:${ch}px;background:${trm.cursor}`;
+    const cursorEl = `<span class="${tp.cursorBlink?'cursor-blink':''}" style="display:inline-block;${cursorStyleCss}"></span>`;
+    return `<div class="card" data-guide="terminal-preview" style="padding:16px;display:flex;flex-direction:column;gap:12px">
+        ${sectionHeaderHtml('terminal','外观与排版')}
+        <div class="term-preview-box">
+          <div class="term-preview-head">
+            <span>终端实时预览 · ${esc(tp.font)} · ${tp.fontSize}px · ${lhRatio}x</span>
+            <span>${esc(previewSkinLabel)}</span>
+          </div>
+          <div class="term-preview-body" style="background:${trm.bg};color:${trm.fg};font-family:'${esc(tp.font)}',var(--mono);font-size:${tp.fontSize}px">
+            <div class="term-preview-line" style="height:${lhPx}px"><span style="color:${trm.g}">user@prod</span>:<span style="color:${trm.b}">~/src/app</span><span style="color:${trm.c}"> $ </span>cargo test --workspace</div>
+            <div class="term-preview-line" style="height:${lhPx}px">中文  AaBb  0O  1lI  0123456789  {} []  =&gt;  ~/src</div>
+            <div class="term-preview-line" style="height:${lhPx}px;gap:8px"><span style="color:${trm.y}">WARN</span><span style="padding:0 4px;border-radius:2px;background:${trm.sel}">选中文本高亮</span><span style="color:${trm.m}">✓ ok</span></div>
+            <div class="term-preview-line" style="height:${lhPx}px"><span style="color:${trm.g}">user@prod</span>:<span style="color:${trm.b}">~/src/app</span><span style="color:${trm.c}"> $ </span>${cursorEl}</div>
+          </div>
+        </div>
+        <select id="term-font-select" style="width:100%;height:34px">
+          ${['Maple Mono CN','JetBrains Mono','Fira Code','Source Code Pro'].map(f=>`<option value="${f}" ${tp.font===f?'selected':''}>${f}${f==='Maple Mono CN'?'（推荐中文混排）':''}</option>`).join('')}
+        </select>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px">
+          <div style="display:flex;align-items:center;gap:8px">
+            <b style="font-size:12px;color:var(--ink)">终端字号</b>
+            ${numStepHtml('fontSize', tp.fontSize, 10, 32, 1, tp.fontSize+' px')}
+            <button class="btn xs ghost" ${tp.fontSize===14?'disabled':''} data-act="tp-reset" data-k="fontSize" data-v="14">恢复 14px</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <b style="font-size:12px;color:var(--ink)">行高倍率</b>
+            ${numStepHtml('lineHeight', tp.lineHeight, 100, 200, 5, lhRatio+'x')}
+            <button class="btn xs ghost" ${tp.lineHeight===125?'disabled':''} data-act="tp-reset" data-k="lineHeight" data-v="125">恢复 1.25</button>
+          </div>
+        </div>
+        <div class="set-div"></div>
+        <div class="switch-row" style="padding:0">
+          <div><b>光标样式</b></div>
+          <div style="display:flex;gap:6px">
+            ${[['block','块状'],['underline','下划线'],['beam','竖线']].map(([v,l])=>`<button class="pill-opt ${tp.cursorStyle===v?'on':''}" data-act="tp-set" data-k="cursorStyle" data-v="${v}">${l}</button>`).join('')}
+          </div>
+        </div>
+        <div class="switch-row" style="padding:0">
+          <div><b>光标闪烁</b><small>开启后终端聚焦时以固定频率闪烁，失焦后自动保持空心框。</small></div>
+          <span class="toggle ${tp.cursorBlink?'on':''}" data-act="tp-toggle" data-k="cursorBlink"></span>
+        </div>
+        <div class="set-div"></div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div><b style="font-size:12px;color:var(--ink)">终端配色方案</b><div style="font-size:11px;color:var(--sub);margin-top:2px">可独立于应用皮肤指定深色或浅色终端配色。</div></div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">
+            <button class="term-swatch-chip ${!tp.termTheme?'on':''}" data-act="tp-set" data-k="termTheme" data-v="">跟随应用皮肤</button>
+            ${DARK_SKINS.concat(LIGHT_SKINS).map(sk=>`<button class="term-swatch-chip ${tp.termTheme===sk.id?'on':''}" data-act="tp-set" data-k="termTheme" data-v="${sk.id}"><span class="term-swatch-dot" style="background:${sk.term.bg}"><i style="background:${sk.term.g}"></i></span><span>${esc(sk.label)}</span></button>`).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="card" style="padding:16px;display:flex;flex-direction:column;gap:12px">
+        ${sectionHeaderHtml('zap','交互与剪贴板')}
+        <div class="switch-row" style="padding:0"><div><b>选中文本自动复制</b><small>拖选或双击单词时自动写入剪贴板；关闭后仍可用快捷键或右键菜单复制。</small></div><span class="toggle ${tp.copyOnSelect?'on':''}" data-act="tp-toggle" data-k="copyOnSelect"></span></div>
+        <div class="set-div"></div>
+        <div class="switch-row" style="padding:0"><div><b>右键点击行为</b><small>在生产主机上可改为「弹出菜单」或「无操作」，避免误触右键直接粘贴执行命令。</small></div>
+          <div style="display:flex;gap:6px">${[['paste','直接粘贴'],['menu','弹出菜单'],['none','无操作']].map(([v,l])=>`<button class="pill-opt ${tp.rightClick===v?'on':''}" data-act="tp-set" data-k="rightClick" data-v="${v}">${l}</button>`).join('')}</div>
+        </div>
+        <div class="set-div"></div>
+        <div class="switch-row" style="padding:0"><div><b>多行粘贴前确认</b><small>粘贴包含换行符的文本时弹出预览确认，防止误粘贴多条命令。</small></div><span class="toggle ${tp.confirmMultiline?'on':''}" data-act="tp-toggle" data-k="confirmMultiline"></span></div>
+        <div class="set-div"></div>
+        <div class="switch-row" style="padding:0"><div><b>划选文本显示「问 AI」浮标</b><small>关闭后划选终端文本不再弹出浮标，仍可使用快捷键或菜单向 AI 提问。</small></div><span class="toggle ${tp.selectionAskAi?'on':''}" data-act="tp-toggle" data-k="selectionAskAi"></span></div>
+        <div class="set-div"></div>
+        <div class="switch-row" style="padding:0"><div><b>Option 键作为 Meta 键</b><small>开启后 Option + 字母/退格将发送 ESC 前缀，方便 Bash/Zsh 按词跳转与删除。</small></div><span class="toggle ${tp.optionAsMeta?'on':''}" data-act="tp-toggle" data-k="optionAsMeta"></span></div>
+      </div>
+      <div class="card" style="padding:16px;display:flex;flex-direction:column;gap:12px">
+        ${sectionHeaderHtml('terminal','缓冲区与本地 Shell')}
+        <div class="switch-row" style="padding:0;flex-wrap:wrap">
+          <div><b>回滚缓冲区行数</b><small>保留在内存中的历史输出行数，可设置 500–100000 行，修改后即时生效。</small></div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            ${[[5000,'5k'],[10000,'10k'],[25000,'25k'],[50000,'50k']].map(([v,l])=>`<button class="pill-opt ${tp.scrollback===v?'on':''}" data-act="tp-set" data-k="scrollback" data-v="${v}">${l}</button>`).join('')}
+            ${numStepHtml('scrollback', tp.scrollback, 500, 100000, 500, tp.scrollback)}
+          </div>
+        </div>
+        <div class="set-div"></div>
+        <div class="switch-row" style="padding:0;flex-wrap:wrap">
+          <div><b>终端提示音 (Bell)</b><small>收到 BEL 控制字符（\\x07）时的提示方式，系统提示音在不支持的平台上自动回退为视觉闪烁。</small></div>
+          <div style="display:flex;gap:6px">${[['none','静音'],['visual','视觉闪烁'],['sound','系统提示音']].map(([v,l])=>`<button class="pill-opt ${tp.bell===v?'on':''}" data-act="tp-set" data-k="bell" data-v="${v}">${l}</button>`).join('')}</div>
+        </div>
+        <div class="set-div"></div>
+        <div style="display:flex;flex-direction:column;gap:7px">
+          <div><b style="font-size:12px;color:var(--ink)">默认本地 Shell</b><div style="font-size:11px;color:var(--sub);margin-top:2px">对新建本地终端标签生效，留空则自动检测系统默认 Shell。</div></div>
+          <input id="term-shell-input" value="${esc(tp.shell)}" placeholder="留空自动检测系统默认 Shell">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${[['','自动'],['/bin/zsh','zsh'],['/bin/bash','bash'],['/opt/homebrew/bin/fish','fish']].map(([v,l])=>`<button class="pill-opt ${tp.shell===v?'on':''}" data-act="tp-set" data-k="shell" data-v="${v}">${l}</button>`).join('')}
+          </div>
+        </div>
+        <div class="set-div"></div>
+        <div style="display:flex;flex-direction:column;gap:7px">
+          <div><b style="font-size:12px;color:var(--ink)">本地终端启动目录</b><div style="font-size:11px;color:var(--sub);margin-top:2px">对新建本地终端标签生效，支持 ~ 前缀；目录不存在时自动回退到用户主目录。</div></div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <input id="term-home-input" value="${esc(tp.localHome)}" placeholder="留空默认使用用户主目录 (~)" style="flex:1;min-width:200px">
+            <button class="btn xs" data-act="tp-pick-home">${icon('folder-open')}<span>选择目录</span></button>
+            ${tp.localHome ? `<button class="btn xs ghost" data-act="tp-set" data-k="localHome" data-v="">恢复默认</button>` : ''}
+          </div>
+        </div>
+      </div>
+      <div class="card" style="padding:16px;display:flex;flex-direction:column;gap:12px">
+        ${sectionHeaderHtml('settings','SSH 连接与传输')}
+        <div class="switch-row" style="padding:0">
+          <div><b>SSH 心跳发送间隔（秒）</b><small>心跳维持网络连接，无法延长 Shell 的输入时限。新间隔对新建的 SSH 和 SFTP 连接生效。</small></div>
+          ${numStepHtml('keepalive', tp.keepalive, 1, 3600, 5, tp.keepalive)}
+        </div>
+        <div class="set-div"></div>
+        <div class="switch-row" style="padding:0">
+          <div><b>SSH 自动重连</b><small>仅在网络中断或心跳超时后重试，间隔逐次加倍。可在单个 SSH 连接中覆盖开关。</small></div>
+          <span class="toggle ${tp.autoReconnect?'on':''}" data-act="tp-toggle" data-k="autoReconnect"></span>
+        </div>
+        ${tp.autoReconnect ? `<div class="ssh-inset">
+          <div style="display:flex;flex-direction:column;gap:4px;font-size:11.5px"><b style="color:var(--ink)">最多重试次数</b>${numStepHtml('attempts', tp.attempts, 1, 20, 1, tp.attempts)}<small style="color:var(--sub)">1–20 次</small></div>
+          <div style="display:flex;flex-direction:column;gap:4px;font-size:11.5px"><b style="color:var(--ink)">初始间隔（秒）</b>${numStepHtml('initialDelay', tp.initialDelay, 1, 300, 1, tp.initialDelay)}<small style="color:var(--sub)">1–300 秒</small></div>
+          <div style="display:flex;flex-direction:column;gap:4px;font-size:11.5px"><b style="color:var(--ink)">最大间隔（秒）</b>${numStepHtml('maxDelay', tp.maxDelay, 1, 300, 1, tp.maxDelay)}<small style="color:var(--sub)">不小于初始间隔</small></div>
+        </div>` : ''}
+        <div class="set-div"></div>
+        <div class="switch-row" style="padding:0">
+          <div><b>SFTP 最大并行传输数</b><small>同时执行的 SFTP 上传或下载任务上限，修改后即时生效。</small></div>
+          ${numStepHtml('maxTransfers', tp.maxTransfers, 1, 32, 1, tp.maxTransfers)}
+        </div>
+      </div>`;
+  }
   if (t==='quick') {
     const rows = [['new','新建标签','⌘T'],['palette','快速连接','⌘P'],['close','关闭标签或窗格','⌘W'],['reopen','重新打开关闭的标签','⌘⇧T'],['search','终端搜索','⌘F'],['askai','带选区问 AI','⌘⇧L']];
     return `<div style="display:flex;flex-direction:column;gap:12px">
@@ -1694,6 +1998,17 @@ function settingsMainHtml(){
       ${aboutRow('终端引擎','alacritty_terminal 0.26.0 + portable-pty 0.9.0')}
       ${aboutRow('连接数',String(S.connections.length))}
       ${aboutRow('已识别旧配置命令数',String((S.commands||[]).length))}
+      <div style="height:1px;background:var(--line-soft)"></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:3px">
+          <div style="display:flex;align-items:center;gap:8px;font-size:12px"><b style="color:var(--ink)">配置文件</b><span style="color:var(--sub)">已加载本地配置</span></div>
+          <span class="mono" style="font-size:11px;color:var(--sub);word-break:break-all">~/Library/Application Support/KunTerminal/config.json</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn xs" data-act="about-copy-config">${icon('copy')}<span>复制路径</span></button>
+          <button class="btn xs" data-act="about-open-config">${icon('folder-open')}<span>打开目录</span></button>
+        </div>
+      </div>
       <div style="height:1px;background:var(--line-soft)"></div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
         <div><b style="font-size:12px;color:var(--ink)">交互式功能导览</b><div style="font-size:11px;color:var(--sub);margin-top:2px">在浏览器中交互体验终端、SFTP、AI 与 MCP 完整工作流</div></div>
@@ -2507,7 +2822,7 @@ function modalHtml(){
       <div class="m-body">
         <div class="info-banner">本原型按 KunTerminal 真实 GPUI 布局与交互流程 1:1 复刻（窗口 38px 标题栏、56px 侧栏、36px 终端标签栏、内嵌 AI 审批卡、诊断日志表等），所有连接、AI 与 MCP 调用均为纯前端模拟，不会触达真实服务器。</div>
         <p style="margin:0;line-height:1.7"><b>1. 新手任务引导 / 自动演示</b><br>顶部三个剧本可进入手动跟练；点「▶ 自动演示」开启连续演示，气泡内滑块可设置每步间隔 <b>3～20 秒（默认 5 秒）</b>。鼠标悬停气泡暂停倒计时，按空格切换播放/暂停。</p>
-        <p style="margin:0;line-height:1.7"><b>2. macOS 原生菜单栏 vs 窗口内标题栏</b><br>真实 KunTerminal 的「KunTerminal / 会话 / 编辑 / 终端 / 视图 / 窗口 / 帮助」位于 macOS 顶部系统菜单栏；窗口内只有居中的 <code>KunTerminal</code> 标题栏和左侧 56px 图标栏，非终端/IDE 页面底部带可展开的「通信监视控制台」。</p>
+        <p style="margin:0;line-height:1.7"><b>2. macOS 原生菜单栏 vs 窗口内标题栏</b><br>真实 KunTerminal 的「KunTerminal / 会话 / 编辑 / 终端 / 视图 / 窗口 / 帮助」位于 macOS 顶部系统菜单栏；窗口内只有居中的 <code>KunTerminal</code> 标题栏和左侧 56px 图标栏，连接/传输/配置提示统一通过底部 Toast 通知呈现。</p>
         <p style="margin:0;line-height:1.7"><b>3. 自由探索 + 功能地图</b><br>切到「自由探索」后打开「功能地图」或搜索（如「跳板机」「回滚」「链路 ID」），可直达任意功能并弹出说明卡。MCP 设置页底部的虚线框「导览辅助面板」仅用于模拟外部客户端调用，真实软件中该过程发生在外部客户端里。</p>
       </div>
       <div class="m-foot"><button class="btn primary" data-act="close-modal">开始探索</button></div>`, 'lg');
@@ -2684,7 +2999,6 @@ function scrollAiToBottom(){
 }
 function renderAiUi(scroll=true){
   renderDrawer();
-  renderStatusBar();
   syncCoachmark();
   if (scroll) scrollAiToBottom();
 }
@@ -3066,7 +3380,7 @@ const Actions = {
   'toast-act': (d) => { toast(d.msg || '已执行'); return 'raw'; },
   nav: (d) => { switchMain(d.k); },
   'title-menu': (d) => { S.openMenu = (S.openMenu===d.k ? null : d.k); },
-  'toggle-theme': () => { S.theme = S.theme==='light' ? 'dark' : 'light'; S.openMenu = null; },
+  'toggle-theme': () => { S.theme = S.theme==='light' ? 'dark' : 'light'; S.appearance = S.theme; S.openMenu = null; },
   'set-mode': (d) => { S.mode = d.m; if (d.m==='free') { cancelAiRun(); S.mcpRunEpoch = (S.mcpRunEpoch||0)+1; S.mcp.clientRunning = false; S.autoPlay = false; S.scenario = null; S.scenarioDone = false; } renderAll(); return 'no-guide'; },
   'toggle-autoplay': () => { toggleAutoPlay(); return 'raw'; },
   'start-scen': (d) => { S.autoPlay = false; startScenario(d.k); return 'no-guide'; },
@@ -3337,6 +3651,7 @@ const Actions = {
   'sftp-download': (d) => { toast(`已开始流式下载 ${d.n} → 本地下载目录（可在传输队列取消/重试）`); return 'raw'; },
   'sftp-to-term': () => { goTerm('c1'); termPush(0,'cmd',`${curConn().user}@host:~$ cd /srv/www/${curConn().name}`); termPush(0,'out','目录已与 SFTP 当前远端路径同步（OSC 7 双向联动）'); },
   'ide-id': (d) => { S.ideIdentity = d.v; toast(`文件树身份已切换为「${d.v}」，打开的文件已按新账号重开`); },
+  'ide-toggle-term': () => { S.ideTermCollapsed = !S.ideTermCollapsed; },
   'ide-sync-term': () => { toast(`内嵌终端已同步为「${S.ideIdentity || '登录账号 ops'}」并切到 /etc/nginx/conf.d`); return 'raw'; },
   'ide-ask-ai': () => {
     S.ideAiCollapsed = false;
@@ -3353,7 +3668,40 @@ const Actions = {
   'set-tab': (d) => { switchSettings(d.k); },
   'toggle-daemon': () => { S.daemonMode = !S.daemonMode; toast(S.daemonMode ? '后台会话常驻已开启（独立会话服务托管 SSH）' : '后台会话常驻已关闭，退出应用即结束会话'); },
   'demo-restore-layout': () => { S.daemonMsg = '已模拟退出并重开：恢复 3 个标签页、左右分屏 50:50、焦点停在右侧窗格'; toast('布局已从 layout.json 恢复'); },
-  'skin-preview': (d) => { S.theme = d.theme || 'dark'; toast('主题已切换（支持 7 浅 + 9 深皮肤与跟随系统）'); },
+  'set-appearance': (d) => {
+    S.appearance = d.m;
+    if (d.m === 'light' || d.m === 'dark') S.theme = d.m;
+    else S.theme = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    toast(d.m==='system' ? '已切换为跟随系统外观' : d.m==='dark' ? '已切换为深色主题' : '已切换为浅色主题');
+  },
+  'select-skin': (d) => {
+    const sk = getSkin(d.id);
+    if (sk.mode === 'dark') S.darkSkin = sk.id;
+    else S.lightSkin = sk.id;
+    toast(`已保存${sk.mode==='dark'?'深色':'浅色'}皮肤「${sk.label}」`);
+  },
+  'set-lang-val': (d) => {
+    S.lang = d.v === 'en' ? 'en' : 'zh';
+    try { localStorage.setItem('kt_site_lang', S.lang); } catch(_) {}
+    coachDomKey = '';
+  },
+  'toggle-animate': () => { S.enableAnimate = !S.enableAnimate; toast(S.enableAnimate ? '已开启界面动效' : '已关闭界面动效'); },
+  'tp-step': (d) => {
+    const k = d.k, min = +d.min, max = +d.max, delta = +d.d;
+    const next = Math.max(min, Math.min(max, (+S.termPrefs[k] || 0) + delta));
+    S.termPrefs[k] = next;
+    if (k === 'initialDelay' && S.termPrefs.maxDelay < next) S.termPrefs.maxDelay = next;
+    if (k === 'maxDelay' && next < S.termPrefs.initialDelay) S.termPrefs.initialDelay = next;
+  },
+  'tp-reset': (d) => { S.termPrefs[d.k] = +d.v; },
+  'tp-set': (d) => {
+    S.termPrefs[d.k] = d.k === 'scrollback' ? +d.v : d.v;
+  },
+  'tp-toggle': (d) => { S.termPrefs[d.k] = !S.termPrefs[d.k]; },
+  'tp-pick-home': () => { S.termPrefs.localHome = '~/workspace'; toast('已选择本地终端启动目录：~/workspace（演示）'); },
+  'about-copy-config': () => { copyText('~/Library/Application Support/KunTerminal/config.json', '已复制配置文件路径'); return 'raw'; },
+  'about-open-config': () => { toast('已在访达中定位配置文件目录（演示）', 'info'); return 'raw'; },
+  'skin-preview': (d) => { S.theme = d.theme || 'dark'; S.appearance = S.theme; toast('主题已切换（支持 7 浅 + 9 深皮肤与跟随系统）'); },
   'lang-demo': () => { toast('真实客户端在切换语言后立即刷新所有界面与提示，不重启进程', 'info'); return 'raw'; },
   'rebind-key': (d) => { S.modal = {kind:'keyCapture', key:d.k, name:d.name}; },
   'key-try': (d) => { applyKeyCombo(d.combo); return 'raw'; },
@@ -3590,7 +3938,6 @@ function setDrawer(k){
 
 Object.assign(Actions, {
   'copy-host': () => { copyText(curConn().host, '已复制主机地址 ' + curConn().host); return 'raw'; },
-  'toggle-console': () => { S.consoleOpen = !S.consoleOpen; },
   'conn-nav': (d) => { S.connFilter = d.k; S.connGroup = null; },
   'conn-group': (d) => { S.connGroup = (S.connGroup===d.g ? null : d.g); S.connFilter = 'all'; },
   'new-group': () => { const name = '自定义分组 ' + ((S.customGroups||[]).length + 1); S.customGroups = S.customGroups || []; S.customGroups.push(name); toast('已新建空分组「' + name + '」，可在连接编辑器「分组」中填入此名称'); },
@@ -4156,6 +4503,7 @@ const SCENARIOS = {
       S.ai.messages = []; S.ai.busy = false; S.ai.paused = false; S.ai.draft = ''; S.ai.attachments = [];
       S.ideIdentity = '登录账号 ops';
       S.ideAiCollapsed = false;
+      S.ideTermCollapsed = false;
       switchMain('ide');
     },
     steps: [
@@ -4616,9 +4964,20 @@ document.addEventListener('input', e => {
   }
   if (t.id === 'mcp-origin-input') { S.mcp.originDraft = t.value; return; }
   if (t.id === 'mcp-cfg-client-name') { S.mcp.cfgClientName = t.value; rerenderPreservingFocus(renderView); return; }
+  if (t.id === 'term-shell-input') { S.termPrefs.shell = t.value; return; }
+  if (t.id === 'term-home-input') { S.termPrefs.localHome = t.value; return; }
   if (S.modal && S.modal.data && t.name) {
     S.modal.data[t.name] = (t.type === 'checkbox') ? t.checked : t.value;
     if (t.dataset.modalWatch) rerenderPreservingFocus();
+  }
+});
+
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'term-font-select') {
+    S.termPrefs.font = t.value;
+    renderView();
+    toast('终端字体已切换并立即应用到预览');
   }
 });
 
@@ -4759,8 +5118,6 @@ const GUIDE_EN_MAP = {
   '交互原型 · 模拟数据':'Interactive Demo · Mock Data','12月25日 周五 09:45':'Fri Dec 25  09:45',
   '连接管理':'Connections','SFTP 文件管理':'File Manager','Cloud IDE':'Cloud IDE','系统设置':'Settings',
   '快速打开 / 快速连接 (⌘P)':'Quick Open / Connect (⌘P)','切换到深色主题':'Switch to dark theme','切换到浅色主题':'Switch to light theme',
-  // Console footer
-  '通信监视控制台':'Session Console','SSH 通道与 SFTP 事件 · 点击展开':'SSH & SFTP events · Click to expand','SSH 通道与 SFTP 事件 · 点击收起':'SSH & SFTP events · Click to collapse',
   // Connections page
   '全部连接':'All Connections','我的收藏':'Favorites','已连接':'Connected','连接分组':'Groups','新建连接':'New Connection',
   '搜索名称、IP、用户名或分组':'Search name, host, user, or group','未勾选批量项':'No items selected','单击行选中 · 双击或点 ▶ 连接':'Click to select · Double-click or ▶ to connect',
@@ -4778,8 +5135,37 @@ const GUIDE_EN_MAP = {
   '快捷命令、切换用户与历史':'Quick Commands, su & History','MCP 服务':'MCP Server','诊断中心与调用日志':'Diagnostics & Logs',
   '会话常驻、外观与更新':'Persistence, Themes & Updates',
   // Settings sidebar (titles + subtitles)
-  '基础设置':'General','主题、语言、连接与会话服务':'Theme, language, connections and daemon',
-  '终端设置':'Terminal','字体、外观与终端交互':'Fonts, appearance and terminal behavior',
+  '基础设置':'General','主题、语言、动效与会话服务':'Theme, language, motion and session service',
+  '终端设置':'Terminal','字体、外观、交互与 SSH 传输':'Fonts, appearance, interaction and SSH transfers',
+  '主题与皮肤':'Themes & Skins','浅色和深色皮肤分别保存；选「跟随系统」时，macOS 切换浅色 / 深色模式，界面跟着变。':'Light and dark skins are saved separately; with System, macOS appearance changes update the interface.',
+  '浅色':'Light','深色':'Dark','跟随系统':'System',
+  '浅色皮肤':'Light skins','深色皮肤':'Dark skins','当前生效':'Active','浅色模式预设':'Light mode preset','深色模式预设':'Dark mode preset',
+  '纸白':'Paper','石墨':'Graphite','前往终端设置':'Open Terminal Settings',
+  '语言与通用':'Language & general','界面语言':'Language','界面动效':'Interface animations','开启后遵循系统的减少动态效果设置':'When enabled, animations follow the system’s reduced motion setting',
+  '会话服务':'Session service','后台会话常驻':'Background session service',
+  '外观与排版':'Appearance & typography','交互与剪贴板':'Interaction & clipboard','缓冲区与本地 Shell':'Buffer & local shell','SSH 连接与传输':'SSH connections & transfers',
+  '终端字号':'Terminal font size','行高倍率':'Line height','恢复 14px':'Reset to 14 px','恢复 1.25':'Reset 1.25',
+  '光标样式':'Cursor style','块状':'Block','下划线':'Underline','竖线':'Beam','光标闪烁':'Cursor blink',
+  '开启后终端聚焦时以固定频率闪烁，失焦后自动保持空心框。':'Blinks while the terminal is focused; unfocused panes keep a hollow outline.',
+  '终端配色方案':'Terminal color scheme','可独立于应用皮肤指定深色或浅色终端配色。':'Pick a dark or light terminal palette independently from the app skin.','跟随应用皮肤':'Follow app skin',
+  '选中文本自动复制':'Copy on select','拖选或双击单词时自动写入剪贴板；关闭后仍可用快捷键或右键菜单复制。':'Automatically copy dragged or double-clicked text. Shortcuts and the context menu still copy when off.',
+  '右键点击行为':'Right-click action','在生产主机上可改为「弹出菜单」或「无操作」，避免误触右键直接粘贴执行命令。':'Switch to Menu or None on production hosts to prevent accidental paste-and-run.',
+  '直接粘贴':'Paste','弹出菜单':'Menu','无操作':'None',
+  '多行粘贴前确认':'Confirm multiline paste','粘贴包含换行符的文本时弹出预览确认，防止误粘贴多条命令。':'Show a preview confirmation before pasting text containing newlines.',
+  '划选文本显示「问 AI」浮标':'Show Ask AI pill on selection','关闭后划选终端文本不再弹出浮标，仍可使用快捷键或菜单向 AI 提问。':'Hide the floating Ask AI button after dragging. Shortcuts and menus still work.',
+  'Option 键作为 Meta 键':'Use Option as Meta','开启后 Option + 字母/退格将发送 ESC 前缀，方便 Bash/Zsh 按词跳转与删除。':'Send ESC-prefixed sequences for Option + key/backspace for word motion and deletion.',
+  '回滚缓冲区行数':'Scrollback lines','保留在内存中的历史输出行数，可设置 500–100000 行，修改后即时生效。':'History lines kept in memory (500–100,000). Applies immediately.',
+  '终端提示音 (Bell)':'Terminal bell','收到 BEL 控制字符（\\x07）时的提示方式，系统提示音在不支持的平台上自动回退为视觉闪烁。':'How to signal BEL (\\x07). System sound falls back to visual flash on unsupported platforms.',
+  '静音':'Off','视觉闪烁':'Visual flash','系统提示音':'System sound',
+  '默认本地 Shell':'Default local shell','对新建本地终端标签生效，留空则自动检测系统默认 Shell。':'Applies to new local tabs. Leave empty to auto-detect the system shell.','留空自动检测系统默认 Shell':'Leave empty to auto-detect system shell','自动':'Auto',
+  '本地终端启动目录':'Local starting directory','对新建本地终端标签生效，支持 ~ 前缀；目录不存在时自动回退到用户主目录。':'Applies to new local tabs. Supports ~; falls back to home if missing.','留空默认使用用户主目录 (~)':'Leave empty for home directory (~)','选择目录':'Choose folder',
+  'SSH 心跳发送间隔（秒）':'SSH keepalive interval (seconds)','心跳维持网络连接，无法延长 Shell 的输入时限。新间隔对新建的 SSH 和 SFTP 连接生效。':'Keepalives maintain the connection without resetting the shell’s idle timer. Changes apply to new SSH and SFTP connections.',
+  'SSH 自动重连':'SSH auto-reconnect','仅在网络中断或心跳超时后重试，间隔逐次加倍。可在单个 SSH 连接中覆盖开关。':'Retries only after disconnect or keepalive timeout with exponential backoff. Can be overridden per host.',
+  '最多重试次数':'Max attempts','初始间隔（秒）':'Initial delay (s)','最大间隔（秒）':'Max delay (s)','1–20 次':'1–20 times','1–300 秒':'1–300 s','不小于初始间隔':'≥ initial delay',
+  'SFTP 最大并行传输数':'Max SFTP parallel transfers','同时执行的 SFTP 上传或下载任务上限，修改后即时生效。':'Maximum concurrent SFTP upload or download tasks. Applies immediately.',
+  '配置文件':'Configuration file','已加载本地配置':'Loaded local configuration','复制路径':'Copy path','打开目录':'Open folder','已复制配置文件路径':'Copied configuration file path',
+  '选中文本高亮':'selected text',
+  '模拟关闭窗口并重开恢复':'Simulate restart & restore layout',
   '快捷操作':'Quick Actions','命令历史、别名与键盘快捷键':'History, aliases and keyboard shortcuts',
   'AI 设置':'AI Settings','模型服务、上下文、技能与权限策略':'Providers, context, skills and policy',
   '本机接入、HTTP 传输与访问控制':'Local access, HTTP transport and policy',
@@ -4830,7 +5216,7 @@ const GUIDE_EN_MAP = {
   '知识库文档（@ 引用）':'Knowledge Base Docs (@)','新增知识文档':'Add Knowledge Doc','技能与 Playbook 模板（/ 触发）':'Skills & Playbook Templates (/)','在对话中试用':'Try in Copilot',
   '覆盖':'Overwrite','保留两份':'Keep Both','在终端打开当前目录':'Open Folder in Terminal','选区问 AI (L3-L6)':'Ask AI (L3-L6)','同步文件树身份':'Sync Tree Identity',
   '关闭':'Close','退出':'Exit','取消':'Cancel','保存':'Save','开始探索':'Start Exploring','信任并继续':'Trust & Continue','确认 SSH 主机指纹':'Verify SSH Host Fingerprint',
-  '保存策略':'Save Policy','恢复默认':'Reset Default','全部恢复默认':'Reset All','点击重录':'Rebind','主题皮肤与字体（16 套皮肤）':'Themes & Fonts (16 skins)',
+  '保存策略':'Save Policy','恢复默认':'Reset Default','全部恢复默认':'Reset All','点击重录':'Rebind',
   '会话常驻与布局恢复':'Session Persistence & Layout','SSH 连接参数':'SSH Connection Options','可自定义组合键':'Custom Shortcuts','导出':'Export','重发':'Resend',
   '已复制版本信息':'Version info copied','已复制 Bearer Token':'Bearer token copied','已复制 HTTP 端点':'HTTP endpoint copied','已复制链路 ID':'Trace ID copied',
   '已收起到左下角 MCP 侧栏图标，点击图标可随时恢复审批':'Minimized to the bottom-left MCP icon. Click it anytime to resume approval.',
@@ -4862,6 +5248,10 @@ const GUIDE_EN_PATTERNS = [
   [/^已开启自动演示.*$/, ()=>`Auto-play enabled (${S.autoSec}s per step)`],
   [/^重新自动播放本剧本.*$/, ()=>`Replaying scenario (${S.autoSec}s per step)`],
   [/^已复制 MCP 配置（(.+)）$/, (_,f)=>`Copied MCP config (${f})`],
+  [/^终端画布当前独立使用「(.+)」，不随应用皮肤切换。$/, (_,s)=>`Terminal canvas currently uses “${trGuideStr(s)}” independently of the app skin.`],
+  [/^跟随应用皮肤 \((.+)\)$/, (_,s)=>`Follow app skin (${trGuideStr(s)})`],
+  [/^终端实时预览 · (.+)$/, (_,r)=>`Live terminal preview · ${r}`],
+  [/^终端 · 内嵌 SSH 终端 · (.+)$/, (_,r)=>`Terminal · Embedded SSH · ${r}`],
 ];
 function trGuideStr(s){
   if (!s || S.lang !== 'en') return s;
@@ -4922,11 +5312,13 @@ function resolveInitialTheme(){
 }
 S.lang = resolveInitialLang();
 S.theme = resolveInitialTheme();
+S.appearance = S.theme;
 
 function renderAll(){
   document.documentElement.dataset.theme = S.theme;
   document.documentElement.lang = S.lang === 'en' ? 'en' : 'zh-CN';
   document.title = S.lang === 'en' ? 'KunTerminal · Interactive Demo' : 'KunTerminal · 全功能交互导览原型';
+  applyActiveSkinVars();
   renderGuideBar();
   renderFeatureMap();
   renderTitlebar();
@@ -4934,7 +5326,6 @@ function renderAll(){
   renderTabStrip();
   renderView();
   renderDrawer();
-  renderStatusBar();
   renderModal();
   renderInfoPop();
   localizeGuideDom(document.body);

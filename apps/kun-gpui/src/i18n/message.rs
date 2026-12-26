@@ -8,7 +8,6 @@ pub(crate) enum Message {
     Named(&'static str, String),
     Failure(&'static str, String),
     Test(String, String),
-    LoadedConfig(String, usize),
     Deleted(usize),
     TransferFailed(String, String),
     EndpointFailure {
@@ -22,9 +21,6 @@ impl Message {
     pub fn text(&self) -> String {
         match self {
             Self::Plain(value) => error(value),
-            Self::LoadedConfig(path, count) => {
-                format!("{} {path}  ·  {}: {count}", tr("已加载配置"), tr("连接数"))
-            }
             Self::Deleted(1) if english() => "Deleted 1 item".into(),
             Self::Deleted(count) if english() => format!("Deleted {count} items"),
             Self::Deleted(count) => format!("已删除 {count} 项"),

@@ -70,6 +70,15 @@ pub trait SessionBackend: Send + Sync {
         cols: u16,
         rows: u16,
     ) -> Result<(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>), CoreError>;
+    fn create_local_session_with(
+        &self,
+        cols: u16,
+        rows: u16,
+        _shell: Option<&str>,
+        _cwd: Option<&str>,
+    ) -> Result<(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>), CoreError> {
+        self.create_local_session(cols, rows)
+    }
     fn create_ssh_session(
         &self,
         conn: &Connection,
@@ -200,9 +209,19 @@ impl SessionBackend for InProcessBackend {
         cols: u16,
         rows: u16,
     ) -> Result<(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>), CoreError> {
+        self.create_local_session_with(cols, rows, None, None)
+    }
+
+    fn create_local_session_with(
+        &self,
+        cols: u16,
+        rows: u16,
+        shell: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<(SessionInfo, Arc<dyn TerminalTransport>, Receiver<PtyEvent>), CoreError> {
         let cols = cols.max(2);
         let rows = rows.max(1);
-        let (pty, rx) = LocalPty::spawn_default(cols, rows)?;
+        let (pty, rx) = LocalPty::spawn_with(cols, rows, shell, cwd)?;
         let transport: Arc<dyn TerminalTransport> = Arc::new(pty);
 
         let id = format!("local-{}", Uuid::new_v4());
@@ -213,6 +232,11 @@ impl SessionBackend for InProcessBackend {
                 .map(|d| d.as_secs())
                 .unwrap_or(0)
         );
+        let shell_family = shell
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(kun_terminal::shell_family_for)
+            .unwrap_or_else(kun_terminal::default_shell_family);
         let info = SessionInfo {
             id: id.clone(),
             ssh_port: 0,
@@ -227,7 +251,7 @@ impl SessionBackend for InProcessBackend {
             mode: "local".to_string(),
             started_at,
             remote_home: String::new(),
-            shell: kun_terminal::default_shell_family().to_string(),
+            shell: shell_family.to_string(),
         };
 
         let mut guard = self

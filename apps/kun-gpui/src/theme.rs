@@ -80,6 +80,7 @@ pub struct SkinPreview {
     pub canvas: Hsla,
     pub line: Hsla,
     pub primary: Hsla,
+    pub selection: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
     pub dots: [Hsla; 3],
@@ -108,7 +109,6 @@ impl ThemeSkin {
         Self::EverforestDark,
     ];
 
-    #[cfg(test)]
     pub const ALL: [Self; 16] = [
         Self::Paper,
         Self::SolarizedLight,
@@ -207,6 +207,15 @@ impl ThemeSkin {
             .unwrap_or(Self::Graphite)
     }
 
+    pub fn from_id(raw: &str) -> Option<Self> {
+        let id = raw.trim();
+        (!id.is_empty()).then(|| {
+            Self::ALL
+                .into_iter()
+                .find(|skin| skin.id().eq_ignore_ascii_case(id))
+        })?
+    }
+
     pub fn preview(self) -> SkinPreview {
         let theme = KunTheme::for_skin(self);
         SkinPreview {
@@ -214,6 +223,7 @@ impl ThemeSkin {
             canvas: theme.canvas,
             line: theme.line,
             primary: theme.primary,
+            selection: theme.selection,
             text: theme.text,
             muted: theme.muted,
             dots: theme.preview_dots,
@@ -270,6 +280,7 @@ pub struct KunTheme {
     pub primary: Hsla,
     pub primary_hover: Hsla,
     pub primary_soft: Hsla,
+    pub selection: Hsla,
     pub surface: Hsla,
     pub surface_hover: Hsla,
     pub surface_strong: Hsla,
@@ -503,6 +514,27 @@ mod tests {
             let term_fg = hsla_from_terminal_rgb(t.terminal.foreground);
             let term_bg = hsla_from_terminal_rgb(t.terminal.background);
             check("terminal fg on bg", term_fg, term_bg, 7.0);
+
+            let sel_on_surface = composite_over(t.selection, t.surface);
+            check("text on selection (surface)", t.text, sel_on_surface, 4.5);
+            let min_sel_pop = match t.mode {
+                ThemeMode::Dark => 1.65,
+                ThemeMode::Light => 1.25,
+            };
+            check("selection vs surface", sel_on_surface, t.surface, min_sel_pop);
+
+            if t.mode == ThemeMode::Dark {
+                let dark_input_bg = composite_over(t.line.opacity(0.7), t.surface);
+                let sel_on_input = composite_over(t.selection, dark_input_bg);
+                check("text on selection (dark input)", t.text, sel_on_input, 4.5);
+            }
+
+            let term_cursor = hsla_from_terminal_rgb(t.terminal.cursor);
+            let min_cursor = match t.mode {
+                ThemeMode::Dark => 4.5,
+                ThemeMode::Light => 2.0,
+            };
+            check("terminal cursor on bg", term_cursor, term_bg, min_cursor);
         }
         assert!(
             failures.is_empty(),

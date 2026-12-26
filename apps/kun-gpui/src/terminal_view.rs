@@ -6,21 +6,27 @@ pub(crate) mod history;
 mod interaction;
 mod internal_script;
 mod output;
+mod prefs;
 mod scrollbar;
 mod selection_ai;
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_kit::component::Icon;
 use gpui_kit::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, Font, FontStyle,
     FontWeight, GlobalElementId, Hsla, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
-    Window, div, fill, outline, point, prelude::*, px, relative, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PaintQuad, Pixels, Point, PromptLevel,
+    ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, div, fill, outline, point, prelude::*, px, relative, size,
 };
+use kun_proto::{TerminalBellMode, TerminalRightClickAction};
 use kun_terminal::{
     AlacrittyEngine, PtyEvent, TerminalCursorShape, TerminalEngine, TerminalPalette,
     TerminalSnapshot, TerminalTransport,
@@ -34,6 +40,7 @@ pub(crate) use command_run::{SwitchPlan, resolve_switch, su_target, valid_su_use
 pub(crate) use directory::directory_command;
 use interaction::TerminalSearch;
 pub(crate) use output::{BackgroundOutput, DetectedPortEvent};
+pub(crate) use prefs::TerminalPreferences;
 pub(crate) use selection_ai::AskAiSelection;
 
 const TERMINAL_KEY_CONTEXT: &str = "TerminalView";
@@ -95,6 +102,11 @@ pub struct TerminalView {
     font_size: f32,
     font_family: Option<SharedString>,
     preferred_font_family: String,
+    prefs: TerminalPreferences,
+    cursor_blink_visible: bool,
+    cursor_blink_task: Option<gpui_kit::Task<()>>,
+    bell_flash: Option<crate::feedback::Timed<()>>,
+    last_bell_sound: Option<Instant>,
     selection: Option<TerminalSelection>,
     selection_offer: Option<String>,
     drag_anchor: Option<GridCellPoint>,
@@ -199,7 +211,21 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        let engine = AlacrittyEngine::new(100, 30);
+        let prefs = cx
+            .try_global::<TerminalPreferences>()
+            .cloned()
+            .unwrap_or_default();
+        let mut engine = AlacrittyEngine::new(100, 30);
+        engine.configure(
+            prefs.scrollback_lines as usize,
+            prefs.cursor_shape(),
+            prefs.cursor_blink,
+        );
+        cx.observe_global::<TerminalPreferences>(|view, cx| {
+            let next = cx.global::<TerminalPreferences>().clone();
+            view.apply_preferences(next, cx);
+        })
+        .detach();
         cx.observe_global::<crate::persistence::AutoApplyAliases>(|view, cx| {
             if !crate::persistence::auto_apply_aliases(cx) {
                 view.stop_automatic_aliases(cx);
@@ -209,6 +235,7 @@ impl TerminalView {
         // Keystrokes immediately after opening a local tab can precede the
         // first frame. Never queue input across SSH handshakes or reconnects.
         let pending_local_input = (session_id.is_empty() && connection_id.is_none()).then(Vec::new);
+        let preferred_font_family = prefs.font_family.clone();
 
         Self {
             session_id,
@@ -227,7 +254,12 @@ impl TerminalView {
             theme_skin: theme_skin.into(),
             font_size: font_size.clamp(10.0, 32.0),
             font_family: None,
-            preferred_font_family: String::new(),
+            preferred_font_family,
+            prefs,
+            cursor_blink_visible: true,
+            cursor_blink_task: None,
+            bell_flash: None,
+            last_bell_sound: None,
             selection: None,
             selection_offer: None,
             drag_anchor: None,
@@ -351,6 +383,91 @@ impl TerminalView {
         }
     }
 
+    pub(crate) fn apply_preferences(&mut self, next: TerminalPreferences, cx: &mut Context<Self>) {
+        self.font_size = (next.font_size as f32).clamp(10.0, 32.0);
+        if self.preferred_font_family != next.font_family {
+            self.preferred_font_family = next.font_family.clone();
+            self.font_family = None;
+        }
+        self.engine.configure(
+            next.scrollback_lines as usize,
+            next.cursor_shape(),
+            next.cursor_blink,
+        );
+        if !next.selection_ask_ai {
+            self.selection_offer = None;
+        }
+        self.prefs = next;
+        self.sync_cursor_blink(cx);
+        cx.notify();
+    }
+
+    pub(super) fn sync_cursor_blink(&mut self, cx: &mut Context<Self>) {
+        self.cursor_blink_visible = true;
+        if !self.prefs.cursor_blink || self.status != TerminalSessionStatus::Active {
+            self.cursor_blink_task = None;
+            return;
+        }
+        self.cursor_blink_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(530))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        if !view.prefs.cursor_blink
+                            || view.status != TerminalSessionStatus::Active
+                        {
+                            view.cursor_blink_visible = true;
+                            view.cursor_blink_task = None;
+                            return false;
+                        }
+                        view.cursor_blink_visible = !view.cursor_blink_visible;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn reset_cursor_blink(&mut self, cx: &mut Context<Self>) {
+        if self.prefs.cursor_blink && self.status == TerminalSessionStatus::Active {
+            self.sync_cursor_blink(cx);
+        }
+    }
+
+    pub(super) fn trigger_bell(&mut self, cx: &mut Context<Self>) {
+        match self.prefs.bell {
+            TerminalBellMode::None => {}
+            TerminalBellMode::Visual => self.flash_bell(cx),
+            TerminalBellMode::Sound => {
+                let now = Instant::now();
+                let allowed = self
+                    .last_bell_sound
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(250));
+                if allowed {
+                    self.last_bell_sound = Some(now);
+                    if !play_system_bell_sound() {
+                        self.flash_bell(cx);
+                    }
+                }
+            }
+        }
+    }
+
+    fn flash_bell(&mut self, cx: &mut Context<Self>) {
+        self.bell_flash = Some(crate::feedback::Timed::with_duration(
+            (),
+            Duration::from_millis(180),
+            cx,
+            |view| view.bell_flash = None,
+        ));
+    }
+
     #[allow(dead_code)]
     pub fn font_size(&self) -> f32 {
         self.font_size
@@ -389,6 +506,7 @@ impl TerminalView {
             capture.fail(crate::i18n::tr("已取消命令。"));
         }
         self.track_history_input(bytes, cx);
+        self.reset_cursor_blink(cx);
         self.engine.reset_scroll();
         self.drag_anchor = None;
         self.selection = None;
@@ -408,36 +526,72 @@ impl TerminalView {
         cx.notify();
     }
 
-    pub fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        self.copy_selected_text(false, cx)
-    }
-
-    fn copy_selected_text(&mut self, from_drag: bool, cx: &mut Context<Self>) -> bool {
-        let Some(sel) = self.selection else {
-            return false;
-        };
+    fn selected_text(&self) -> Option<String> {
+        let sel = self.selection?;
         let text = self.engine.text_in_selection(
             (sel.anchor.col, sel.anchor.row),
             (sel.head.col, sel.head.row),
         );
-        if text.trim().is_empty() {
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.selected_text() else {
             return false;
-        }
-        if from_drag {
-            self.offer_selection(sel, &text);
-        }
+        };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         true
     }
 
-    pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+    pub fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_selection_offer(cx);
         if !self.accepts_input() {
             return;
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.send_pasted_text(&text, cx);
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        if self.prefs.confirm_multiline_paste && (text.contains('\n') || text.contains('\r')) {
+            let line_count = text.lines().count().max(2);
+            let mut preview = String::new();
+            for (idx, line) in text.lines().take(3).enumerate() {
+                if idx > 0 {
+                    preview.push('\n');
+                }
+                for ch in line.chars().take(60) {
+                    if preview.chars().count() >= 180 {
+                        break;
+                    }
+                    preview.push(ch);
+                }
+            }
+            if text.lines().count() > 3 || text.chars().count() > 180 {
+                preview.push_str("\n…");
+            }
+            let detail = if crate::i18n::english() {
+                format!("About to paste {line_count} lines into the terminal:\n\n{preview}")
+            } else {
+                format!("即将向终端粘贴 {line_count} 行内容：\n\n{preview}")
+            };
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                crate::i18n::tr("确认粘贴多行内容？"),
+                Some(&detail),
+                &[crate::i18n::tr("取消"), crate::i18n::tr("粘贴")],
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                if answer.await.ok() == Some(1) {
+                    let _ = this.update_in(cx, |view, window, cx| {
+                        view.send_pasted_text(&text, cx);
+                        window.focus(&view.focus_handle, cx);
+                    });
+                }
+            })
+            .detach();
+            return;
         }
+        self.send_pasted_text(&text, cx);
     }
 
     pub(crate) fn run_command_snippet(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -486,6 +640,8 @@ impl TerminalView {
             capture.fail(crate::i18n::tr("终端连接已关闭。"));
         }
         self.status = TerminalSessionStatus::Closed;
+        self.cursor_blink_task = None;
+        self.cursor_blink_visible = true;
         let message = session_ended(reason, self.connection_id.is_some());
         self.exit_reason = Some(reason.replace(char::is_control, " "));
         self.notice(&message, cx);
@@ -503,8 +659,12 @@ impl TerminalView {
         cx.notify();
     }
 
+    fn effective_terminal_skin(&self) -> ThemeSkin {
+        ThemeSkin::from_id(&self.prefs.theme).unwrap_or(self.theme_skin)
+    }
+
     fn palette(&self) -> TerminalPalette {
-        KunTheme::for_skin(self.theme_skin).terminal
+        KunTheme::for_skin(self.effective_terminal_skin()).terminal
     }
 
     fn resolve_mono_font_family(&mut self, window: &Window) -> SharedString {
@@ -543,7 +703,10 @@ impl TerminalView {
         // Selection already copied on release. Never overwrite a newer clipboard
         // value with the cells currently underneath an old highlight.
         if event.button == MouseButton::Right {
-            self.paste_clipboard(cx);
+            match self.prefs.right_click_action {
+                TerminalRightClickAction::Paste => self.paste_clipboard(window, cx),
+                TerminalRightClickAction::Menu | TerminalRightClickAction::None => {}
+            }
             return;
         }
 
@@ -566,7 +729,9 @@ impl TerminalView {
                         anchor: GridCellPoint { col: start, ..cell },
                         head: GridCellPoint { col: end, ..cell },
                     });
-            self.copy_selection(cx);
+            if self.prefs.copy_on_select {
+                self.copy_selection(cx);
+            }
         } else {
             self.selection = None;
             self.drag_anchor = Some(cell);
@@ -636,12 +801,21 @@ impl TerminalView {
             // was outside the pane. Only commit a non-empty drag once.
             self.selection = self.drag_selection(event.position);
             self.drag_anchor = None;
-            self.copy_selected_text(true, cx);
+            if let Some(sel) = self.selection
+                && let Some(text) = self.selected_text()
+            {
+                if self.prefs.selection_ask_ai {
+                    self.offer_selection(sel, &text);
+                }
+                if self.prefs.copy_on_select {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
             cx.notify();
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let mods = ks.modifiers;
         let key = ks.key.as_str();
@@ -667,7 +841,7 @@ impl TerminalView {
                     }
                 }
                 "v" => {
-                    self.paste_clipboard(cx);
+                    self.paste_clipboard(window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -684,7 +858,9 @@ impl TerminalView {
         let snap = self.engine.snapshot(&palette);
         let app_cursor = snap.mode_app_cursor;
 
-        if let Some(seq) = encode_special_or_control_key(key, mods, app_cursor) {
+        if let Some(seq) =
+            encode_special_or_control_key(key, mods, app_cursor, self.prefs.option_as_meta)
+        {
             self.write_bytes(&seq, cx);
             cx.stop_propagation();
         }
@@ -712,6 +888,7 @@ fn encode_special_or_control_key(
     key: &str,
     mods: gpui_kit::Modifiers,
     app_cursor: bool,
+    option_as_meta: bool,
 ) -> Option<Vec<u8>> {
     if mods.platform {
         return None;
@@ -740,7 +917,7 @@ fn encode_special_or_control_key(
     }
 
     // Alt/Option + ASCII single key sends ESC-prefixed Meta sequence.
-    if mods.alt && !mods.control && key.len() == 1 {
+    if option_as_meta && mods.alt && !mods.control && key.len() == 1 {
         let b = key.as_bytes()[0];
         if b.is_ascii() {
             let out_byte = if mods.shift {
@@ -784,7 +961,7 @@ fn encode_special_or_control_key(
     match key {
         "enter" => Some(b"\r".to_vec()),
         "backspace" => {
-            if mods.alt {
+            if option_as_meta && mods.alt {
                 Some(b"\x1b\x7f".to_vec())
             } else {
                 Some(b"\x7f".to_vec())
@@ -989,19 +1166,29 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let (palette, font_size, font_family, selection, ime_marked, is_focused) =
-            self.view.update(cx, |view, cx| {
-                let family = view.resolve_mono_font_family(window);
-                let focus_handle = view.focus_handle.clone();
-                (
-                    view.palette(),
-                    view.font_size,
-                    family,
-                    view.selection.or_else(|| view.visible_search_match()),
-                    view.ime_marked_text.clone(),
-                    focus_handle.is_focused(window) && cx.is_self_focused_or_active(window),
-                )
-            });
+        let (
+            palette,
+            font_size,
+            line_height_percent,
+            font_family,
+            selection,
+            ime_marked,
+            is_focused,
+            cursor_blink_on,
+        ) = self.view.update(cx, |view, cx| {
+            let family = view.resolve_mono_font_family(window);
+            let focus_handle = view.focus_handle.clone();
+            (
+                view.palette(),
+                view.font_size,
+                view.prefs.line_height_percent,
+                family,
+                view.selection.or_else(|| view.visible_search_match()),
+                view.ime_marked_text.clone(),
+                focus_handle.is_focused(window) && cx.is_self_focused_or_active(window),
+                !view.prefs.cursor_blink || view.cursor_blink_visible,
+            )
+        });
 
         let base_font = Font {
             family: font_family,
@@ -1009,7 +1196,7 @@ impl Element for TerminalElement {
             ..gpui_kit::font("")
         };
         let font_px = px(font_size);
-        let line_height = px((font_size * 1.25).ceil());
+        let line_height = px((font_size * (line_height_percent.clamp(100, 200) as f32 / 100.0)).ceil());
 
         let measure_run = TextRun {
             len: 10,
@@ -1219,7 +1406,7 @@ impl Element for TerminalElement {
 
             if !is_focused || snap.cursor.shape == TerminalCursorShape::HollowBlock {
                 cursor_quad = Some(outline(c_bounds, cursor_hsla, BorderStyle::Solid));
-            } else {
+            } else if cursor_blink_on {
                 match snap.cursor.shape {
                     TerminalCursorShape::Block => {
                         cursor_quad = Some(fill(c_bounds, cursor_hsla));
@@ -1419,9 +1606,15 @@ impl AppWindowFocusCheck for App {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = KunTheme::for_skin(self.theme_skin);
-        let term_bg = hsla_from_terminal_rgb(theme.terminal.background);
+        let term_theme = KunTheme::for_skin(self.effective_terminal_skin());
+        let term_bg = hsla_from_terminal_rgb(term_theme.terminal.background);
+        let bell_flash_bg = self
+            .bell_flash
+            .as_ref()
+            .map(|_| hsla_from_terminal_rgb(term_theme.terminal.foreground).opacity(0.14));
+        let menu_mode = self.prefs.right_click_action == TerminalRightClickAction::Menu;
 
-        div()
+        let root = div()
             .size_full()
             .bg(term_bg)
             .pl(px(8.0))
@@ -1462,13 +1655,15 @@ impl Render for TerminalView {
                 }),
             )
             .on_action(
-                cx.listener(|view, _: &gpui_kit::component::input::Paste, _, cx| {
-                    view.paste_clipboard(cx);
+                cx.listener(|view, _: &gpui_kit::component::input::Paste, window, cx| {
+                    view.paste_clipboard(window, cx);
                 }),
             )
             // Include the padding around the grid. The search overlay and
             // scrollbar handle their own mouse events.
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
+            .when(!menu_mode, |el| {
+                el.on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
+            })
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1484,11 +1679,14 @@ impl Render for TerminalView {
                     .child(TerminalElement { view: cx.entity() })
                     .children(self.render_selection_offer(&theme, cx)),
             )
-            .child(self.render_scrollbar(&theme, window, cx))
+            .child(self.render_scrollbar(&term_theme, window, cx))
             .children(self.render_command_status(&theme, cx))
             .children(self.render_alias_feedback(&theme))
             .children(self.render_directory_action(&theme, cx))
             .children(self.render_search(&theme, cx))
+            .when_some(bell_flash_bg, |el, color| {
+                el.child(div().absolute().inset_0().bg(color))
+            })
             .when(self.hovered_link, |el| {
                 el.child(
                     div()
@@ -1509,7 +1707,118 @@ impl Render for TerminalView {
                             "Ctrl + 单击打开链接"
                         })),
                 )
+            });
+
+        if menu_mode {
+            let entity = cx.entity().downgrade();
+            root.context_menu(move |menu, window, cx| {
+                let (has_selection, can_paste, can_ask_ai) = entity
+                    .update(cx, |view, cx| {
+                        window.focus(&view.focus_handle, cx);
+                        view.dismiss_selection_offer(cx);
+                        let selected = view.selected_text().is_some();
+                        let pasteable = view.accepts_input()
+                            && cx
+                                .read_from_clipboard()
+                                .and_then(|item| item.text())
+                                .is_some_and(|text| !text.is_empty());
+                        let ask = selected && !view.session_id.is_empty();
+                        (selected, pasteable, ask)
+                    })
+                    .unwrap_or((false, false, false));
+
+                let copy_target = entity.clone();
+                let paste_target = entity.clone();
+                let ask_target = entity.clone();
+                let search_target = entity.clone();
+                let clear_target = entity.clone();
+                let mut menu = menu
+                    .item(
+                        PopupMenuItem::new(crate::i18n::tr("复制"))
+                            .icon(Icon::new(IconName::Copy))
+                            .disabled(!has_selection)
+                            .on_click(move |_, _, cx| {
+                                let _ = copy_target.update(cx, |view, cx| {
+                                    view.copy_selection(cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(crate::i18n::tr("粘贴"))
+                            .icon(Icon::new(IconName::CornerDownRight))
+                            .disabled(!can_paste)
+                            .on_click(move |_, window, cx| {
+                                let _ = paste_target.update(cx, |view, cx| {
+                                    view.paste_clipboard(window, cx);
+                                });
+                            }),
+                    );
+                if can_ask_ai {
+                    menu = menu.item(
+                        PopupMenuItem::new(crate::i18n::tr("问 AI"))
+                            .icon(Icon::new(IconName::Sparkles))
+                            .on_click(move |_, _, cx| {
+                                let _ = ask_target.update(cx, |view, cx| {
+                                    view.ask_ai_selection(cx);
+                                });
+                            }),
+                    );
+                }
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new(crate::i18n::tr("搜索缓冲区"))
+                            .icon(Icon::new(IconName::Search))
+                            .on_click(move |_, window, cx| {
+                                let _ = search_target.update(cx, |view, cx| {
+                                    view.open_search(window, cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(crate::i18n::tr("清空终端"))
+                            .icon(Icon::new(IconName::Eraser))
+                            .on_click(move |_, _, cx| {
+                                let _ = clear_target.update(cx, |view, cx| {
+                                    view.clear_buffer(cx);
+                                });
+                            }),
+                    )
             })
+            .into_any_element()
+        } else {
+            root.into_any_element()
+        }
+    }
+}
+
+fn play_system_bell_sound() -> bool {
+    #[cfg(test)]
+    {
+        true
+    }
+    #[cfg(all(not(test), target_os = "macos"))]
+    {
+        unsafe extern "C" {
+            fn NSBeep();
+        }
+        unsafe {
+            NSBeep();
+        }
+        true
+    }
+    #[cfg(all(not(test), target_os = "windows"))]
+    {
+        unsafe extern "system" {
+            fn MessageBeep(u_type: u32) -> i32;
+        }
+        unsafe {
+            MessageBeep(0xFFFF_FFFF);
+        }
+        true
+    }
+    #[cfg(all(not(test), not(any(target_os = "macos", target_os = "windows"))))]
+    {
+        false
     }
 }
 
@@ -1563,10 +1872,33 @@ mod tests {
             let (bindings, pending) = keymap.bindings_for_input(&keys, &contexts);
             assert!(bindings.is_empty() && !pending);
             assert_eq!(
-                encode_special_or_control_key(&keys[0].key, keys[0].modifiers, false).as_deref(),
+                encode_special_or_control_key(&keys[0].key, keys[0].modifiers, false, true)
+                    .as_deref(),
                 Some(expected),
             );
         }
+    }
+
+    #[test]
+    fn option_as_meta_gates_alt_escape_prefixes() {
+        let alt_b = Keystroke::parse("alt-b").unwrap();
+        let alt_bs = Keystroke::parse("alt-backspace").unwrap();
+        assert_eq!(
+            encode_special_or_control_key(&alt_b.key, alt_b.modifiers, false, true).as_deref(),
+            Some(b"\x1bb".as_slice())
+        );
+        assert_eq!(
+            encode_special_or_control_key(&alt_b.key, alt_b.modifiers, false, false),
+            None
+        );
+        assert_eq!(
+            encode_special_or_control_key(&alt_bs.key, alt_bs.modifiers, false, true).as_deref(),
+            Some(b"\x1b\x7f".as_slice())
+        );
+        assert_eq!(
+            encode_special_or_control_key(&alt_bs.key, alt_bs.modifiers, false, false).as_deref(),
+            Some(b"\x7f".as_slice())
+        );
     }
 }
 

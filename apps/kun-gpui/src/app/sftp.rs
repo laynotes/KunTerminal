@@ -907,7 +907,14 @@ impl KunTerminalApp {
         if let Some(path) = default_path {
             self.read_file_directory(side, BrowsePath::Remote(path), window, cx);
         }
-        self.report_sftp_result(true, crate::i18n::Message::Named("已连接到", name), cx);
+        use gpui_kit::component::WindowExt;
+        window.push_notification(
+            crate::views::controls::notice_notification(
+                crate::i18n::Message::Named("已连接到", name).text(),
+                cx,
+            ),
+            cx,
+        );
     }
 
     pub(super) fn close_sftp_profile(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1008,15 +1015,6 @@ impl KunTerminalApp {
         cx.notify();
     }
 
-    pub(super) fn report_sftp_result(
-        &mut self,
-        success: bool,
-        message: crate::i18n::Message,
-        cx: &mut Context<Self>,
-    ) {
-        self.push_log(if success { "success" } else { "danger" }, message, cx);
-    }
-
     pub(super) fn report_endpoint_result(
         &mut self,
         side: Side,
@@ -1024,7 +1022,6 @@ impl KunTerminalApp {
         message: crate::i18n::Message,
         cx: &mut Context<Self>,
     ) {
-        self.report_sftp_result(success, message.clone(), cx);
         let result = Feedback { success, message };
         self.sftp.pane_mut(side).feedback = Some(Timed::new(result, cx, move |app| {
             app.sftp.pane_mut(side).feedback = None;

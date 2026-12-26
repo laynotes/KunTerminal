@@ -10,7 +10,17 @@ use portable_pty::CommandBuilder;
 /// Preserves legacy `locale_env.go` guarantees so macOS `.app` launches never
 /// suffer broken CJK UTF-8 rendering or missing Homebrew CLI paths.
 pub fn default_shell_command() -> CommandBuilder {
-    let shell = resolve_default_shell();
+    shell_command(None, None)
+}
+
+/// Build an interactive shell command with optional shell program and starting
+/// directory overrides. Leading `~` paths are expanded via `HOME` / `USERPROFILE`.
+pub fn shell_command(shell_override: Option<&str>, cwd_override: Option<&str>) -> CommandBuilder {
+    let shell = shell_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(expand_home_prefix)
+        .unwrap_or_else(resolve_default_shell);
     let mut cmd = CommandBuilder::new(&shell);
     cmd.env("SHELL", &shell);
     cmd.env("TERM", "xterm-256color");
@@ -46,8 +56,15 @@ pub fn default_shell_command() -> CommandBuilder {
         }
     }
 
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    if let Some(home) = home {
+    let custom_dir = cwd_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(expand_home_prefix)
+        .filter(|dir| Path::new(dir).is_dir());
+    if let Some(dir) = custom_dir {
+        cmd.cwd(dir);
+    } else if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    {
         let home_path = Path::new(&home);
         if home_path.is_dir() {
             cmd.cwd(home_path);
@@ -55,6 +72,22 @@ pub fn default_shell_command() -> CommandBuilder {
     }
 
     cmd
+}
+
+fn expand_home_prefix(raw: &str) -> String {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .and_then(|value| value.into_string().ok());
+    let Some(home) = home else {
+        return raw.to_owned();
+    };
+    if raw == "~" {
+        return home;
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return Path::new(&home).join(rest).to_string_lossy().into_owned();
+    }
+    raw.to_owned()
 }
 
 // Match the leading space, setup tag and guard, never a manual "alias" or "su".
@@ -89,9 +122,96 @@ pub fn default_shell_family() -> &'static str {
     shell_family(resolve_default_shell().as_str())
 }
 
+/// Shell family for an arbitrary local shell path or command name.
+pub fn shell_family_for(shell: &str) -> &'static str {
+    shell_family(shell)
+}
+
 /// Absolute path (or bare command) of the default local shell program.
 pub fn default_shell_program() -> String {
     resolve_default_shell()
+}
+
+/// Existing local interactive shell executables detected on this host.
+pub fn available_local_shells() -> Vec<String> {
+    let mut shells = Vec::new();
+    let mut push = |candidate: String| {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty()
+            && Path::new(trimmed).is_file()
+            && !shells.iter().any(|existing: &String| {
+                if cfg!(windows) {
+                    existing.eq_ignore_ascii_case(trimmed)
+                } else {
+                    existing == trimmed
+                }
+            })
+        {
+            shells.push(trimmed.to_owned());
+        }
+    };
+
+    #[cfg(windows)]
+    {
+        let sysroot = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        for base in [
+            std::env::var_os("ProgramFiles").map(PathBuf::from),
+            std::env::var_os("ProgramFiles(x86)").map(PathBuf::from),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for relative in [
+                r"PowerShell\7\pwsh.exe",
+                r"PowerShell\6\pwsh.exe",
+                r"Git\bin\bash.exe",
+            ] {
+                push(base.join(relative).to_string_lossy().into_owned());
+            }
+        }
+        push(
+            sysroot
+                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        if let Ok(comspec) = std::env::var("COMSPEC") {
+            push(comspec);
+        }
+        push(
+            sysroot
+                .join(r"System32\cmd.exe")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        push(
+            sysroot
+                .join(r"System32\wsl.exe")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Ok(shell) = std::env::var("SHELL") {
+            push(shell);
+        }
+        for candidate in [
+            "/bin/zsh",
+            "/bin/bash",
+            "/opt/homebrew/bin/fish",
+            "/usr/local/bin/fish",
+            "/usr/bin/fish",
+            "/bin/sh",
+        ] {
+            push(candidate.to_owned());
+        }
+    }
+
+    shells
 }
 
 fn shell_family(shell: &str) -> &'static str {
@@ -257,5 +377,20 @@ mod tests {
             Path::new(&shell).is_absolute() && Path::new(&shell).is_file(),
             "resolved shell is not an existing absolute path: {shell}"
         );
+    }
+
+    #[test]
+    fn shell_command_respects_shell_and_existing_cwd_override() {
+        let cmd = shell_command(Some("/bin/sh"), Some("/"));
+        assert_eq!(cmd.get_env("SHELL").unwrap(), "/bin/sh");
+        assert_eq!(cmd.get_cwd().and_then(|p| p.to_str()), Some("/"));
+
+        let fallback = shell_command(Some("  "), Some("/definitely-missing-kun-dir"));
+        assert!(!fallback.get_env("SHELL").unwrap().is_empty());
+        assert_ne!(
+            fallback.get_cwd().and_then(|p| p.to_str()),
+            Some("/definitely-missing-kun-dir")
+        );
+        assert!(!available_local_shells().is_empty());
     }
 }

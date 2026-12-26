@@ -144,9 +144,8 @@ impl KunTerminalApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if let Err(err) = cx.global_mut::<DesktopRuntime>().flush() {
-                    app.push_log(
-                        "warning",
-                        Message::Failure("保存窗口布局失败。", err.to_string()),
+                    app.notify_warning(
+                        Message::Failure("保存窗口布局失败。", err.to_string()).text(),
                         cx,
                     );
                 }

@@ -133,6 +133,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.status = TerminalSessionStatus::Active;
+        self.sync_cursor_blink(cx);
         if restored {
             self.output.await_history();
         }
@@ -200,6 +201,9 @@ impl TerminalView {
                             let display = hidden.as_deref().unwrap_or(display);
                             if view.output.feed_live(&mut view.engine, display) {
                                 cx.emit(BackgroundOutput);
+                            }
+                            if view.engine.take_bell() {
+                                view.trigger_bell(cx);
                             }
                             view.respond_to_pty();
                             view.observe_history(&bytes, cx);

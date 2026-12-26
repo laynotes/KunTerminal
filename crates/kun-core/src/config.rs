@@ -385,6 +385,14 @@ impl ConfigStore {
                 settings.insert(field.to_owned(), Value::Array(Vec::new()));
                 continue;
             }
+            if matches!(field, "terminalShell" | "terminalTheme" | "localHome")
+                && encoded
+                    .get(field)
+                    .is_none_or(|value| value.as_str().is_some_and(str::is_empty))
+            {
+                settings.remove(field);
+                continue;
+            }
             if let Some(value) = encoded.get(field).filter(|_| field != "ai") {
                 settings.insert(field.to_owned(), value.clone());
             }
@@ -1579,6 +1587,28 @@ pub fn normalize_settings(mut settings: Settings) -> Settings {
     if settings.terminal_font_family.trim().is_empty() {
         settings.terminal_font_family = kun_proto::DEFAULT_TERMINAL_FONT_FAMILY.to_owned();
     }
+    if settings.terminal_line_height_percent == 0 {
+        settings.terminal_line_height_percent = kun_proto::DEFAULT_TERMINAL_LINE_HEIGHT_PERCENT;
+    } else {
+        settings.terminal_line_height_percent = settings.terminal_line_height_percent.clamp(100, 200);
+    }
+    if settings.terminal_scrollback_lines == 0 {
+        settings.terminal_scrollback_lines = kun_proto::DEFAULT_TERMINAL_SCROLLBACK_LINES;
+    } else {
+        settings.terminal_scrollback_lines = settings.terminal_scrollback_lines.clamp(500, 100_000);
+    }
+    settings.terminal_shell = settings.terminal_shell.trim().to_owned();
+    settings.local_home = settings.local_home.trim().to_owned();
+    let terminal_theme = settings.terminal_theme.trim();
+    settings.terminal_theme = if !terminal_theme.is_empty()
+        && terminal_theme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        terminal_theme.to_owned()
+    } else {
+        String::new()
+    };
     settings.keybindings = settings
         .keybindings
         .into_iter()
@@ -2947,5 +2977,80 @@ mod tests {
             .unwrap();
         let after_grp_del = store.delete_connection_group("Production").unwrap();
         assert!(!after_grp_del.group_jump_hosts.contains_key("Production"));
+    }
+
+    #[test]
+    fn terminal_preferences_load_defaults_normalize_bounds_and_clear_optionals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"settings":{"terminalFontSize":15}}"#).unwrap();
+        let store = ConfigStore::at(path.clone());
+        let loaded = store.load_readonly().state.settings;
+        assert_eq!(loaded.terminal_font_size, 15);
+        assert_eq!(loaded.terminal_line_height_percent, 125);
+        assert_eq!(loaded.terminal_scrollback_lines, 10_000);
+        assert_eq!(loaded.terminal_cursor_style, kun_proto::TerminalCursorStyle::Block);
+        assert!(!loaded.terminal_cursor_blink);
+        assert!(loaded.terminal_copy_on_select);
+        assert_eq!(
+            loaded.terminal_right_click_action,
+            kun_proto::TerminalRightClickAction::Paste
+        );
+        assert!(!loaded.terminal_confirm_multiline_paste);
+        assert!(loaded.terminal_selection_ask_ai);
+        assert!(loaded.terminal_option_as_meta);
+        assert_eq!(loaded.terminal_bell, kun_proto::TerminalBellMode::None);
+        assert!(loaded.terminal_shell.is_empty());
+        assert!(loaded.terminal_theme.is_empty());
+        assert!(loaded.local_home.is_empty());
+
+        let mut custom = loaded;
+        custom.terminal_line_height_percent = 999;
+        custom.terminal_scrollback_lines = 10;
+        custom.terminal_theme = "bad/slug!".into();
+        custom.terminal_shell = "  /bin/zsh  ".into();
+        custom.local_home = "  ~/projects  ".into();
+        let saved = store
+            .save_preferences(
+                &custom,
+                &[
+                    "terminalLineHeightPercent",
+                    "terminalScrollbackLines",
+                    "terminalTheme",
+                    "terminalShell",
+                    "localHome",
+                ],
+            )
+            .unwrap();
+        assert_eq!(saved.terminal_line_height_percent, 200);
+        assert_eq!(saved.terminal_scrollback_lines, 500);
+        assert!(saved.terminal_theme.is_empty());
+        assert_eq!(saved.terminal_shell, "/bin/zsh");
+        assert_eq!(saved.local_home, "~/projects");
+
+        let mut with_theme = saved;
+        with_theme.terminal_theme = "tokyo-night".into();
+        let saved = store
+            .save_preferences(&with_theme, &["terminalTheme"])
+            .unwrap();
+        assert_eq!(saved.terminal_theme, "tokyo-night");
+
+        let mut cleared = saved;
+        cleared.terminal_theme.clear();
+        cleared.terminal_shell.clear();
+        cleared.local_home.clear();
+        let saved = store
+            .save_preferences(
+                &cleared,
+                &["terminalTheme", "terminalShell", "localHome"],
+            )
+            .unwrap();
+        assert!(saved.terminal_theme.is_empty());
+        assert!(saved.terminal_shell.is_empty());
+        assert!(saved.local_home.is_empty());
+        let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(raw["settings"].get("terminalTheme").is_none());
+        assert!(raw["settings"].get("terminalShell").is_none());
+        assert!(raw["settings"].get("localHome").is_none());
     }
 }

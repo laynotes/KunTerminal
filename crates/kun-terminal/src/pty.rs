@@ -6,7 +6,7 @@ use async_channel::{Receiver, TrySendError};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use thiserror::Error;
 
-use crate::env::default_shell_command;
+use crate::env::shell_command;
 
 /// Consecutive bytes from a detached session at a single terminal size.
 /// The final chunk may be empty when the last resize produced no output.
@@ -58,7 +58,16 @@ pub struct LocalPty {
 
 impl LocalPty {
     pub fn spawn_default(cols: u16, rows: u16) -> Result<(Self, Receiver<PtyEvent>), PtyError> {
-        let cmd = default_shell_command();
+        Self::spawn_with(cols, rows, None, None)
+    }
+
+    pub fn spawn_with(
+        cols: u16,
+        rows: u16,
+        shell: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<(Self, Receiver<PtyEvent>), PtyError> {
+        let cmd = shell_command(shell, cwd);
         Self::spawn_command(cmd, cols, rows)
     }
 

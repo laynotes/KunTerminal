@@ -282,7 +282,11 @@ impl KunTerminalApp {
                             Completed::Deleted(count) => crate::i18n::Message::Deleted(count),
                         };
                         app.cancel_file_operation(window, cx);
-                        app.report_sftp_result(true, message, cx);
+                        use gpui_kit::component::WindowExt;
+                        window.push_notification(
+                            crate::views::controls::notice_notification(message.text(), cx),
+                            cx,
+                        );
                     }
                     Err(err) => {
                         // Delete cannot proceed without a valid preview. Keep the

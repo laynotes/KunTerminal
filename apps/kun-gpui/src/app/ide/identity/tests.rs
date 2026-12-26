@@ -299,3 +299,132 @@ fn terminal_excerpt_opens_the_ide_panel_only_for_the_current_session(cx: &mut Te
     }
     assert!(writes.is_empty());
 }
+
+#[gpui_kit::test]
+fn ide_terminal_header_toggles_only_when_connected(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.json"));
+    let host = store.save_connection(profile()).unwrap();
+    cx.update(|cx| {
+        cx.set_global(DesktopRuntime::with_config(store));
+        cx.set_global(AiProviders::default());
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (_sender, rx) = async_channel::unbounded();
+    let (sink, _writes) = async_channel::unbounded();
+    let mut fixture = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let app = cx.new(|cx| {
+            let mut app = KunTerminalApp::new(None, None, window, cx);
+            app.current_tab = MainTab::Ide;
+            app
+        });
+        fixture = Some(app.clone());
+        Root::new(app, window, cx)
+    });
+    let app = fixture.unwrap();
+    cx.simulate_resize(size(px(1210.), px(740.)));
+    cx.run_until_parked();
+
+    // 1. No connection selected: header is non-interactive.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("ide-terminal-header").visible());
+        assert_eq!(window.find("ide-toggle-terminal").disabled(), Some(true));
+        window.click("ide-terminal-header", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let ide = &app.read(cx).ide;
+        assert!(ide.terminal.is_none());
+        assert!(ide.layout.terminal_collapsed);
+        assert!(!ide.busy);
+        assert!(ide.message.is_none());
+    });
+
+    // 2. Stale profile while busy is blocked; once idle, clicking dispatches open.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.ide.profile = Some(Connection {
+                host: "stale.invalid".into(),
+                ..host.clone()
+            });
+            app.ide.busy = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("ide-terminal-header", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(app.read(cx).ide.message.is_none());
+        app.update(cx, |app, cx| {
+            app.ide.busy = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("ide-terminal-header", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(app.read(cx).ide.message.is_some());
+    });
+
+    // 3. Active terminal toggles cleanly without closing the session or affecting right buttons.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.ide.profile = Some(host.clone());
+            app.ide.user = host.username.clone();
+            app.ide.message = None;
+            app.set_ide_terminal(
+                SessionInfo {
+                    id: "running".into(),
+                    mode: "ssh".into(),
+                    connection_id: host.id,
+                    host: host.host,
+                    username: host.username,
+                    ssh_port: 22,
+                    name: "IDE".into(),
+                    shell: "bash".into(),
+                    os_type: "linux".into(),
+                    ..Default::default()
+                },
+                Arc::new(Sink(sink)),
+                rx,
+                Ok(None),
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(!app.read(cx).ide.layout.terminal_collapsed);
+        assert!(window.find("ide-terminal-divider").visible());
+
+        window.click("ide-terminal-header", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).ide.layout.terminal_collapsed);
+        assert!(app.read(cx).ide.terminal.is_some());
+        assert!(window.try_find("ide-terminal-divider").is_none());
+
+        window.click("ide-terminal-header", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).ide.layout.terminal_collapsed);
+        assert!(window.find("ide-terminal-divider").visible());
+        assert!(
+            app.read(cx)
+                .ide
+                .terminal
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .focus_handle
+                .is_focused(window)
+        );
+
+        window.click("ide-toggle-ai", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).ide.layout.ai_collapsed);
+        assert!(!app.read(cx).ide.layout.terminal_collapsed);
+    });
+}

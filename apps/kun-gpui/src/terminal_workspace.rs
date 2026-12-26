@@ -222,7 +222,6 @@ pub struct TerminalWorkspace {
     picker: TerminalPicker,
     snapshot_name: Entity<InputState>,
     app: WeakEntity<KunTerminalApp>,
-    on_log: Option<Box<dyn Fn(&str, crate::i18n::Message, &mut App) + 'static>>,
 }
 
 impl TerminalWorkspace {
@@ -251,6 +250,13 @@ impl TerminalWorkspace {
             if ws.drawer == Some(Drawer::Commands) {
                 cx.notify();
             }
+        })
+        .detach();
+        cx.observe_global::<crate::terminal_view::TerminalPreferences>(|ws, cx| {
+            let prefs = cx.global::<crate::terminal_view::TerminalPreferences>();
+            ws.font_size = (prefs.font_size as f32).clamp(10.0, 32.0);
+            ws.font_family = prefs.font_family.clone();
+            cx.notify();
         })
         .detach();
         let snapshot_name = cx.new(|cx| InputState::new(window, cx));
@@ -290,12 +296,7 @@ impl TerminalWorkspace {
             picker: TerminalPicker::new(app.clone(), window, cx),
             snapshot_name,
             app,
-            on_log: None,
         }
-    }
-
-    pub fn set_on_log(&mut self, on_log: impl Fn(&str, crate::i18n::Message, &mut App) + 'static) {
-        self.on_log = Some(Box::new(on_log));
     }
 
     pub(crate) fn open_sessions(&self, cx: &App) -> Vec<(String, bool)> {
@@ -785,17 +786,23 @@ impl TerminalWorkspace {
     fn start_local_session(&self, id: String, cols: u16, rows: u16, cx: &mut Context<Self>) {
         let backend = self.backend.clone();
         let worker = backend.clone();
-        let work = cx.background_spawn(async move { worker.create_local_session(cols, rows) });
+        let (shell, cwd) = cx
+            .try_global::<crate::terminal_view::TerminalPreferences>()
+            .map(|prefs| {
+                let shell = (!prefs.shell.trim().is_empty()).then(|| prefs.shell.clone());
+                let cwd = (!prefs.local_home.trim().is_empty()).then(|| prefs.local_home.clone());
+                (shell, cwd)
+            })
+            .unwrap_or((None, None));
+        let work = cx.background_spawn(async move {
+            worker.create_local_session_with(cols, rows, shell.as_deref(), cwd.as_deref())
+        });
         cx.spawn(async move |this, cx| {
             match work.await {
                 Ok((info, transport, rx)) => {
                     let session = info.id.clone();
                     let attached = this.update(cx, |ws, cx| {
-                        let attached = ws.attach_pane(&id, (info, transport, rx), Ok(None), cx);
-                        if attached {
-                            ws.emit_log("success", "已启动本地终端会话", cx);
-                        }
-                        attached
+                        ws.attach_pane(&id, (info, transport, rx), Ok(None), cx)
                     });
                     if !matches!(attached, Ok(true)) {
                         // The pane or its window closed before the shell started.
@@ -812,7 +819,6 @@ impl TerminalWorkspace {
                             pane.update(cx, |view, cx| {
                                 view.local_start_failed(&message.text(), cx)
                             });
-                            ws.emit_log("danger", message, cx);
                             cx.notify();
                         }
                     });
@@ -1205,12 +1211,6 @@ impl TerminalWorkspace {
 
     fn focused_pane_entity(&self) -> Option<Entity<TerminalView>> {
         self.panes.get(self.active_pane_id()?).cloned()
-    }
-
-    fn emit_log(&self, level: &str, msg: impl Into<crate::i18n::Message>, cx: &mut Context<Self>) {
-        if let Some(cb) = &self.on_log {
-            cb(level, msg.into(), cx);
-        }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

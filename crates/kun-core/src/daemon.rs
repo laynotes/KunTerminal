@@ -79,6 +79,7 @@ enum Request {
     TestWithHops(Connection, Vec<Connection>),
     AcceptHostWithHops(Connection, Vec<Connection>, Option<usize>, String),
     RoundTrip(String),
+    LocalWithOptions(u16, u16, Option<String>, Option<String>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -304,6 +305,28 @@ impl SessionBackend for DaemonBackend {
 
     fn create_local_session(&self, cols: u16, rows: u16) -> Result<AttachedTerminal, CoreError> {
         self.create(Request::Local(cols, rows))
+    }
+
+    fn create_local_session_with(
+        &self,
+        cols: u16,
+        rows: u16,
+        shell: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<AttachedTerminal, CoreError> {
+        let shell = shell
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let cwd = cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if shell.is_none() && cwd.is_none() {
+            self.create(Request::Local(cols, rows))
+        } else {
+            self.create(Request::LocalWithOptions(cols, rows, shell, cwd))
+        }
     }
 
     fn create_ssh_session_with_hops(
@@ -798,6 +821,16 @@ impl Server {
             Request::Local(cols, rows) => {
                 self.track(self.backend.create_local_session(cols, rows)?, cols, rows)
             }
+            Request::LocalWithOptions(cols, rows, shell, cwd) => self.track(
+                self.backend.create_local_session_with(
+                    cols,
+                    rows,
+                    shell.as_deref(),
+                    cwd.as_deref(),
+                )?,
+                cols,
+                rows,
+            ),
             Request::Ssh(profile, keepalive, cols, rows) => self.track(
                 self.backend
                     .create_ssh_session(&profile, keepalive, cols, rows)?,

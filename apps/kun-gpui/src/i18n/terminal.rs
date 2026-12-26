@@ -437,6 +437,92 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "部分连接配置已移除，已改为本地终端打开。" => {
             "Some saved connections were removed and opened as local terminals."
         }
+        "字体、外观、交互与本地 Shell" => "Fonts, appearance, interaction and local shell",
+        "字体、外观、交互与 SSH 会话" => "Fonts, appearance, interaction and SSH session",
+        "字体、外观、交互与 SSH 传输" => "Fonts, appearance, interaction and SSH transfers",
+        "SSH 保活与自动重连" => "SSH keepalive & auto-reconnect",
+        "SSH 连接与传输" => "SSH connections & transfers",
+        "1–20 次" => "1–20 times",
+        "1–300 秒" => "1–300 s",
+        "不小于初始间隔" => "≥ initial delay",
+        "外观与排版" => "Appearance & typography",
+        "交互与剪贴板" => "Interaction & clipboard",
+        "缓冲区与本地 Shell" => "Buffer & local shell",
+        "终端实时预览" => "Live terminal preview",
+        "跟随应用皮肤" => "Follow app skin",
+        "行高倍率" => "Line height",
+        "减小行高" => "Decrease line height",
+        "增大行高" => "Increase line height",
+        "恢复 1.25" => "Reset 1.25",
+        "光标样式" => "Cursor style",
+        "块状" => "Block",
+        "下划线" => "Underline",
+        "竖线" => "Beam",
+        "光标闪烁" => "Cursor blink",
+        "开启后终端聚焦时以固定频率闪烁，失焦后自动保持空心框。" => {
+            "Blinks while the terminal is focused; unfocused panes keep a hollow outline."
+        }
+        "终端配色方案" => "Terminal color scheme",
+        "可独立于应用皮肤指定深色或浅色终端配色。" => {
+            "Pick a dark or light terminal palette independently from the app skin."
+        }
+        "选中文本自动复制" => "Copy on select",
+        "拖选或双击单词时自动写入剪贴板；关闭后仍可用快捷键或右键菜单复制。" => {
+            "Automatically copy dragged or double-clicked text. Shortcuts and the context menu still copy when off."
+        }
+        "右键点击行为" => "Right-click action",
+        "在生产主机上可改为「弹出菜单」或「无操作」，避免误触右键直接粘贴执行命令。" => {
+            "Switch to Menu or None on production hosts to prevent accidental paste-and-run."
+        }
+        "直接粘贴" => "Paste",
+        "弹出菜单" => "Menu",
+        "无操作" => "None",
+        "多行粘贴前确认" => "Confirm multiline paste",
+        "粘贴包含换行符的文本时弹出预览确认，防止误粘贴多条命令。" => {
+            "Show a preview confirmation before pasting text containing newlines."
+        }
+        "确认粘贴多行内容？" => "Paste multiple lines?",
+        "粘贴" => "Paste",
+        "划选文本显示「问 AI」浮标" => "Show Ask AI pill on selection",
+        "关闭后划选终端文本不再弹出浮标，仍可使用快捷键或菜单向 AI 提问。" => {
+            "Hide the floating Ask AI button after dragging. Shortcuts and menus still work."
+        }
+        "Option 键作为 Meta 键" => "Use Option as Meta",
+        "Alt 键作为 Meta 键" => "Use Alt as Meta",
+        "开启后 Option + 字母/退格将发送 ESC 前缀，方便 Bash/Zsh 按词跳转与删除。" => {
+            "Send ESC-prefixed sequences for Option + key/backspace for word motion and deletion."
+        }
+        "开启后 Alt + 字母/退格将发送 ESC 前缀，方便终端命令行编辑。" => {
+            "Send ESC-prefixed sequences for Alt + key/backspace for shell line editing."
+        }
+        "回滚缓冲区行数" => "Scrollback lines",
+        "保留在内存中的历史输出行数，可设置 500–100000 行，修改后即时生效。" => {
+            "History lines kept in memory (500–100,000). Applies immediately."
+        }
+        "回滚缓冲区行数须为 500–100000 之间的整数。" => {
+            "Scrollback lines must be an integer between 500 and 100,000."
+        }
+        "终端提示音 (Bell)" => "Terminal bell",
+        "收到 BEL 控制字符（\\x07）时的提示方式，系统提示音在不支持的平台上自动回退为视觉闪烁。" => {
+            "How to signal BEL (\\x07). System sound falls back to visual flash on unsupported platforms."
+        }
+        "静音" => "Off",
+        "视觉闪烁" => "Visual flash",
+        "系统提示音" => "System sound",
+        "默认本地 Shell" => "Default local shell",
+        "对新建本地终端标签生效，留空则自动检测系统默认 Shell。" => {
+            "Applies to new local tabs. Leave empty to auto-detect the system shell."
+        }
+        "留空自动检测系统默认 Shell" => "Leave empty to auto-detect system shell",
+        "本地终端启动目录" => "Local starting directory",
+        "对新建本地终端标签生效，支持 ~ 前缀；目录不存在时自动回退到用户主目录。" => {
+            "Applies to new local tabs. Supports ~; falls back to home if missing."
+        }
+        "留空默认使用用户主目录 (~)" => "Leave empty for home directory (~)",
+        "选择目录" => "Choose folder",
+        "选择本地终端启动目录" => "Choose starting directory for local terminals",
+        "搜索缓冲区" => "Find in buffer",
+        "清空终端" => "Clear terminal",
         _ => return None,
     })
 }

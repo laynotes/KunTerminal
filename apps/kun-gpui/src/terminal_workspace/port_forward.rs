@@ -649,11 +649,10 @@ impl TerminalWorkspace {
                 true
             }
             Err(err) => {
-                self.emit_log(
-                    "danger",
-                    Message::Failure("保存端口转发失败。", err.to_string()),
-                    cx,
-                );
+                let message = Message::Failure("保存端口转发失败。", err.to_string()).text();
+                let _ = self.app.update(cx, |app, cx| {
+                    app.notify_error(message, cx);
+                });
                 false
             }
         }
@@ -683,7 +682,6 @@ impl TerminalWorkspace {
                     error_notification(message.clone(), cx).id::<PortForwardRule>(),
                     cx,
                 );
-                self.emit_log("warning", Message::Failure("端口转发失败。", message), cx);
                 return;
             }
             Err(_) => {
@@ -768,22 +766,9 @@ impl TerminalWorkspace {
                                 warning_notification(warn_text.clone(), cx).id::<PortForwardRule>(),
                                 cx,
                             );
-                            ws.emit_log(
-                                "warning",
-                                Message::Named(
-                                    "已启动端口转发",
-                                    format!("{} · {warn_text}", rule.name),
-                                ),
-                                cx,
-                            );
                         } else {
                             window.push_notification(
                                 notice_notification(started_msg, cx).id::<PortForwardRule>(),
-                                cx,
-                            );
-                            ws.emit_log(
-                                "success",
-                                Message::Named("已启动端口转发", rule.name.clone()),
                                 cx,
                             );
                         }
@@ -831,11 +816,6 @@ impl TerminalWorkspace {
                         }
                         ws.sync_port_forward_ticker(cx);
                         let detail = translate_forward_text(&err.to_string());
-                        ws.emit_log(
-                            "warning",
-                            Message::Failure("端口转发失败。", detail.clone()),
-                            cx,
-                        );
                         window.push_notification(
                             error_notification(detail, cx).id::<PortForwardRule>(),
                             cx,

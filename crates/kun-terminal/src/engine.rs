@@ -7,7 +7,7 @@ use alacritty_terminal::index::{Column, Direction, Line, Point};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, TermMode, point_to_viewport, viewport_to_point};
-use alacritty_terminal::vte::ansi::{CursorShape, Processor};
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 
 use crate::palette::{TerminalPalette, TerminalRgb, resolve_color};
 
@@ -75,6 +75,7 @@ pub trait TerminalEngine: Send {
 struct SharedEventState {
     title: Option<String>,
     pty_responses: Vec<Vec<u8>>,
+    bell_pending: bool,
 }
 
 #[derive(Clone)]
@@ -98,6 +99,9 @@ impl EventListener for EventProxy {
                 if !text.is_empty() {
                     state.pty_responses.push(text.into_bytes());
                 }
+            }
+            Event::Bell => {
+                state.bell_pending = true;
             }
             _ => {}
         }
@@ -272,6 +276,37 @@ impl AlacrittyEngine {
             cols,
             rows,
         }
+    }
+
+    pub fn configure(
+        &mut self,
+        scrolling_history: usize,
+        cursor_shape: TerminalCursorShape,
+        cursor_blinking: bool,
+    ) {
+        let shape = match cursor_shape {
+            TerminalCursorShape::Block => CursorShape::Block,
+            TerminalCursorShape::Underline => CursorShape::Underline,
+            TerminalCursorShape::Beam => CursorShape::Beam,
+            TerminalCursorShape::HollowBlock => CursorShape::HollowBlock,
+            TerminalCursorShape::Hidden => CursorShape::Hidden,
+        };
+        let config = Config {
+            scrolling_history: scrolling_history.clamp(500, 100_000),
+            default_cursor_style: CursorStyle {
+                shape,
+                blinking: cursor_blinking,
+            },
+            ..Config::default()
+        };
+        self.term.set_options(config);
+    }
+
+    pub fn take_bell(&mut self) -> bool {
+        let Ok(mut state) = self.shared.lock() else {
+            return false;
+        };
+        std::mem::take(&mut state.bell_pending)
     }
 }
 
@@ -526,5 +561,20 @@ mod tests {
         assert_eq!(snap.cols, 100);
         assert_eq!(snap.rows, 30);
         assert_eq!(snap.title.as_deref(), Some("KunShell"));
+    }
+
+    #[test]
+    fn configure_updates_cursor_style_and_scrollback_and_take_bell_consumes_once() {
+        let mut engine = AlacrittyEngine::new(40, 5);
+        engine.configure(600, TerminalCursorShape::Beam, true);
+        let snap = engine.snapshot(&TerminalPalette::kun_dark());
+        assert_eq!(snap.cursor.shape, TerminalCursorShape::Beam);
+        let lines = "line\r\n".repeat(900);
+        engine.feed(lines.as_bytes());
+        assert!(engine.scroll_position().1 <= 600);
+
+        engine.feed(b"\x07");
+        assert!(engine.take_bell());
+        assert!(!engine.take_bell());
     }
 }

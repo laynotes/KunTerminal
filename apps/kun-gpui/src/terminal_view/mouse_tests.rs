@@ -423,3 +423,128 @@ fn right_click_focuses_the_target_pane_and_never_writes_to_its_sibling(cx: &mut 
         assert_eq!(*right.0.lock().unwrap(), [b"hello".to_vec()]);
     });
 }
+
+#[gpui_kit::test]
+fn copy_on_select_and_selection_ask_ai_are_independent(cx: &mut TestAppContext) {
+    let (pane, _, cx) = terminal(cx);
+    cx.update(|window, app| {
+        pane.update(app, |view, cx| {
+            view.apply_preferences(
+                TerminalPreferences {
+                    copy_on_select: false,
+                    selection_ask_ai: true,
+                    ..TerminalPreferences::default()
+                },
+                cx,
+            );
+        });
+        window.drag(cell(pane.read(app), 0, 0), cell(pane.read(app), 9, 0), app);
+        window.render_frame(app);
+        assert_eq!(clipboard(app), "untouched");
+        assert!(window.find("terminal-ask-ai").visible());
+
+        pane.update(app, |view, cx| {
+            view.apply_preferences(
+                TerminalPreferences {
+                    copy_on_select: true,
+                    selection_ask_ai: false,
+                    ..TerminalPreferences::default()
+                },
+                cx,
+            );
+        });
+        window.drag(cell(pane.read(app), 0, 0), cell(pane.read(app), 9, 0), app);
+        window.render_frame(app);
+        assert_eq!(clipboard(app), "alpha beta");
+        assert!(window.find_all("terminal-ask-ai").is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn right_click_none_and_menu_avoid_accidental_paste(cx: &mut TestAppContext) {
+    let (pane, transport, cx) = terminal(cx);
+    cx.update(|window, app| {
+        app.write_to_clipboard(ClipboardItem::new_string("danger".into()));
+        pane.update(app, |view, cx| {
+            view.apply_preferences(
+                TerminalPreferences {
+                    right_click_action: kun_proto::TerminalRightClickAction::None,
+                    ..TerminalPreferences::default()
+                },
+                cx,
+            );
+        });
+        window.render_frame(app);
+        let at = cell(pane.read(app), 2, 0);
+        window.pointer_down(at, MouseButton::Right, app);
+        window.pointer_up(at, MouseButton::Right, app);
+        assert!(transport.0.lock().unwrap().is_empty());
+
+        pane.update(app, |view, cx| {
+            view.apply_preferences(
+                TerminalPreferences {
+                    right_click_action: kun_proto::TerminalRightClickAction::Menu,
+                    ..TerminalPreferences::default()
+                },
+                cx,
+            );
+        });
+        window.render_frame(app);
+    });
+    let at = cx.update(|_, app| cell(pane.read(app), 2, 0));
+    cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(at, MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        window.render_frame(app);
+        assert!(transport.0.lock().unwrap().is_empty());
+        assert!(window.find("popup-menu").visible());
+    });
+}
+
+#[gpui_kit::test]
+fn multiline_paste_confirmation_and_theme_and_visual_bell_work(cx: &mut TestAppContext) {
+    let (pane, transport, cx) = terminal(cx);
+    cx.update(|window, app| {
+        pane.update(app, |view, cx| {
+            view.apply_preferences(
+                TerminalPreferences {
+                    confirm_multiline_paste: true,
+                    theme: "tokyo-night".into(),
+                    bell: kun_proto::TerminalBellMode::Visual,
+                    ..TerminalPreferences::default()
+                },
+                cx,
+            );
+            assert_eq!(
+                view.palette(),
+                KunTheme::for_skin(ThemeSkin::TokyoNight).terminal
+            );
+            view.engine.feed(b"\x07");
+            assert!(view.engine.take_bell());
+            view.trigger_bell(cx);
+            assert!(view.bell_flash.is_some());
+        });
+
+        app.write_to_clipboard(ClipboardItem::new_string("single".into()));
+        pane.update(app, |view, cx| view.paste_clipboard(window, cx));
+        assert_eq!(*transport.0.lock().unwrap(), [b"single".to_vec()]);
+        transport.0.lock().unwrap().clear();
+
+        app.write_to_clipboard(ClipboardItem::new_string("echo 1\necho 2".into()));
+        pane.update(app, |view, cx| view.paste_clipboard(window, cx));
+    });
+    cx.simulate_prompt_answer(crate::i18n::tr("取消"));
+    cx.run_until_parked();
+    assert!(transport.0.lock().unwrap().is_empty());
+
+    cx.update(|window, app| {
+        pane.update(app, |view, cx| view.paste_clipboard(window, cx));
+    });
+    cx.simulate_prompt_answer(crate::i18n::tr("粘贴"));
+    cx.run_until_parked();
+    assert_eq!(
+        *transport.0.lock().unwrap(),
+        [b"echo 1\recho 2".to_vec()]
+    );
+}

@@ -295,14 +295,6 @@ impl TerminalWorkspace {
         self.register_pane(pane_id, entity, window, cx);
         window.focus(&focus, cx);
 
-        self.emit_log(
-            "info",
-            match direction {
-                SplitDirection::Horizontal => "已水平分屏终端",
-                SplitDirection::Vertical => "已垂直分屏终端",
-            },
-            cx,
-        );
         cx.notify();
     }
 
@@ -360,7 +352,6 @@ impl TerminalWorkspace {
         }
         self.split_drop_target = None;
         self.focus_active_terminal(window, cx);
-        self.emit_log("info", "已将标签并入分屏", cx);
         cx.notify();
         true
     }
@@ -423,7 +414,6 @@ impl TerminalWorkspace {
         self.select_tab(Some(new_tab_id), cx);
         self.tab_scroll.scroll_to_item(insert_idx);
         self.focus_active_terminal(window, cx);
-        self.emit_log("info", "已将窗格拆分为独立标签", cx);
         cx.notify();
         true
     }
@@ -609,7 +599,6 @@ impl TerminalWorkspace {
             .first()
             .map(String::as_str)
             == Some(pane_id);
-        let is_ssh = connection.is_some();
         let (new_pane_id, entity) = match connection {
             Some((conn, jump_notice)) => self.spawn_connecting_ssh(conn, jump_notice, cx),
             None => self.spawn_local_pane(cx),
@@ -648,15 +637,6 @@ impl TerminalWorkspace {
         self.register_pane(new_pane_id, entity, window, cx);
         self.split_drop_target = None;
         window.focus(&focus, cx);
-        self.emit_log(
-            "info",
-            if is_ssh {
-                "已切换窗格服务器"
-            } else {
-                "已切换为本地终端"
-            },
-            cx,
-        );
         cx.notify();
         true
     }
@@ -792,7 +772,6 @@ impl TerminalWorkspace {
         self.tabs[index].layout = new_layout;
         self.zoomed_panes.remove(&tab_id);
         self.focus_active_terminal(window, cx);
-        self.emit_log("info", "已套用预设布局", cx);
         cx.notify();
         true
     }
@@ -830,7 +809,6 @@ impl TerminalWorkspace {
             false
         };
         if saved {
-            self.emit_log("info", "已保存分屏快照", cx);
             cx.notify();
         }
         saved
@@ -962,7 +940,6 @@ impl TerminalWorkspace {
                 cx,
             );
         }
-        self.emit_log("info", "已恢复分屏快照", cx);
         cx.notify();
         true
     }
@@ -981,7 +958,6 @@ impl TerminalWorkspace {
             false
         };
         if deleted {
-            self.emit_log("info", "已删除分屏快照", cx);
             cx.notify();
         }
         deleted
@@ -1114,7 +1090,6 @@ impl TerminalWorkspace {
         self.bind_pane_to_workspace(pane_id, detached.entity, window, cx);
         self.split_drop_target = None;
         self.focus_active_terminal(window, cx);
-        self.emit_log("info", "已将窗格并入其他窗口分屏", cx);
         cx.notify();
     }
 
@@ -1135,7 +1110,6 @@ impl TerminalWorkspace {
         let Some(detached) = self.extract_pane_for_window(pane_id, cx) else {
             return false;
         };
-        self.emit_log("info", "已将窗格移出到独立窗口", cx);
         cx.defer(move |cx| crate::open_detached_pane_window(detached, None, cx));
         if self.tabs.is_empty() {
             window.remove_window();

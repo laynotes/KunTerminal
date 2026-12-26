@@ -925,6 +925,18 @@ fn terminal_panel(
         .as_ref()
         .is_some_and(|terminal| terminal.read(cx).status == TerminalSessionStatus::Active);
     let expanded = terminal.is_some() && !state.layout.terminal_collapsed;
+    let can_toggle = connected || (!state.busy && state.profile.is_some());
+    let toggle_tip = if connected {
+        if expanded {
+            tr("收起终端")
+        } else {
+            tr("展开终端")
+        }
+    } else {
+        tr("打开终端")
+    };
+    let toggle_app = app.clone();
+    let hover = theme.surface_hover;
     div()
         .flex_shrink_0()
         .flex()
@@ -943,47 +955,70 @@ fn terminal_panel(
                 .flex()
                 .items_center()
                 .gap(px(3.0))
-                .px(px(6.0))
+                .pr(px(6.0))
                 .bg(theme.canvas)
                 .border_t_1()
                 .border_color(theme.line)
                 .child(
-                    Icon::new(IconName::Terminal)
-                        .size(px(14.0))
-                        .text_color(theme.secondary_text()),
-                )
-                .child(
                     div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr("终端")),
-                )
-                .when_some(state.profile.as_ref(), |el, profile| {
-                    el.child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(div().size(px(6.0)).rounded_full().flex_shrink_0().bg(
-                                if connected {
-                                    theme.accent_text()
-                                } else {
-                                    theme.muted
-                                },
-                            ))
-                            .child(
+                        .id("ide-terminal-header")
+                        .min_w_0()
+                        .flex_1()
+                        .h_full()
+                        .px(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(3.0))
+                        .when(can_toggle, |el| {
+                            el.role(Role::Button)
+                                .aria_label(toggle_tip)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(hover))
+                                .tooltip(move |window, cx| Tooltip::new(toggle_tip).build(window, cx))
+                                .on_click(move |_, window, cx| {
+                                    dispatch(&toggle_app, IdeAction::Terminal, window, cx)
+                                })
+                        })
+                        .child(
+                            Icon::new(IconName::Terminal)
+                                .size(px(14.0))
+                                .flex_shrink_0()
+                                .text_color(theme.secondary_text()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr("终端")),
+                        )
+                        .when_some(state.profile.as_ref(), |el, profile| {
+                            el.child(
                                 div()
-                                    .truncate()
-                                    .text_size(px(11.0))
-                                    .font_family("monospace")
-                                    .text_color(theme.secondary_text())
-                                    .child(profile.host.clone()),
-                            ),
-                    )
-                })
-                .when(state.profile.is_none(), |el| el.child(div().flex_1()))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(div().size(px(6.0)).rounded_full().flex_shrink_0().bg(
+                                        if connected {
+                                            theme.accent_text()
+                                        } else {
+                                            theme.muted
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(11.0))
+                                            .font_family("monospace")
+                                            .text_color(theme.secondary_text())
+                                            .child(profile.host.clone()),
+                                    ),
+                            )
+                        })
+                        .test_support(),
+                )
                 .when_some(terminal.as_ref().filter(|_| connected), |el, terminal| {
                     let view = terminal.read(cx);
                     el.child(identity::user_menu(state, Some(view), theme, app))
@@ -1040,20 +1075,12 @@ fn terminal_panel(
                             } else {
                                 IconName::Plus
                             },
-                            if connected {
-                                if expanded {
-                                    tr("收起终端")
-                                } else {
-                                    tr("展开终端")
-                                }
-                            } else {
-                                tr("打开终端")
-                            },
+                            toggle_tip,
                         ),
                         IdeAction::Terminal,
                         app,
                     )
-                    .disabled(!connected && (state.busy || state.profile.is_none())),
+                    .disabled(!can_toggle),
                 )
                 .when(terminal.is_some(), |el| {
                     el.child(dispatch_button(

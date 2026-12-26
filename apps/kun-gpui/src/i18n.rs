@@ -113,6 +113,17 @@ pub fn tr(label: &str) -> &str {
         "主题、语言、连接与会话服务" => {
             "Theme, language, connections and session service"
         }
+        "主题、语言、传输与会话服务" => {
+            "Theme, language, transfers and session service"
+        }
+        "主题、语言、动效与会话服务" => {
+            "Theme, language, motion and session service"
+        }
+        "语言与通用" => "Language & general",
+        "SFTP 最大并行传输数" => "Max SFTP parallel transfers",
+        "同时执行的 SFTP 上传或下载任务上限，修改后即时生效。" => {
+            "Maximum concurrent SFTP upload or download tasks. Applies immediately."
+        }
         "会话服务" => "Session service",
         "后台会话常驻" => "Background session service",
         "开启后会在后台保留本地和 SSH 会话：关闭窗口时应用常驻系统托盘（macOS 为 Dock），可随时打开窗口并回放输出；点击「退出」会停止后台服务并关闭全部会话。默认关闭以在同进程运行，不残留后台进程。" => {
@@ -258,6 +269,21 @@ pub fn tr(label: &str) -> &str {
         "浅色和深色皮肤分别保存，随明暗模式生效。" => {
             "Light and dark skins are saved separately and apply with the active mode."
         }
+        "浅色和深色皮肤分别保存；选「跟随系统」时，macOS 切换浅色 / 深色模式，界面跟着变。" => {
+            "Light and dark skins are saved separately; with System, macOS appearance changes update the interface."
+        }
+        "浅色和深色皮肤分别保存；选「跟随系统」时，Windows 切换浅色 / 深色模式，界面跟着变。" => {
+            "Light and dark skins are saved separately; with System, Windows appearance changes update the interface."
+        }
+        "浅色和深色皮肤分别保存；选「跟随系统」时，系统切换浅色 / 深色模式，界面跟着变。" => {
+            "Light and dark skins are saved separately; with System, system appearance changes update the interface."
+        }
+        "当前生效" => "Active",
+        "浅色模式预设" => "Light mode preset",
+        "深色模式预设" => "Dark mode preset",
+        "前往终端设置" => "Open Terminal Settings",
+        "复制路径" => "Copy path",
+        "已复制配置文件路径" => "Copied configuration file path",
         "应用外观" => "Appearance",
         "选「跟随系统」时，macOS 切换浅色 / 深色模式，界面跟着变。" => {
             "With Follow System, switching Light / Dark mode in macOS updates the interface."
