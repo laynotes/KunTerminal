@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Anchor, AnyElement, AnyWindowHandle, App, Context, FontWeight, Global,
+    Anchor, AnyElement, AnyWindowHandle, App, Context, FontWeight, Global, MouseButton,
     PromptLevel, SharedString, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
@@ -1500,6 +1500,7 @@ pub(crate) fn render_sidebar_entry(
         .offset(px(8.0))
         .trigger(trigger)
         .content(move |_, _, cx| {
+            let popover_entity = cx.entity();
             let state = cx.global::<State>();
             let t_theme = &pop_theme;
             let slots = state.live_slots;
@@ -1549,6 +1550,11 @@ pub(crate) fn render_sidebar_entry(
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
+                // Keep presses inside the card from bubbling to the popover
+                // trigger's root-level `mouse_down` toggle handler.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .child(
                     div()
                         .flex()
@@ -1813,6 +1819,8 @@ pub(crate) fn render_sidebar_entry(
 
             let settings_app = app.clone();
             let logs_app = app.clone();
+            let settings_popover = popover_entity.clone();
+            let logs_popover = popover_entity;
             card.child(
                 div()
                     .pt(px(6.0))
@@ -1830,6 +1838,9 @@ pub(crate) fn render_sidebar_entry(
                         .on_click(move |_, window, cx| {
                             let _ = settings_app
                                 .update(cx, |app, cx| app.open_mcp_settings(window, cx));
+                            let _ = settings_popover.update(cx, |state, cx| {
+                                state.dismiss(window, cx);
+                            });
                         }),
                     )
                     .child(
@@ -1838,6 +1849,9 @@ pub(crate) fn render_sidebar_entry(
                             .on_click(move |_, window, cx| {
                                 let _ = logs_app.update(cx, |app, cx| {
                                     app.open_diagnostics_tab(DiagnosticsTab::McpLogs, window, cx);
+                                });
+                                let _ = logs_popover.update(cx, |state, cx| {
+                                    state.dismiss(window, cx);
                                 });
                             }),
                     ),
@@ -2599,5 +2613,102 @@ mod tests {
             assert_eq!(response.try_recv(), Ok(expected), "{event}");
             cx.update(|window, cx| window.close_dialog_by_id(id, cx));
         }
+    }
+
+    #[gpui_kit::test]
+    fn mcp_popover_footer_buttons_navigate_then_close_popover(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use gpui_kit::{IntoElement, Render};
+
+        struct PopoverHarness {
+            navigations: Rc<Cell<u32>>,
+        }
+        impl Render for PopoverHarness {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let navigations = self.navigations.clone();
+                let trigger = gpui_kit::component::button::Button::new("sidebar-mcp-btn")
+                    .label("MCP");
+                Popover::new("sidebar-mcp-popover")
+                    .appearance(false)
+                    .anchor(Anchor::BottomLeft)
+                    .trigger(trigger)
+                    .content(move |_, _, cx| {
+                        let popover_entity = cx.entity();
+                        let settings_popover = popover_entity.clone();
+                        let logs_popover = popover_entity;
+                        let settings_nav = navigations.clone();
+                        let logs_nav = navigations.clone();
+                        div()
+                            .id("sidebar-mcp-popover-card")
+                            .w(px(356.0))
+                            .p(px(12.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .child(
+                                compact_button("mcp-pop-settings", "MCP 服务设置").on_click(
+                                    move |_, window, cx| {
+                                        settings_nav.set(settings_nav.get() + 1);
+                                        let _ = settings_popover
+                                            .update(cx, |state, cx| state.dismiss(window, cx));
+                                    },
+                                ),
+                            )
+                            .child(
+                                compact_button("mcp-pop-logs", "调用日志").on_click(
+                                    move |_, window, cx| {
+                                        logs_nav.set(logs_nav.get() + 10);
+                                        let _ = logs_popover
+                                            .update(cx, |state, cx| state.dismiss(window, cx));
+                                    },
+                                ),
+                            )
+                    })
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+        });
+        let navigations = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let navigations = navigations.clone();
+            move |window, cx| {
+                let view = cx.new(|_| PopoverHarness { navigations });
+                Root::new(view, window, cx)
+            }
+        });
+
+        // Open popover, click "MCP 服务设置": handler runs once and popover closes.
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("sidebar-mcp-btn", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("mcp-pop-settings").is_some());
+            window.click("mcp-pop-settings", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("mcp-pop-settings").is_none());
+        });
+        assert_eq!(navigations.get(), 1);
+
+        // Reopen popover, click "调用日志": handler runs once and popover closes.
+        cx.update(|window, cx| {
+            window.click("sidebar-mcp-btn", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("mcp-pop-logs").is_some());
+            window.click("mcp-pop-logs", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("mcp-pop-logs").is_none());
+        });
+        assert_eq!(navigations.get(), 11);
     }
 }
