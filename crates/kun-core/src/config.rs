@@ -89,6 +89,57 @@ impl ConfigStore {
         self.path.parent().unwrap_or_else(|| Path::new("."))
     }
 
+    pub fn connection_backup_dir(&self) -> PathBuf {
+        self.config_dir().join("backups")
+    }
+
+    /// Snapshot the raw config before a connection import so it can be undone.
+    /// The copy stays inside the app config directory with user-only permissions.
+    pub fn backup_connections(&self) -> Result<Option<PathBuf>, CoreError> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        let dir = self.connection_backup_dir();
+        fs::create_dir_all(&dir)
+            .map_err(|err| CoreError::Internal(format!("创建备份目录失败: {err}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let backup = dir.join(format!("connections-{stamp}.json"));
+        fs::copy(&self.path, &backup)
+            .map_err(|err| CoreError::Internal(format!("创建导入前备份失败: {err}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&backup, fs::Permissions::from_mode(0o600));
+        }
+        Ok(Some(backup))
+    }
+
+    /// Restore the raw config snapshot created by [`backup_connections`].
+    pub fn restore_connections_backup(&self, backup: &Path) -> Result<(), CoreError> {
+        if !backup.is_file() {
+            return Err(CoreError::Validation("找不到导入前备份文件".into()));
+        }
+        let raw = fs::read(backup)
+            .map_err(|err| CoreError::Internal(format!("读取导入前备份失败: {err}")))?;
+        serde_json::from_slice::<Map<String, Value>>(&raw)
+            .map_err(|err| CoreError::Validation(format!("导入前备份已损坏: {err}")))?;
+        let _lock = lock_config()?;
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| CoreError::Internal(format!("创建配置目录失败: {err}")))?;
+        }
+        fs::write(&self.path, raw)
+            .map_err(|err| CoreError::Internal(format!("恢复配置备份失败: {err}")))
+    }
+
     /// Reads existing `KunTerminal/config.json` in read-only mode so legacy Go configurations
     /// are never modified or overwritten on startup. Returns redacted credentials.
     pub fn load_readonly(&self) -> ConfigLoadResult {
@@ -1656,6 +1707,40 @@ fn default_state() -> LegacyConfigState {
 mod tests {
     use super::*;
     use kun_proto::CommandStep;
+
+    #[test]
+    fn connection_backup_and_restore_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::at(dir.path().join("config.json"));
+        store
+            .save_connection(Connection {
+                name: "Before".into(),
+                host: "before.example".into(),
+                username: "ops".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let backup = store.backup_connections().unwrap().expect("backup file");
+        store
+            .save_connection(Connection {
+                name: "After".into(),
+                host: "after.example".into(),
+                username: "ops".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(store.load_readonly().state.connections.len(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&backup).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        store.restore_connections_backup(&backup).unwrap();
+        let restored = store.load_readonly();
+        assert_eq!(restored.state.connections.len(), 1);
+        assert_eq!(restored.state.connections[0].name, "Before");
+    }
 
     #[test]
     fn retry_credentials_and_policy_are_resolved_from_the_same_saved_target() {

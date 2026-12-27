@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>应用场景与交互工作流 · KunTerminal</title>
-<meta name="description" content="Explore real-world KunTerminal workflows: shortcuts & auto-applied aliases, AI knowledge base & skill templates, MCP external agents, dual-pane SFTP/FTP, and Cloud IDE.">
+<meta name="description" content="Explore real-world KunTerminal workflows: shortcuts & auto-applied aliases, AI knowledge base & skill templates, MCP external agents, dual-pane SFTP/FTP, Cloud IDE, and multi-client connection migration.">
 <link rel="icon" type="image/png" href="../assets/appicon.png">
 <link rel="stylesheet" href="../assets/shared.css">
 </head>
@@ -30,6 +30,7 @@
     <a href="#mcp" data-i18n="sn.mcp"></a>
     <a href="#sftp" data-i18n="sn.sftp"></a>
     <a href="#ide" data-i18n="sn.ide"></a>
+    <a href="#migration" data-i18n="sn.migration"></a>
   </div>
 </div>
 
@@ -548,6 +549,113 @@
     </div>
   </section>
 
+  <!-- Scenario 6: Connection Migration -->
+  <section class="scen-section" id="migration" data-scen="migration">
+    <div class="container scen-grid">
+      <div class="scen-meta">
+        <span class="badge green" data-i18n="s6.tag"></span>
+        <h2 data-i18n="s6.title"></h2>
+        <div class="scen-pain"><b data-i18n="common.pain"></b><span data-i18n="s6.pain"></span></div>
+        <div class="scen-steps" role="tablist">
+          <button class="scen-step on" type="button" data-step="0">
+            <span class="scen-step-num">01</span>
+            <span class="scen-step-txt"><b data-i18n="s6.st1_t"></b><span data-i18n="s6.st1_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="1">
+            <span class="scen-step-num">02</span>
+            <span class="scen-step-txt"><b data-i18n="s6.st2_t"></b><span data-i18n="s6.st2_d"></span></span>
+          </button>
+          <button class="scen-step" type="button" data-step="2">
+            <span class="scen-step-num">03</span>
+            <span class="scen-step-txt"><b data-i18n="s6.st3_t"></b><span data-i18n="s6.st3_d"></span></span>
+          </button>
+        </div>
+        <div class="scen-actions">
+          <a class="btn sm primary" data-site-href="../guide/?feature=s-transfer" href="../guide/?feature=s-transfer" data-i18n="s6.cta"></a>
+          <a class="btn sm" data-site-href="../features/#migration" href="../features/#migration" data-i18n="common.specs"></a>
+        </div>
+      </div>
+
+      <div class="scen-stage">
+        <div class="scen-stage-tb">
+          <div class="kt-lights"><i></i><i></i><i></i></div>
+          <span class="st-label">Connection Migration · Settings › 连接迁移</span>
+          <span class="badge gray" style="padding:1px 7px;font-size:10.5px" data-stage-step>1 / 3</span>
+        </div>
+        <div class="scen-stage-body">
+          <!-- Step 1 -->
+          <div class="scen-frame on" data-frame="0">
+            <div class="scen-mini-grid">
+              <div class="scen-box">
+                <b data-i18n="s6.v1_detected"></b>
+                <div class="scen-file-row hl"><span>Xshell</span><span>7 detected</span></div>
+                <div class="scen-file-row hl"><span>Termius</span><span>4 detected</span></div>
+                <div class="scen-file-row"><span>OpenSSH</span><span>3 detected</span></div>
+                <div class="scen-file-row"><span>FinalShell</span><span>2 detected</span></div>
+              </div>
+              <div class="scen-box">
+                <b data-i18n="s6.v1_manual"></b>
+                <div class="scen-file-row"><span>MobaXterm / SecureCRT</span><span>Manual pick</span></div>
+                <div class="scen-file-row"><span>Tabby / WindTerm</span><span>Manual pick</span></div>
+                <div class="scen-file-row hl"><span data-i18n="s6.v1_file"></span><span>JSON · .xsh · config</span></div>
+              </div>
+            </div>
+            <div class="scen-pill-row">
+              <span class="badge green" data-i18n="s6.v1_b1"></span>
+              <span class="badge" data-i18n="s6.v1_b2"></span>
+              <span class="badge gray" data-i18n="s6.v1_b3"></span>
+            </div>
+          </div>
+          <!-- Step 2 -->
+          <div class="scen-frame" data-frame="1">
+            <div class="scen-box">
+              <div style="display:flex;justify-content:space-between;align-items:center"><b data-i18n="s6.v2_h"></b><span class="badge" style="padding:1px 7px;font-size:10.5px">Xshell · 7</span></div>
+              <div class="scen-file-row hl"><span>生产环境-Web-01 · 10.0.0.12</span><span class="badge green" style="font-size:10px;padding:1px 6px" data-i18n="s6.v2_new"></span></div>
+              <div class="scen-file-row"><span>生产环境-缓存 · 10.0.0.31</span><span class="badge amber" style="font-size:10px;padding:1px 6px" data-i18n="s6.v2_jump"></span></div>
+              <div class="scen-file-row"><span>办公内网 Git · 10.0.0.12</span><span>Skip / Overwrite / Copy</span></div>
+              <div class="scen-file-row"><span>xshell 临时会话</span><span class="badge red" style="font-size:10px;padding:1px 6px" data-i18n="s6.v2_invalid"></span></div>
+            </div>
+            <div class="scen-pill-row">
+              <span class="badge green" data-i18n="s6.v2_b1"></span>
+              <span class="badge" data-i18n="s6.v2_b2"></span>
+              <span class="badge gray" data-i18n="s6.v2_b3"></span>
+            </div>
+          </div>
+          <!-- Step 3 -->
+          <div class="scen-frame" data-frame="2">
+            <div class="scen-mini-grid">
+              <div class="scen-box">
+                <div style="display:flex;justify-content:space-between;align-items:center"><b data-i18n="s6.v3_h"></b><span class="badge green" style="padding:1px 7px;font-size:10.5px">+5</span></div>
+                <div class="scen-file-row hl"><span>生产环境-Web-01</span><span data-i18n="s6.v3_cred"></span></div>
+                <div class="scen-file-row"><span>生产环境-DB-01</span><span data-i18n="s6.v3_cred"></span></div>
+                <div class="scen-file-row"><span>生产环境-缓存</span><span data-i18n="s6.v3_cred"></span></div>
+                <span style="font-size:11.5px;color:var(--sub)" data-i18n="s6.v3_note"></span>
+              </div>
+              <div class="scen-box">
+                <b data-i18n="s6.v3_export"></b>
+                <div class="scen-file-row"><span>KunTerminal JSON</span><span>Full</span></div>
+                <div class="scen-file-row"><span>OpenSSH config</span><span>Standard</span></div>
+                <div class="scen-file-row"><span>Termius / Xshell</span><span>Experimental</span></div>
+                <div class="scen-file-row"><span>FinalShell / MobaXterm…</span><span>Experimental</span></div>
+              </div>
+            </div>
+            <div class="scen-pill-row">
+              <span class="badge green" data-i18n="s6.v3_b1"></span>
+              <span class="badge" data-i18n="s6.v3_b2"></span>
+            </div>
+          </div>
+        </div>
+        <div class="scen-stage-foot">
+          <span data-i18n="common.step_hint"></span>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm" type="button" data-prev data-i18n="common.prev"></button>
+            <button class="btn sm primary" type="button" data-next data-i18n="common.next"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- CTA -->
   <section class="section">
     <div class="container">
@@ -574,7 +682,7 @@ window.PAGE_I18N = {
   zh: {
     'sh.badge': '真实运维与开发场景',
     'sh.title': '从日常连机到 AI 协同，一套工作台跑完闭环',
-    'sh.sub': '按真实高频任务拆解 KunTerminal 的交互设计：快捷键与别名、AI 知识库与技能模板、MCP 外部代理、双栏 SFTP/FTP 与轻量 Cloud IDE，每个场景都可一键进入浏览器沙盒实操。',
+    'sh.sub': '按真实高频任务拆解 KunTerminal 的交互设计：快捷键与别名、AI 知识库与技能模板、MCP 外部代理、双栏 SFTP/FTP、轻量 Cloud IDE 与多客户端连接迁移，每个场景都可一键进入浏览器沙盒实操。',
     'sh.cta_try': '打开交互沙盒跟练 →',
     'sh.cta_dl': '下载原生客户端',
     'sn.shortcuts': '快捷键与别名',
@@ -582,6 +690,7 @@ window.PAGE_I18N = {
     'sn.mcp': 'MCP 外部代理',
     'sn.sftp': 'SFTP / FTP 传输',
     'sn.ide': 'Cloud IDE 改代码',
+    'sn.migration': '连接迁移',
     'common.pain': '传统痛点：',
     'common.specs': '查看模块规格',
     'common.step_hint': '点击左侧步骤或下方按钮切换交互预览',
@@ -696,7 +805,36 @@ window.PAGE_I18N = {
     's5.v2_b2': '解释 / 查错 / 生成修改',
     's5.v3_sync': '内嵌终端一键同步身份与目录',
 
-    'cta.title': '5 个高频场景，全部已在交互沙盒就绪',
+    'cta.title': '6 个高频场景，全部已在交互沙盒就绪',    's6.tag': '场景 06 · 多客户端连接迁移',
+    's6.title': '从 Xshell / Termius / OpenSSH 迁入，或导出到其他客户端',
+    's6.pain': '换一台机器要在多个 SSH 客户端之间重复录入几十条连接，导出的配置格式不统一，还担心误覆盖或把密码带出去。',
+    's6.st1_t': '自动检测本机客户端数据',
+    's6.st1_d': '设置 › 连接迁移自动检测 Xshell、Termius、OpenSSH、FinalShell；其他平台与本地文件可通过系统文件选择器指定。',
+    's6.st2_t': '导入前逐条预览，重复项逐行处理',
+    's6.st2_d': '每条连接可单独选择跳过 / 覆盖 / 副本，无效项与跳板机缺失会直接显示原因；自动备份当前配置，结果页一键撤销。',
+    's6.st3_t': '结果摘要、最近导入筛选与多格式导出',
+    's6.st3_d': '导入后连接标记「最近导入」「待补充凭据」；导出可选 KunTerminal JSON、OpenSSH、Termius、Xshell 及实验格式，并按范围提示无法写入的字段。',
+    's6.cta': '体验连接迁移 →',
+    's6.v1_detected': '已检测到本机客户端',
+    's6.v1_manual': '手动选择 / 其他平台',
+    's6.v1_file': '从本地文件导入',
+    's6.v1_b1': '自动检测 4 个来源',
+    's6.v1_b2': '支持文件夹与拖放',
+    's6.v1_b3': '不读取/不写回第三方原配置',
+    's6.v2_h': '导入预览 · 逐行处理',
+    's6.v2_new': '新增',
+    's6.v2_jump': '跳板机缺失',
+    's6.v2_invalid': '无效 · 缺少主机地址',
+    's6.v2_b1': '导入前自动备份',
+    's6.v2_b2': '分组：保留原分组 / 合并到单分组',
+    's6.v2_b3': '覆盖将更新：分组 研发 → 生产',
+    's6.v3_h': '已导入 5 个连接',
+    's6.v3_cred': '待补充凭据',
+    's6.v3_note': '结果页可撤销本次导入；连接页左侧新增「最近导入」「待补充凭据」筛选。',
+    's6.v3_export': '导出格式',
+    's6.v3_b1': '第三方格式不写密码/私钥口令',
+    's6.v3_b2': '只生成新文件/目录',
+
     'cta.sub': '无需下载即可在浏览器中逐项点击体验，或直接安装对应系统的纯 Rust 原生版本。',
     'cta.demo': '进入全功能交互沙盒 →',
     'cta.dl': '前往下载页',
@@ -704,7 +842,7 @@ window.PAGE_I18N = {
   en: {
     'sh.badge': 'Real-World Ops & Dev Workflows',
     'sh.title': 'End-to-end workflows in one native workbench',
-    'sh.sub': 'See how KunTerminal solves everyday pain points across shortcuts & aliases, AI knowledge base & skill templates, MCP external agents, dual-pane SFTP/FTP, and zero-agent Cloud IDE—each paired with a live browser sandbox.',
+    'sh.sub': 'See how KunTerminal solves everyday pain points across shortcuts & aliases, AI knowledge base & skill templates, MCP external agents, dual-pane SFTP/FTP, zero-agent Cloud IDE, and multi-client connection migration—each paired with a live browser sandbox.',
     'sh.cta_try': 'Launch Interactive Sandbox →',
     'sh.cta_dl': 'Download Native App',
     'sn.shortcuts': 'Shortcuts & Aliases',
@@ -712,6 +850,7 @@ window.PAGE_I18N = {
     'sn.mcp': 'MCP External Agents',
     'sn.sftp': 'SFTP / FTP Transfers',
     'sn.ide': 'Cloud IDE & Ask AI',
+    'sn.migration': 'Connection Migration',
     'common.pain': 'Pain point: ',
     'common.specs': 'Module Specs',
     'common.step_hint': 'Click any step on the left or use Next/Prev to inspect the interaction',
@@ -826,7 +965,36 @@ window.PAGE_I18N = {
     's5.v2_b2': 'Explain / Debug / Generate Fix',
     's5.v3_sync': 'Sync embedded terminal identity & cwd',
 
-    'cta.title': 'All 5 workflows are live in the interactive sandbox',
+    'cta.title': 'All 6 workflows are live in the interactive sandbox',    's6.tag': 'Scenario 06 · Multi-Client Connection Migration',
+    's6.title': 'Migrate from Xshell / Termius / OpenSSH or export to other clients',
+    's6.pain': 'Re-entering dozens of hosts in every SSH client, inconsistent export formats, and the risk of overwriting configs or leaking passwords.',
+    's6.st1_t': 'Auto-detect local client data',
+    's6.st1_d': 'Settings › Connection migration detects Xshell, Termius, OpenSSH, and FinalShell locally; other platforms and local files can be chosen with the system picker.',
+    's6.st2_t': 'Preview every row before importing',
+    's6.st2_d': 'Choose Skip / Overwrite / Copy per duplicate row, see invalid and missing jump-host reasons, back up automatically, and undo from the result page.',
+    's6.st3_t': 'Result summary, recent-import filter & multi-format export',
+    's6.st3_d': 'Imported rows are tagged Recently imported / Needs credentials; export KunTerminal JSON, OpenSSH, Termius, Xshell, and experimental formats with scope and loss warnings.',
+    's6.cta': 'Try Connection Migration →',
+    's6.v1_detected': 'Detected local clients',
+    's6.v1_manual': 'Manual pick / other platforms',
+    's6.v1_file': 'Import from local files',
+    's6.v1_b1': '4 sources auto-detected',
+    's6.v1_b2': 'Folders & drag-and-drop',
+    's6.v1_b3': 'Never edits third-party configs',
+    's6.v2_h': 'Import preview · per-row actions',
+    's6.v2_new': 'New',
+    's6.v2_jump': 'Missing jump host',
+    's6.v2_invalid': 'Invalid · missing host',
+    's6.v2_b1': 'Auto backup before import',
+    's6.v2_b2': 'Groups: keep / merge into one',
+    's6.v2_b3': 'Overwrite updates: group R&D → Prod',
+    's6.v3_h': 'Imported 5 connections',
+    's6.v3_cred': 'Needs credentials',
+    's6.v3_note': 'Undo from the result page; the connection list gains Recently imported and Needs credentials filters.',
+    's6.v3_export': 'Export formats',
+    's6.v3_b1': 'No passwords/passphrases in third-party exports',
+    's6.v3_b2': 'Only creates new files/folders',
+
     'cta.sub': 'Walk through every interaction in your browser without installing, or download the native Rust build.',
     'cta.demo': 'Open Full Interactive Sandbox →',
     'cta.dl': 'Go to Downloads',

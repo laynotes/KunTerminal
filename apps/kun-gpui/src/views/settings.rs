@@ -1,4 +1,5 @@
 mod mcp;
+mod migration;
 mod terminal;
 
 use gpui_kit::assets::IconName;
@@ -26,6 +27,7 @@ pub enum SettingsTab {
     Basic,
     Terminal,
     QuickActions,
+    Migration,
     Ai,
     Diagnostics,
     Mcp,
@@ -41,6 +43,7 @@ pub fn render_settings_view(
     daemon_running: bool,
     preferences: &PreferenceInputs,
     ai_settings: &crate::app::ai_settings::AiSettingsUi,
+    migration: &crate::app::connection_migration::ConnectionMigrationUi,
     app: WeakEntity<KunTerminalApp>,
     window: &mut Window,
     cx: &mut App,
@@ -53,10 +56,11 @@ pub fn render_settings_view(
         SettingsTab::Basic => 0,
         SettingsTab::Terminal => 1,
         SettingsTab::QuickActions => 2,
-        SettingsTab::Ai => 3,
-        SettingsTab::Mcp => 4,
-        SettingsTab::Diagnostics => 5,
-        SettingsTab::About => 6,
+        SettingsTab::Migration => 3,
+        SettingsTab::Ai => 4,
+        SettingsTab::Mcp => 5,
+        SettingsTab::Diagnostics => 6,
+        SettingsTab::About => 7,
     };
     let (indicator_duration, indicator_easing) = {
         let motion = cx.theme().motion_tokens();
@@ -87,6 +91,12 @@ pub fn render_settings_view(
             tr("快捷操作"),
             tr("命令历史、别名与键盘快捷键"),
             IconName::Zap,
+        ),
+        (
+            SettingsTab::Migration,
+            crate::i18n::tr("连接迁移"),
+            crate::i18n::tr("从其他 SSH 客户端导入连接，或导出备份"),
+            IconName::ArrowLeftRight,
         ),
         (
             SettingsTab::Ai,
@@ -303,6 +313,13 @@ pub fn render_settings_view(
                                         cx,
                                     ))
                                     .into_any_element(),
+                                SettingsTab::Migration => migration::render(
+                                    theme,
+                                    config_info,
+                                    migration,
+                                    app,
+                                    cx,
+                                ),
                                 SettingsTab::Ai | SettingsTab::Diagnostics => unreachable!(),
                                 SettingsTab::Mcp => mcp::render(theme, preferences, app, cx),
                                 SettingsTab::About => div()

@@ -2,6 +2,7 @@ mod about_modal;
 mod actions;
 pub(crate) use actions::AskWithSelection;
 pub(crate) mod ai_settings;
+pub(crate) mod connection_migration;
 pub(crate) mod connections;
 pub(crate) mod diagnostics;
 pub(crate) mod guide;
@@ -145,6 +146,7 @@ pub struct KunTerminalApp {
     preferences: PreferenceInputs,
     ai_settings: ai_settings::AiSettingsUi,
     pub(crate) connection_ui: ConnectionUi,
+    pub(crate) connection_migration: connection_migration::ConnectionMigrationUi,
     quick_open: quick_open::QuickOpen,
     pub(crate) sftp: SftpUi,
     ide: ide::IdeState,
@@ -469,6 +471,7 @@ impl KunTerminalApp {
             preferences: PreferenceInputs::new(&config_info.state.settings, window, cx),
             config_info,
             connection_ui: ConnectionUi::new(window, cx),
+            connection_migration: connection_migration::ConnectionMigrationUi::default(),
             quick_open: quick_open::QuickOpen::new(window, cx),
             sftp: SftpUi::new(window, cx),
             ide: ide::IdeState::new(panels, window, cx),
@@ -1278,6 +1281,7 @@ impl Render for KunTerminalApp {
                     self.backend.is_daemon(),
                     &self.preferences,
                     &self.ai_settings,
+                    &self.connection_migration,
                     cx.weak_entity(),
                     window,
                     cx,
@@ -1295,6 +1299,8 @@ impl Render for KunTerminalApp {
                                     ai_settings::AiProviders::ensure_local_models(cx);
                                 } else if tab == SettingsTab::Diagnostics {
                                     this.refresh_diagnostics(cx);
+                                } else if tab == SettingsTab::Migration {
+                                    this.refresh_migration_sources(cx);
                                 } else if matches!(tab, SettingsTab::Basic | SettingsTab::About) {
                                     this.refresh_daemon_status(cx);
                                 }

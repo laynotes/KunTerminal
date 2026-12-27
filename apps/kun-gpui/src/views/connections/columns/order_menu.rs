@@ -8,7 +8,10 @@ fn default_order_hint(filter: &ConnectionFilter) -> &'static str {
             "置顶优先，其余按最近连接时间从新到旧排列。",
             "Pinned first, then most recently connected.",
         ),
-        ConnectionFilter::All | ConnectionFilter::Group(_) => text(
+        ConnectionFilter::All
+        | ConnectionFilter::Group(_)
+        | ConnectionFilter::RecentImported
+        | ConnectionFilter::NeedsCredentials => text(
             "置顶优先，其次是收藏，再按最近连接时间从新到旧排列。",
             "Pinned first, then favorites, then most recently connected.",
         ),

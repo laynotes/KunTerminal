@@ -76,6 +76,8 @@ pub(crate) enum ConnectionFilter {
     All,
     Favorites,
     Connected,
+    RecentImported,
+    NeedsCredentials,
     Group(String),
 }
 
@@ -356,10 +358,7 @@ impl KunTerminalApp {
             }
             ConnectionAction::OpenGuide => self.open_interactive_guide(cx),
             ConnectionAction::OpenTransfer => {
-                self.connection_ui.return_focus = window.focused(cx);
-                let transfer = ConnectionTransfer::new(window, cx);
-                transfer.focus(window, cx);
-                self.connection_ui.transfer = Some(transfer);
+                self.open_connection_migration(window, cx);
             }
             ConnectionAction::ImportConnections => self.import_connections_dialog(cx),
             ConnectionAction::ExportConnections => self.export_connections_dialog(cx),

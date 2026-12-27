@@ -22,6 +22,7 @@
   <div class="container subnav-in">
     <a href="#terminal" data-i18n="sn.term"></a>
     <a href="#ssh" data-i18n="sn.ssh"></a>
+    <a href="#migration" data-i18n="sn.migration"></a>
     <a href="#sftp-ide" data-i18n="sn.sftp"></a>
     <a href="#ai" data-i18n="sn.ai"></a>
     <a href="#mcp" data-i18n="sn.mcp"></a>
@@ -82,6 +83,32 @@
       <div class="mock-kv"><span data-i18n="f2.p3_k"></span><code class="mono">2s → 4s → 8s → 16s → 30s</code></div>
       <div class="mock-kv"><span data-i18n="f2.p4_k"></span><code class="mono">known_hosts SHA-256</code></div>
       <div class="mock-kv"><span data-i18n="f2.p5_k"></span><code class="mono">su --session-command</code></div>
+    </div>
+  </article>
+
+  <article class="feat-block" id="migration">
+    <div>
+      <span class="badge" data-i18n="fm.tag"></span>
+      <h2 data-i18n="fm.title"></h2>
+      <p class="lead" data-i18n="fm.lead"></p>
+      <ul class="feat-list">
+        <li data-i18n="fm.l1"></li>
+        <li data-i18n="fm.l2"></li>
+        <li data-i18n="fm.l3"></li>
+        <li data-i18n="fm.l4"></li>
+        <li data-i18n="fm.l5"></li>
+      </ul>
+      <div style="margin-top:18px;display:flex;gap:8px;flex-wrap:wrap">
+        <a class="btn sm primary" data-site-href="../guide/?feature=s-transfer" href="../guide/?feature=s-transfer" data-i18n="fm.cta"></a>
+        <a class="btn sm" data-site-href="../scenarios/#migration" href="../scenarios/#migration" data-i18n="fm.cta2"></a>
+      </div>
+    </div>
+    <div class="feat-panel">
+      <div class="mock-kv"><span data-i18n="fm.p1_k"></span><code class="mono">Xshell · Termius · OpenSSH · FinalShell</code></div>
+      <div class="mock-kv"><span data-i18n="fm.p2_k"></span><code class="mono">Skip / Overwrite / Copy</code></div>
+      <div class="mock-kv"><span data-i18n="fm.p3_k"></span><code class="mono">9 formats · experimental</code></div>
+      <div class="mock-kv"><span data-i18n="fm.p4_k"></span><code class="mono">backup → undo</code></div>
+      <div class="mock-kv"><span data-i18n="fm.p5_k"></span><span class="cmp-yes" data-i18n="fm.p5_v"></span></div>
     </div>
   </article>
 
@@ -216,9 +243,9 @@ window.PAGE_TITLE = {
 window.PAGE_I18N = {
   zh: {
     'fh.badge': '功能全景',
-    'fh.title': '按真实运维工作流设计的六大核心模块',
+    'fh.title': '按真实运维工作流设计的七大核心模块',
     'fh.sub': '每项能力均已落地在纯 Rust + GPUI 原生客户端中，可直接点击「在线试一下」在浏览器导览中体验。',
-    'sn.term': '终端与分屏', 'sn.ssh': 'SSH 与转发', 'sn.sftp': 'SFTP 与 Cloud IDE',
+    'sn.term': '终端与分屏', 'sn.ssh': 'SSH 与转发', 'sn.migration': '连接迁移', 'sn.sftp': 'SFTP 与 Cloud IDE',
     'sn.ai': 'AI Copilot', 'sn.mcp': 'MCP 服务', 'sn.sec': '常驻与安全', 'sn.arch': 'Workspace 架构',
     'f1.tag': '终端与标签', 'f1.title': '原生 GPU 终端、分屏与命令分块',
     'f1.lead': '基于 alacritty_terminal 与自绘 GPUI 画布，兼顾中文输入法体验与高频输出性能。',
@@ -234,9 +261,18 @@ window.PAGE_I18N = {
     'f2.l1': '支持密码、私钥与口令认证，首次或指纹变化弹窗确认并写入 known_hosts。',
     'f2.l2': '多级 ProxyJump 跳板链、循环引用检查与逐跳指纹确认。',
     'f2.l3': '本地、远程与反向 SOCKS5 转发，支持按分组共享、自动启动与浏览器直达。',
-    'f2.l4': '支持 OpenSSH / Xshell / Termius 连接导入导出（不含密码口令）；终端内 ⌘/Ctrl 点击文件路径可直接跳 Cloud IDE 定位行列。',
+    'f2.l4': '终端内 ⌘/Ctrl 点击文件路径可直接跳 Cloud IDE 定位行列；连接导入导出见「连接迁移」模块。',
     'f2.cta': '在导览中演练 SSH 剧本 →', 'f2.cta2': '查看端口转发 →',
     'f2.p1_k': '跳板链', 'f2.p2_k': '转发类型', 'f2.p3_k': '自动重连退避', 'f2.p4_k': '指纹校验', 'f2.p5_k': '切换用户',
+    'fm.tag': '连接迁移', 'fm.title': '从 Xshell / Termius / OpenSSH 一键迁入或导出',
+    'fm.lead': '设置 › 连接迁移独立页：自动检测常见 SSH 客户端，导入前预览与逐行去重，并可将连接导出为多种客户端格式。',
+    'fm.l1': '自动检测 Xshell、Termius、OpenSSH、FinalShell 本机数据；MobaXterm、SecureCRT、Tabby、WindTerm 支持手动选择文件或目录。',
+    'fm.l2': '导入前逐条预览：逐行选择「跳过 / 覆盖 / 副本」，提示无效项原因与缺失跳板机；导入前自动备份，结果页可一键撤销。',
+    'fm.l3': '支持导出 KunTerminal JSON、OpenSSH config、Termius JSON、Xshell .xsh，以及 FinalShell / MobaXterm / SecureCRT / Tabby / WindTerm（实验格式）。',
+    'fm.l4': '可按分组范围导出，并在导出前提示无法写入的字段；第三方导出只建新文件/目录，不修改其他客户端原有配置。',
+    'fm.l5': '凭据边界：密码、私钥口令和私钥文件不导入也不导出；导入的连接在列表中标记「最近导入」「待补充凭据」。',
+    'fm.cta': '体验连接迁移 →', 'fm.cta2': '查看场景拆解',
+    'fm.p1_k': '自动检测', 'fm.p2_k': '重复处理', 'fm.p3_k': '导出格式', 'fm.p4_k': '备份 / 撤销', 'fm.p5_k': '凭据边界', 'fm.p5_v': '仅导出连接字段，不写入凭据',
     'f3.tag': 'SFTP / FTP & Cloud IDE', 'f3.title': '双栏流式传输与远端多标签编辑器',
     'f3.lead': '在文件管理器与轻量 IDE 之间无缝联动，直接编辑远端配置并附带选区向 AI 提问。',
     'f3.l1': '双栏独立端点（本地↔本地、远端↔远端、SFTP/FTP），并发队列支持取消、重试与冲突三选一。',
@@ -279,9 +315,9 @@ window.PAGE_I18N = {
   },
   en: {
     'fh.badge': 'Feature Overview',
-    'fh.title': 'Six core modules designed around real ops workflows',
+    'fh.title': 'Seven core modules designed around real ops workflows',
     'fh.sub': 'Every capability ships inside the pure-Rust + GPUI desktop app. Click any Try button to explore it live in your browser.',
-    'sn.term': 'Terminal & Splits', 'sn.ssh': 'SSH & Tunnels', 'sn.sftp': 'SFTP & Cloud IDE',
+    'sn.term': 'Terminal & Splits', 'sn.ssh': 'SSH & Tunnels', 'sn.migration': 'Connection Migration', 'sn.sftp': 'SFTP & Cloud IDE',
     'sn.ai': 'AI Copilot', 'sn.mcp': 'MCP Server', 'sn.sec': 'Persistence & Security', 'sn.arch': 'Workspace Layout',
     'f1.tag': 'Terminal & Tabs', 'f1.title': 'GPU-rendered terminal, splits & command blocks',
     'f1.lead': 'Built on alacritty_terminal and a custom GPUI canvas for crisp CJK IME support and fast output rendering.',
@@ -297,9 +333,18 @@ window.PAGE_I18N = {
     'f2.l1': 'Password, private key, and passphrase auth; interactive known_hosts verification on first connect or change.',
     'f2.l2': 'Multi-hop ProxyJump chains with cycle detection and hop-by-hop fingerprint confirmation.',
     'f2.l3': 'Local, remote, and reverse SOCKS5 forwarding with group sharing, auto-start, and browser launch.',
-    'f2.l4': 'Import/export via OpenSSH / Xshell / Termius (no passwords); Ctrl/Cmd-click file paths in terminal to open them in Cloud IDE.',
+    'f2.l4': 'Ctrl/Cmd-click file paths in the terminal to open them in Cloud IDE; see the Connection Migration module for import/export.',
     'f2.cta': 'Play SSH Scenario →', 'f2.cta2': 'Explore Port Forwarding →',
     'f2.p1_k': 'Jump Chains', 'f2.p2_k': 'Forward Modes', 'f2.p3_k': 'Reconnect Backoff', 'f2.p4_k': 'Host Trust', 'f2.p5_k': 'User Switch',
+    'fm.tag': 'Connection Migration', 'fm.title': 'Import from Xshell / Termius / OpenSSH or export to other clients',
+    'fm.lead': 'A dedicated Settings › Connection migration page that detects common SSH clients, previews imports row by row, and exports to many client formats.',
+    'fm.l1': 'Auto-detects local Xshell, Termius, OpenSSH, and FinalShell data; MobaXterm, SecureCRT, Tabby, and WindTerm can be picked manually.',
+    'fm.l2': 'Preview before import: choose Skip / Overwrite / Copy per duplicate row, see invalid reasons and missing jump hosts, with automatic pre-import backup and undo.',
+    'fm.l3': 'Export KunTerminal JSON, OpenSSH config, Termius JSON, Xshell .xsh, plus FinalShell / MobaXterm / SecureCRT / Tabby / WindTerm (experimental).',
+    'fm.l4': 'Export by group scope with a warning for fields that cannot be written; third-party exports only create new files/folders and never edit other apps configs.',
+    'fm.l5': 'Credential boundary: passwords, key passphrases, and private keys are never imported or exported; imported rows are tagged Recently imported / Needs credentials.',
+    'fm.cta': 'Try Connection Migration →', 'fm.cta2': 'View Scenario',
+    'fm.p1_k': 'Auto-detect', 'fm.p2_k': 'Duplicates', 'fm.p3_k': 'Export formats', 'fm.p4_k': 'Backup / undo', 'fm.p5_k': 'Credentials', 'fm.p5_v': 'Connection fields only, never secrets',
     'f3.tag': 'SFTP / FTP & Cloud IDE', 'f3.title': 'Dual-pane streaming transfers & remote multi-tab editor',
     'f3.lead': 'Move files and edit remote configs seamlessly, then attach line-numbered snippets straight to AI Copilot.',
     'f3.l1': 'Independent local/remote panes (SFTP & FTP), parallel queue with cancel/retry and conflict resolution.',

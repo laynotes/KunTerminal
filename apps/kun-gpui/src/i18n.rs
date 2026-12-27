@@ -59,6 +59,24 @@ pub fn tr(label: &str) -> &str {
         return label;
     }
     match label {
+        "连接迁移" => "Connection migration",
+        "从其他 SSH 客户端导入连接，或导出备份" => {
+            "Import from other SSH clients or export backups"
+        }
+        "最近导入" => "Recently imported",
+        "待补充凭据" => "Needs credentials",
+        "暂无最近导入的连接" => "No recently imported connections",
+        "当前没有待补充凭据的连接" => "No connections need credentials",
+        "选择要导入的会话文件或目录" => "Choose a session file or folder to import",
+        "选择导出位置" => "Choose export location",
+        "文件导入" => "File import",
+        "将更新分组" => "Update group",
+        "本次导入没有可用的备份，无法撤销。" => {
+            "This import has no backup and cannot be undone."
+        }
+        "已撤销本次导入，并恢复到导入前的连接配置。" => {
+            "Import undone; connections restored to the previous state."
+        }
         "运行信息" => "Runtime details",
         "关于与更新" => "About & updates",
         "版本、软件更新与运行模式" => "Version, updates and runtime",

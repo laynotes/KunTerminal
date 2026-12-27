@@ -687,7 +687,8 @@ const S = {
   scenario: null,          // ssh | ai | mcp
   stepIdx: 0,
   mainTab: 'connections',  // connections | terminal | sftp | ide | settings
-  settingsTab: 'mcp',      // basic | terminal | quick | ai | mcp | diagnostics | about
+  settingsTab: 'mcp',      // basic | terminal | quick | migration | ai | mcp | diagnostics | about
+  migration: { pane:'import', preview:null, result:false, undone:false, groupMode:'keep', backup:true, dup:'skip', format:'KunTerminal JSON', scope:'all', path:'~/KunTerminal-connections.json', exportMsg:'' },
   diagnosticsTab: 'events',// events | ai | mcp
   openMenu: null,          // titlebar dropdown key
   editorOpen: false,
@@ -986,7 +987,7 @@ const FEATURES = [
     {id:'s-fwd', name:'端口转发与反向 SOCKS5', desc:'支持本地转发、远程转发、反向 SOCKS5（服务器回环端口经隧道访问本机网络）；可设连接私有或分组共享、自动启动、端口冲突检测和浏览器直达。', nav:()=>{goTerm('c1'); setDrawer('forward');}, target:'#term-drawer-slot > aside', ready:true},
     {id:'s-reconn', name:'断线自动重连（指数退避）', desc:'全局开关与按连接覆盖；默认最多重试 5 次，等待 2/4/8/16/30 秒；倒计时可立即重试或取消；认证失败或指纹变化时停止重试。', nav:()=>{goTerm('c1'); termPush(0,'info','[模拟] 网络中断，60s 心跳超时 — 正在按策略自动重连（2s 后第 1 次重试，共 5 次）…');}, target:'[data-guide="term-pane-0"]'},
     {id:'s-quick', name:'快速连接 ⌘P（拼音 / 多条件搜索）', desc:'按名称、IP、用户、分组、拼音首字母或全拼搜索，空格分隔多条件；Enter 连接已有会话，Shift+Enter 新开标签，⌘Enter 在 SFTP 打开。', shortcut:'⌘P / Ctrl+P', nav:()=>openPalette(), target:'', ready:true},
-    {id:'s-transfer', name:'连接配置导入 / 导出（OpenSSH / Xshell / Termius）', desc:'导出 KunTerminal JSON（不含密码与口令）；支持从 KunTerminal JSON、OpenSSH config、Xshell .xsh 文件/目录、Termius JSON 导入，自动去重并保留分组与跳板关系。', nav:()=>{ switchMain('connections'); S.modal={kind:'transfer',mode:'import',fmt:'OpenSSH config',result:false}; }, target:'[data-guide="transfer-modal"]', ready:true},
+    {id:'s-transfer', name:'连接迁移（设置页 · 多平台导入 / 导出）', desc:'设置 › 连接迁移独立页：自动检测 Xshell / Termius / OpenSSH / FinalShell 本机数据，导入前逐条预览、逐行处理重复连接、自动备份并可撤销；支持导出 KunTerminal JSON、OpenSSH、Termius、Xshell 及 5 种实验格式，不含密码与口令。', nav:()=>{ switchSettings('migration'); S.migration.pane='import'; S.migration.preview=null; S.migration.result=false; S.migration.undone=false; }, target:'[data-guide="migration-panel"]', ready:true},
     {id:'s-status', name:'底部状态栏（延迟 / 用户 / 目录 / 转发）', desc:'跟随当前分屏窗格，实时显示主机 IP、30s 测量的往返延迟、当前登录用户（root 标红）、工作目录和活跃转发规则数。', nav:()=>goTerm('c1'), target:'[data-guide="term-status"]', ready:true},
   ]},
   {g:'SFTP / FTP 文件管理', items:[
@@ -1238,8 +1239,7 @@ function renderConnectionsView(){
           <div class="conn-search">${icon('search')}<input id="conn-search-input" placeholder="搜索名称、IP、用户名或分组" value="${esc(S.termFilter)}" autocomplete="off"></div>
           <button class="ib ${S.compactRows?'on':''}" title="切换紧凑行高（44px / 66px）" data-act="toggle-row-density">${icon('rows2')}</button>
           <button class="ib" title="列设置" data-act="toast-act" data-msg="列设置：可显示/隐藏标签、协议端口、跳板机、认证方式、最近连接列">${icon('grid')}</button>
-          <button class="btn sm" style="height:28px;padding:0 10px" data-act="open-transfer" data-mode="import">导入</button>
-          <button class="btn sm" style="height:28px;padding:0 10px" data-act="open-transfer" data-mode="export">导出</button>
+          <button class="btn sm" style="height:28px;padding:0 10px" data-act="set-tab" data-k="migration">导入 / 导出</button>
           <button class="btn primary sm" style="height:28px;padding:0 11px" data-act="new-conn" data-guide="new-conn">${icon('plus')}新建连接</button>
         </div>
       </div>
@@ -1878,6 +1878,7 @@ const SET_TABS = [
   ['basic','settings','基础设置','主题、语言、动效与会话服务'],
   ['terminal','terminal','终端设置','字体、外观、交互与 SSH 传输'],
   ['quick','zap','快捷操作','命令历史、别名与键盘快捷键'],
+  ['migration','arrow-left-right','连接迁移','从其他 SSH 客户端导入连接，或导出备份'],
   ['ai','bot','AI 设置','模型服务、上下文、技能与权限策略'],
   ['mcp','link','MCP 服务','本机接入、HTTP 传输与访问控制'],
   ['diagnostics','activity','诊断中心','连接事件、AI 与 MCP 调用日志'],
@@ -1951,9 +1952,182 @@ function skinSectionHtml(title, list, activeId, isActiveGroup, inactiveBadge, bo
   </div>`;
 }
 
+
+/* ---------------- 连接迁移（设置页） ---------------- */
+const MIGRATION_SOURCES = [
+  {k:'xshell', name:'Xshell', hint:'.xsh 会话文件', n:7},
+  {k:'termius', name:'Termius', hint:'导出 JSON', n:4},
+  {k:'openssh', name:'OpenSSH', hint:'~/.ssh/config', n:3},
+  {k:'finalshell', name:'FinalShell', hint:'conn/*.json', n:2},
+  {k:'mobaxterm', name:'MobaXterm', hint:'MobaXterm.ini', n:0},
+  {k:'securecrt', name:'SecureCRT', hint:'Sessions 目录', n:0},
+  {k:'tabby', name:'Tabby', hint:'config.yaml', n:0},
+  {k:'windterm', name:'WindTerm', hint:'配置目录', n:0},
+];
+const MIGRATION_FORMATS = [
+  ['KunTerminal JSON','完整','JSON 文件','完整保留连接、分组与跳板关系，可在另一台 KunTerminal 上重新导入。','','~/KunTerminal-connections.json'],
+  ['OpenSSH config','标准','config 文件','生成单个 config 文件，含 Host / HostName / User / Port / ProxyJump；分组不写入，也不会改动 ~/.ssh/config。','无法写入：分组名、共享转发规则、默认跳板机设置；跳板关系转为 ProxyJump。','~/KunTerminal-openssh-config'],
+  ['Termius JSON','实验','JSON 文件','按 Termius 导出 JSON 结构生成，可在 Termius 中导入（需按其版本验证）。','无法写入：共享转发规则与部分分组设置。','~/KunTerminal-termius.json'],
+  ['Xshell .xsh','实验','会话目录','生成 .xsh 会话目录，可复制到 Xshell 的 Sessions 目录（需按其版本验证）。','无法写入：密码、私钥口令及部分高级选项。','~/KunTerminal-xshell/'],
+  ['FinalShell JSON','实验','会话目录','生成 conn/*.json 会话目录，可复制到 FinalShell 数据目录。','无法写入：共享转发规则与部分高级选项。','~/KunTerminal-finalshell/'],
+  ['MobaXterm INI','实验','INI 文件','生成 MobaXterm.ini 的 [Bookmarks] 片段；合并前请先备份原文件。','无法写入：共享转发规则与部分分组设置。','~/KunTerminal-mobaxterm.ini'],
+  ['SecureCRT Sessions','实验','会话目录','生成 Sessions/*.ini 会话目录，可复制到 SecureCRT 的 Sessions 目录。','无法写入：共享转发规则与部分高级选项。','~/KunTerminal-securecrt/'],
+  ['Tabby YAML','实验','YAML 文件','生成 Tabby 的 profiles 配置片段（YAML），需合并到 config.yaml。','无法写入：共享转发规则。','~/KunTerminal-tabby.yaml'],
+  ['WindTerm','实验','配置目录','生成 WindTerm 会话配置目录，需按其版本验证。','无法写入：共享转发规则与部分高级选项。','~/KunTerminal-windterm/'],
+];
+
+function migrationSettingsHtml(){
+  const m = S.migration;
+  const tabBtn = (v,label)=>`<button data-act="mig-pane" data-v="${v}" style="height:34px;padding:0 14px;border:0;border-bottom:2px solid ${m.pane===v?'var(--blue)':'transparent'};background:none;font-size:13px;font-weight:${m.pane===v?600:500};color:${m.pane===v?'var(--blue-text)':'var(--sub)'};cursor:pointer">${label}</button>`;
+  const tabs = `<div style="display:flex;gap:2px;border-bottom:1px solid var(--line)">${tabBtn('import','导入连接')}${tabBtn('export','导出连接')}</div>`;
+  const notice = `<div style="display:flex;gap:8px;align-items:flex-start;padding:9px 12px;border:1px solid var(--blue);border-radius:8px;background:var(--blue-soft);color:var(--blue-text);font-size:11.5px">${icon('info')}<span>密码、私钥口令和私钥文件不会导入或导出；首次连接时需重新填写凭据。</span></div>`;
+  let body = '';
+  if (m.pane === 'export') body = migrationExportHtml();
+  else if (m.preview) body = migrationPreviewHtml();
+  else if (m.result) body = migrationResultHtml();
+  else body = migrationImportHomeHtml();
+  return `<div data-guide="migration-panel" style="display:flex;flex-direction:column;gap:12px">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+      <div><b style="font-size:16px;color:var(--ink-strong)">连接迁移</b><div style="font-size:12px;color:var(--sub);margin-top:2px">从常见的 SSH 客户端导入连接，或导出为其他客户端格式。导入前可预览和勾选。</div></div>
+      <span class="tag gray" style="display:inline-flex;align-items:center;gap:4px">${icon('shield-check')}仅在本机处理</span>
+    </div>
+    ${tabs}${notice}${body}
+  </div>`;
+}
+
+function migrationImportHomeHtml(){
+  const cards = MIGRATION_SOURCES.map(s=>{
+    const ok = s.n > 0;
+    return `<button class="card" data-act="mig-source" data-k="${s.k}" data-ok="${ok?1:0}" style="display:flex;align-items:center;gap:10px;width:232px;padding:10px;text-align:left;cursor:pointer;background:var(--surface);border:1px solid var(--line-soft)">
+      <span style="width:32px;height:32px;border-radius:8px;flex:none;display:flex;align-items:center;justify-content:center;background:${ok?'var(--blue-soft)':'var(--muted-soft)'};color:${ok?'var(--blue-text)':'var(--sub)'}">${icon('server')}</span>
+      <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:1px">
+        <b style="font-size:13px;font-weight:600;color:var(--ink)">${s.name}</b>
+        <span style="font-size:11px;color:var(--sub)">${s.hint}</span>
+        <span style="display:flex;align-items:center;gap:4px;font-size:11px;color:${ok?'var(--green-t)':'var(--sub)'}"><i style="width:5px;height:5px;border-radius:50%;background:${ok?'var(--green)':'var(--muted)'}"></i>${ok?`已检测到 ${s.n} 个连接`:'未检测到 · 手动选择'}</span>
+      </span>${icon('chevron-right')}</button>`;
+  }).join('');
+  return `<div style="display:flex;flex-direction:column;gap:12px">
+    <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px">
+      <span><b style="font-size:13px">选择导入来源</b><small style="font-size:11px;color:var(--sub);margin-left:6px">已自动检测本机客户端</small></span>
+      <button class="btn xs" data-act="mig-rescan">重新检测</button>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px">${cards}</div>
+    <button class="card" data-act="mig-file" style="display:flex;align-items:center;gap:10px;padding:10px 12px;text-align:left;cursor:pointer;background:var(--surface);border:1px dashed var(--line);width:100%">
+      <span style="width:32px;height:32px;border-radius:8px;flex:none;display:flex;align-items:center;justify-content:center;background:var(--muted-soft);color:var(--sub)">${icon('plus')}</span>
+      <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:1px"><b style="font-size:13px;font-weight:600;color:var(--ink)">从本地文件导入</b><span style="font-size:11px;color:var(--sub)">支持 KunTerminal JSON、OpenSSH config、Xshell .xsh 等，也可拖放文件</span></span>
+      <span class="btn sm">选择文件…</span>
+    </button>
+    <div style="font-size:11px;color:var(--sub)">当前已配置 ${S.connections.length} 个连接；导入的连接会进入连接列表，并标记为「最近导入」。</div>
+  </div>`;
+}
+
+function migrationPreviewHtml(){
+  const m = S.migration;
+  const isFile = m.preview === 'file';
+  const sourceName = isFile ? 'KunTerminal-connections.json' : 'Xshell';
+  const groupsLabel = sourceName;
+  const rows = isFile ? [
+    {name:'备份-生产跳板', host:'203.0.113.70', user:'ops', auth:'私钥', group:'生产', kind:'new'},
+    {name:'备份-测试机', host:'203.0.113.71', user:'dev', auth:'密码', group:'测试', kind:'dup'},
+    {name:'备份-内网 Git', host:'10.0.0.30', user:'git', auth:'私钥', group:'研发', kind:'new'},
+  ] : [
+    {name:'生产环境-Web-01', host:'10.0.0.12', user:'root', auth:'密码', group:'生产', kind:'new'},
+    {name:'生产环境-DB-01', host:'10.0.0.21', user:'ops', auth:'私钥', group:'生产', kind:'new'},
+    {name:'测试环境-网关', host:'192.168.1.4', user:'dev', auth:'私钥', group:'测试', kind:'new'},
+    {name:'旧跳板机', host:'172.16.0.9', user:'admin', auth:'密码', group:'默认', kind:'new'},
+    {name:'生产环境-缓存', host:'10.0.0.31', user:'ops', auth:'密码', group:'生产', kind:'new', warn:'跳板机 bastion-old 未找到，将按直连导入'},
+    {name:'办公内网 Git', host:'10.0.0.12', user:'root', auth:'密码', group:'生产', kind:'dup', diff:'将更新：分组 研发 → 生产'},
+    {name:'xshell 临时会话', host:'', user:'', auth:'', group:'', kind:'invalid', reason:'缺少主机地址'},
+  ];
+  const dupOn = m.dup !== 'skip';
+  const selectedRows = rows.filter(r => r.kind === 'new' || (r.kind === 'dup' && dupOn));
+  const selCount = selectedRows.length;
+  const groupBtns = [['keep','保留原分组'],['single',`全部放入「${groupsLabel}」分组`],['none','不指定分组']].map(([v,l])=>`<button class="pill-opt ${m.groupMode===v?'on':''}" data-act="mig-group" data-v="${v}">${l}</button>`).join('');
+  const pending = m.groupMode === 'single' ? [groupsLabel] : m.groupMode === 'none' ? [] : [...new Set(selectedRows.map(r=>r.group).filter(g=>g && g!=='默认'))];
+  const groupHint = `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11px;color:var(--sub)">导入后加入分组${pending.map(g=>`<span class="tag blue">${esc(g)}</span>`).join('')}· 显示在「连接」页左侧「连接分组」</div>`;
+  const tableRows = rows.map(r=>{
+    const checked = r.kind === 'new' || (r.kind === 'dup' && dupOn);
+    const box = r.kind === 'invalid' ? '☐' : (checked ? '☑' : '☐');
+    let status = '';
+    if (r.kind === 'new') status = `<span class="tag green">新增</span>${r.warn?`<div style="font-size:10.5px;color:var(--amber-t);margin-top:2px">${esc(r.warn)}</div>`:''}`;
+    else if (r.kind === 'invalid') status = `<span class="tag red">无效</span><div style="font-size:10.5px;color:var(--red-t);margin-top:2px">${esc(r.reason)}</div>`;
+    else status = `<div style="display:flex;gap:4px">${[['skip','跳过'],['overwrite','覆盖'],['copy','副本']].map(([v,l])=>`<button class="pill-opt ${m.dup===v?'on':''}" data-act="mig-dup" data-v="${v}" style="height:24px;padding:0 7px;font-size:10.5px">${l}</button>`).join('')}</div>${m.dup==='overwrite'?`<div style="font-size:10.5px;color:var(--amber-t);margin-top:2px">${esc(r.diff||'将用导入配置覆盖现有连接')}</div>`:m.dup==='copy'?'<div style="font-size:10.5px;color:var(--sub);margin-top:2px">将新建一条副本，保留原连接</div>':''}`;
+    return `<div style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--line-soft);font-size:12px;color:${r.kind==='invalid'?'var(--muted)':'var(--ink)'}">
+      <span style="width:20px;text-align:center;color:var(--blue-text)">${box}</span>
+      <span style="flex:1;min-width:110px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.name)}</span>
+      <span class="mono" style="width:118px;font-size:11px">${r.host?esc(r.host)+':22':'—'}</span>
+      <span style="width:58px;font-size:11.5px">${r.user?esc(r.user):'—'}</span>
+      <span style="width:42px;font-size:11.5px">${r.auth?esc(r.auth):'—'}</span>
+      <span style="width:60px;font-size:11.5px">${r.group?esc(r.group):'—'}</span>
+      <span style="width:150px">${status}</span>
+    </div>`;
+  }).join('');
+  return `<div style="display:flex;flex-direction:column;gap:10px">
+    <div><button class="btn xs ghost" data-act="mig-cancel">‹ 连接迁移</button><div style="font-size:16px;font-weight:700;color:var(--ink-strong);margin-top:2px">从 ${esc(sourceName)} 导入</div><div style="font-size:12px;color:var(--sub);margin-top:2px">${esc(sourceName)} · ${rows.filter(r=>r.kind!=='invalid').length} 个连接 · ${isFile?'手动选择':'已自动检测'} · ${isFile?'~/Downloads/KunTerminal-connections.json':'~/Documents/NetSarang/Xshell/Sessions'}</div></div>
+    <div><div style="font-size:11px;font-weight:600;color:var(--sub);margin-bottom:4px">分组方式</div><div class="pill-opts">${groupBtns}</div></div>
+    <button data-act="mig-backup" style="display:flex;align-items:center;gap:6px;border:0;background:none;padding:0;font-size:11.5px;color:var(--sub);cursor:pointer;text-align:left"><span style="font-size:13px;color:var(--blue-text)">${m.backup?'☑':'☐'}</span>导入前自动备份当前连接 <span style="color:var(--muted)">备份至应用数据目录 backups/，可在结果页撤销</span></button>
+    ${groupHint}
+    <div style="border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:hidden">
+      <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--s-strong);border-bottom:1px solid var(--line-soft);font-size:11px;font-weight:600;color:var(--sub)"><span style="width:20px">☑</span><span style="flex:1;min-width:110px">连接</span><span style="width:118px">地址</span><span style="width:58px">用户名</span><span style="width:42px">认证</span><span style="width:60px">分组</span><span style="width:150px">状态 / 处理</span></div>
+      ${tableRows}
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--sub)"><span>已选 <b style="color:var(--ink)">${selCount}</b> 个连接</span><span style="display:flex;gap:8px"><button class="btn sm" data-act="mig-cancel">取消</button><button class="btn sm primary" data-act="mig-import-run">导入 ${selCount} 个连接</button></span></div>
+  </div>`;
+}
+
+function migrationResultHtml(){
+  const m = S.migration;
+  if (m.undone) {
+    return `<div class="card" style="padding:24px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:6px">
+      <div style="width:42px;height:42px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--blue-soft);color:var(--blue-text)">${icon('rotate')}</div>
+      <b style="font-size:15px;color:var(--ink-strong)">已撤销本次导入</b>
+      <div style="font-size:12px;color:var(--sub)">已恢复到导入前的连接配置（备份：~/Library/Application Support/KunTerminal/backups/connections-2026-12-27-1045.json）。</div>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn sm primary" data-act="mig-done">完成</button></div>
+    </div>`;
+  }
+  return `<div class="card" style="padding:24px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:6px">
+    <div style="width:42px;height:42px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--green-bg);color:var(--green-t)">${icon('check')}</div>
+    <b style="font-size:15px;color:var(--ink-strong)">已导入 5 个连接</b>
+    <div style="font-size:12px;color:var(--sub)">来自 Xshell · 跳过 1 个重复项 · 1 个无效项未导入</div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:4px"><span class="tag gray">生产环境-Web-01</span><span class="tag gray">生产环境-DB-01</span><span class="tag gray">测试环境-网关</span><span class="tag gray">旧跳板机</span><span class="tag gray">生产环境-缓存</span></div>
+    <div style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub);border-top:1px solid var(--line-soft);padding-top:10px;margin-top:4px">导入后的分组 <span class="tag blue">生产</span><span class="tag blue">测试</span> · 在「连接」页左侧「连接分组」中查看</div>
+    <div style="font-size:12px;color:var(--sub)">5 个连接待补充凭据，请在首次连接时填写密码或私钥口令。</div>
+    <div style="font-size:11px;color:var(--muted)">已自动创建导入前备份：~/Library/Application Support/KunTerminal/backups/connections-2026-12-27-1045.json</div>
+    <div style="display:flex;gap:8px;margin-top:8px"><button class="btn sm" data-act="mig-undo">撤销本次导入</button><button class="btn sm primary" data-act="mig-done">完成</button></div>
+  </div>`;
+}
+
+function migrationExportHtml(){
+  const m = S.migration;
+  const fmt = MIGRATION_FORMATS.find(f=>f[0]===m.format) || MIGRATION_FORMATS[0];
+  const scopes = [['all','全部连接',12],['prod','生产分组',5],['test','测试分组',4]];
+  const scopeName = (scopes.find(s=>s[0]===m.scope)||scopes[0])[1];
+  const stats = m.scope === 'prod' ? [5,1,2] : m.scope === 'test' ? [4,1,0] : [12,3,2];
+  const loss = fmt[4] ? `<div style="font-size:11.5px;color:var(--amber-t)">${esc(fmt[4])}</div>` : '';
+  const fmtPills = MIGRATION_FORMATS.map(f=>`<button class="pill-opt ${m.format===f[0]?'on':''}" data-act="mig-format" data-v="${f[0]}">${f[0]}</button>`).join('');
+  const scopePills = scopes.map(([k,l,n])=>`<button class="pill-opt ${m.scope===k?'on':''}" data-act="mig-scope" data-v="${k}">${l} (${n})</button>`).join('');
+  return `<div class="card" style="padding:16px;display:flex;flex-direction:column;gap:10px">
+    <div style="font-size:12px;color:var(--sub)">选择格式导出连接。将生成新的文件或目录，不会修改其他软件的现有配置，也不包含密码、私钥口令和本机状态。</div>
+    <div style="font-size:11px;font-weight:600;color:var(--sub)">导出格式</div>
+    <div class="pill-opts">${fmtPills}</div>
+    <div style="display:flex;align-items:flex-start;gap:10px;padding:10px;border:1px solid var(--line-soft);border-radius:8px;background:var(--s-strong)">
+      <span style="width:28px;height:28px;border-radius:7px;flex:none;display:flex;align-items:center;justify-content:center;background:var(--blue-soft);color:var(--blue-text);font-weight:700">${esc(fmt[0][0])}</span>
+      <span style="flex:1;min-width:0"><span style="display:flex;align-items:center;gap:6px"><b style="font-size:12.5px">${esc(fmt[0])}</b><span class="tag ${fmt[1]==='完整'?'green':fmt[1]==='标准'?'blue':'amber'}">${fmt[1]}</span></span><span style="display:block;font-size:11.5px;color:var(--sub)">${esc(fmt[3])}</span>${loss}</span>
+      <span style="font-size:11px;color:var(--sub)">${esc(fmt[2])}</span>
+    </div>
+    <div style="font-size:11px;font-weight:600;color:var(--sub)">导出范围</div>
+    <div class="pill-opts">${scopePills}</div>
+    <div style="padding:8px 10px;border:1px solid var(--line-soft);border-radius:7px;background:var(--s-strong);font-size:11.5px;color:var(--sub)"><b style="color:var(--ink)">将导出 ${stats[0]} 条连接${stats[1]?` · ${stats[1]} 个分组`:''}${stats[2]?` · ${stats[2]} 条跳板关系`:''}</b>${fmt[4]?`<div style="color:var(--amber-t)">${esc(fmt[4])}</div>`:''}</div>
+    <div style="font-size:11px;font-weight:600;color:var(--sub)">保存到</div>
+    <div style="display:flex;gap:8px"><div class="mono" style="flex:1;min-width:0;height:32px;display:flex;align-items:center;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.path)}</div><button class="btn sm" data-act="mig-choose">选择位置…</button><button class="btn sm primary" data-act="mig-export">导出</button></div>
+    ${m.exportMsg?`<div style="font-size:11.5px;color:var(--green-t)">${esc(m.exportMsg)}</div>`:''}
+  </div>`;
+}
+
 function settingsMainHtml(){
   const t = S.settingsTab;
   const tp = S.termPrefs;
+  if (t==='migration') return migrationSettingsHtml();
   if (t==='mcp') return mcpSettingsHtml();
   if (t==='diagnostics') return diagnosticsHtml();
   if (t==='ai') return aiSettingsHtml();
@@ -3880,6 +4054,24 @@ const Actions = {
     toast(`已在 Cloud IDE 打开 ${path} 并定位到第 ${m?m[2]:3} 行${m&&m[3]?'第 '+m[3]+' 列':''}`);
     return 'no-guide';
   },
+  'mig-pane': (d) => { S.migration.pane = d.v; },
+  'mig-rescan': () => { toast('已重新检测本机客户端'); },
+  'mig-source': (d) => {
+    if (d.ok === '1') { S.migration.preview = d.k; S.migration.result = false; S.migration.undone = false; }
+    else { toast('未检测到本地数据，请点击「从本地文件导入」手动指定'); }
+  },
+  'mig-file': () => { S.migration.preview = 'file'; S.migration.result = false; S.migration.undone = false; },
+  'mig-cancel': () => { S.migration.preview = null; },
+  'mig-group': (d) => { S.migration.groupMode = d.v; },
+  'mig-dup': (d) => { S.migration.dup = d.v; },
+  'mig-backup': () => { S.migration.backup = !S.migration.backup; },
+  'mig-import-run': () => { S.migration.preview = null; S.migration.result = true; S.migration.undone = false; toast('导入完成（模拟）：新增连接，未写入任何密码或口令'); },
+  'mig-undo': () => { S.migration.undone = true; toast('已撤销本次导入，并恢复到导入前的连接配置'); },
+  'mig-done': () => { S.migration.result = false; S.migration.undone = false; S.migration.pane = 'import'; },
+  'mig-format': (d) => { const f = MIGRATION_FORMATS.find(x=>x[0]===d.v); S.migration.format = d.v; if (f) S.migration.path = f[5]; S.migration.exportMsg = ''; },
+  'mig-scope': (d) => { S.migration.scope = d.v; S.migration.exportMsg = ''; },
+  'mig-choose': () => { toast('已打开系统目录选择器（模拟）'); },
+  'mig-export': () => { S.migration.exportMsg = `已导出 ${S.migration.format} → ${S.migration.path}`; toast('导出完成（模拟），不含密码、私钥口令和本机状态'); },
   'open-transfer': (d) => { S.modal = {kind:'transfer', mode:d.mode||'import', fmt:'OpenSSH config', result:false}; },
   'transfer-mode': (d) => { if (S.modal && S.modal.kind==='transfer') { S.modal.mode = d.m; S.modal.result = false; } },
   'transfer-fmt': (d) => { if (S.modal && S.modal.kind==='transfer') { S.modal.fmt = d.f; S.modal.result = false; } },
@@ -5584,6 +5776,12 @@ const GUIDE_EN_MAP = {
   '⑦ Cloud IDE：预览、身份切换与 AI 助手':'⑦ Cloud IDE: Preview, Identity & AI Assistant',
   '切 root 身份 → 同步终端 → Markdown 预览 → 右键/按钮选区直达「AI助手」与 Diff 写回':'Switch root identity → Sync terminal → Markdown preview → Selection to AI Assistant → Diff write-back',
   '连接配置导入 / 导出（OpenSSH / Xshell / Termius）':'Connection Import / Export (OpenSSH / Xshell / Termius)',
+  '连接迁移（设置页 · 多平台导入 / 导出）':'Connection Migration (Settings · Multi-platform Import / Export)',
+  '连接迁移':'Connection Migration',
+  '导入连接':'Import',
+  '导出连接':'Export',
+  '最近导入':'Recently imported',
+  '待补充凭据':'Needs credentials',
   '终端文件路径直达 Cloud IDE（⌘/Ctrl+点击）':'Terminal Path Links to Cloud IDE (⌘/Ctrl+Click)',
   'Markdown 全宽预览与图片只读预览':'Full-width Markdown Preview & Image Preview',
   '主题右键菜单与统一「AI助手」入口':'Themed Context Menus with Unified AI Assistant',

@@ -139,6 +139,16 @@ pub struct Connection {
     /// An explicit policy belongs to a manual grant. Legacy grants follow Settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_policy: Option<McpPolicy>,
+    /// Source application for imported connections (empty for manual ones).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub imported_from: String,
+    /// Imported connection whose password/key still needs to be supplied.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needs_credentials: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_ssh_port() -> i32 {

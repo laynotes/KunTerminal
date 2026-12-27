@@ -19,6 +19,379 @@ pub struct ConnectionImport {
     pub connections: Vec<Connection>,
     pub groups: Vec<String>,
     pub skipped: usize,
+    /// Rows rejected during parsing, with a human readable reason for the preview.
+    pub issues: Vec<ImportIssue>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportIssue {
+    pub name: String,
+    pub reason: String,
+}
+
+/// Source applications we can read from directly on this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImportSourceKind {
+    Xshell,
+    Termius,
+    OpenSsh,
+    FinalShell,
+    MobaXterm,
+    SecureCrt,
+    Tabby,
+    WindTerm,
+}
+
+impl ImportSourceKind {
+    pub const ALL: [Self; 8] = [
+        Self::Xshell,
+        Self::Termius,
+        Self::OpenSsh,
+        Self::FinalShell,
+        Self::MobaXterm,
+        Self::SecureCrt,
+        Self::Tabby,
+        Self::WindTerm,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Xshell => "xshell",
+            Self::Termius => "termius",
+            Self::OpenSsh => "openssh",
+            Self::FinalShell => "finalshell",
+            Self::MobaXterm => "mobaxterm",
+            Self::SecureCrt => "securecrt",
+            Self::Tabby => "tabby",
+            Self::WindTerm => "windterm",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Xshell => "Xshell",
+            Self::Termius => "Termius",
+            Self::OpenSsh => "OpenSSH",
+            Self::FinalShell => "FinalShell",
+            Self::MobaXterm => "MobaXterm",
+            Self::SecureCrt => "SecureCRT",
+            Self::Tabby => "Tabby",
+            Self::WindTerm => "WindTerm",
+        }
+    }
+
+    pub fn format_hint(self) -> &'static str {
+        match self {
+            Self::Xshell => ".xsh 会话文件",
+            Self::Termius => "导出 JSON",
+            Self::OpenSsh => "~/.ssh/config",
+            Self::FinalShell => "conn/*.json",
+            Self::MobaXterm => "MobaXterm.ini",
+            Self::SecureCrt => "Sessions 目录",
+            Self::Tabby => "config.yaml",
+            Self::WindTerm => "配置目录",
+        }
+    }
+
+    pub fn default_paths(self) -> Vec<PathBuf> {
+        let home = dirs::home_dir();
+        let config = dirs::config_dir();
+        let data = dirs::data_dir();
+        let mut paths = Vec::new();
+        match self {
+            Self::Xshell => {
+                if let Some(docs) = dirs::document_dir() {
+                    paths.push(docs.join("NetSarang").join("Xshell").join("Sessions"));
+                }
+                if let Some(home) = &home {
+                    paths.push(home.join("Documents/NetSarang/Xshell/Sessions"));
+                }
+            }
+            Self::Termius => {
+                if let Some(downloads) = dirs::download_dir()
+                    && let Ok(entries) = fs::read_dir(&downloads)
+                {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let is_json = path
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+                        if is_json
+                            && path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .is_some_and(|name| name.to_lowercase().contains("termius"))
+                        {
+                            paths.push(path);
+                        }
+                    }
+                }
+                if let Some(config) = &config {
+                    paths.push(config.join("Termius"));
+                }
+                if let Some(home) = &home {
+                    paths.push(home.join("Library/Application Support/Termius"));
+                }
+            }
+            Self::OpenSsh => {
+                if let Some(home) = &home {
+                    paths.push(home.join(".ssh/config"));
+                }
+            }
+            Self::FinalShell => {
+                if let Some(home) = &home {
+                    paths.push(home.join(".finalshell/conn"));
+                    paths.push(home.join("Library/Application Support/FinalShell/conn"));
+                }
+                if let Some(config) = &config {
+                    paths.push(config.join("finalshell/conn"));
+                }
+                if let Some(data) = &data {
+                    paths.push(data.join("finalshell/conn"));
+                }
+            }
+            Self::MobaXterm => {
+                if let Some(docs) = dirs::document_dir() {
+                    paths.push(docs.join("MobaXterm.ini"));
+                }
+                if let Some(home) = &home {
+                    paths.push(home.join("MobaXterm.ini"));
+                }
+                if let Some(config) = &config {
+                    paths.push(config.join("MobaXterm").join("MobaXterm.ini"));
+                }
+            }
+            Self::SecureCrt => {
+                if let Some(config) = &config {
+                    paths.push(config.join("VanDyke/SecureCRT/Sessions"));
+                    paths.push(config.join("VanDyke/Config/Sessions"));
+                }
+                if let Some(home) = &home {
+                    paths.push(home.join(".vandyke/SecureCRT/Sessions"));
+                    paths.push(home.join("Library/Application Support/VanDyke/SecureCRT/Sessions"));
+                }
+            }
+            Self::Tabby => {
+                if let Some(config) = &config {
+                    paths.push(config.join("tabby/config.yaml"));
+                }
+                if let Some(home) = &home {
+                    paths.push(home.join(".config/tabby/config.yaml"));
+                    paths.push(home.join("Library/Application Support/tabby/config.yaml"));
+                    paths.push(home.join("Library/Application Support/Tabby/config.yaml"));
+                }
+            }
+            Self::WindTerm => {
+                if let Some(home) = &home {
+                    paths.push(home.join(".windterm"));
+                    paths.push(home.join("Library/Application Support/WindTerm"));
+                }
+                if let Some(config) = &config {
+                    paths.push(config.join("WindTerm"));
+                }
+            }
+        }
+        paths
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DetectedImportSource {
+    pub kind: ImportSourceKind,
+    pub path: Option<PathBuf>,
+    pub connection_count: usize,
+}
+
+/// Probe the usual install/export locations for supported clients.
+pub fn detect_import_sources() -> Vec<DetectedImportSource> {
+    ImportSourceKind::ALL
+        .iter()
+        .map(|&kind| {
+            for path in kind.default_paths() {
+                if !path.exists() {
+                    continue;
+                }
+                if let Ok(import) = import_connections_from_path(&path)
+                    && !import.connections.is_empty()
+                {
+                    return DetectedImportSource {
+                        kind,
+                        path: Some(path),
+                        connection_count: import.connections.len(),
+                    };
+                }
+            }
+            DetectedImportSource {
+                kind,
+                path: None,
+                connection_count: 0,
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Export formats
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExportFormat {
+    KunTerminal,
+    OpenSsh,
+    Termius,
+    Xshell,
+    FinalShell,
+    MobaXterm,
+    SecureCrt,
+    Tabby,
+    WindTerm,
+}
+
+impl ExportFormat {
+    pub const ALL: [Self; 9] = [
+        Self::KunTerminal,
+        Self::OpenSsh,
+        Self::Termius,
+        Self::Xshell,
+        Self::FinalShell,
+        Self::MobaXterm,
+        Self::SecureCrt,
+        Self::Tabby,
+        Self::WindTerm,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::KunTerminal => "kun",
+            Self::OpenSsh => "openssh",
+            Self::Termius => "termius",
+            Self::Xshell => "xshell",
+            Self::FinalShell => "finalshell",
+            Self::MobaXterm => "mobaxterm",
+            Self::SecureCrt => "securecrt",
+            Self::Tabby => "tabby",
+            Self::WindTerm => "windterm",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::KunTerminal => "KunTerminal JSON",
+            Self::OpenSsh => "OpenSSH config",
+            Self::Termius => "Termius JSON",
+            Self::Xshell => "Xshell .xsh",
+            Self::FinalShell => "FinalShell JSON",
+            Self::MobaXterm => "MobaXterm INI",
+            Self::SecureCrt => "SecureCRT Sessions",
+            Self::Tabby => "Tabby YAML",
+            Self::WindTerm => "WindTerm",
+        }
+    }
+
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::KunTerminal => "完整",
+            Self::OpenSsh => "标准",
+            _ => "实验",
+        }
+    }
+
+    pub fn output_kind(self) -> &'static str {
+        match self {
+            Self::KunTerminal | Self::Termius => "JSON 文件",
+            Self::OpenSsh => "config 文件",
+            Self::Xshell | Self::FinalShell | Self::SecureCrt | Self::WindTerm => "会话目录",
+            Self::MobaXterm => "INI 文件",
+            Self::Tabby => "YAML 文件",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::KunTerminal => "完整保留连接、分组与跳板关系，可在另一台 KunTerminal 上重新导入。",
+            Self::OpenSsh => "生成单个 config 文件，含 Host / HostName / User / Port / ProxyJump；分组不写入，也不会改动 ~/.ssh/config。",
+            Self::Termius => "按 Termius 导出 JSON 结构生成，可在 Termius 中导入（需按其版本验证）。",
+            Self::Xshell => "生成 .xsh 会话目录，可复制到 Xshell 的 Sessions 目录（需按其版本验证）。",
+            Self::FinalShell => "生成 conn/*.json 会话目录，可复制到 FinalShell 数据目录。",
+            Self::MobaXterm => "生成 MobaXterm.ini 的 [Bookmarks] 片段；合并前请先备份原文件。",
+            Self::SecureCrt => "生成 Sessions/*.ini 会话目录，可复制到 SecureCRT 的 Sessions 目录。",
+            Self::Tabby => "生成 Tabby 的 profiles 配置片段（YAML），需合并到 config.yaml。",
+            Self::WindTerm => "生成 WindTerm 会话配置目录，需按其版本验证。",
+        }
+    }
+
+    pub fn loss_summary(self) -> Option<&'static str> {
+        match self {
+            Self::KunTerminal => None,
+            Self::OpenSsh => Some("无法写入：分组名、共享转发规则、默认跳板机设置；跳板关系转为 ProxyJump。"),
+            Self::Termius => Some("无法写入：共享转发规则与部分分组设置。"),
+            Self::Xshell => Some("无法写入：密码、私钥口令及部分高级选项。"),
+            Self::FinalShell => Some("无法写入：共享转发规则与部分高级选项。"),
+            Self::MobaXterm => Some("无法写入：共享转发规则与部分分组设置。"),
+            Self::SecureCrt => Some("无法写入：共享转发规则与部分高级选项。"),
+            Self::Tabby => Some("无法写入：共享转发规则。"),
+            Self::WindTerm => Some("无法写入：共享转发规则与部分高级选项。"),
+        }
+    }
+
+    pub fn is_directory(self) -> bool {
+        matches!(
+            self,
+            Self::Xshell | Self::FinalShell | Self::SecureCrt | Self::WindTerm
+        )
+    }
+
+    pub fn relative_name(self) -> &'static str {
+        match self {
+            Self::KunTerminal => "KunTerminal-connections.json",
+            Self::OpenSsh => "KunTerminal-openssh-config",
+            Self::Termius => "KunTerminal-termius.json",
+            Self::Xshell => "KunTerminal-xshell",
+            Self::FinalShell => "KunTerminal-finalshell",
+            Self::MobaXterm => "KunTerminal-mobaxterm.ini",
+            Self::SecureCrt => "KunTerminal-securecrt",
+            Self::Tabby => "KunTerminal-tabby.yaml",
+            Self::WindTerm => "KunTerminal-windterm",
+        }
+    }
+}
+
+pub fn default_export_path(format: ExportFormat) -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(format.relative_name())
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExportScopeStats {
+    pub connections: usize,
+    pub groups: usize,
+    pub jumps: usize,
+}
+
+pub fn export_scope_stats(
+    connections: &[Connection],
+    group: Option<&str>,
+) -> ExportScopeStats {
+    let group = group.map(str::trim).filter(|g| !g.is_empty());
+    let mut group_names = BTreeSet::new();
+    let mut stats = ExportScopeStats::default();
+    for conn in connections.iter().filter(|conn| !conn.demo) {
+        if let Some(group) = group
+            && conn.group.trim() != group
+        {
+            continue;
+        }
+        stats.connections += 1;
+        if !conn.group.trim().is_empty() {
+            group_names.insert(conn.group.trim().to_owned());
+        }
+        if conn.jump_mode == JumpHostMode::Custom && !conn.jump_host_id.trim().is_empty() {
+            stats.jumps += 1;
+        }
+    }
+    stats.groups = group_names.len();
+    stats
 }
 
 #[derive(Serialize, Deserialize)]
@@ -41,6 +414,8 @@ fn clean_for_export(conn: &Connection) -> Connection {
     conn.demo = false;
     conn.mcp_allowed = false;
     conn.mcp_policy = None;
+    conn.imported_from.clear();
+    conn.needs_credentials = false;
     conn
 }
 
@@ -107,6 +482,326 @@ pub fn export_connections_to_path(
     Ok(connections.iter().filter(|conn| !conn.demo).count())
 }
 
+
+/// Export connections in a specific format. Third-party files are always
+/// written to a fresh path; credentials are never included.
+pub fn export_connections_as(
+    format: ExportFormat,
+    path: &Path,
+    connections: &[Connection],
+    groups: &[String],
+    scope_group: Option<&str>,
+) -> Result<usize, CoreError> {
+    if path.as_os_str().is_empty() {
+        return Err(CoreError::Validation("请填写导出路径".into()));
+    }
+    let scope_group = scope_group.map(str::trim).filter(|g| !g.is_empty());
+    let filtered: Vec<Connection> = connections
+        .iter()
+        .filter(|conn| !conn.demo)
+        .filter(|conn| scope_group.is_none_or(|group| conn.group.trim() == group))
+        .cloned()
+        .collect();
+    if filtered.is_empty() {
+        return Err(CoreError::Validation("没有可导出的连接".into()));
+    }
+    if format == ExportFormat::KunTerminal {
+        return export_connections_to_path(path, &filtered, groups);
+    }
+    if path.exists() {
+        return Err(CoreError::Validation(
+            "目标路径已存在，请更换路径以保留现有文件。".into(),
+        ));
+    }
+    match format {
+        ExportFormat::OpenSsh => {
+            write_text_file(path, &open_ssh_config_text(&filtered))?;
+        }
+        ExportFormat::Termius => {
+            write_text_file(path, &termius_json_text(&filtered))?;
+        }
+        ExportFormat::MobaXterm => {
+            write_text_file(path, &mobaxterm_ini_text(&filtered))?;
+        }
+        ExportFormat::Tabby => {
+            write_text_file(path, &tabby_yaml_text(&filtered))?;
+        }
+        ExportFormat::Xshell => {
+            write_directory_sessions(path, &xshell_session_files(&filtered))?;
+        }
+        ExportFormat::FinalShell => {
+            write_directory_sessions(path, &json_session_files(&filtered, "conn"))?;
+        }
+        ExportFormat::SecureCrt => {
+            write_directory_sessions(path, &securecrt_session_files(&filtered))?;
+        }
+        ExportFormat::WindTerm => {
+            write_directory_sessions(path, &json_session_files(&filtered, "sessions"))?;
+        }
+        ExportFormat::KunTerminal => unreachable!(),
+    }
+    Ok(filtered.len())
+}
+
+fn write_text_file(path: &Path, text: &str) -> Result<(), CoreError> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|err| CoreError::Internal(format!("创建导出目录失败: {err}")))?;
+    }
+    fs::write(path, text).map_err(|err| CoreError::Internal(format!("写入导出文件失败: {err}")))
+}
+
+fn write_directory_sessions(
+    root: &Path,
+    files: &[(PathBuf, String)],
+) -> Result<(), CoreError> {
+    fs::create_dir_all(root)
+        .map_err(|err| CoreError::Internal(format!("创建导出目录失败: {err}")))?;
+    for (relative, text) in files {
+        let target = root.join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| CoreError::Internal(format!("创建导出目录失败: {err}")))?;
+        }
+        fs::write(&target, text)
+            .map_err(|err| CoreError::Internal(format!("写入导出文件失败: {err}")))?;
+    }
+    Ok(())
+}
+
+fn sanitize_stem(name: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    for ch in name.trim().chars() {
+        if ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else if ch.is_whitespace() {
+            out.push('-');
+        } else {
+            out.push('_');
+        }
+    }
+    let out = out.trim_matches(|c| c == '.' || c == '-' || c == '_').to_owned();
+    if out.is_empty() {
+        fallback.to_owned()
+    } else {
+        out
+    }
+}
+
+fn unique_name(base: &str, used: &mut BTreeSet<String>) -> String {
+    if used.insert(base.to_owned()) {
+        return base.to_owned();
+    }
+    let mut i = 2;
+    loop {
+        let candidate = format!("{base}-{i}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        i += 1;
+    }
+}
+
+fn ssh_alias(conn: &Connection, used: &mut BTreeSet<String>) -> String {
+    let base = sanitize_stem(
+        if conn.name.trim().is_empty() { &conn.host } else { &conn.name },
+        "host",
+    );
+    unique_name(&base, used)
+}
+
+fn open_ssh_config_text(connections: &[Connection]) -> String {
+    let mut aliases: HashMap<String, String> = HashMap::new();
+    let mut used = BTreeSet::new();
+    for conn in connections {
+        aliases.insert(conn.id.clone(), ssh_alias(conn, &mut used));
+    }
+    let mut out = String::from("# KunTerminal exported OpenSSH config\n");
+    for conn in connections {
+        let alias = aliases.get(&conn.id).cloned().unwrap_or_else(|| conn.host.clone());
+        out.push_str(&format!("\nHost {alias}\n"));
+        if !conn.group.trim().is_empty() {
+            out.push_str(&format!("    # group: {}\n", conn.group.trim()));
+        }
+        out.push_str(&format!("    HostName {}\n", conn.host.trim()));
+        if conn.port > 0 && conn.port != 22 {
+            out.push_str(&format!("    Port {}\n", conn.port));
+        }
+        if !conn.username.trim().is_empty() {
+            out.push_str(&format!("    User {}\n", conn.username.trim()));
+        }
+        if !conn.private_key_path.trim().is_empty() {
+            out.push_str(&format!("    IdentityFile {}\n", conn.private_key_path.trim()));
+        }
+        if conn.jump_mode == JumpHostMode::Custom
+            && let Some(jump) = aliases.get(&conn.jump_host_id)
+        {
+            out.push_str(&format!("    ProxyJump {jump}\n"));
+        }
+    }
+    out
+}
+
+fn termius_json_text(connections: &[Connection]) -> String {
+    let hosts: Vec<Value> = connections
+        .iter()
+        .map(|conn| {
+            let mut host = serde_json::json!({
+                "label": conn.name.trim(),
+                "address": conn.host.trim(),
+                "port": conn.port,
+                "username": conn.username.trim(),
+            });
+            if !conn.group.trim().is_empty() {
+                host["group"] = Value::String(conn.group.trim().to_owned());
+            }
+            if !conn.private_key_path.trim().is_empty() {
+                host["identity"] = Value::String(conn.private_key_path.trim().to_owned());
+            }
+            host
+        })
+        .collect();
+    let mut text = serde_json::to_string_pretty(&serde_json::json!({ "hosts": hosts }))
+        .unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+fn mobaxterm_ini_text(connections: &[Connection]) -> String {
+    let mut out = String::from("[Bookmarks]\n");
+    let mut used = BTreeSet::new();
+    for conn in connections {
+        let name = unique_name(
+            &sanitize_stem(
+                if conn.name.trim().is_empty() { &conn.host } else { &conn.name },
+                "host",
+            ),
+            &mut used,
+        )
+        .replace('=', " ");
+        let user = conn.username.trim();
+        let host = conn.host.trim();
+        let port = if conn.port > 0 { conn.port } else { 22 };
+        if user.is_empty() {
+            out.push_str(&format!("{name}={host}:{port}\n"));
+        } else {
+            out.push_str(&format!("{name}={user}@{host}:{port}\n"));
+        }
+    }
+    out
+}
+
+fn xshell_session_files(connections: &[Connection]) -> Vec<(PathBuf, String)> {
+    let mut used = BTreeSet::new();
+    connections
+        .iter()
+        .map(|conn| {
+            let stem = unique_name(
+                &sanitize_stem(
+                    if conn.name.trim().is_empty() { &conn.host } else { &conn.name },
+                    "host",
+                ),
+                &mut used,
+            );
+            let mut text = format!(
+                "[CONNECTION]\nProtocol={}\nHost={}\nPort={}\n",
+                if conn.protocol.eq_ignore_ascii_case("ftp") { "FTP" } else { "SSH" },
+                conn.host.trim(),
+                conn.port
+            );
+            if !conn.username.trim().is_empty() || !conn.private_key_path.trim().is_empty() {
+                text.push_str("\n[CONNECTION:AUTHENTICATION]\n");
+                if !conn.username.trim().is_empty() {
+                    text.push_str(&format!("UserName={}\n", conn.username.trim()));
+                }
+                if !conn.private_key_path.trim().is_empty() {
+                    text.push_str(&format!("UserKey={}\n", conn.private_key_path.trim()));
+                }
+            }
+            (PathBuf::from(format!("{stem}.xsh")), text)
+        })
+        .collect()
+}
+
+fn json_session_files(connections: &[Connection], folder: &str) -> Vec<(PathBuf, String)> {
+    let mut used = BTreeSet::new();
+    connections
+        .iter()
+        .map(|conn| {
+            let stem = unique_name(
+                &sanitize_stem(
+                    if conn.name.trim().is_empty() { &conn.host } else { &conn.name },
+                    "host",
+                ),
+                &mut used,
+            );
+            let mut value = serde_json::json!({
+                "name": conn.name.trim(),
+                "host": conn.host.trim(),
+                "port": conn.port,
+                "user": conn.username.trim(),
+                "group": conn.group.trim(),
+            });
+            if !conn.private_key_path.trim().is_empty() {
+                value["privateKeyPath"] = Value::String(conn.private_key_path.trim().to_owned());
+            }
+            let mut text = serde_json::to_string_pretty(&value).unwrap_or_default();
+            text.push('\n');
+            (PathBuf::from(folder).join(format!("{stem}.json")), text)
+        })
+        .collect()
+}
+
+fn securecrt_session_files(connections: &[Connection]) -> Vec<(PathBuf, String)> {
+    let mut used = BTreeSet::new();
+    connections
+        .iter()
+        .map(|conn| {
+            let stem = unique_name(
+                &sanitize_stem(
+                    if conn.name.trim().is_empty() { &conn.host } else { &conn.name },
+                    "host",
+                ),
+                &mut used,
+            );
+            let mut text = format!(
+                "Hostname={}\nUsername={}\nPort={}\nProtocol={}\n",
+                conn.host.trim(),
+                conn.username.trim(),
+                conn.port,
+                if conn.protocol.eq_ignore_ascii_case("ftp") { "FTP" } else { "SSH" }
+            );
+            if !conn.private_key_path.trim().is_empty() {
+                text.push_str(&format!("IdentityFile={}\n", conn.private_key_path.trim()));
+            }
+            if !conn.group.trim().is_empty() {
+                text.push_str(&format!("Group={}\n", conn.group.trim()));
+            }
+            (PathBuf::from(format!("{stem}.ini")), text)
+        })
+        .collect()
+}
+
+fn tabby_yaml_text(connections: &[Connection]) -> String {
+    let mut out = String::from("profiles:\n");
+    for conn in connections {
+        let quoted = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "".to_owned());
+        out.push_str(&format!("  - name: {}\n", quoted(conn.name.trim())));
+        out.push_str("    type: ssh\n");
+        out.push_str("    options:\n");
+        out.push_str(&format!("      host: {}\n", quoted(conn.host.trim())));
+        out.push_str(&format!("      port: {}\n", conn.port));
+        out.push_str(&format!("      user: {}\n", quoted(conn.username.trim())));
+        if !conn.group.trim().is_empty() {
+            out.push_str(&format!("      group: {}\n", quoted(conn.group.trim())));
+        }
+        if !conn.private_key_path.trim().is_empty() {
+            out.push_str(&format!("      identity: {}\n", quoted(conn.private_key_path.trim())));
+        }
+    }
+    out
+}
+
 pub fn import_connections_from_path(path: &Path) -> Result<ConnectionImport, CoreError> {
     if !path.exists() {
         return Err(CoreError::Validation(format!(
@@ -156,7 +851,13 @@ fn import_connections_from_dir(path: &Path) -> Result<ConnectionImport, CoreErro
                         out.skipped += 1;
                     }
                 }
-                None => out.skipped += 1,
+                None => {
+                    out.skipped += 1;
+                    out.issues.push(ImportIssue {
+                        name: name.clone().unwrap_or_else(|| file.display().to_string()),
+                        reason: "无法解析会话或缺少主机地址".into(),
+                    });
+                }
             }
         }
         if out.connections.is_empty() {
@@ -172,8 +873,68 @@ fn import_connections_from_dir(path: &Path) -> Result<ConnectionImport, CoreErro
             return import_connections_from_path(&candidate);
         }
     }
+    let json_files: Vec<&PathBuf> = files
+        .iter()
+        .filter(|file| {
+            file.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
+        .collect();
+    if !json_files.is_empty() {
+        let out = parse_json_session_files(&json_files);
+        if !out.connections.is_empty() {
+            return Ok(finalize_import(out));
+        }
+    }
+    let ini_files: Vec<&PathBuf> = files
+        .iter()
+        .filter(|file| {
+            file.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
+        })
+        .collect();
+    if !ini_files.is_empty() {
+        let mut out = ConnectionImport::default();
+        let mut seen = BTreeSet::new();
+        for file in ini_files {
+            let Ok(bytes) = fs::read(file) else { continue };
+            let text = decode_text(&bytes);
+            let name = file.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+            if let Some(conn) = parse_ini_session(&text, name.as_deref()) {
+                if !push_unique(&mut out, conn, &mut seen) {
+                    out.skipped += 1;
+                }
+            } else {
+                out.skipped += 1;
+                out.issues.push(ImportIssue {
+                    name: name.unwrap_or_else(|| file.display().to_string()),
+                    reason: "缺少主机地址".into(),
+                });
+            }
+        }
+        if !out.connections.is_empty() {
+            out.groups = collect_groups(&out.connections);
+            return Ok(finalize_import(out));
+        }
+    }
+    let yaml_file = files.iter().find(|file| {
+        file.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+    });
+    if let Some(file) = yaml_file {
+        let bytes = fs::read(file)
+            .map_err(|err| CoreError::Internal(format!("读取 Tabby 配置失败: {err}")))?;
+        let text = decode_text(&bytes);
+        let out = parse_tabby_yaml(&text);
+        if !out.connections.is_empty() {
+            return Ok(finalize_import(out));
+        }
+    }
     Err(CoreError::Validation(
-        "目录中未找到 Xshell .xsh 文件或 OpenSSH config".into(),
+        "目录中未找到可导入的 Xshell、OpenSSH、FinalShell、SecureCRT、Tabby 或 WindTerm 数据".into(),
     ))
 }
 
@@ -256,17 +1017,323 @@ fn parse_import_named(
                 .starts_with(['{', '"', '[', ']']))
     {
         parse_json_import(trimmed)
+    } else if looks_like_mobaxterm(trimmed) {
+        let mut out = parse_mobaxterm_ini(trimmed);
+        out.groups = collect_groups(&out.connections);
+        if out.connections.is_empty() {
+            return Err(CoreError::Validation("MobaXterm 配置中没有可导入的会话".into()));
+        }
+        Ok(finalize_import(out))
+    } else if looks_like_tabby(trimmed) {
+        let mut out = parse_tabby_yaml(trimmed);
+        out.groups = collect_groups(&out.connections);
+        if out.connections.is_empty() {
+            return Err(CoreError::Validation("Tabby 配置中没有可导入的会话".into()));
+        }
+        Ok(finalize_import(out))
+    } else if looks_like_securecrt(trimmed) {
+        let mut out = ConnectionImport::default();
+        let mut seen = BTreeSet::new();
+        if let Some(conn) = parse_ini_session(trimmed, file_name) {
+            push_unique(&mut out, conn, &mut seen);
+        }
+        if out.connections.is_empty() {
+            return Err(CoreError::Validation("SecureCRT 会话中没有可导入的连接".into()));
+        }
+        out.groups = collect_groups(&out.connections);
+        Ok(finalize_import(out))
     } else {
         let mut out = parse_openssh_config(trimmed);
         if out.connections.is_empty() && out.skipped == 0 {
             return Err(CoreError::Validation(
-                "无法识别导入格式，请选择 KunTerminal 导出 JSON、OpenSSH config、Xshell .xsh 或 Termius 导出 JSON".into(),
+                "无法识别导入格式，请选择 KunTerminal 导出 JSON、OpenSSH config、Xshell .xsh、Termius 或常见 SSH 客户端配置".into(),
             ));
         }
         out.groups = collect_groups(&out.connections);
         Ok(finalize_import(out))
     }
 }
+
+fn looks_like_mobaxterm(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.trim()
+            .trim_start_matches('[')
+            .split(']')
+            .next()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("bookmarks"))
+            && line.trim().ends_with(']')
+    })
+}
+
+fn looks_like_tabby(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.lines().any(|line| line.trim().starts_with("profiles:"))
+        || (lower.contains("options:") && lower.contains("type: ssh"))
+}
+
+fn looks_like_securecrt(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let has_host = lower.lines().any(|line| {
+        let key = line.split_once('=').map(|(k, _)| k.trim()).unwrap_or("");
+        key == "hostname" || key == "host"
+    });
+    let has_port_or_protocol = lower.lines().any(|line| {
+        let key = line.split_once('=').map(|(k, _)| k.trim()).unwrap_or("");
+        key == "protocol" || key == "port"
+    });
+    has_host && has_port_or_protocol && !lower.contains("[connection]")
+}
+
+fn parse_ini_session(text: &str, file_name: Option<&str>) -> Option<Connection> {
+    let mut map: HashMap<String, String> = HashMap::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') || line.starts_with('[') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim().trim_matches('"').to_owned();
+        if !value.is_empty() {
+            map.entry(key).or_insert(value);
+        }
+    }
+    let host = map
+        .get("hostname")
+        .or_else(|| map.get("host"))
+        .cloned()?;
+    let port = map
+        .get("port")
+        .and_then(|p| p.parse::<i32>().ok())
+        .filter(|p| (1..=65535).contains(p))
+        .unwrap_or(22);
+    let username = map
+        .get("username")
+        .or_else(|| map.get("user"))
+        .cloned()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(crate::ai::local_username);
+    let identity = map
+        .get("identityfile")
+        .or_else(|| map.get("userkey"))
+        .or_else(|| map.get("privatekey"))
+        .or_else(|| map.get("privatekeypath"))
+        .cloned();
+    let protocol = map
+        .get("protocol")
+        .map(|p| p.to_ascii_lowercase())
+        .map(|p| if p.contains("ftp") { "ftp" } else { "ssh" })
+        .unwrap_or("ssh");
+    let name = map
+        .get("name")
+        .cloned()
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| file_name.map(str::to_owned))
+        .unwrap_or_else(|| host.clone());
+    Some(Connection {
+        id: String::new(),
+        name,
+        host,
+        port,
+        username,
+        auth_type: if identity.is_some() { "key" } else { "password" }.into(),
+        private_key_path: identity.unwrap_or_default(),
+        protocol: protocol.into(),
+        group: map.get("group").cloned().unwrap_or_default(),
+        ..Connection::default()
+    })
+}
+
+fn parse_mobaxterm_ini(text: &str) -> ConnectionImport {
+    let mut out = ConnectionImport::default();
+    let mut seen = BTreeSet::new();
+    let mut in_bookmarks = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_bookmarks = line[1..line.len() - 1].trim().eq_ignore_ascii_case("bookmarks");
+            continue;
+        }
+        if !in_bookmarks {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else { continue };
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty() || value.is_empty() {
+            continue;
+        }
+        let (user, rest) = match value.rsplit_once('@') {
+            Some((user, rest)) => (Some(user.to_owned()), rest),
+            None => (None, value),
+        };
+        let (host, port) = split_host_port(rest);
+        let host = host.trim();
+        if host.is_empty() {
+            out.skipped += 1;
+            out.issues.push(ImportIssue { name: name.to_owned(), reason: "缺少主机地址".into() });
+            continue;
+        }
+        let conn = Connection {
+            id: String::new(),
+            name: name.to_owned(),
+            host: host.to_owned(),
+            port: port.unwrap_or(22),
+            username: user.filter(|u| !u.is_empty()).unwrap_or_else(crate::ai::local_username),
+            auth_type: "password".into(),
+            protocol: "ssh".into(),
+            ..Connection::default()
+        };
+        if !push_unique(&mut out, conn, &mut seen) {
+            out.skipped += 1;
+        }
+    }
+    out
+}
+
+struct TabbyHost {
+    name: String,
+    host: String,
+    port: i32,
+    user: String,
+    group: String,
+    identity: String,
+}
+
+impl Default for TabbyHost {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            host: String::new(),
+            port: 22,
+            user: String::new(),
+            group: String::new(),
+            identity: String::new(),
+        }
+    }
+}
+
+fn parse_tabby_yaml(text: &str) -> ConnectionImport {
+    let mut out = ConnectionImport::default();
+    let mut seen = BTreeSet::new();
+    let mut current: Option<TabbyHost> = None;
+    let finish = |host: TabbyHost, out: &mut ConnectionImport, seen: &mut BTreeSet<String>| {
+        if host.host.trim().is_empty() {
+            out.skipped += 1;
+            out.issues.push(ImportIssue {
+                name: if host.name.trim().is_empty() { "未命名配置".into() } else { host.name.clone() },
+                reason: "缺少主机地址".into(),
+            });
+            return;
+        }
+        let conn = Connection {
+            id: String::new(),
+            name: if host.name.trim().is_empty() { host.host.clone() } else { host.name.clone() },
+            host: host.host.clone(),
+            port: if host.port > 0 { host.port } else { 22 },
+            username: if host.user.trim().is_empty() { crate::ai::local_username() } else { host.user.clone() },
+            auth_type: if host.identity.trim().is_empty() { "password".into() } else { "key".into() },
+            private_key_path: host.identity.clone(),
+            protocol: "ssh".into(),
+            group: host.group.clone(),
+            ..Connection::default()
+        };
+        if !push_unique(out, conn, seen) {
+            out.skipped += 1;
+        }
+    };
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let line = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .to_owned();
+        if key == "name" || key == "label" {
+            if let Some(prev) = current.take() {
+                finish(prev, &mut out, &mut seen);
+            }
+            current = Some(TabbyHost { name: value, ..Default::default() });
+            continue;
+        }
+        let Some(cur) = current.as_mut() else { continue };
+        match key.as_str() {
+            "host" | "hostname" => cur.host = value,
+            "port" => cur.port = value.parse::<i32>().ok().filter(|p| (1..=65535).contains(p)).unwrap_or(22),
+            "user" | "username" => cur.user = value,
+            "group" => cur.group = value,
+            "identity" | "privatekey" | "privatekeypath" => cur.identity = value,
+            _ => {}
+        }
+    }
+    if let Some(prev) = current.take() {
+        finish(prev, &mut out, &mut seen);
+    }
+    out
+}
+
+fn parse_json_session_files(files: &[&PathBuf]) -> ConnectionImport {
+    let mut out = ConnectionImport::default();
+    let mut seen = BTreeSet::new();
+    for file in files {
+        let Ok(bytes) = fs::read(file) else { continue };
+        let text = decode_text(&bytes);
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            out.skipped += 1;
+            out.issues.push(ImportIssue {
+                name: file.file_stem().and_then(|s| s.to_str()).unwrap_or("?")
+                    .to_owned(),
+                reason: "JSON 解析失败".into(),
+            });
+            continue;
+        };
+        if let Some(hosts) = json_hosts(&value) {
+            for host in hosts {
+                match json_host_connection(host) {
+                    Some(conn) => {
+                        if !push_unique(&mut out, conn, &mut seen) {
+                            out.skipped += 1;
+                        }
+                    }
+                    None => {
+                        out.skipped += 1;
+                        out.issues.push(ImportIssue {
+                            name: file.file_stem().and_then(|s| s.to_str()).unwrap_or("?").to_owned(),
+                            reason: "缺少主机地址或格式无效".into(),
+                        });
+                    }
+                }
+            }
+        } else if let Some(mut conn) = json_host_connection(&value) {
+            if conn.name.trim().is_empty() {
+                if let Some(stem) = file.file_stem().and_then(|s| s.to_str()) {
+                    conn.name = stem.to_owned();
+                }
+            }
+            if !push_unique(&mut out, conn, &mut seen) {
+                out.skipped += 1;
+            }
+        } else {
+            out.skipped += 1;
+            out.issues.push(ImportIssue {
+                name: file.file_stem().and_then(|s| s.to_str()).unwrap_or("?").to_owned(),
+                reason: "缺少主机地址或格式无效".into(),
+            });
+        }
+    }
+    out.groups = collect_groups(&out.connections);
+    out
+}
+
 
 fn collect_groups(connections: &[Connection]) -> Vec<String> {
     let mut groups = BTreeSet::new();
@@ -370,6 +1437,7 @@ fn parse_json_import(text: &str) -> Result<ConnectionImport, CoreError> {
             connections: file.connections,
             groups: file.groups,
             skipped: 0,
+            issues: Vec::new(),
         };
         out.connections.retain(|conn| !conn.host.trim().is_empty());
         out.skipped += total.saturating_sub(out.connections.len());
@@ -991,6 +2059,107 @@ Match host nope
         let out = dir.path().join("out.json");
         assert_eq!(export_connections_to_path(&out, &conns, &[]).unwrap(), 1);
         assert_eq!(export_connections_to_path(&out, &conns, &[]).unwrap(), 1);
+    }
+
+    #[test]
+    fn new_export_formats_round_trip_without_secrets() {
+        let mut a = sample_conn("a", "Web One");
+        a.group = "prod".into();
+        let mut b = sample_conn("b", "DB Two");
+        b.group = "test".into();
+        b.auth_type = "key".into();
+        b.private_key_path = "/keys/id_ed25519".into();
+        let conns = [a, b];
+        let groups = vec!["prod".to_string(), "test".to_string()];
+        let still = |text: &str| {
+            assert!(!text.contains("p@ssw0rd!zz"));
+            assert!(!text.contains("key-phrase-zz"));
+        };
+        still(&open_ssh_config_text(&conns));
+        still(&termius_json_text(&conns));
+        still(&mobaxterm_ini_text(&conns));
+        still(&tabby_yaml_text(&conns));
+        assert_eq!(parse_tabby_yaml(&tabby_yaml_text(&conns)).connections.len(), 2);
+        assert_eq!(parse_mobaxterm_ini(&mobaxterm_ini_text(&conns)).connections.len(), 2);
+        let ssh = parse_import(&open_ssh_config_text(&conns)).unwrap();
+        assert_eq!(ssh.connections.len(), 2);
+        assert_eq!(ssh.connections[0].host, "Web One.example");
+
+        let dir = tempfile::tempdir().unwrap();
+        for (format, name) in [
+            (ExportFormat::Xshell, "xshell"),
+            (ExportFormat::FinalShell, "finalshell"),
+            (ExportFormat::SecureCrt, "securecrt"),
+            (ExportFormat::WindTerm, "windterm"),
+            (ExportFormat::Termius, "termius.json"),
+            (ExportFormat::MobaXterm, "moba.ini"),
+            (ExportFormat::Tabby, "tabby.yaml"),
+        ] {
+            let path = dir.path().join(name);
+            let count = export_connections_as(format, &path, &conns, &groups, None).unwrap();
+            assert_eq!(count, 2, "export {name}");
+            if !format.is_directory() {
+                let text = fs::read_to_string(&path).unwrap();
+                still(&text);
+            }
+            let imported = import_connections_from_path(&path).unwrap();
+            assert_eq!(imported.connections.len(), 2, "roundtrip {name}");
+            assert!(imported.connections.iter().all(|c| c.password.is_empty()));
+        }
+        let openssh = dir.path().join("openssh");
+        export_connections_as(ExportFormat::OpenSsh, &openssh, &conns, &groups, None).unwrap();
+        let imported = import_connections_from_path(&openssh).unwrap();
+        assert_eq!(imported.connections.len(), 2);
+        assert!(fs::read_to_string(&openssh).unwrap().contains("ProxyJump").eq(&false));
+    }
+
+    #[test]
+    fn export_as_refuses_existing_path_and_filters_group_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = sample_conn("a", "A");
+        let mut b = sample_conn("b", "B");
+        b.group = "prod".into();
+        let path = dir.path().join("out.ini");
+        fs::write(&path, "keep").unwrap();
+        assert!(export_connections_as(
+            ExportFormat::MobaXterm,
+            &path,
+            &[a, b.clone()],
+            &[],
+            None
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
+
+        let scoped = dir.path().join("scoped.ini");
+        assert_eq!(
+            export_connections_as(
+                ExportFormat::MobaXterm,
+                &scoped,
+                &[sample_conn("a", "A"), b],
+                &[],
+                Some("prod")
+            )
+            .unwrap(),
+            1
+        );
+        let imported = import_connections_from_path(&scoped).unwrap();
+        assert_eq!(imported.connections.len(), 1);
+        assert_eq!(imported.connections[0].name, "B");
+    }
+
+    #[test]
+    fn scope_stats_counts_connections_groups_and_jumps() {
+        let mut a = sample_conn("a", "A");
+        a.group = "prod".into();
+        let mut b = sample_conn("b", "B");
+        b.group = "prod".into();
+        b.jump_mode = JumpHostMode::Custom;
+        b.jump_host_id = "a".into();
+        let all = export_scope_stats(&[a.clone(), b.clone()], None);
+        assert_eq!((all.connections, all.groups, all.jumps), (2, 1, 1));
+        let prod = export_scope_stats(&[a, b], Some("prod"));
+        assert_eq!(prod.connections, 2);
     }
 
     #[cfg(unix)]

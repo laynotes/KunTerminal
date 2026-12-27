@@ -316,6 +316,7 @@ pub(crate) struct ConnectionTransfer {
     pub message: Option<Feedback>,
 }
 
+#[allow(dead_code)]
 impl ConnectionTransfer {
     pub fn new(window: &mut Window, cx: &mut Context<KunTerminalApp>) -> Self {
         let import_path = cx.new(|cx| InputState::new(window, cx));
@@ -682,6 +683,11 @@ impl ConnectionEditor {
                 conn.jump_host_id.clear();
             }
         }
+        if !conn.password.is_empty()
+            || (conn.auth_type == "key" && !conn.private_key_path.trim().is_empty())
+        {
+            conn.needs_credentials = false;
+        }
         Ok(conn)
     }
 }
@@ -709,6 +715,8 @@ pub(crate) fn visible_connections<'a>(
                 ConnectionFilter::All => true,
                 ConnectionFilter::Favorites => conn.marks.favorite,
                 ConnectionFilter::Connected => connected_ids.contains(&conn.id),
+                ConnectionFilter::RecentImported => !conn.imported_from.trim().is_empty(),
+                ConnectionFilter::NeedsCredentials => conn.needs_credentials,
                 ConnectionFilter::Group(group) => group == group_name(conn),
             };
             matches_filter && matches_connection_query(conn, query, connections, group_jump_hosts)
@@ -759,6 +767,14 @@ pub(crate) fn render_connections_view(
     let favorite_count = connections
         .iter()
         .filter(|conn| conn.marks.favorite)
+        .count();
+    let recent_import_count = connections
+        .iter()
+        .filter(|conn| !conn.imported_from.trim().is_empty())
+        .count();
+    let needs_credentials_count = connections
+        .iter()
+        .filter(|conn| conn.needs_credentials)
         .count();
     let filtered = visible_connections(connections, group_jump_hosts, connected_ids, state, &query);
     let selected: Vec<_> = filtered
@@ -840,6 +856,42 @@ pub(crate) fn render_connections_view(
                             cx,
                         );
                     })),
+                )
+                .child(
+                    sidebar_nav_item(
+                        "connection-nav-recent",
+                        Icon::new(IconName::Download).size(px(14.0)),
+                        tr("最近导入"),
+                        recent_import_count,
+                        matches!(state.filter, ConnectionFilter::RecentImported),
+                        theme,
+                    )
+                    .test_support()
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.handle_connection_action(
+                            ConnectionAction::Filter(ConnectionFilter::RecentImported),
+                            window,
+                            cx,
+                        );
+                    })),
+                )
+                .child(
+                    sidebar_nav_item(
+                        "connection-nav-needs-credentials",
+                        Icon::new(IconName::KeyRound).size(px(14.0)),
+                        tr("待补充凭据"),
+                        needs_credentials_count,
+                        matches!(state.filter, ConnectionFilter::NeedsCredentials),
+                        theme,
+                    )
+                    .test_support()
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.handle_connection_action(
+                            ConnectionAction::Filter(ConnectionFilter::NeedsCredentials),
+                            window,
+                            cx,
+                        );
+                    })),
                 ),
         )
         .child(div().mx(px(10.0)).h(px(1.0)).bg(theme.line_soft))
@@ -894,6 +946,8 @@ pub(crate) fn render_connections_view(
         ConnectionFilter::All => tr("全部连接").to_owned(),
         ConnectionFilter::Favorites => marks::favorites_label().to_owned(),
         ConnectionFilter::Connected => tr("已连接").to_owned(),
+        ConnectionFilter::RecentImported => tr("最近导入").to_owned(),
+        ConnectionFilter::NeedsCredentials => tr("待补充凭据").to_owned(),
         ConnectionFilter::Group(group) => group_label(group).to_owned(),
     };
 
@@ -1069,6 +1123,13 @@ pub(crate) fn render_connections_view(
                                     && query.is_empty();
                             let empty_group = matches!(state.filter, ConnectionFilter::Group(_))
                                 && query.is_empty();
+                            let empty_recent =
+                                matches!(state.filter, ConnectionFilter::RecentImported)
+                                    && query.is_empty();
+                            let empty_needs = matches!(
+                                state.filter,
+                                ConnectionFilter::NeedsCredentials
+                            ) && query.is_empty();
                             let empty_text = if empty_all {
                                 tr("暂无保存的连接")
                             } else if matches!(state.filter, ConnectionFilter::Favorites)
@@ -1077,6 +1138,10 @@ pub(crate) fn render_connections_view(
                                 marks::no_favorites()
                             } else if empty_connected {
                                 tr("当前没有活动连接")
+                            } else if empty_recent {
+                                tr("暂无最近导入的连接")
+                            } else if empty_needs {
+                                tr("当前没有待补充凭据的连接")
                             } else if empty_group {
                                 tr("该分组暂无连接")
                             } else {
@@ -2306,6 +2371,36 @@ fn render_connection_row(
     }
     if kun_core::mcp::shared(conn, settings) {
         tag_badges.push(organize::mcp_badge(conn, settings, theme));
+    }
+    if !conn.imported_from.trim().is_empty() {
+        tag_badges.push(
+            div()
+                .flex_shrink_0()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(3.0))
+                .bg(theme.primary_soft)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.accent_text())
+                .child(tr("最近导入"))
+                .into_any_element(),
+        );
+    }
+    if conn.needs_credentials {
+        tag_badges.push(
+            div()
+                .flex_shrink_0()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(3.0))
+                .bg(theme.warning_soft)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.warning_text())
+                .child(tr("待补充凭据"))
+                .into_any_element(),
+        );
     }
     if show_group_badge {
         tag_badges.push(

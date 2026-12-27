@@ -218,6 +218,7 @@ impl Columns {
             ConnectionFilter::All => self.order,
             ConnectionFilter::Favorites => self.favorites_order,
             ConnectionFilter::Connected => self.connected_order,
+            ConnectionFilter::RecentImported | ConnectionFilter::NeedsCredentials => self.order,
             ConnectionFilter::Group(group) => self.group_orders.get(group).copied(),
         }
         .filter(|s| s.field != Field::Tags && self.visible(s.field))
@@ -236,6 +237,9 @@ impl Columns {
             ConnectionFilter::All => self.order = order,
             ConnectionFilter::Favorites => self.favorites_order = order,
             ConnectionFilter::Connected => self.connected_order = order,
+            ConnectionFilter::RecentImported | ConnectionFilter::NeedsCredentials => {
+                self.order = order;
+            }
             ConnectionFilter::Group(group) => {
                 if let Some(order) = order {
                     self.group_orders.insert(group.clone(), order);
