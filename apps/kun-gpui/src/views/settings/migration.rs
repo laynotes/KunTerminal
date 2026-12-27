@@ -5,7 +5,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{AnyElement, App, FontWeight, Hsla, SharedString, WeakEntity, div, prelude::*, px};
 use kun_core::ConfigLoadResult;
-use kun_core::config::transfer::ExportFormat;
+use kun_core::config::transfer::{ExportFormat, ImportSourceKind};
 
 use crate::app::KunTerminalApp;
 use crate::app::connection_migration::{
@@ -307,8 +307,8 @@ fn render_import_pane(
                         .text_size(px(11.0))
                         .text_color(theme.secondary_text())
                         .child(t(
-                            "支持 KunTerminal JSON、OpenSSH config、Xshell .xsh 等，也可拖放文件",
-                            "KunTerminal JSON, OpenSSH config, Xshell .xsh and more; drag and drop is supported",
+                            "支持 KunTerminal JSON、OpenSSH config、Xshell .xsh、CSV / Excel，也可拖放文件",
+                            "KunTerminal JSON, OpenSSH config, Xshell .xsh, CSV / Excel and more; drag and drop is supported",
                         )),
                 ),
         )
@@ -345,6 +345,7 @@ fn render_import_pane(
         )
         .child(source_grid)
         .child(file_row)
+        .child(render_csv_template_row(theme, app.clone()))
         .child(
             div()
                 .text_size(px(11.0))
@@ -366,6 +367,119 @@ fn render_import_pane(
         .into_any_element()
 }
 
+fn source_format_hint(kind: ImportSourceKind) -> &'static str {
+    if crate::i18n::english() {
+        match kind {
+            ImportSourceKind::Xshell => ".xsh session files",
+            ImportSourceKind::OpenSsh => "~/.ssh/config",
+            ImportSourceKind::FinalShell => "conn/*.json",
+            ImportSourceKind::MobaXterm => "MobaXterm.ini",
+            ImportSourceKind::SecureCrt => "Sessions folder",
+            ImportSourceKind::Tabby => "config.yaml",
+            ImportSourceKind::WindTerm => "Config folder",
+            ImportSourceKind::Csv => "CSV / XLSX spreadsheet",
+        }
+    } else {
+        kind.format_hint()
+    }
+}
+
+fn source_logo(theme: &KunTheme, kind: ImportSourceKind) -> AnyElement {
+    let (label, bg, fg) = match kind {
+        ImportSourceKind::Xshell => ("X", theme.primary_soft, theme.accent_text()),
+        ImportSourceKind::OpenSsh => ("SSH", theme.success_soft, theme.success_text()),
+        ImportSourceKind::FinalShell => ("F", theme.primary_soft, theme.accent_text()),
+        ImportSourceKind::MobaXterm => ("M", theme.muted_soft, theme.secondary_text()),
+        ImportSourceKind::SecureCrt => ("S", theme.success_soft, theme.success_text()),
+        ImportSourceKind::Tabby => ("T", theme.warning_soft, theme.warning_text()),
+        ImportSourceKind::WindTerm => ("W", theme.primary_soft, theme.accent_text()),
+        ImportSourceKind::Csv => ("CSV", theme.primary_soft, theme.accent_text()),
+    };
+    div()
+        .size(px(32.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.0))
+        .bg(bg)
+        .text_size(px(if label.len() > 1 { 9.0 } else { 13.0 }))
+        .font_weight(FontWeight::BOLD)
+        .text_color(fg)
+        .child(label)
+        .into_any_element()
+}
+
+fn render_csv_template_row(theme: &KunTheme, app: WeakEntity<KunTerminalApp>) -> AnyElement {
+    let download_app = app;
+    div()
+        .id("migration-template-row")
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme.line)
+        .bg(theme.surface)
+        .child(
+            div()
+                .size(px(32.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .bg(theme.primary_soft)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.accent_text())
+                .child("↓"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(t(
+                            "CSV / Excel 导入模板",
+                            "CSV / Excel import template",
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.secondary_text())
+                        .child(t(
+                            "首行表头，可直接用 Excel 填写；密码与私钥口令不要写入模板",
+                            "Header row included, editable in Excel; never write passwords or key passphrases into the template",
+                        )),
+                ),
+        )
+        .child(
+            compact_button(
+                "migration-template-download",
+                t("下载模板 (.csv)", "Download template (.csv)"),
+            )
+            .border_1()
+            .border_color(theme.line)
+            .on_click(move |_, _, cx| {
+                let _ = download_app.update(cx, |app, cx| {
+                    app.download_migration_template(cx);
+                });
+            }),
+        )
+        .into_any_element()
+}
+
 fn render_source_card(
     theme: &KunTheme,
     source: &MigrationSource,
@@ -373,6 +487,7 @@ fn render_source_card(
 ) -> AnyElement {
     let kind = source.kind;
     let detected = source.path.is_some() && source.connection_count > 0;
+    let is_csv = kind == ImportSourceKind::Csv;
     let status = if detected {
         format!(
             "{} {} {}",
@@ -380,6 +495,12 @@ fn render_source_card(
             source.connection_count,
             t("个连接", "connections")
         )
+    } else if is_csv {
+        t(
+            "模板可下载 · 手动选择",
+            "Template available · choose manually",
+        )
+        .to_owned()
     } else {
         t("未检测到 · 手动选择", "Not found · choose manually").to_owned()
     };
@@ -405,29 +526,7 @@ fn render_source_card(
                 app.open_migration_source(kind, window, cx);
             });
         })
-        .child(
-            div()
-                .size(px(32.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(8.0))
-                .bg(if detected {
-                    theme.primary_soft
-                } else {
-                    theme.muted_soft
-                })
-                .child(
-                    Icon::new(IconName::Server)
-                        .size(px(16.0))
-                        .text_color(if detected {
-                            theme.accent_text()
-                        } else {
-                            theme.secondary_text()
-                        }),
-                ),
-        )
+        .child(source_logo(theme, kind))
         .child(
             div()
                 .flex_1()
@@ -446,7 +545,7 @@ fn render_source_card(
                     div()
                         .text_size(px(11.0))
                         .text_color(theme.secondary_text())
-                        .child(kind.format_hint()),
+                        .child(source_format_hint(kind)),
                 )
                 .child(
                     div()
@@ -456,11 +555,15 @@ fn render_source_card(
                         .text_size(px(11.0))
                         .text_color(if detected {
                             theme.success_text()
+                        } else if is_csv {
+                            theme.accent_text()
                         } else {
                             theme.secondary_text()
                         })
                         .child(div().size(px(5.0)).rounded(px(999.0)).bg(if detected {
                             theme.success
+                        } else if is_csv {
+                            theme.primary
                         } else {
                             theme.muted
                         }))
@@ -525,6 +628,54 @@ fn render_preview(
                 )),
         )
         .into_any_element();
+
+    let csv_template = preview.is_csv.then(|| {
+        let app = app.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .p(px(10.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.line_soft)
+            .bg(theme.surface_strong)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(t("先下载导入模板", "Download the import template first")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.secondary_text())
+                            .child(t(
+                                "首行表头：name, host, port, username, auth_type, private_key_path, group, jump_host；支持 .csv / .xlsx，密码与私钥口令不要写入。",
+                                "Header: name, host, port, username, auth_type, private_key_path, group, jump_host; supports .csv / .xlsx, never include credentials.",
+                            )),
+                    ),
+            )
+            .child(
+                compact_button(
+                    "migration-preview-template",
+                    t("下载导入模板 (.csv)", "Download template (.csv)"),
+                )
+                .border_1()
+                .border_color(theme.line)
+                .on_click(move |_, _, cx| {
+                    let _ = app.update(cx, |app, cx| app.download_migration_template(cx));
+                }),
+            )
+    });
 
     let group_buttons = {
         let source = preview.source_name.clone();
@@ -680,6 +831,7 @@ fn render_preview(
         .flex_col()
         .gap(px(10.0))
         .child(title_block)
+        .children(csv_template)
         .child(
             div()
                 .flex()

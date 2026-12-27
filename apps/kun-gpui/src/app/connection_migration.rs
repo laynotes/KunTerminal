@@ -62,6 +62,7 @@ pub(crate) struct MigrationRow {
 pub(crate) struct MigrationPreview {
     pub source_name: String,
     pub source_path: PathBuf,
+    pub is_csv: bool,
     pub rows: Vec<MigrationRow>,
     pub group_mode: ImportGroupMode,
     pub backup: bool,
@@ -299,9 +300,17 @@ impl KunTerminalApp {
                 diff: None,
             });
         }
+        let is_csv = kind == Some(ImportSourceKind::Csv)
+            || path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("csv") || ext.eq_ignore_ascii_case("xlsx")
+                });
         self.connection_migration.preview = Some(MigrationPreview {
             source_name,
             source_path: path,
+            is_csv,
             rows,
             group_mode: ImportGroupMode::Keep,
             backup: true,
@@ -388,6 +397,23 @@ impl KunTerminalApp {
             preview.backup = enabled;
             cx.notify();
         }
+    }
+
+    pub(crate) fn download_migration_template(&mut self, cx: &mut Context<Self>) {
+        match transfer::write_connections_template() {
+            Ok(path) => {
+                let message = if crate::i18n::english() {
+                    format!("CSV template saved to {}", path.display())
+                } else {
+                    format!("CSV 导入模板已保存到 {}", path.display())
+                };
+                self.connection_migration.message = Some((true, message));
+            }
+            Err(error) => {
+                self.connection_migration.message = Some((false, error.to_string()));
+            }
+        }
+        cx.notify();
     }
 
     pub(crate) fn migration_cancel_preview(&mut self, cx: &mut Context<Self>) {

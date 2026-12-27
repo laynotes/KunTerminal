@@ -589,15 +589,15 @@
               <div class="scen-box">
                 <b data-i18n="s6.v1_detected"></b>
                 <div class="scen-file-row hl"><span>Xshell</span><span>7 detected</span></div>
-                <div class="scen-file-row hl"><span>Termius</span><span>4 detected</span></div>
-                <div class="scen-file-row"><span>OpenSSH</span><span>3 detected</span></div>
+                <div class="scen-file-row hl"><span>OpenSSH</span><span>3 detected</span></div>
                 <div class="scen-file-row"><span>FinalShell</span><span>2 detected</span></div>
               </div>
               <div class="scen-box">
                 <b data-i18n="s6.v1_manual"></b>
+                <div class="scen-file-row hl"><span>CSV / Excel</span><span>Template</span></div>
                 <div class="scen-file-row"><span>MobaXterm / SecureCRT</span><span>Manual pick</span></div>
                 <div class="scen-file-row"><span>Tabby / WindTerm</span><span>Manual pick</span></div>
-                <div class="scen-file-row hl"><span data-i18n="s6.v1_file"></span><span>JSON · .xsh · config</span></div>
+                <div class="scen-file-row"><span data-i18n="s6.v1_file"></span><span>JSON · .xsh · config</span></div>
               </div>
             </div>
             <div class="scen-pill-row">
@@ -805,11 +805,12 @@ window.PAGE_I18N = {
     's5.v2_b2': '解释 / 查错 / 生成修改',
     's5.v3_sync': '内嵌终端一键同步身份与目录',
 
-    'cta.title': '6 个高频场景，全部已在交互沙盒就绪',    's6.tag': '场景 06 · 多客户端连接迁移',
-    's6.title': '从 Xshell / Termius / OpenSSH 迁入，或导出到其他客户端',
+    'cta.title': '6 个高频场景，全部已在交互沙盒就绪',
+    's6.tag': '场景 06 · 多客户端连接迁移',
+    's6.title': '从 Xshell / OpenSSH / FinalShell 迁入，或用 CSV / Excel 模板导入',
     's6.pain': '换一台机器要在多个 SSH 客户端之间重复录入几十条连接，导出的配置格式不统一，还担心误覆盖或把密码带出去。',
-    's6.st1_t': '自动检测本机客户端数据',
-    's6.st1_d': '设置 › 连接迁移自动检测 Xshell、Termius、OpenSSH、FinalShell；其他平台与本地文件可通过系统文件选择器指定。',
+    's6.st1_t': '自动检测本机客户端，或用 CSV / Excel 模板',
+    's6.st1_d': '设置 › 连接迁移自动检测 Xshell、OpenSSH、FinalShell；支持 CSV / Excel 表格并可直接下载模板，其他平台可手动选择文件或目录。',
     's6.st2_t': '导入前逐条预览，重复项逐行处理',
     's6.st2_d': '每条连接可单独选择跳过 / 覆盖 / 副本，无效项与跳板机缺失会直接显示原因；自动备份当前配置，结果页一键撤销。',
     's6.st3_t': '结果摘要、最近导入筛选与多格式导出',
@@ -817,8 +818,8 @@ window.PAGE_I18N = {
     's6.cta': '体验连接迁移 →',
     's6.v1_detected': '已检测到本机客户端',
     's6.v1_manual': '手动选择 / 其他平台',
-    's6.v1_file': '从本地文件导入',
-    's6.v1_b1': '自动检测 4 个来源',
+    's6.v1_file': 'CSV / Excel 模板导入',
+    's6.v1_b1': '自动检测 3 个来源',
     's6.v1_b2': '支持文件夹与拖放',
     's6.v1_b3': '不读取/不写回第三方原配置',
     's6.v2_h': '导入预览 · 逐行处理',
@@ -965,11 +966,12 @@ window.PAGE_I18N = {
     's5.v2_b2': 'Explain / Debug / Generate Fix',
     's5.v3_sync': 'Sync embedded terminal identity & cwd',
 
-    'cta.title': 'All 6 workflows are live in the interactive sandbox',    's6.tag': 'Scenario 06 · Multi-Client Connection Migration',
-    's6.title': 'Migrate from Xshell / Termius / OpenSSH or export to other clients',
+    'cta.title': 'All 6 workflows are live in the interactive sandbox',
+    's6.tag': 'Scenario 06 · Multi-Client Connection Migration',
+    's6.title': 'Migrate from Xshell / OpenSSH / FinalShell or use a CSV / Excel template',
     's6.pain': 'Re-entering dozens of hosts in every SSH client, inconsistent export formats, and the risk of overwriting configs or leaking passwords.',
-    's6.st1_t': 'Auto-detect local client data',
-    's6.st1_d': 'Settings › Connection migration detects Xshell, Termius, OpenSSH, and FinalShell locally; other platforms and local files can be chosen with the system picker.',
+    's6.st1_t': 'Auto-detect local clients or use a CSV / Excel template',
+    's6.st1_d': 'Settings › Connection migration detects Xshell, OpenSSH, and FinalShell locally, supports CSV / Excel with a template download, and lets other platforms be picked manually.',
     's6.st2_t': 'Preview every row before importing',
     's6.st2_d': 'Choose Skip / Overwrite / Copy per duplicate row, see invalid and missing jump-host reasons, back up automatically, and undo from the result page.',
     's6.st3_t': 'Result summary, recent-import filter & multi-format export',
@@ -977,8 +979,8 @@ window.PAGE_I18N = {
     's6.cta': 'Try Connection Migration →',
     's6.v1_detected': 'Detected local clients',
     's6.v1_manual': 'Manual pick / other platforms',
-    's6.v1_file': 'Import from local files',
-    's6.v1_b1': '4 sources auto-detected',
+    's6.v1_file': 'CSV / Excel template import',
+    's6.v1_b1': '3 sources auto-detected',
     's6.v1_b2': 'Folders & drag-and-drop',
     's6.v1_b3': 'Never edits third-party configs',
     's6.v2_h': 'Import preview · per-row actions',

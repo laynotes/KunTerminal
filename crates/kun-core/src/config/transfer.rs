@@ -33,63 +33,63 @@ pub struct ImportIssue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImportSourceKind {
     Xshell,
-    Termius,
     OpenSsh,
     FinalShell,
     MobaXterm,
     SecureCrt,
     Tabby,
     WindTerm,
+    Csv,
 }
 
 impl ImportSourceKind {
     pub const ALL: [Self; 8] = [
         Self::Xshell,
-        Self::Termius,
         Self::OpenSsh,
         Self::FinalShell,
         Self::MobaXterm,
         Self::SecureCrt,
         Self::Tabby,
         Self::WindTerm,
+        Self::Csv,
     ];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Xshell => "xshell",
-            Self::Termius => "termius",
             Self::OpenSsh => "openssh",
             Self::FinalShell => "finalshell",
             Self::MobaXterm => "mobaxterm",
             Self::SecureCrt => "securecrt",
             Self::Tabby => "tabby",
             Self::WindTerm => "windterm",
+            Self::Csv => "csv",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Xshell => "Xshell",
-            Self::Termius => "Termius",
             Self::OpenSsh => "OpenSSH",
             Self::FinalShell => "FinalShell",
             Self::MobaXterm => "MobaXterm",
             Self::SecureCrt => "SecureCRT",
             Self::Tabby => "Tabby",
             Self::WindTerm => "WindTerm",
+            Self::Csv => "CSV / Excel",
         }
     }
 
     pub fn format_hint(self) -> &'static str {
         match self {
             Self::Xshell => ".xsh 会话文件",
-            Self::Termius => "导出 JSON",
             Self::OpenSsh => "~/.ssh/config",
             Self::FinalShell => "conn/*.json",
             Self::MobaXterm => "MobaXterm.ini",
             Self::SecureCrt => "Sessions 目录",
             Self::Tabby => "config.yaml",
             Self::WindTerm => "配置目录",
+            Self::Csv => "CSV / XLSX 表格",
         }
     }
 
@@ -105,33 +105,6 @@ impl ImportSourceKind {
                 }
                 if let Some(home) = &home {
                     paths.push(home.join("Documents/NetSarang/Xshell/Sessions"));
-                }
-            }
-            Self::Termius => {
-                if let Some(downloads) = dirs::download_dir()
-                    && let Ok(entries) = fs::read_dir(&downloads)
-                {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        let is_json = path
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
-                        if is_json
-                            && path
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                .is_some_and(|name| name.to_lowercase().contains("termius"))
-                        {
-                            paths.push(path);
-                        }
-                    }
-                }
-                if let Some(config) = &config {
-                    paths.push(config.join("Termius"));
-                }
-                if let Some(home) = &home {
-                    paths.push(home.join("Library/Application Support/Termius"));
                 }
             }
             Self::OpenSsh => {
@@ -191,6 +164,7 @@ impl ImportSourceKind {
                     paths.push(config.join("WindTerm"));
                 }
             }
+            Self::Csv => {}
         }
         paths
     }
@@ -308,13 +282,23 @@ impl ExportFormat {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::KunTerminal => "完整保留连接、分组与跳板关系，可在另一台 KunTerminal 上重新导入。",
-            Self::OpenSsh => "生成单个 config 文件，含 Host / HostName / User / Port / ProxyJump；分组不写入，也不会改动 ~/.ssh/config。",
-            Self::Termius => "按 Termius 导出 JSON 结构生成，可在 Termius 中导入（需按其版本验证）。",
-            Self::Xshell => "生成 .xsh 会话目录，可复制到 Xshell 的 Sessions 目录（需按其版本验证）。",
+            Self::KunTerminal => {
+                "完整保留连接、分组与跳板关系，可在另一台 KunTerminal 上重新导入。"
+            }
+            Self::OpenSsh => {
+                "生成单个 config 文件，含 Host / HostName / User / Port / ProxyJump；分组不写入，也不会改动 ~/.ssh/config。"
+            }
+            Self::Termius => {
+                "按 Termius 导出 JSON 结构生成，可在 Termius 中导入（需按其版本验证）。"
+            }
+            Self::Xshell => {
+                "生成 .xsh 会话目录，可复制到 Xshell 的 Sessions 目录（需按其版本验证）。"
+            }
             Self::FinalShell => "生成 conn/*.json 会话目录，可复制到 FinalShell 数据目录。",
             Self::MobaXterm => "生成 MobaXterm.ini 的 [Bookmarks] 片段；合并前请先备份原文件。",
-            Self::SecureCrt => "生成 Sessions/*.ini 会话目录，可复制到 SecureCRT 的 Sessions 目录。",
+            Self::SecureCrt => {
+                "生成 Sessions/*.ini 会话目录，可复制到 SecureCRT 的 Sessions 目录。"
+            }
             Self::Tabby => "生成 Tabby 的 profiles 配置片段（YAML），需合并到 config.yaml。",
             Self::WindTerm => "生成 WindTerm 会话配置目录，需按其版本验证。",
         }
@@ -323,7 +307,9 @@ impl ExportFormat {
     pub fn loss_summary(self) -> Option<&'static str> {
         match self {
             Self::KunTerminal => None,
-            Self::OpenSsh => Some("无法写入：分组名、共享转发规则、默认跳板机设置；跳板关系转为 ProxyJump。"),
+            Self::OpenSsh => {
+                Some("无法写入：分组名、共享转发规则、默认跳板机设置；跳板关系转为 ProxyJump。")
+            }
             Self::Termius => Some("无法写入：共享转发规则与部分分组设置。"),
             Self::Xshell => Some("无法写入：密码、私钥口令及部分高级选项。"),
             Self::FinalShell => Some("无法写入：共享转发规则与部分高级选项。"),
@@ -369,10 +355,7 @@ pub struct ExportScopeStats {
     pub jumps: usize,
 }
 
-pub fn export_scope_stats(
-    connections: &[Connection],
-    group: Option<&str>,
-) -> ExportScopeStats {
+pub fn export_scope_stats(connections: &[Connection], group: Option<&str>) -> ExportScopeStats {
     let group = group.map(str::trim).filter(|g| !g.is_empty());
     let mut group_names = BTreeSet::new();
     let mut stats = ExportScopeStats::default();
@@ -473,7 +456,10 @@ pub fn export_connections_to_path(
             ));
         }
     }
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         fs::create_dir_all(parent)
             .map_err(|err| CoreError::Internal(format!("创建导出目录失败: {err}")))?;
     }
@@ -481,7 +467,6 @@ pub fn export_connections_to_path(
     fs::write(path, text).map_err(|err| CoreError::Internal(format!("写入导出文件失败: {err}")))?;
     Ok(connections.iter().filter(|conn| !conn.demo).count())
 }
-
 
 /// Export connections in a specific format. Third-party files are always
 /// written to a fresh path; credentials are never included.
@@ -544,17 +529,17 @@ pub fn export_connections_as(
 }
 
 fn write_text_file(path: &Path, text: &str) -> Result<(), CoreError> {
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         fs::create_dir_all(parent)
             .map_err(|err| CoreError::Internal(format!("创建导出目录失败: {err}")))?;
     }
     fs::write(path, text).map_err(|err| CoreError::Internal(format!("写入导出文件失败: {err}")))
 }
 
-fn write_directory_sessions(
-    root: &Path,
-    files: &[(PathBuf, String)],
-) -> Result<(), CoreError> {
+fn write_directory_sessions(root: &Path, files: &[(PathBuf, String)]) -> Result<(), CoreError> {
     fs::create_dir_all(root)
         .map_err(|err| CoreError::Internal(format!("创建导出目录失败: {err}")))?;
     for (relative, text) in files {
@@ -580,7 +565,9 @@ fn sanitize_stem(name: &str, fallback: &str) -> String {
             out.push('_');
         }
     }
-    let out = out.trim_matches(|c| c == '.' || c == '-' || c == '_').to_owned();
+    let out = out
+        .trim_matches(|c| c == '.' || c == '-' || c == '_')
+        .to_owned();
     if out.is_empty() {
         fallback.to_owned()
     } else {
@@ -604,7 +591,11 @@ fn unique_name(base: &str, used: &mut BTreeSet<String>) -> String {
 
 fn ssh_alias(conn: &Connection, used: &mut BTreeSet<String>) -> String {
     let base = sanitize_stem(
-        if conn.name.trim().is_empty() { &conn.host } else { &conn.name },
+        if conn.name.trim().is_empty() {
+            &conn.host
+        } else {
+            &conn.name
+        },
         "host",
     );
     unique_name(&base, used)
@@ -618,7 +609,10 @@ fn open_ssh_config_text(connections: &[Connection]) -> String {
     }
     let mut out = String::from("# KunTerminal exported OpenSSH config\n");
     for conn in connections {
-        let alias = aliases.get(&conn.id).cloned().unwrap_or_else(|| conn.host.clone());
+        let alias = aliases
+            .get(&conn.id)
+            .cloned()
+            .unwrap_or_else(|| conn.host.clone());
         out.push_str(&format!("\nHost {alias}\n"));
         if !conn.group.trim().is_empty() {
             out.push_str(&format!("    # group: {}\n", conn.group.trim()));
@@ -631,7 +625,10 @@ fn open_ssh_config_text(connections: &[Connection]) -> String {
             out.push_str(&format!("    User {}\n", conn.username.trim()));
         }
         if !conn.private_key_path.trim().is_empty() {
-            out.push_str(&format!("    IdentityFile {}\n", conn.private_key_path.trim()));
+            out.push_str(&format!(
+                "    IdentityFile {}\n",
+                conn.private_key_path.trim()
+            ));
         }
         if conn.jump_mode == JumpHostMode::Custom
             && let Some(jump) = aliases.get(&conn.jump_host_id)
@@ -661,8 +658,8 @@ fn termius_json_text(connections: &[Connection]) -> String {
             host
         })
         .collect();
-    let mut text = serde_json::to_string_pretty(&serde_json::json!({ "hosts": hosts }))
-        .unwrap_or_default();
+    let mut text =
+        serde_json::to_string_pretty(&serde_json::json!({ "hosts": hosts })).unwrap_or_default();
     text.push('\n');
     text
 }
@@ -673,7 +670,11 @@ fn mobaxterm_ini_text(connections: &[Connection]) -> String {
     for conn in connections {
         let name = unique_name(
             &sanitize_stem(
-                if conn.name.trim().is_empty() { &conn.host } else { &conn.name },
+                if conn.name.trim().is_empty() {
+                    &conn.host
+                } else {
+                    &conn.name
+                },
                 "host",
             ),
             &mut used,
@@ -698,14 +699,22 @@ fn xshell_session_files(connections: &[Connection]) -> Vec<(PathBuf, String)> {
         .map(|conn| {
             let stem = unique_name(
                 &sanitize_stem(
-                    if conn.name.trim().is_empty() { &conn.host } else { &conn.name },
+                    if conn.name.trim().is_empty() {
+                        &conn.host
+                    } else {
+                        &conn.name
+                    },
                     "host",
                 ),
                 &mut used,
             );
             let mut text = format!(
                 "[CONNECTION]\nProtocol={}\nHost={}\nPort={}\n",
-                if conn.protocol.eq_ignore_ascii_case("ftp") { "FTP" } else { "SSH" },
+                if conn.protocol.eq_ignore_ascii_case("ftp") {
+                    "FTP"
+                } else {
+                    "SSH"
+                },
                 conn.host.trim(),
                 conn.port
             );
@@ -730,7 +739,11 @@ fn json_session_files(connections: &[Connection], folder: &str) -> Vec<(PathBuf,
         .map(|conn| {
             let stem = unique_name(
                 &sanitize_stem(
-                    if conn.name.trim().is_empty() { &conn.host } else { &conn.name },
+                    if conn.name.trim().is_empty() {
+                        &conn.host
+                    } else {
+                        &conn.name
+                    },
                     "host",
                 ),
                 &mut used,
@@ -759,7 +772,11 @@ fn securecrt_session_files(connections: &[Connection]) -> Vec<(PathBuf, String)>
         .map(|conn| {
             let stem = unique_name(
                 &sanitize_stem(
-                    if conn.name.trim().is_empty() { &conn.host } else { &conn.name },
+                    if conn.name.trim().is_empty() {
+                        &conn.host
+                    } else {
+                        &conn.name
+                    },
                     "host",
                 ),
                 &mut used,
@@ -769,7 +786,11 @@ fn securecrt_session_files(connections: &[Connection]) -> Vec<(PathBuf, String)>
                 conn.host.trim(),
                 conn.username.trim(),
                 conn.port,
-                if conn.protocol.eq_ignore_ascii_case("ftp") { "FTP" } else { "SSH" }
+                if conn.protocol.eq_ignore_ascii_case("ftp") {
+                    "FTP"
+                } else {
+                    "SSH"
+                }
             );
             if !conn.private_key_path.trim().is_empty() {
                 text.push_str(&format!("IdentityFile={}\n", conn.private_key_path.trim()));
@@ -796,7 +817,10 @@ fn tabby_yaml_text(connections: &[Connection]) -> String {
             out.push_str(&format!("      group: {}\n", quoted(conn.group.trim())));
         }
         if !conn.private_key_path.trim().is_empty() {
-            out.push_str(&format!("      identity: {}\n", quoted(conn.private_key_path.trim())));
+            out.push_str(&format!(
+                "      identity: {}\n",
+                quoted(conn.private_key_path.trim())
+            ));
         }
     }
     out
@@ -814,6 +838,23 @@ pub fn import_connections_from_path(path: &Path) -> Result<ConnectionImport, Cor
     }
     let bytes =
         fs::read(path).map_err(|err| CoreError::Internal(format!("读取导入文件失败: {err}")))?;
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if ext == "xlsx" {
+        return parse_xlsx_import(&bytes);
+    }
+    if ext == "csv" {
+        let text = decode_text(&bytes);
+        return parse_csv_import(&text);
+    }
+    if ext == "xls" {
+        return Err(CoreError::Validation(
+            "暂不支持旧版 .xls，请在 Excel 中另存为 .xlsx 或 .csv 后再导入。".into(),
+        ));
+    }
     let text = decode_text(&bytes);
     let name = path
         .file_stem()
@@ -934,7 +975,8 @@ fn import_connections_from_dir(path: &Path) -> Result<ConnectionImport, CoreErro
         }
     }
     Err(CoreError::Validation(
-        "目录中未找到可导入的 Xshell、OpenSSH、FinalShell、SecureCRT、Tabby 或 WindTerm 数据".into(),
+        "目录中未找到可导入的 Xshell、OpenSSH、FinalShell、SecureCRT、Tabby 或 WindTerm 数据"
+            .into(),
     ))
 }
 
@@ -995,10 +1037,7 @@ pub fn parse_import(text: &str) -> Result<ConnectionImport, CoreError> {
     parse_import_named(text, None)
 }
 
-fn parse_import_named(
-    text: &str,
-    file_name: Option<&str>,
-) -> Result<ConnectionImport, CoreError> {
+fn parse_import_named(text: &str, file_name: Option<&str>) -> Result<ConnectionImport, CoreError> {
     let trimmed = text.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return Err(CoreError::Validation("导入内容为空".into()));
@@ -1011,17 +1050,16 @@ fn parse_import_named(
         push_unique(&mut out, conn, &mut seen);
         Ok(finalize_import(out))
     } else if trimmed.starts_with('{')
-        || (trimmed.starts_with('[')
-            && trimmed[1..]
-                .trim_start()
-                .starts_with(['{', '"', '[', ']']))
+        || (trimmed.starts_with('[') && trimmed[1..].trim_start().starts_with(['{', '"', '[', ']']))
     {
         parse_json_import(trimmed)
     } else if looks_like_mobaxterm(trimmed) {
         let mut out = parse_mobaxterm_ini(trimmed);
         out.groups = collect_groups(&out.connections);
         if out.connections.is_empty() {
-            return Err(CoreError::Validation("MobaXterm 配置中没有可导入的会话".into()));
+            return Err(CoreError::Validation(
+                "MobaXterm 配置中没有可导入的会话".into(),
+            ));
         }
         Ok(finalize_import(out))
     } else if looks_like_tabby(trimmed) {
@@ -1038,7 +1076,9 @@ fn parse_import_named(
             push_unique(&mut out, conn, &mut seen);
         }
         if out.connections.is_empty() {
-            return Err(CoreError::Validation("SecureCRT 会话中没有可导入的连接".into()));
+            return Err(CoreError::Validation(
+                "SecureCRT 会话中没有可导入的连接".into(),
+            ));
         }
         out.groups = collect_groups(&out.connections);
         Ok(finalize_import(out))
@@ -1046,7 +1086,7 @@ fn parse_import_named(
         let mut out = parse_openssh_config(trimmed);
         if out.connections.is_empty() && out.skipped == 0 {
             return Err(CoreError::Validation(
-                "无法识别导入格式，请选择 KunTerminal 导出 JSON、OpenSSH config、Xshell .xsh、Termius 或常见 SSH 客户端配置".into(),
+                "无法识别导入格式，请选择 KunTerminal 导出 JSON、OpenSSH config、Xshell .xsh、CSV / Excel 或常见 SSH 客户端配置".into(),
             ));
         }
         out.groups = collect_groups(&out.connections);
@@ -1067,7 +1107,9 @@ fn looks_like_mobaxterm(text: &str) -> bool {
 
 fn looks_like_tabby(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.lines().any(|line| line.trim().starts_with("profiles:"))
+    lower
+        .lines()
+        .any(|line| line.trim().starts_with("profiles:"))
         || (lower.contains("options:") && lower.contains("type: ssh"))
 }
 
@@ -1088,20 +1130,23 @@ fn parse_ini_session(text: &str, file_name: Option<&str>) -> Option<Connection> 
     let mut map: HashMap<String, String> = HashMap::new();
     for raw in text.lines() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') || line.starts_with('[') {
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with(';')
+            || line.starts_with('[')
+        {
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else { continue };
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
         let key = key.trim().to_ascii_lowercase();
         let value = value.trim().trim_matches('"').to_owned();
         if !value.is_empty() {
             map.entry(key).or_insert(value);
         }
     }
-    let host = map
-        .get("hostname")
-        .or_else(|| map.get("host"))
-        .cloned()?;
+    let host = map.get("hostname").or_else(|| map.get("host")).cloned()?;
     let port = map
         .get("port")
         .and_then(|p| p.parse::<i32>().ok())
@@ -1136,7 +1181,12 @@ fn parse_ini_session(text: &str, file_name: Option<&str>) -> Option<Connection> 
         host,
         port,
         username,
-        auth_type: if identity.is_some() { "key" } else { "password" }.into(),
+        auth_type: if identity.is_some() {
+            "key"
+        } else {
+            "password"
+        }
+        .into(),
         private_key_path: identity.unwrap_or_default(),
         protocol: protocol.into(),
         group: map.get("group").cloned().unwrap_or_default(),
@@ -1154,13 +1204,17 @@ fn parse_mobaxterm_ini(text: &str) -> ConnectionImport {
             continue;
         }
         if line.starts_with('[') && line.ends_with(']') {
-            in_bookmarks = line[1..line.len() - 1].trim().eq_ignore_ascii_case("bookmarks");
+            in_bookmarks = line[1..line.len() - 1]
+                .trim()
+                .eq_ignore_ascii_case("bookmarks");
             continue;
         }
         if !in_bookmarks {
             continue;
         }
-        let Some((name, value)) = line.split_once('=') else { continue };
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
         let name = name.trim();
         let value = value.trim();
         if name.is_empty() || value.is_empty() {
@@ -1174,7 +1228,10 @@ fn parse_mobaxterm_ini(text: &str) -> ConnectionImport {
         let host = host.trim();
         if host.is_empty() {
             out.skipped += 1;
-            out.issues.push(ImportIssue { name: name.to_owned(), reason: "缺少主机地址".into() });
+            out.issues.push(ImportIssue {
+                name: name.to_owned(),
+                reason: "缺少主机地址".into(),
+            });
             continue;
         }
         let conn = Connection {
@@ -1182,7 +1239,9 @@ fn parse_mobaxterm_ini(text: &str) -> ConnectionImport {
             name: name.to_owned(),
             host: host.to_owned(),
             port: port.unwrap_or(22),
-            username: user.filter(|u| !u.is_empty()).unwrap_or_else(crate::ai::local_username),
+            username: user
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(crate::ai::local_username),
             auth_type: "password".into(),
             protocol: "ssh".into(),
             ..Connection::default()
@@ -1224,18 +1283,34 @@ fn parse_tabby_yaml(text: &str) -> ConnectionImport {
         if host.host.trim().is_empty() {
             out.skipped += 1;
             out.issues.push(ImportIssue {
-                name: if host.name.trim().is_empty() { "未命名配置".into() } else { host.name.clone() },
+                name: if host.name.trim().is_empty() {
+                    "未命名配置".into()
+                } else {
+                    host.name.clone()
+                },
                 reason: "缺少主机地址".into(),
             });
             return;
         }
         let conn = Connection {
             id: String::new(),
-            name: if host.name.trim().is_empty() { host.host.clone() } else { host.name.clone() },
+            name: if host.name.trim().is_empty() {
+                host.host.clone()
+            } else {
+                host.name.clone()
+            },
             host: host.host.clone(),
             port: if host.port > 0 { host.port } else { 22 },
-            username: if host.user.trim().is_empty() { crate::ai::local_username() } else { host.user.clone() },
-            auth_type: if host.identity.trim().is_empty() { "password".into() } else { "key".into() },
+            username: if host.user.trim().is_empty() {
+                crate::ai::local_username()
+            } else {
+                host.user.clone()
+            },
+            auth_type: if host.identity.trim().is_empty() {
+                "password".into()
+            } else {
+                "key".into()
+            },
             private_key_path: host.identity.clone(),
             protocol: "ssh".into(),
             group: host.group.clone(),
@@ -1251,24 +1326,33 @@ fn parse_tabby_yaml(text: &str) -> ConnectionImport {
             continue;
         }
         let line = trimmed.strip_prefix("- ").unwrap_or(trimmed);
-        let Some((key, value)) = line.split_once(':') else { continue };
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
         let key = key.trim().to_ascii_lowercase();
-        let value = value
-            .trim()
-            .trim_matches('"')
-            .trim_matches('\'')
-            .to_owned();
+        let value = value.trim().trim_matches('"').trim_matches('\'').to_owned();
         if key == "name" || key == "label" {
             if let Some(prev) = current.take() {
                 finish(prev, &mut out, &mut seen);
             }
-            current = Some(TabbyHost { name: value, ..Default::default() });
+            current = Some(TabbyHost {
+                name: value,
+                ..Default::default()
+            });
             continue;
         }
-        let Some(cur) = current.as_mut() else { continue };
+        let Some(cur) = current.as_mut() else {
+            continue;
+        };
         match key.as_str() {
             "host" | "hostname" => cur.host = value,
-            "port" => cur.port = value.parse::<i32>().ok().filter(|p| (1..=65535).contains(p)).unwrap_or(22),
+            "port" => {
+                cur.port = value
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|p| (1..=65535).contains(p))
+                    .unwrap_or(22)
+            }
             "user" | "username" => cur.user = value,
             "group" => cur.group = value,
             "identity" | "privatekey" | "privatekeypath" => cur.identity = value,
@@ -1290,7 +1374,10 @@ fn parse_json_session_files(files: &[&PathBuf]) -> ConnectionImport {
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
             out.skipped += 1;
             out.issues.push(ImportIssue {
-                name: file.file_stem().and_then(|s| s.to_str()).unwrap_or("?")
+                name: file
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("?")
                     .to_owned(),
                 reason: "JSON 解析失败".into(),
             });
@@ -1307,7 +1394,11 @@ fn parse_json_session_files(files: &[&PathBuf]) -> ConnectionImport {
                     None => {
                         out.skipped += 1;
                         out.issues.push(ImportIssue {
-                            name: file.file_stem().and_then(|s| s.to_str()).unwrap_or("?").to_owned(),
+                            name: file
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("?")
+                                .to_owned(),
                             reason: "缺少主机地址或格式无效".into(),
                         });
                     }
@@ -1325,7 +1416,11 @@ fn parse_json_session_files(files: &[&PathBuf]) -> ConnectionImport {
         } else {
             out.skipped += 1;
             out.issues.push(ImportIssue {
-                name: file.file_stem().and_then(|s| s.to_str()).unwrap_or("?").to_owned(),
+                name: file
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("?")
+                    .to_owned(),
                 reason: "缺少主机地址或格式无效".into(),
             });
         }
@@ -1333,7 +1428,6 @@ fn parse_json_session_files(files: &[&PathBuf]) -> ConnectionImport {
     out.groups = collect_groups(&out.connections);
     out
 }
-
 
 fn collect_groups(connections: &[Connection]) -> Vec<String> {
     let mut groups = BTreeSet::new();
@@ -1446,9 +1540,8 @@ fn parse_json_import(text: &str) -> Result<ConnectionImport, CoreError> {
         out.groups.dedup();
         return Ok(finalize_import(out));
     }
-    let hosts = json_hosts(&value).ok_or_else(|| {
-        CoreError::Validation("JSON 中没有可识别的连接或 hosts 列表".into())
-    })?;
+    let hosts = json_hosts(&value)
+        .ok_or_else(|| CoreError::Validation("JSON 中没有可识别的连接或 hosts 列表".into()))?;
     let mut out = ConnectionImport::default();
     let mut seen = BTreeSet::new();
     for host in hosts {
@@ -1527,13 +1620,20 @@ fn json_host_connection(value: &Value) -> Option<Connection> {
         value,
         &["address", "host", "hostname", "hostAddress", "ip", "server"],
     )?;
-    let name = value_string(value, &["label", "name", "alias", "title"])
-        .unwrap_or_else(|| host.clone());
+    let name =
+        value_string(value, &["label", "name", "alias", "title"]).unwrap_or_else(|| host.clone());
     let username = value_string(value, &["username", "user", "userName", "loginName"])
         .unwrap_or_else(|| crate::ai::local_username());
     let group = value_string(value, &["group", "folder", "groupName"]).unwrap_or_default();
-    let identity = value_string(value, &["identity", "identityPath", "privateKeyPath", "key"]);
-    let auth_type = if identity.is_some() { "key" } else { "password" };
+    let identity = value_string(
+        value,
+        &["identity", "identityPath", "privateKeyPath", "key"],
+    );
+    let auth_type = if identity.is_some() {
+        "key"
+    } else {
+        "password"
+    };
     Some(Connection {
         id: value_string(value, &["id", "uuid"]).unwrap_or_default(),
         name,
@@ -1555,8 +1655,7 @@ fn json_host_connection(value: &Value) -> Option<Connection> {
 
 fn looks_like_xshell(text: &str) -> bool {
     text.lines().any(|line| {
-        line.trim()
-            .eq_ignore_ascii_case("[CONNECTION]")
+        line.trim().eq_ignore_ascii_case("[CONNECTION]")
             || line.trim().to_ascii_lowercase().starts_with("[connection:")
     })
 }
@@ -1598,7 +1697,11 @@ fn parse_xshell_session(text: &str, file_name: Option<&str>) -> Option<Connectio
     let protocol = get("connection", &["protocol"])
         .unwrap_or_else(|| "SSH".into())
         .to_ascii_lowercase();
-    let protocol = if protocol.contains("ftp") { "ftp" } else { "ssh" };
+    let protocol = if protocol.contains("ftp") {
+        "ftp"
+    } else {
+        "ssh"
+    };
     let port = get("connection", &["port"])
         .and_then(|port| port.parse::<i32>().ok())
         .filter(|port| (1..=65535).contains(port))
@@ -1624,7 +1727,12 @@ fn parse_xshell_session(text: &str, file_name: Option<&str>) -> Option<Connectio
         host,
         port,
         username,
-        auth_type: if identity.is_some() { "key" } else { "password" }.into(),
+        auth_type: if identity.is_some() {
+            "key"
+        } else {
+            "password"
+        }
+        .into(),
         private_key_path: identity.unwrap_or_default(),
         protocol: protocol.into(),
         ..Connection::default()
@@ -1720,7 +1828,10 @@ fn parse_openssh_config(text: &str) -> ConnectionImport {
                     "hostname" if host.hostname.is_none() => host.hostname = Some(value),
                     "user" if host.user.is_none() => host.user = Some(value),
                     "port" if host.port.is_none() => {
-                        host.port = value.parse::<i32>().ok().filter(|p| (1..=65535).contains(p));
+                        host.port = value
+                            .parse::<i32>()
+                            .ok()
+                            .filter(|p| (1..=65535).contains(p));
                     }
                     "identityfile" if host.identity.is_none() => host.identity = Some(value),
                     "proxyjump" if host.proxy_jump.is_none() => host.proxy_jump = Some(value),
@@ -1860,9 +1971,10 @@ fn split_host_port(raw: &str) -> (&str, Option<i32>) {
 }
 
 fn expand_ssh_tokens(path: &str, host: &str, user: &str) -> String {
-    path.replace("%h", host)
-        .replace("%r", user)
-        .replace("%d", &dirs::home_dir().unwrap_or_default().to_string_lossy())
+    path.replace("%h", host).replace("%r", user).replace(
+        "%d",
+        &dirs::home_dir().unwrap_or_default().to_string_lossy(),
+    )
 }
 
 fn split_ssh_tokens(line: &str) -> Vec<String> {
@@ -1887,6 +1999,431 @@ fn split_ssh_tokens(line: &str) -> Vec<String> {
         tokens.push(current);
     }
     tokens
+}
+
+// ---------------------------------------------------------------------------
+// CSV / Excel (XLSX) tabular import + template
+
+pub const CSV_TEMPLATE_FILENAME: &str = "KunTerminal-connections-template.csv";
+pub const CSV_TEMPLATE_HEADERS: [&str; 8] = [
+    "name",
+    "host",
+    "port",
+    "username",
+    "auth_type",
+    "private_key_path",
+    "group",
+    "jump_host",
+];
+
+pub fn connections_csv_template() -> String {
+    let row = |cells: &[&str]| {
+        cells
+            .iter()
+            .map(|cell| (*cell).to_owned())
+            .collect::<Vec<String>>()
+    };
+    let rows = [
+        CSV_TEMPLATE_HEADERS
+            .iter()
+            .map(|cell| (*cell).to_owned())
+            .collect::<Vec<String>>(),
+        row(&[
+            "生产环境-Web-01",
+            "10.0.0.12",
+            "22",
+            "root",
+            "password",
+            "",
+            "生产",
+            "",
+        ]),
+        row(&[
+            "生产环境-DB-01",
+            "10.0.0.21",
+            "22",
+            "ops",
+            "key",
+            "~/.ssh/id_ed25519",
+            "生产",
+            "",
+        ]),
+        row(&[
+            "测试环境-网关",
+            "192.168.1.4",
+            "22",
+            "dev",
+            "key",
+            "~/.ssh/id_ed25519",
+            "测试",
+            "",
+        ]),
+        row(&[
+            "旧跳板机",
+            "172.16.0.9",
+            "22",
+            "admin",
+            "password",
+            "",
+            "默认",
+            "",
+        ]),
+        row(&[
+            "生产环境-缓存",
+            "10.0.0.31",
+            "22",
+            "ops",
+            "password",
+            "",
+            "生产",
+            "旧跳板机",
+        ]),
+    ];
+    let mut out = String::from("\u{feff}");
+    for row in rows {
+        out.push_str(
+            &row.iter()
+                .map(|cell| format!("\"{}\"", cell.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// Write the CSV template into the user's Downloads directory (or home).
+pub fn write_connections_template() -> Result<PathBuf, CoreError> {
+    let dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    fs::create_dir_all(&dir)
+        .map_err(|err| CoreError::Internal(format!("创建模板目录失败: {err}")))?;
+    let path = dir.join(CSV_TEMPLATE_FILENAME);
+    fs::write(&path, connections_csv_template())
+        .map_err(|err| CoreError::Internal(format!("写入导入模板失败: {err}")))?;
+    Ok(path)
+}
+
+fn parse_csv_import(text: &str) -> Result<ConnectionImport, CoreError> {
+    let rows = parse_delimited_text(text);
+    import_from_table(&rows).map(|import| finalize_import(import))
+}
+
+fn parse_delimited_text(text: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    field.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else {
+            match ch {
+                '"' => in_quotes = true,
+                ',' => row.push(std::mem::take(&mut field)),
+                '\r' => {}
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                }
+                _ => field.push(ch),
+            }
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+fn unescape_xml_text(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn xlsx_column_index(reference: &str) -> Option<usize> {
+    let mut col = 0usize;
+    let mut saw = false;
+    for ch in reference.chars() {
+        if ch.is_ascii_alphabetic() {
+            saw = true;
+            col = col * 26 + (ch.to_ascii_uppercase() as usize - 'A' as usize + 1);
+        } else {
+            break;
+        }
+    }
+    saw.then_some(col.saturating_sub(1))
+}
+
+fn parse_xlsx_shared_strings(xml: &str) -> Vec<String> {
+    let si = regex::Regex::new(r"(?s)<si[^>]*>(.*?)</si>").unwrap();
+    let t = regex::Regex::new(r"(?s)<t[^>]*>(.*?)</t>").unwrap();
+    si.captures_iter(xml)
+        .map(|cap| {
+            let mut out = String::new();
+            for text in t.captures_iter(&cap[1]) {
+                out.push_str(&unescape_xml_text(&text[1]));
+            }
+            out
+        })
+        .collect()
+}
+
+fn parse_xlsx_sheet(xml: &str, shared: &[String]) -> Vec<Vec<String>> {
+    let row_re = regex::Regex::new(r"(?s)<row[^>]*>(.*?)</row>").unwrap();
+    let cell_re = regex::Regex::new(r"(?s)<c([^>]*)>(.*?)</c>").unwrap();
+    let attr_ref = regex::Regex::new(r#"r="([A-Za-z]+)[0-9]+""#).unwrap();
+    let attr_type = regex::Regex::new(r#"t="([^"]+)""#).unwrap();
+    let v_re = regex::Regex::new(r"(?s)<v[^>]*>(.*?)</v>").unwrap();
+    let t_re = regex::Regex::new(r"(?s)<t[^>]*>(.*?)</t>").unwrap();
+    let mut rows = Vec::new();
+    for row_cap in row_re.captures_iter(xml) {
+        let mut row: Vec<String> = Vec::new();
+        for cell_cap in cell_re.captures_iter(&row_cap[1]) {
+            let attrs = &cell_cap[1];
+            let body = &cell_cap[2];
+            let col = attr_ref
+                .captures(attrs)
+                .and_then(|cap| xlsx_column_index(&cap[1]))
+                .unwrap_or(row.len());
+            while row.len() <= col {
+                row.push(String::new());
+            }
+            let kind = attr_type
+                .captures(attrs)
+                .map(|cap| cap[1].to_owned())
+                .unwrap_or_default();
+            let raw = if kind == "inlineStr" {
+                t_re.captures(body)
+                    .map(|cap| unescape_xml_text(&cap[1]))
+                    .unwrap_or_default()
+            } else if kind == "s" {
+                v_re.captures(body)
+                    .and_then(|cap| cap[1].trim().parse::<usize>().ok())
+                    .and_then(|index| shared.get(index).cloned())
+                    .unwrap_or_default()
+            } else {
+                v_re.captures(body)
+                    .map(|cap| unescape_xml_text(&cap[1]))
+                    .or_else(|| t_re.captures(body).map(|cap| unescape_xml_text(&cap[1])))
+                    .unwrap_or_default()
+            };
+            row[col] = raw.trim().to_owned();
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+fn zip_read_text(
+    archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
+    name: &str,
+) -> Option<String> {
+    use std::io::Read;
+    let mut file = archive.by_name(name).ok()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+fn parse_xlsx_import(bytes: &[u8]) -> Result<ConnectionImport, CoreError> {
+    use std::io::Cursor;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|err| CoreError::Validation(format!("无法读取 Excel 文件: {err}")))?;
+    let shared = zip_read_text(&mut archive, "xl/sharedStrings.xml")
+        .map(|xml| parse_xlsx_shared_strings(&xml))
+        .unwrap_or_default();
+    let sheet_name = if archive.by_name("xl/worksheets/sheet1.xml").is_ok() {
+        "xl/worksheets/sheet1.xml".to_owned()
+    } else {
+        let mut found = None;
+        for index in 0..archive.len() {
+            if let Ok(file) = archive.by_index(index) {
+                let name = file.name().to_owned();
+                if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") {
+                    found = Some(name);
+                    break;
+                }
+            }
+        }
+        found.ok_or_else(|| CoreError::Validation("Excel 文件中没有工作表".into()))?
+    };
+    let sheet_xml = zip_read_text(&mut archive, &sheet_name)
+        .ok_or_else(|| CoreError::Validation("读取 Excel 工作表失败".into()))?;
+    let rows = parse_xlsx_sheet(&sheet_xml, &shared);
+    import_from_table(&rows).map(|import| finalize_import(import))
+}
+
+fn import_from_table(rows: &[Vec<String>]) -> Result<ConnectionImport, CoreError> {
+    let mut iter = rows
+        .iter()
+        .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()));
+    let header = iter
+        .next()
+        .ok_or_else(|| CoreError::Validation("表格为空，请先下载导入模板".into()))?;
+    let header: Vec<String> = header
+        .iter()
+        .map(|cell| {
+            cell.trim_start_matches('\u{feff}')
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .collect();
+    let find = |aliases: &[&str]| {
+        header
+            .iter()
+            .position(|cell| aliases.contains(&cell.as_str()))
+    };
+    let host_i = find(&[
+        "host",
+        "hostname",
+        "address",
+        "ip",
+        "主机",
+        "主机地址",
+        "地址",
+    ])
+    .ok_or_else(|| {
+        CoreError::Validation(format!(
+            "表头缺少 host 列，请使用导入模板（{}）",
+            CSV_TEMPLATE_HEADERS.join(", ")
+        ))
+    })?;
+    let name_i = find(&["name", "label", "alias", "名称", "别名", "连接名称"]);
+    let port_i = find(&["port", "端口"]);
+    let user_i = find(&["username", "user", "用户名", "用户"]);
+    let auth_i = find(&["auth_type", "auth", "认证方式", "认证"]);
+    let key_i = find(&[
+        "private_key_path",
+        "key_path",
+        "identity",
+        "identityfile",
+        "私钥路径",
+        "私钥",
+    ]);
+    let group_i = find(&["group", "分组"]);
+    let jump_i = find(&[
+        "jump_host",
+        "jump",
+        "proxy_jump",
+        "proxyjump",
+        "跳板机",
+        "跳板机别名",
+    ]);
+    let cell = |row: &Vec<String>, index: Option<usize>| -> String {
+        index
+            .and_then(|index| row.get(index))
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default()
+    };
+    let mut out = ConnectionImport::default();
+    let mut seen = BTreeSet::new();
+    let mut pending_jumps: Vec<(String, String)> = Vec::new();
+    let mut row_no = 1usize;
+    for row in iter {
+        row_no += 1;
+        let host = cell(row, Some(host_i));
+        let name = {
+            let value = cell(row, name_i);
+            if value.is_empty() {
+                host.clone()
+            } else {
+                value
+            }
+        };
+        if host.is_empty() {
+            out.skipped += 1;
+            out.issues.push(ImportIssue {
+                name: if name.is_empty() {
+                    format!("第 {row_no} 行")
+                } else {
+                    name
+                },
+                reason: "缺少主机地址".into(),
+            });
+            continue;
+        }
+        let port = cell(row, port_i)
+            .parse::<i32>()
+            .ok()
+            .filter(|port| (1..=65535).contains(port))
+            .unwrap_or(22);
+        let username = {
+            let value = cell(row, user_i);
+            if value.is_empty() {
+                crate::ai::local_username()
+            } else {
+                value
+            }
+        };
+        let key_path = cell(row, key_i);
+        let auth_raw = cell(row, auth_i).to_lowercase();
+        let is_key = auth_raw.contains("key")
+            || auth_raw.contains("私钥")
+            || auth_raw.contains("密钥")
+            || (auth_raw.is_empty() && !key_path.is_empty());
+        let conn_id = format!("csv-{}", out.connections.len());
+        let conn = Connection {
+            id: conn_id.clone(),
+            name,
+            host,
+            port,
+            username,
+            auth_type: if is_key {
+                "key".into()
+            } else {
+                "password".into()
+            },
+            private_key_path: if is_key { key_path } else { String::new() },
+            protocol: "ssh".into(),
+            group: cell(row, group_i),
+            ..Connection::default()
+        };
+        let jump = cell(row, jump_i);
+        if push_unique(&mut out, conn, &mut seen) {
+            if !jump.is_empty() {
+                pending_jumps.push((conn_id, jump));
+            }
+        } else {
+            out.skipped += 1;
+        }
+    }
+    if out.connections.is_empty() && out.issues.is_empty() {
+        return Err(CoreError::Validation("表格中没有可导入的连接".into()));
+    }
+    let by_name: HashMap<String, String> = out
+        .connections
+        .iter()
+        .map(|conn| (conn.name.trim().to_lowercase(), conn.id.clone()))
+        .collect();
+    for (id, jump_name) in pending_jumps {
+        let Some(jump_id) = by_name.get(&jump_name.trim().to_lowercase()) else {
+            continue;
+        };
+        if let Some(conn) = out.connections.iter_mut().find(|conn| conn.id == id)
+            && jump_id != &id
+        {
+            conn.jump_mode = JumpHostMode::Custom;
+            conn.jump_host_id = jump_id.clone();
+        }
+    }
+    out.groups = collect_groups(&out.connections);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1924,7 +2461,12 @@ mod tests {
         let imported = parse_import(&text).unwrap();
         assert_eq!(imported.connections.len(), 2);
         assert!(imported.connections.iter().all(|c| c.password.is_empty()));
-        assert!(imported.connections.iter().all(|c| c.login_command_id.is_empty()));
+        assert!(
+            imported
+                .connections
+                .iter()
+                .all(|c| c.login_command_id.is_empty())
+        );
         let target = imported
             .connections
             .iter()
@@ -2079,8 +2621,16 @@ Match host nope
         still(&termius_json_text(&conns));
         still(&mobaxterm_ini_text(&conns));
         still(&tabby_yaml_text(&conns));
-        assert_eq!(parse_tabby_yaml(&tabby_yaml_text(&conns)).connections.len(), 2);
-        assert_eq!(parse_mobaxterm_ini(&mobaxterm_ini_text(&conns)).connections.len(), 2);
+        assert_eq!(
+            parse_tabby_yaml(&tabby_yaml_text(&conns)).connections.len(),
+            2
+        );
+        assert_eq!(
+            parse_mobaxterm_ini(&mobaxterm_ini_text(&conns))
+                .connections
+                .len(),
+            2
+        );
         let ssh = parse_import(&open_ssh_config_text(&conns)).unwrap();
         assert_eq!(ssh.connections.len(), 2);
         assert_eq!(ssh.connections[0].host, "Web One.example");
@@ -2110,7 +2660,12 @@ Match host nope
         export_connections_as(ExportFormat::OpenSsh, &openssh, &conns, &groups, None).unwrap();
         let imported = import_connections_from_path(&openssh).unwrap();
         assert_eq!(imported.connections.len(), 2);
-        assert!(fs::read_to_string(&openssh).unwrap().contains("ProxyJump").eq(&false));
+        assert!(
+            fs::read_to_string(&openssh)
+                .unwrap()
+                .contains("ProxyJump")
+                .eq(&false)
+        );
     }
 
     #[test]
@@ -2121,14 +2676,10 @@ Match host nope
         b.group = "prod".into();
         let path = dir.path().join("out.ini");
         fs::write(&path, "keep").unwrap();
-        assert!(export_connections_as(
-            ExportFormat::MobaXterm,
-            &path,
-            &[a, b.clone()],
-            &[],
-            None
-        )
-        .is_err());
+        assert!(
+            export_connections_as(ExportFormat::MobaXterm, &path, &[a, b.clone()], &[], None)
+                .is_err()
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
 
         let scoped = dir.path().join("scoped.ini");
@@ -2160,6 +2711,106 @@ Match host nope
         assert_eq!((all.connections, all.groups, all.jumps), (2, 1, 1));
         let prod = export_scope_stats(&[a, b], Some("prod"));
         assert_eq!(prod.connections, 2);
+    }
+
+    #[test]
+    fn import_sources_exclude_termius_and_include_csv() {
+        let kinds = ImportSourceKind::ALL;
+        assert_eq!(kinds.len(), 8);
+        assert!(kinds.contains(&ImportSourceKind::Csv));
+        assert!(!kinds.iter().any(|kind| kind.label() == "Termius"));
+    }
+
+    #[test]
+    fn csv_template_imports_and_resolves_jump_host() {
+        let import = parse_csv_import(&connections_csv_template()).unwrap();
+        assert_eq!(import.connections.len(), 5);
+        let cache = import
+            .connections
+            .iter()
+            .find(|conn| conn.name == "生产环境-缓存")
+            .unwrap();
+        let jump = import
+            .connections
+            .iter()
+            .find(|conn| conn.name == "旧跳板机")
+            .unwrap();
+        assert_eq!(cache.jump_mode, JumpHostMode::Custom);
+        assert_eq!(cache.jump_host_id, jump.id);
+        assert_eq!(import.groups.len(), 3);
+        for group in ["生产", "测试", "默认"] {
+            assert!(import.groups.iter().any(|item| item == group));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.csv");
+        fs::write(&path, connections_csv_template()).unwrap();
+        let imported = import_connections_from_path(&path).unwrap();
+        assert_eq!(imported.connections.len(), 5);
+        assert!(
+            imported
+                .connections
+                .iter()
+                .all(|conn| conn.password.is_empty())
+        );
+    }
+
+    #[test]
+    fn xlsx_shared_strings_import_round_trip() {
+        use std::io::{Cursor, Write};
+        let rows = parse_delimited_text(&connections_csv_template());
+        let mut shared = Vec::new();
+        let mut shared_xml = String::from("<sst>");
+        let mut sheet_xml = String::from("<worksheet><sheetData>");
+        for (row_index, row) in rows.iter().enumerate() {
+            sheet_xml.push_str(&format!("<row r=\"{}\">", row_index + 1));
+            for (col_index, cell) in row.iter().enumerate() {
+                let index = shared.len();
+                shared.push(cell.clone());
+                shared_xml.push_str(&format!(
+                    "<si><t>{}</t></si>",
+                    cell.replace('&', "&amp;").replace('<', "&lt;")
+                ));
+                let col = (b'A' + col_index as u8) as char;
+                sheet_xml.push_str(&format!(
+                    "<c r=\"{col}{}\" t=\"s\"><v>{index}</v></c>",
+                    row_index + 1
+                ));
+            }
+            sheet_xml.push_str("</row>");
+        }
+        shared_xml.push_str("</sst>");
+        sheet_xml.push_str("</sheetData></worksheet>");
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("xl/sharedStrings.xml", options).unwrap();
+            zip.write_all(shared_xml.as_bytes()).unwrap();
+            zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+            zip.write_all(sheet_xml.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        let import = parse_xlsx_import(buf.get_ref()).unwrap();
+        assert_eq!(import.connections.len(), 5);
+        assert_eq!(import.groups.len(), 3);
+        assert!(
+            import
+                .connections
+                .iter()
+                .any(|conn| conn.name == "生产环境-缓存" && conn.jump_mode == JumpHostMode::Custom)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.xlsx");
+        fs::write(&path, buf.get_ref()).unwrap();
+        assert_eq!(
+            import_connections_from_path(&path)
+                .unwrap()
+                .connections
+                .len(),
+            5
+        );
     }
 
     #[cfg(unix)]

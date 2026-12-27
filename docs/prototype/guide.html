@@ -987,7 +987,7 @@ const FEATURES = [
     {id:'s-fwd', name:'端口转发与反向 SOCKS5', desc:'支持本地转发、远程转发、反向 SOCKS5（服务器回环端口经隧道访问本机网络）；可设连接私有或分组共享、自动启动、端口冲突检测和浏览器直达。', nav:()=>{goTerm('c1'); setDrawer('forward');}, target:'#term-drawer-slot > aside', ready:true},
     {id:'s-reconn', name:'断线自动重连（指数退避）', desc:'全局开关与按连接覆盖；默认最多重试 5 次，等待 2/4/8/16/30 秒；倒计时可立即重试或取消；认证失败或指纹变化时停止重试。', nav:()=>{goTerm('c1'); termPush(0,'info','[模拟] 网络中断，60s 心跳超时 — 正在按策略自动重连（2s 后第 1 次重试，共 5 次）…');}, target:'[data-guide="term-pane-0"]'},
     {id:'s-quick', name:'快速连接 ⌘P（拼音 / 多条件搜索）', desc:'按名称、IP、用户、分组、拼音首字母或全拼搜索，空格分隔多条件；Enter 连接已有会话，Shift+Enter 新开标签，⌘Enter 在 SFTP 打开。', shortcut:'⌘P / Ctrl+P', nav:()=>openPalette(), target:'', ready:true},
-    {id:'s-transfer', name:'连接迁移（设置页 · 多平台导入 / 导出）', desc:'设置 › 连接迁移独立页：自动检测 Xshell / Termius / OpenSSH / FinalShell 本机数据，导入前逐条预览、逐行处理重复连接、自动备份并可撤销；支持导出 KunTerminal JSON、OpenSSH、Termius、Xshell 及 5 种实验格式，不含密码与口令。', nav:()=>{ switchSettings('migration'); S.migration.pane='import'; S.migration.preview=null; S.migration.result=false; S.migration.undone=false; }, target:'[data-guide="migration-panel"]', ready:true},
+    {id:'s-transfer', name:'连接迁移（设置页 · 多平台导入 / 导出）', desc:'设置 › 连接迁移独立页：自动检测 Xshell / OpenSSH / FinalShell 本机数据，支持 CSV / Excel 模板导入；导入前逐条预览、逐行处理重复连接、自动备份并可撤销；支持导出 KunTerminal JSON、OpenSSH、Termius、Xshell 及 5 种实验格式，不含密码与口令。', nav:()=>{ switchSettings('migration'); S.migration.pane='import'; S.migration.preview=null; S.migration.result=false; S.migration.undone=false; }, target:'[data-guide="migration-panel"]', ready:true},
     {id:'s-status', name:'底部状态栏（延迟 / 用户 / 目录 / 转发）', desc:'跟随当前分屏窗格，实时显示主机 IP、30s 测量的往返延迟、当前登录用户（root 标红）、工作目录和活跃转发规则数。', nav:()=>goTerm('c1'), target:'[data-guide="term-status"]', ready:true},
   ]},
   {g:'SFTP / FTP 文件管理', items:[
@@ -1954,16 +1954,34 @@ function skinSectionHtml(title, list, activeId, isActiveGroup, inactiveBadge, bo
 
 
 /* ---------------- 连接迁移（设置页） ---------------- */
+const MIGRATION_LOGOS = {
+  xshell: ['X', 'var(--blue-soft)', 'var(--blue-text)'],
+  openssh: ['SSH', 'var(--green-bg)', 'var(--green-t)'],
+  finalshell: ['F', 'var(--blue-soft)', 'var(--blue-text)'],
+  mobaxterm: ['M', 'var(--muted-soft)', 'var(--sub)'],
+  securecrt: ['S', 'var(--green-bg)', 'var(--green-t)'],
+  tabby: ['T', 'var(--amber-bg)', 'var(--amber-t)'],
+  windterm: ['W', 'var(--blue-soft)', 'var(--blue-text)'],
+  csv: ['CSV', 'var(--blue-soft)', 'var(--blue-text)'],
+};
 const MIGRATION_SOURCES = [
   {k:'xshell', name:'Xshell', hint:'.xsh 会话文件', n:7},
-  {k:'termius', name:'Termius', hint:'导出 JSON', n:4},
   {k:'openssh', name:'OpenSSH', hint:'~/.ssh/config', n:3},
   {k:'finalshell', name:'FinalShell', hint:'conn/*.json', n:2},
   {k:'mobaxterm', name:'MobaXterm', hint:'MobaXterm.ini', n:0},
   {k:'securecrt', name:'SecureCRT', hint:'Sessions 目录', n:0},
   {k:'tabby', name:'Tabby', hint:'config.yaml', n:0},
   {k:'windterm', name:'WindTerm', hint:'配置目录', n:0},
+  {k:'csv', name:'CSV / Excel', hint:'CSV / XLSX 表格', n:0, template:true},
 ];
+const MIGRATION_CSV_TEMPLATE = '\ufeff' + [
+  ['name','host','port','username','auth_type','private_key_path','group','jump_host'],
+  ['生产环境-Web-01','10.0.0.12','22','root','password','','生产',''],
+  ['生产环境-DB-01','10.0.0.21','22','ops','key','~/.ssh/id_ed25519','生产',''],
+  ['测试环境-网关','192.168.1.4','22','dev','key','~/.ssh/id_ed25519','测试',''],
+  ['旧跳板机','172.16.0.9','22','admin','password','','默认',''],
+  ['生产环境-缓存','10.0.0.31','22','ops','password','','生产','旧跳板机']
+].map(row => row.map(cell => '"' + String(cell).replace(/"/g, '""') + '"').join(',')).join('\r\n') + '\r\n';
 const MIGRATION_FORMATS = [
   ['KunTerminal JSON','完整','JSON 文件','完整保留连接、分组与跳板关系，可在另一台 KunTerminal 上重新导入。','','~/KunTerminal-connections.json'],
   ['OpenSSH config','标准','config 文件','生成单个 config 文件，含 Host / HostName / User / Port / ProxyJump；分组不写入，也不会改动 ~/.ssh/config。','无法写入：分组名、共享转发规则、默认跳板机设置；跳板关系转为 ProxyJump。','~/KunTerminal-openssh-config'],
@@ -1999,11 +2017,11 @@ function migrationImportHomeHtml(){
   const cards = MIGRATION_SOURCES.map(s=>{
     const ok = s.n > 0;
     return `<button class="card" data-act="mig-source" data-k="${s.k}" data-ok="${ok?1:0}" style="display:flex;align-items:center;gap:10px;width:232px;padding:10px;text-align:left;cursor:pointer;background:var(--surface);border:1px solid var(--line-soft)">
-      <span style="width:32px;height:32px;border-radius:8px;flex:none;display:flex;align-items:center;justify-content:center;background:${ok?'var(--blue-soft)':'var(--muted-soft)'};color:${ok?'var(--blue-text)':'var(--sub)'}">${icon('server')}</span>
+      <span style="width:32px;height:32px;border-radius:8px;flex:none;display:flex;align-items:center;justify-content:center;background:${MIGRATION_LOGOS[s.k][1]};color:${MIGRATION_LOGOS[s.k][2]};font-weight:700;font-size:${MIGRATION_LOGOS[s.k][0].length>1?'9px':'13px'}">${MIGRATION_LOGOS[s.k][0]}</span>
       <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:1px">
         <b style="font-size:13px;font-weight:600;color:var(--ink)">${s.name}</b>
         <span style="font-size:11px;color:var(--sub)">${s.hint}</span>
-        <span style="display:flex;align-items:center;gap:4px;font-size:11px;color:${ok?'var(--green-t)':'var(--sub)'}"><i style="width:5px;height:5px;border-radius:50%;background:${ok?'var(--green)':'var(--muted)'}"></i>${ok?`已检测到 ${s.n} 个连接`:'未检测到 · 手动选择'}</span>
+        <span style="display:flex;align-items:center;gap:4px;font-size:11px;color:${ok?'var(--green-t)':(s.template?'var(--blue-text)':'var(--sub)')}"><i style="width:5px;height:5px;border-radius:50%;background:${ok?'var(--green)':(s.template?'var(--blue)':'var(--muted)')}"></i>${ok?`已检测到 ${s.n} 个连接`:(s.template?'模板可下载 · 手动选择':'未检测到 · 手动选择')}</span>
       </span>${icon('chevron-right')}</button>`;
   }).join('');
   return `<div style="display:flex;flex-direction:column;gap:12px">
@@ -2017,6 +2035,11 @@ function migrationImportHomeHtml(){
       <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:1px"><b style="font-size:13px;font-weight:600;color:var(--ink)">从本地文件导入</b><span style="font-size:11px;color:var(--sub)">支持 KunTerminal JSON、OpenSSH config、Xshell .xsh 等，也可拖放文件</span></span>
       <span class="btn sm">选择文件…</span>
     </button>
+    <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface)">
+      <span style="width:32px;height:32px;border-radius:8px;flex:none;display:flex;align-items:center;justify-content:center;background:var(--blue-soft);color:var(--blue-text);font-weight:700">↓</span>
+      <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:1px"><b style="font-size:13px;font-weight:600;color:var(--ink)">CSV / Excel 导入模板</b><span style="font-size:11px;color:var(--sub)">首行表头，可直接用 Excel 填写；密码与私钥口令不要写入模板</span></span>
+      <button class="btn sm" data-act="mig-download-template">下载模板 (.csv)</button>
+    </div>
     <div style="font-size:11px;color:var(--sub)">当前已配置 ${S.connections.length} 个连接；导入的连接会进入连接列表，并标记为「最近导入」。</div>
   </div>`;
 }
@@ -2024,9 +2047,15 @@ function migrationImportHomeHtml(){
 function migrationPreviewHtml(){
   const m = S.migration;
   const isFile = m.preview === 'file';
-  const sourceName = isFile ? 'KunTerminal-connections.json' : 'Xshell';
+  const isCsv = m.preview === 'csv';
+  const sourceName = isFile ? 'KunTerminal-connections.json' : (isCsv ? 'CSV / Excel' : 'Xshell');
   const groupsLabel = sourceName;
-  const rows = isFile ? [
+  const rows = isCsv ? [
+    {name:'生产环境-Web-01', host:'10.0.0.12', user:'root', auth:'密码', group:'生产', kind:'new'},
+    {name:'生产环境-缓存', host:'10.0.0.31', user:'ops', auth:'密码', group:'生产', kind:'new'},
+    {name:'测试环境-网关', host:'192.168.1.4', user:'dev', auth:'密码', group:'测试', kind:'new'},
+    {name:'办公内网 Git', host:'10.0.0.12', user:'root', auth:'密码', group:'生产', kind:'dup', diff:'将更新：分组 研发 → 生产'},
+  ] : isFile ? [
     {name:'备份-生产跳板', host:'203.0.113.70', user:'ops', auth:'私钥', group:'生产', kind:'new'},
     {name:'备份-测试机', host:'203.0.113.71', user:'dev', auth:'密码', group:'测试', kind:'dup'},
     {name:'备份-内网 Git', host:'10.0.0.30', user:'git', auth:'私钥', group:'研发', kind:'new'},
@@ -2063,7 +2092,8 @@ function migrationPreviewHtml(){
     </div>`;
   }).join('');
   return `<div style="display:flex;flex-direction:column;gap:10px">
-    <div><button class="btn xs ghost" data-act="mig-cancel">‹ 连接迁移</button><div style="font-size:16px;font-weight:700;color:var(--ink-strong);margin-top:2px">从 ${esc(sourceName)} 导入</div><div style="font-size:12px;color:var(--sub);margin-top:2px">${esc(sourceName)} · ${rows.filter(r=>r.kind!=='invalid').length} 个连接 · ${isFile?'手动选择':'已自动检测'} · ${isFile?'~/Downloads/KunTerminal-connections.json':'~/Documents/NetSarang/Xshell/Sessions'}</div></div>
+    <div><button class="btn xs ghost" data-act="mig-cancel">‹ 连接迁移</button><div style="font-size:16px;font-weight:700;color:var(--ink-strong);margin-top:2px">从 ${esc(sourceName)} 导入</div><div style="font-size:12px;color:var(--sub);margin-top:2px">${esc(sourceName)} · ${rows.filter(r=>r.kind!=='invalid').length} 个连接 · ${(isFile||isCsv)?'手动选择':'已自动检测'} · ${isFile?'~/Downloads/KunTerminal-connections.json':(isCsv?'~/Downloads/KunTerminal-connections-template.csv':'~/Documents/NetSarang/Xshell/Sessions')}</div></div>
+    ${isCsv?`<div style="display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line-soft);border-radius:8px;background:var(--s-strong)"><span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><b style="font-size:12px">先下载导入模板</b><span style="font-size:11px;color:var(--sub)">首行表头：name, host, port, username, auth_type, private_key_path, group, jump_host；支持 .csv / .xlsx，密码与私钥口令不要写入。</span></span><button class="btn sm" data-act="mig-download-template">下载导入模板 (.csv)</button></div>`:''}
     <div><div style="font-size:11px;font-weight:600;color:var(--sub);margin-bottom:4px">分组方式</div><div class="pill-opts">${groupBtns}</div></div>
     <button data-act="mig-backup" style="display:flex;align-items:center;gap:6px;border:0;background:none;padding:0;font-size:11.5px;color:var(--sub);cursor:pointer;text-align:left"><span style="font-size:13px;color:var(--blue-text)">${m.backup?'☑':'☐'}</span>导入前自动备份当前连接 <span style="color:var(--muted)">备份至应用数据目录 backups/，可在结果页撤销</span></button>
     ${groupHint}
@@ -4057,9 +4087,10 @@ const Actions = {
   'mig-pane': (d) => { S.migration.pane = d.v; },
   'mig-rescan': () => { toast('已重新检测本机客户端'); },
   'mig-source': (d) => {
-    if (d.ok === '1') { S.migration.preview = d.k; S.migration.result = false; S.migration.undone = false; }
+    if (d.ok === '1' || d.k === 'csv') { S.migration.preview = d.k; S.migration.result = false; S.migration.undone = false; }
     else { toast('未检测到本地数据，请点击「从本地文件导入」手动指定'); }
   },
+  'mig-download-template': () => { downloadText('KunTerminal-connections-template.csv', MIGRATION_CSV_TEMPLATE, 'text/csv;charset=utf-8'); toast('已下载 CSV 导入模板'); },
   'mig-file': () => { S.migration.preview = 'file'; S.migration.result = false; S.migration.undone = false; },
   'mig-cancel': () => { S.migration.preview = null; },
   'mig-group': (d) => { S.migration.groupMode = d.v; },

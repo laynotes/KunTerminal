@@ -16,7 +16,7 @@ English · [简体中文](../06-roadmap.md)
 - [x] Named workspace snapshots: save the active tab's split layout, ratios, and pane titles; keep multiple snapshots, restore as a new tab, and delete; keep automatic `layout.json` restore and fall back to a local terminal with a notice when a connection config is missing.
 - [x] Pane zoom: zoom the current pane via shortcut or menu, and restore the original split ratios and focus on repeat.
 - [x] Cross-window pane moves: move a pane to a new window or into another window's split via menu, keeping its session and scroll position.
-- [x] Connection migration: new Settings › Connection migration page with Import / Export tabs, local source auto-detection, import preview with per-row duplicate handling, pre-import backup/undo, and exports for KunTerminal JSON / OpenSSH / Termius / Xshell plus 5 experimental formats; passwords and key passphrases are never exported or imported.
+- [x] Connection migration: new Settings › Connection migration page with Import / Export tabs, local source auto-detection, CSV / Excel template import, import preview with per-row duplicate handling, pre-import backup/undo, and exports for KunTerminal JSON / OpenSSH / Termius / Xshell plus 5 experimental formats; passwords and key passphrases are never exported or imported.
 - [x] Shell integration enhancements: echo-only sessions reconstruct multi-line continuation commands and handle in-line cursor editing (backspace, left/right movement, insert/delete, line erase); Cmd/Ctrl-click a `path:line[:column]` or recognized path in an SSH terminal to open and locate it in Cloud IDE (relative paths resolve via OSC 7 cwd and remote home).
 
 ## Planned

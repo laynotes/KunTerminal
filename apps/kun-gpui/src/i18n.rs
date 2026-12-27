@@ -223,7 +223,7 @@ pub fn tr(label: &str) -> &str {
         "关闭窗格" => "Close pane",
         "基础设置" => "General",
         "终端设置" => "Terminal",
-        "AI 设置" => "AI",
+        "AI 设置" => "AI Settings",
         "检测 CLI" => "Detect CLI",
         "重新检测" => "Rescan",
         "快速预设" => "Quick presets",

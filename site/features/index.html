@@ -104,7 +104,7 @@
       </div>
     </div>
     <div class="feat-panel">
-      <div class="mock-kv"><span data-i18n="fm.p1_k"></span><code class="mono">Xshell · Termius · OpenSSH · FinalShell</code></div>
+      <div class="mock-kv"><span data-i18n="fm.p1_k"></span><code class="mono">Xshell · OpenSSH · FinalShell · CSV / Excel</code></div>
       <div class="mock-kv"><span data-i18n="fm.p2_k"></span><code class="mono">Skip / Overwrite / Copy</code></div>
       <div class="mock-kv"><span data-i18n="fm.p3_k"></span><code class="mono">9 formats · experimental</code></div>
       <div class="mock-kv"><span data-i18n="fm.p4_k"></span><code class="mono">backup → undo</code></div>
@@ -264,9 +264,9 @@ window.PAGE_I18N = {
     'f2.l4': '终端内 ⌘/Ctrl 点击文件路径可直接跳 Cloud IDE 定位行列；连接导入导出见「连接迁移」模块。',
     'f2.cta': '在导览中演练 SSH 剧本 →', 'f2.cta2': '查看端口转发 →',
     'f2.p1_k': '跳板链', 'f2.p2_k': '转发类型', 'f2.p3_k': '自动重连退避', 'f2.p4_k': '指纹校验', 'f2.p5_k': '切换用户',
-    'fm.tag': '连接迁移', 'fm.title': '从 Xshell / Termius / OpenSSH 一键迁入或导出',
-    'fm.lead': '设置 › 连接迁移独立页：自动检测常见 SSH 客户端，导入前预览与逐行去重，并可将连接导出为多种客户端格式。',
-    'fm.l1': '自动检测 Xshell、Termius、OpenSSH、FinalShell 本机数据；MobaXterm、SecureCRT、Tabby、WindTerm 支持手动选择文件或目录。',
+    'fm.tag': '连接迁移', 'fm.title': '从 Xshell / OpenSSH / FinalShell 迁入，或使用 CSV / Excel 模板',
+    'fm.lead': '设置 › 连接迁移独立页：自动检测常见 SSH 客户端，也支持 CSV / Excel 模板导入；导入前预览与逐行去重，并可将连接导出为多种客户端格式。',
+    'fm.l1': '自动检测 Xshell、OpenSSH、FinalShell 本机数据；支持 CSV / Excel 表格导入并可直接下载模板，MobaXterm、SecureCRT、Tabby、WindTerm 可手动选择文件或目录。',
     'fm.l2': '导入前逐条预览：逐行选择「跳过 / 覆盖 / 副本」，提示无效项原因与缺失跳板机；导入前自动备份，结果页可一键撤销。',
     'fm.l3': '支持导出 KunTerminal JSON、OpenSSH config、Termius JSON、Xshell .xsh，以及 FinalShell / MobaXterm / SecureCRT / Tabby / WindTerm（实验格式）。',
     'fm.l4': '可按分组范围导出，并在导出前提示无法写入的字段；第三方导出只建新文件/目录，不修改其他客户端原有配置。',
@@ -336,9 +336,9 @@ window.PAGE_I18N = {
     'f2.l4': 'Ctrl/Cmd-click file paths in the terminal to open them in Cloud IDE; see the Connection Migration module for import/export.',
     'f2.cta': 'Play SSH Scenario →', 'f2.cta2': 'Explore Port Forwarding →',
     'f2.p1_k': 'Jump Chains', 'f2.p2_k': 'Forward Modes', 'f2.p3_k': 'Reconnect Backoff', 'f2.p4_k': 'Host Trust', 'f2.p5_k': 'User Switch',
-    'fm.tag': 'Connection Migration', 'fm.title': 'Import from Xshell / Termius / OpenSSH or export to other clients',
-    'fm.lead': 'A dedicated Settings › Connection migration page that detects common SSH clients, previews imports row by row, and exports to many client formats.',
-    'fm.l1': 'Auto-detects local Xshell, Termius, OpenSSH, and FinalShell data; MobaXterm, SecureCRT, Tabby, and WindTerm can be picked manually.',
+    'fm.tag': 'Connection Migration', 'fm.title': 'Import from Xshell / OpenSSH / FinalShell or use a CSV / Excel template',
+    'fm.lead': 'A dedicated Settings › Connection migration page that detects common SSH clients or imports CSV / Excel templates, previews imports row by row, and exports to many client formats.',
+    'fm.l1': 'Auto-detects local Xshell, OpenSSH, and FinalShell data; imports CSV / Excel spreadsheets with a downloadable template, and lets MobaXterm, SecureCRT, Tabby, and WindTerm be picked manually.',
     'fm.l2': 'Preview before import: choose Skip / Overwrite / Copy per duplicate row, see invalid reasons and missing jump hosts, with automatic pre-import backup and undo.',
     'fm.l3': 'Export KunTerminal JSON, OpenSSH config, Termius JSON, Xshell .xsh, plus FinalShell / MobaXterm / SecureCRT / Tabby / WindTerm (experimental).',
     'fm.l4': 'Export by group scope with a warning for fields that cannot be written; third-party exports only create new files/folders and never edit other apps configs.',
