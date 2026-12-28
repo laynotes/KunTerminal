@@ -1,22 +1,11 @@
-### Connection migration center and CSV / Excel import
+### AI panel opening and live permission enforcement
 
-- New Settings › Connection migration page detects local Xshell, OpenSSH, FinalShell, MobaXterm, SecureCRT, Tabby, and WindTerm sessions; preview rows, pick connections, skip / overwrite / copy duplicates, and keep, merge, or clear groups.
-- Added CSV / Excel (`.csv` / `.xlsx`) import with a downloadable template; a `jump_host` column links jump hosts by name. Imports and exports never include passwords or key passphrases, and everything runs locally.
-- Export to KunTerminal JSON, OpenSSH config, Termius JSON, Xshell, FinalShell, MobaXterm, SecureCRT, Tabby, and WindTerm; choose a group scope and view connection / group / jump counts and format capability notes; scoped exports include out-of-scope jump hosts so jump links are preserved.
-- Automatic pre-import backup with one-click undo; undo restores only connections and groups without touching other settings. New "Recently imported" and "Needs credentials" filters help locate new connections, and the credentials badge clears once credentials are supplied.
+- Opening the AI panel now scrolls to the latest message and restores auto-follow, so refocusing never lands on an older part of the conversation.
+- The permission capsule, privilege escalation, and production guard below the composer reflect the policy actually enforced by the active run. Changing settings mid-task syncs the live execution policy; switching to read-only Q&A or disabling privilege escalation withdraws stale approval cards and clears queued tools and temporary grants.
+- Recovery after an ordinary script failure or timeout, replanning, or steering keeps the permission mode you selected and only clears temporary task grants, instead of silently downgrading to Strict or Read-only.
 
-### Cloud IDE terminal path links and themed details
+### AI tool validation and failure classification
 
-- Improved Ctrl/Cmd-click path handling in SSH terminals: relative and `~` paths are probed and shallow-searched on the remote even when the shell does not report cwd; missing files and permission errors are distinguished, and permission errors offer to switch file identity and retry.
-- Path expansion uses the terminal session user's home directory; file identity is inferred from the actual terminal user, and the original file opens automatically after a successful identity switch.
-- Warning / success prompts and other components now follow the active skin palette, so toasts match the theme.
-
-### Connection migration and IDE fixes
-
-- Fixed duplicate connections when multiple hosts share the same OpenSSH `ProxyJump` host.
-- Fixed scoped exports dropping jump hosts outside the selected group.
-- Fixed a stale pending terminal path opening after a later identity switch when the retry prompt was cancelled.
-- Fixed "Needs credentials" badges staying on overwritten connections after credentials were supplied.
-- Moved source detection to the background so opening the settings page does not stall; template downloads no longer overwrite an existing template.
-- Bash / Zsh shell integration setup now erases the echoed setup line so it leaves no scrollback; the confirmation dialog copy is simpler.
-- Aligned connection and migration menu icons and labels and polished IDE file tree rows; menus now close reliably on action, Escape, and main-tab switches.
+- Distinguishes preflight rejections from remote execution failures: validation, approval-binding, and unavailable channel or identity errors that never dispatched a command no longer trigger change review, and read-only failures are not treated as uncertain writes.
+- Validates `switch_action_id` against the host's available privilege actions; missing, stale, or invented IDs are reported back to the model without pausing the task. Execution tools are refused in read-only Q&A or when privilege escalation is disabled, and tool definitions state the restriction.
+- Tells the model the current SSH login user and available `switch_user` actions to avoid unnecessary identity switches when already logged in as root; updated replanning copy, guides, and regression tests.
