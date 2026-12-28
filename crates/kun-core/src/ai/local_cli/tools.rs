@@ -103,42 +103,10 @@ pub(super) async fn isolate_codex(cli: &mut LocalCli) -> Result<(), CoreError> {
     Ok(())
 }
 
-const KNOWN_CLI_TOOLS: &[&str] = &[
-    "exec_command",
-    "read_file",
-    "write_file",
-    "list_files",
-    "check_server",
-    "propose_memory",
-];
 const MAX_CANDIDATE_JSON_STARTS: usize = 64;
 const MAX_RETRY_EXCERPT_BYTES: usize = 4096;
 
-fn is_known_tool_object(value: &Value) -> bool {
-    value
-        .get("tool")
-        .and_then(Value::as_str)
-        .is_some_and(|name| KNOWN_CLI_TOOLS.contains(&name))
-}
-
-fn looks_like_tool_proposal(value: &Value) -> bool {
-    let Some(obj) = value.as_object() else {
-        return false;
-    };
-    if let Some(single) = obj.get("tool_call")
-        && is_known_tool_object(single)
-    {
-        return true;
-    }
-    if let Some(Value::Array(calls)) = obj.get("tool_calls")
-        && !calls.is_empty()
-        && calls.len() <= 8
-        && calls.iter().all(is_known_tool_object)
-    {
-        return true;
-    }
-    false
-}
+use crate::ai::text_tools::looks_like_tool_proposal;
 
 /// Detect a local CLI reply that attempted a desktop `tool_call` but violated
 /// the strict standalone-JSON contract (for example by prepending prose,

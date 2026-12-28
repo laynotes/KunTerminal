@@ -34,6 +34,7 @@ pub(super) async fn read<B: Body<Data = Bytes> + Unpin>(
     response: Response<B>,
     api: &AiApiProvider,
     sink: Option<&Sender<StreamEvent>>,
+    enable_tools: bool,
 ) -> Result<Reply, CoreError>
 where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -58,7 +59,10 @@ where
     let mut json = None;
     let mut buf = Vec::new();
     let mut received = 0usize;
-    let mut reply = Accumulator::default();
+    let mut reply = Accumulator {
+        enable_tools,
+        ..Default::default()
+    };
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|_| ai_error(INTERRUPTED))?;
         let Ok(chunk) = frame.into_data() else {
@@ -132,6 +136,7 @@ struct Accumulator {
     payload_bytes: usize,
     finished: bool,
     tool_finished: bool,
+    enable_tools: bool,
 }
 
 impl Accumulator {
@@ -341,8 +346,11 @@ impl Accumulator {
         if self.text.trim().is_empty() && self.tools.is_empty() {
             return Err(ai_error("AI 服务未返回消息。"));
         }
-        // API content is display text even if it contains a perfect example
-        // of a proposed tool call. Only the protocol fields authorize a proposal.
+        // Native protocol tool_calls always take precedence. When a turn offered
+        // desktop tools but returned none, some gateways/models serialize their
+        // tool envelope into content (with leaked special tokens); recover only a
+        // whole-message envelope, never an example embedded in prose.
+        let allow_text_tools = self.enable_tools && self.tools.is_empty();
         let mut reply = Reply {
             text: redact(&self.text),
             usage: self.usage,
@@ -356,6 +364,12 @@ impl Accumulator {
             let request = super::ToolRequest::from_arguments(parts.name.trim(), &args, parts.id)
                 .ok_or_else(|| ai_error(INCOMPLETE))?;
             reply.tool_calls.push(request);
+        }
+        if allow_text_tools
+            && let Some(recovered) = super::text_tools::recover_text_tools(&self.text)
+        {
+            reply.text = redact(&recovered.text);
+            reply.tool_calls = recovered.tool_calls;
         }
         Ok(reply)
     }

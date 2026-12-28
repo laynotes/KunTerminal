@@ -11,6 +11,7 @@ pub use progress::{AiCommandProgress, AiCommandStage};
 pub use tools::{AiSshSession, start_execute_tool_with_progress, start_execute_tool_with_session};
 mod response;
 pub mod tools;
+mod text_tools;
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -206,7 +207,7 @@ pub enum StreamEvent {
     Error(String),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ChatRequest {
     pub history: Vec<Message>,
     pub prompt: String,
@@ -622,6 +623,11 @@ async fn call_api(
     let has_ssh = request.has_ssh_connection;
     let mut payload = serde_json::Map::new();
     payload.insert("model".into(), json!(provider.openai_model.trim()));
+    let request_for_retry = if request.enable_tools {
+        Some(request.clone())
+    } else {
+        None
+    };
     payload.insert("messages".into(), json!(model_messages(request, true)));
     if sink.is_some() {
         payload.insert("stream".into(), json!(true));
@@ -639,16 +645,48 @@ async fn call_api(
         };
         payload.insert("reasoning_effort".into(), json!(api_effort));
     }
-    let body = Value::Object(payload).to_string();
-    let mut http_req = Request::post(uri)
-        .body(Full::new(Bytes::from(body)))
-        .map_err(|_| ai_error("无法创建 AI 请求。"))?;
-    *http_req.headers_mut() = headers;
-    let response = client
-        .request(http_req)
-        .await
-        .map_err(|err| ai_error(format!("连接 AI 服务失败：{err}")))?;
-    response::read(response, api, sink).await
+    async fn send_once(
+        client: &Client<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, Full<Bytes>>,
+        uri: Uri,
+        headers: HeaderMap,
+        payload: &serde_json::Map<String, Value>,
+        api: &AiApiProvider,
+        sink: Option<&async_channel::Sender<StreamEvent>>,
+        enable_tools: bool,
+    ) -> Result<Reply, CoreError> {
+        let body = Value::Object(payload.clone()).to_string();
+        let mut http_req = Request::post(uri)
+            .body(Full::new(Bytes::from(body)))
+            .map_err(|_| ai_error("无法创建 AI 请求。"))?;
+        *http_req.headers_mut() = headers;
+        let response = client
+            .request(http_req)
+            .await
+            .map_err(|err| ai_error(format!("连接 AI 服务失败：{err}")))?;
+        response::read(response, api, sink, enable_tools).await
+    }
+    let first = send_once(&client, uri.clone(), headers.clone(), &payload, api, sink, enable_tools).await?;
+    if !enable_tools
+        || !first.tool_calls.is_empty()
+        || !text_tools::needs_api_format_retry(&first.text)
+    {
+        return Ok(first);
+    }
+    // Gateways or models that put tool-call JSON (possibly with leaked special
+    // tokens) into content fail native tool calling. Offer one correction pass
+    // without streaming partial text over the conversation buffer.
+    let Some(mut retry_request) = request_for_retry else {
+        return Ok(first);
+    };
+    retry_request.instructions.push_str(
+        " Format correction: your previous response wrote a desktop tool call in message content (as JSON text, with special tokens, or mixed with prose), so KunTerminal did not execute anything. Request actions ONLY through the native tools/function_calls mechanism; never write tool_call JSON or special tokens in message content. Emit the single next tool request now via tools, or give a plain-language answer without any JSON envelope.",
+    );
+    let mut retry_payload = payload.clone();
+    retry_payload.insert("messages".into(), json!(model_messages(retry_request, true)));
+    match send_once(&client, uri, headers, &retry_payload, api, None, enable_tools).await {
+        Ok(reply) if !reply.tool_calls.is_empty() || !reply.text.trim().is_empty() => Ok(reply),
+        _ => Ok(first),
+    }
 }
 
 fn parse_token_usage(parsed: &Value) -> Option<TokenUsage> {
@@ -771,7 +809,7 @@ pub fn start_provider_models(
     Ok(crate::ssh::ssh_runtime()?.spawn(fetch_provider_models(provider)))
 }
 
-fn parse_cli_tool(value: &Value) -> Option<ToolRequest> {
+pub(crate) fn parse_cli_tool(value: &Value) -> Option<ToolRequest> {
     // Keep the same validation and backup semantics as native calls.
     let name = value.get("tool")?.as_str()?;
     ToolRequest::from_arguments(name, value, None)
@@ -1196,6 +1234,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn api_retries_once_when_model_emits_prose_wrapped_tool_json() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = AiApiProvider {
+            id: "text-tool-gateway".into(),
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            api_key: "test-key".into(),
+            timeout_seconds: 5,
+            ..Default::default()
+        };
+        let first_body = json!({"choices":[{"message":{"content":"我先看一下：{\"reply\":\"核对\",\"tool_call\":{\"tool\":\"exec_command\",\"command\":\"whoami\"}}"}}]}).to_string();
+        let second_body = json!({"choices":[{"message":{
+            "content": null,
+            "tool_calls":[{"id":"call_1","type":"function","function":{"name":"exec_command","arguments":"{\"command\":\"whoami\"}"}}]
+        },"finish_reason":"tool_calls"}]}).to_string();
+        let bodies = [first_body, second_body];
+        let server = tokio::spawn(async move {
+            for (round, reply_body) in bodies.into_iter().enumerate() {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                let mut length = 0usize;
+                for line in headers.lines() {
+                    if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = size.trim().parse().unwrap();
+                    }
+                }
+                let mut payload = vec![0; length];
+                reader.read_exact(&mut payload).await.unwrap();
+                let sent: Value = serde_json::from_slice(&payload).unwrap();
+                let prompt_text = sent["messages"].to_string();
+                if round == 0 {
+                    assert!(!prompt_text.contains("Format correction:"));
+                    assert!(sent.get("tools").is_some());
+                } else {
+                    assert!(prompt_text.contains("Format correction:"));
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+                    reply_body.len()
+                );
+                reader.get_mut().write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let settings = AIProviderSettings {
+            mode: "openai".into(),
+            openai_model: "demo".into(),
+            active_provider_id: provider.id.clone(),
+            providers: vec![provider],
+            ..Default::default()
+        };
+        let reply = chat(settings, ChatRequest {
+            prompt: "查看当前用户".into(),
+            enable_tools: true,
+            ..Default::default()
+        }).await.unwrap();
+        assert_eq!(reply.tool_calls.len(), 1);
+        assert_eq!(reply.tool_calls[0].call.summary(), "whoami");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn extracts_token_usage_from_non_stream_reply() {
         let parsed = json!({
             "choices": [{"message": {"content": "ok"}}],
@@ -1206,7 +1310,7 @@ mod tests {
             }
         });
         let response = hyper::Response::new(Full::new(Bytes::from(parsed.to_string())));
-        let reply = response::read(response, &AiApiProvider::default(), None)
+        let reply = response::read(response, &AiApiProvider::default(), None, false)
             .await
             .unwrap();
         assert_eq!(

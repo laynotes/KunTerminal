@@ -46,7 +46,7 @@ async fn accepts_expensive_sse_envelopes_but_stops_at_done() {
     let mid = bytes.iter().position(|b| *b >= 128).unwrap() + 1;
     chunks.extend([Ok(bytes.slice(..mid)), Ok(bytes.slice(mid..)), dropped()]);
     let (tx, rx) = async_channel::unbounded();
-    let reply = read(response(chunks), &AiApiProvider::default(), Some(&tx))
+    let reply = read(response(chunks), &AiApiProvider::default(), Some(&tx), false)
         .await
         .unwrap();
     assert_eq!(reply.text, "你".repeat(550));
@@ -67,7 +67,7 @@ async fn reads_json_without_a_content_type_beyond_the_old_fallback_cutoff() {
         Ok(bytes.slice(8..)),
     ]);
     let (tx, _) = async_channel::unbounded();
-    let reply = read(body, &AiApiProvider::default(), Some(&tx))
+    let reply = read(body, &AiApiProvider::default(), Some(&tx), false)
         .await
         .unwrap();
     assert_eq!(reply.text, text);
@@ -81,25 +81,25 @@ async fn content_tool_and_wire_limits_have_distinct_errors() {
     let b = delta(
         json!({"tool_calls":[{"index":0,"function":{"name":"exec_command","arguments":"{}"}}]}),
     );
-    let err = read(response(vec![Ok(a.into()), Ok(b.into())]), &api, None)
+    let err = read(response(vec![Ok(a.into()), Ok(b.into())]), &api, None, false)
         .await
         .unwrap_err();
     assert!(err.to_string().ends_with(CONTENT_TOO_LARGE));
     let plain = json!({"choices":[{"message":{"content":format!("{content}x")}}]});
-    let err = read(response(vec![Ok(plain.to_string().into())]), &api, None)
+    let err = read(response(vec![Ok(plain.to_string().into())]), &api, None, false)
         .await
         .unwrap_err();
     assert!(err.to_string().ends_with(CONTENT_TOO_LARGE));
     let too_big = Bytes::from(format!("{{{}", " ".repeat(JSON_LIMIT)));
-    let err = read(response(vec![Ok(too_big)]), &api, None)
+    let err = read(response(vec![Ok(too_big)]), &api, None, false)
         .await
         .unwrap_err();
     assert!(err.to_string().ends_with(JSON_TOO_LARGE));
     let heartbeat = Bytes::from(format!(":{}\n", " ".repeat(1024 * 1024)));
-    let err = read(
-        response((0..32).map(|_| Ok(heartbeat.clone())).collect()),
+    let err = read(response((0..32).map(|_| Ok(heartbeat.clone())).collect()),
         &api,
         None,
+        false,
     )
     .await
     .unwrap_err();
@@ -121,6 +121,7 @@ async fn length_stop_preserves_redacted_text_but_returns_no_tool() {
             response(vec![Ok(body.into())]),
             &AiApiProvider::default(),
             Some(&tx),
+            false,
         )
         .await
         .unwrap_err();
@@ -173,12 +174,12 @@ async fn interruptions_and_partial_tools_are_never_executed() {
             INCOMPLETE,
         ),
     ] {
-        let error = read(body, &api, None).await.unwrap_err().to_string();
+        let error = read(body, &api, None, false).await.unwrap_err().to_string();
         assert!(error.ends_with(why), "{error}");
         assert!(!error.contains("untrusted"));
     }
     let done = response(vec![Ok(format!("{tool}data: [DONE]").into())]);
-    let reply = read(done, &api, None).await.unwrap();
+    let reply = read(done, &api, None, false).await.unwrap();
     assert_eq!(reply.tool_calls.len(), 1);
 }
 
@@ -196,17 +197,22 @@ async fn failed_http_status_remains_visible_even_if_the_error_body_is_unreadable
             .into())]),
     ] {
         *reply.status_mut() = hyper::StatusCode::TOO_MANY_REQUESTS;
-        let error = read(reply, &api, None).await.unwrap_err().to_string();
+        let error = read(reply, &api, None, false).await.unwrap_err().to_string();
         assert!(error.contains("HTTP 429"));
         assert!(!error.contains("sensitive") && !error.contains("untrusted"));
     }
 }
 
 async fn decode(body: String) -> Result<Reply, CoreError> {
+    decode_with_tools(body, false).await
+}
+
+async fn decode_with_tools(body: String, enable_tools: bool) -> Result<Reply, CoreError> {
     read(
         response(vec![Ok(body.into())]),
         &AiApiProvider::default(),
         None,
+        enable_tools,
     )
     .await
 }
@@ -266,6 +272,71 @@ async fn json_in_api_content_is_always_display_text_even_next_to_native_calls() 
     assert!(answer.text.contains(&example) && !answer.text.contains("secret"));
     assert!(answer.commands.is_empty());
     assert_eq!(answer.tool_calls.len(), 1);
+}
+
+#[tokio::test]
+async fn recovers_standalone_and_special_token_polluted_tool_envelopes_when_tools_enabled() {
+    // Exact pattern from hy4.1-flash via a gateway leaking chat-template tokens.
+    let envelope = r#"{"reply":"先核对配置再修改","tool_call":{"tool":"exec_command","command":"Get-Content -Raw 'C:\\Users\\layco\\.claude\\settings.json'","reason":"读取配置"},"remaining_steps":["写入配置","验证生效"]}"#;
+    // Drop the final two braces and append leaked chat-template tokens.
+    let truncated = format!(
+        "{}{}",
+        &envelope[..envelope.len() - 2],
+        "</arg_value:6124c78e></tool_call:6124c78e>tool_calls:6124c78e>"
+    );
+
+    for text in [envelope.to_owned(), truncated, format!("<tool_call>\n{envelope}\n</tool_call>")] {
+        let non_stream = json!({"choices":[{"message":{"content":text}}]}).to_string();
+        let answer = decode_with_tools(non_stream, true).await.unwrap();
+        assert_eq!(answer.text, "先核对配置再修改");
+        assert_eq!(answer.tool_calls.len(), 1);
+        assert!(answer.tool_calls[0].native.is_none());
+        assert_eq!(answer.tool_calls[0].remaining_steps, ["写入配置", "验证生效"]);
+        assert!(
+            matches!(&answer.tool_calls[0].call, crate::ai::AiToolCall::ExecCommand { command, .. } if command == r#"Get-Content -Raw 'C:\Users\layco\.claude\settings.json'"#)
+        );
+
+        let mid = text.len() / 2;
+        let stream = format!(
+            "{}{}data: [DONE]\n\n",
+            delta(json!({"content": &text[..mid]})),
+            delta(json!({"content": &text[mid..], "finish_reason": "stop"})),
+        );
+        let streamed = decode_with_tools(stream, true).await.unwrap();
+        assert_eq!(streamed.text, "先核对配置再修改");
+        assert_eq!(streamed.tool_calls.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn never_recovers_prose_examples_or_overrides_native_calls() {
+    let envelope = r#"{"reply":"x","tool_call":{"tool":"exec_command","command":"pwd"}}"#;
+    for text in [
+        format!("示例写法是 {envelope}"),
+        format!("{envelope}\n补充说明"),
+    ] {
+        let body = json!({"choices":[{"message":{"content":text}}]}).to_string();
+        let answer = decode_with_tools(body, true).await.unwrap();
+        assert!(answer.tool_calls.is_empty(), "{text}");
+        assert!(answer.text.contains(envelope));
+    }
+
+    // Fenced standalone envelope is accepted, prose + envelope is not.
+    let fenced = format!("```json\n{envelope}\n```");
+    let body = json!({"choices":[{"message":{"content":fenced}}]}).to_string();
+    assert_eq!(decode_with_tools(body, true).await.unwrap().tool_calls.len(), 1);
+
+    // Native protocol tool_calls always win and content stays display-only.
+    let both = json!({
+        "content": envelope,
+        "tool_calls":[{"id":"native-1","function":{"name":"exec_command","arguments":r#"{"command":"whoami"}"#}}]
+    });
+    let answer = decode_with_tools(format!("{}data: [DONE]\n", delta(both)), true)
+        .await
+        .unwrap();
+    assert_eq!(answer.text, envelope);
+    assert_eq!(answer.tool_calls.len(), 1);
+    assert!(answer.tool_calls[0].native.is_some());
 }
 
 #[tokio::test]
