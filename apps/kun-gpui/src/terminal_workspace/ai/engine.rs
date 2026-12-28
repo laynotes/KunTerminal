@@ -32,6 +32,11 @@ use crate::app::ai_settings::AiProviders;
 use crate::app::ai_settings::context_settings;
 use crate::i18n::tr;
 
+fn has_unavailable_switch(available: &[SwitchActionInfo], call: &AiToolCall) -> bool {
+    call.switch_action_id()
+        .is_some_and(|id| !available.iter().any(|s| s.id == id))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Approval {
     Automatic,
@@ -575,6 +580,7 @@ impl AiPanel {
             return;
         };
         let channel = turn.channel;
+        let login = turn.workflow.login.clone();
         let Some(exec) = self.copilot.execution(&scope, turn_id) else {
             return;
         };
@@ -612,17 +618,33 @@ impl AiPanel {
             } else if !background {
                 instructions.push_str("Only request commands for the current terminal. Each command runs in a separate child shell. Directory and environment changes do not persist across commands. Use single-line commands for cmd.exe. No background file access or saved privilege switches are available. ");
             }
-            if background && policy.allow_privilege && !switches.is_empty() {
-                instructions.push_str("Available desktop-isolated switch_user actions (passwords are held securely by the desktop, never ask user for passwords): ");
-                for sw in &switches {
+            if background {
+                if !login.is_empty() {
                     instructions.push_str(&format!(
-                        "[id={}, name={}, target={}, via={}, default={}] ",
-                        sw.id, sw.name, sw.target_user, sw.strategy_display, sw.is_default
+                        "Background SSH commands on this host run by default as user `{login}`. "
                     ));
                 }
-                instructions.push_str(
-                    "If a command fails with Permission denied or requires root/privileged access, pass the matching `switch_action_id` in `exec_command`. ",
-                );
+                if login == "root" {
+                    instructions.push_str(
+                        "The default login user is already root; never pass switch_action_id unless switching to a specific non-root user is explicitly required. ",
+                    );
+                }
+                if policy.allow_privilege && !switches.is_empty() {
+                    instructions.push_str("Available desktop-isolated switch_user actions (passwords are held securely by the desktop, never ask user for passwords): ");
+                    for sw in &switches {
+                        instructions.push_str(&format!(
+                            "[id={}, name={}, target={}, via={}, default={}] ",
+                            sw.id, sw.name, sw.target_user, sw.strategy_display, sw.is_default
+                        ));
+                    }
+                    instructions.push_str(
+                        "Only pass `switch_action_id` from this list when a different execution identity is actually required (for example after Permission denied). ",
+                    );
+                } else {
+                    instructions.push_str(
+                        "No saved switch_user action is available for this host; omit switch_action_id. ",
+                    );
+                }
             }
             if production {
                 instructions.push_str(
@@ -854,13 +876,16 @@ impl AiPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_active = self.copilot.execution(scope, turn_id).is_some();
-        if !is_active {
+        let Some(exec) = self.copilot.execution_mut(scope, turn_id) else {
+            return;
+        };
+        exec.llm_abort = None;
+        // The user may have switched to Q&A while the model was streaming.
+        if agent_enabled && exec.policy.mode == AiPolicyMode::ReadOnly && !tool_calls.is_empty() {
+            self.run_next_queued_tool(scope.to_owned(), turn_id, window, cx);
             return;
         }
-        if let Some(exec) = self.copilot.execution_mut(scope, turn_id) {
-            exec.llm_abort = None;
-        }
+        let agent_enabled = agent_enabled && exec.policy.mode != AiPolicyMode::ReadOnly;
 
         // Suggestions are for manual review. Only explicit tool requests
         // belong in the execution queue, never examples in an answer.
@@ -1162,6 +1187,22 @@ impl AiPanel {
             cx.notify();
             return;
         }
+        if can_switch && has_unavailable_switch(&available_switches, &call) {
+            // A stale or invented switch id is a bad tool argument, not a remote
+            // failure: report it back to the model without pausing the task.
+            self.execute_agent_tool(
+                scope,
+                turn_id,
+                call,
+                connection_id,
+                host_name,
+                None,
+                Approval::Automatic,
+                window,
+                cx,
+            );
+            return;
+        }
         let Some(exec) = self.copilot.execution_mut(&scope, turn_id) else {
             return;
         };
@@ -1410,7 +1451,15 @@ impl AiPanel {
         };
         let target = exec.terminal.clone();
         let local_cwd = exec.local_cwd.as_ref().map(|cwd| cwd.path.clone());
-        let access = self.check_file_access(exec, &call, cx);
+        let access = if exec.policy.mode == AiPolicyMode::ReadOnly {
+            Err(tr("只读问答不调用执行工具。").to_owned())
+        } else if call.switch_action_id().is_some() && !exec.policy.allow_privilege {
+            Err(tr("当前通道或权限不支持切换用户，命令未执行。").to_owned())
+        } else if has_unavailable_switch(&exec.switches, &call) {
+            Err(tr("指定的提权快捷命令不存在或已不可用，本次命令未执行。请省略 switch_action_id 或选择当前主机可用的身份。").to_owned())
+        } else {
+            self.check_file_access(exec, &call, cx)
+        };
         // The user can edit an approved command or change the selected account.
         if !self.can_continue_tools(&scope, turn_id, Some(&call), window, cx) {
             return;
@@ -1426,6 +1475,7 @@ impl AiPanel {
             &scope, turn_id, &call, matches!(approval, Approval::Once | Approval::Task), cx,
         );
         info.task_authorized = matches!(approval, Approval::Task | Approval::Reused);
+        info.preflight = access.is_err();
         if use_background
             && matches!(
                 call,
@@ -1481,15 +1531,17 @@ impl AiPanel {
             exec.tool_abort = None;
             exec.pty_running = false;
         }
+        if let Err(message) = access {
+            self.complete_agent_tool(&scope, turn_id, trace_id, host_name, Err(message), window, cx);
+            return;
+        }
         self.follow_if_near_bottom(&scope);
         cx.notify();
 
         self.checkpoint_chat(&scope, cx);
         let live = kun_core::ai::AiCommandProgress::default();
         self.watch_tool_output(scope.clone(), turn_id, trace_id, live.clone(), cx);
-        if let Err(error) = access {
-            self.complete_agent_tool(&scope, turn_id, trace_id, host_name, Err(error), window, cx);
-        } else if use_background {
+        if use_background {
             let conn_id = connection_id.unwrap();
             let written = write_notification(&conn_id, &call);
             let ssh_session = self
@@ -1513,19 +1565,25 @@ impl AiPanel {
                         exec.tool_abort = Some(job.abort_handle());
                     }
                     cx.spawn_in(window, async move |this, cx| {
-                        let outcome = match job.await {
-                            Ok(Ok(res)) => Ok(res),
-                            Ok(Err(err)) => Err(err),
+                        let (outcome, preflight_error) = match job.await {
+                            Ok(Ok(res)) => (Ok(res), false),
+                            Ok(Err(err)) => {
+                                let preflight = err.preflight;
+                                (Err(err.message), preflight)
+                            }
                             Err(err) => {
                                 if cancel_flag.load(Ordering::Acquire) || err.is_cancelled() {
-                                    Err("已取消执行。".into())
+                                    (Err("已取消执行。".into()), false)
                                 } else {
-                                    Err(err.to_string())
+                                    (Err(err.to_string()), false)
                                 }
                             }
                         };
                         let _ =
                             this.update_in(cx, |ws, window, cx| {
+                                if preflight_error {
+                                    ws.mark_tool_preflight(&scope, turn_id, trace_id);
+                                }
                                 if let Some(event) = written {
                                     // A stop during the final atomic rename cannot
                                     // retract an acknowledged write. Still audit it.
@@ -1565,6 +1623,7 @@ impl AiPanel {
                     .detach();
                 }
                 Err(err) => {
+                    self.mark_tool_preflight(&scope, turn_id, trace_id);
                     self.complete_agent_tool(
                         &scope,
                         turn_id,
@@ -1578,6 +1637,7 @@ impl AiPanel {
             }
         } else if use_local_background {
             let AiToolCall::ExecCommand { command, .. } = call else {
+                self.mark_tool_preflight(&scope, turn_id, trace_id);
                 self.complete_agent_tool(
                     &scope,
                     turn_id,
@@ -1595,6 +1655,7 @@ impl AiPanel {
                 .filter(|p| p.read(cx).connection_id.is_none())
                 .and(local_cwd)
             else {
+                self.mark_tool_preflight(&scope, turn_id, trace_id);
                 self.complete_agent_tool(
                     &scope,
                     turn_id,
@@ -1632,6 +1693,7 @@ impl AiPanel {
                     .detach();
                 }
                 Err(err) => {
+                    self.mark_tool_preflight(&scope, turn_id, trace_id);
                     self.complete_agent_tool(
                         &scope,
                         turn_id,
@@ -1649,6 +1711,7 @@ impl AiPanel {
                     && self.focused_pane_entity().as_ref() == Some(p)
                     && p.read(cx).connection_id == connection_id
             }) else {
+                self.mark_tool_preflight(&scope, turn_id, trace_id);
                 self.complete_agent_tool(
                     &scope,
                     turn_id,
@@ -1712,6 +1775,7 @@ impl AiPanel {
                 }
             }
         } else {
+            self.mark_tool_preflight(&scope, turn_id, trace_id);
             self.complete_agent_tool(
                 &scope,
                 turn_id,
@@ -1721,6 +1785,17 @@ impl AiPanel {
                 window,
                 cx,
             );
+        }
+    }
+
+    fn mark_tool_preflight(&mut self, scope: &str, turn_id: Uuid, trace_id: Uuid) {
+        if let Some(turn) = self.find_turn_mut(scope, turn_id)
+            && let Some(TurnStep::Tool(run)) = turn
+                .steps
+                .iter_mut()
+                .find(|s| matches!(s, TurnStep::Tool(r) if r.id == trace_id))
+        {
+            run.info.preflight = true;
         }
     }
 
@@ -2115,6 +2190,26 @@ mod tests {
     use super::*;
     use gpui_kit::{WeakEntity, base::Root};
 
+    #[test]
+    fn unavailable_switch_ids_are_recognised() {
+        let call = |id: Option<&str>| AiToolCall::ExecCommand {
+            command: "echo ok".into(),
+            switch_action_id: id.map(str::to_owned),
+            reason: String::new(),
+        };
+        let available = vec![SwitchActionInfo {
+            id: "switch-root".into(),
+            name: "root".into(),
+            target_user: "root".into(),
+            strategy_display: "su".into(),
+            is_default: false,
+        }];
+        assert!(!has_unavailable_switch(&available, &call(None)));
+        assert!(!has_unavailable_switch(&available, &call(Some("switch-root"))));
+        assert!(has_unavailable_switch(&available, &call(Some("invented"))));
+        assert!(has_unavailable_switch(&[], &call(Some("switch-root"))));
+    }
+
     #[gpui_kit::test]
     fn built_in_tools_do_not_inherit_mcp_or_downgrade_identity(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
@@ -2191,6 +2286,13 @@ mod tests {
         cx.add_empty_window().update(|window, cx| {
             let panel = cx.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
             panel.update(cx, |panel, cx| {
+                let switches = vec![SwitchActionInfo {
+                    id: "switch".into(),
+                    name: "switch".into(),
+                    target_user: "root".into(),
+                    strategy_display: "su".into(),
+                    is_default: false,
+                }];
                 let mut first = None;
                 for name in ["A", "B"] {
                     let mut host = kun_proto::Connection {
@@ -2221,7 +2323,7 @@ mod tests {
                             Some(host.id.clone()),
                             name.into(),
                             true,
-                            vec![],
+                            switches.clone(),
                             None,
                         ),
                     );
@@ -2239,7 +2341,7 @@ mod tests {
                         Some(host.id),
                         name.into(),
                         true,
-                        vec![],
+                        switches.clone(),
                         window,
                         cx,
                     );

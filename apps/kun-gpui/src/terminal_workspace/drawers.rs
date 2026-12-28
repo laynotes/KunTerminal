@@ -127,7 +127,7 @@ impl TerminalWorkspace {
             Some(Drawer::History) => self.focus_history_search(window, cx),
             Some(Drawer::Ai) => self
                 .ai_panel
-                .update(cx, |panel, cx| panel.focus_ai_input(window, cx)),
+                .update(cx, |panel, cx| panel.open_ai_panel(window, cx)),
             Some(Drawer::Forwards) => window.focus(&self.drawer_focus, cx),
             None => self.focus_active_terminal(window, cx),
         }

@@ -216,9 +216,7 @@ impl KunTerminalApp {
         let host = AiHost::for_ide(&self.ide, cx);
         let panel = self.terminal_workspace.read(cx).ai_panel.clone();
         if self.ide.layout.ai_collapsed {
-            self.ide.layout.ai_collapsed = false;
-            self.ide.reveal_active_tab();
-            self.record_layout(cx);
+            self.handle_ide_action(IdeAction::ToggleAi, window, cx);
         }
         panel.update(cx, |panel, cx| {
             panel.attach_ide_snippet(host, question.prompt(), label, snippet, window, cx);
@@ -257,9 +255,7 @@ impl KunTerminalApp {
         let host = AiHost::for_ide(&self.ide, cx);
         let panel = self.terminal_workspace.read(cx).ai_panel.clone();
         if self.ide.layout.ai_collapsed {
-            self.ide.layout.ai_collapsed = false;
-            self.ide.reveal_active_tab();
-            self.record_layout(cx);
+            self.handle_ide_action(IdeAction::ToggleAi, window, cx);
         }
         panel.update(cx, |panel, cx| {
             panel.attach_ide_snippet(host, "", label, snippet, window, cx);

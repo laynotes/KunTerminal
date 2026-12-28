@@ -400,8 +400,14 @@ impl AiPanel {
                 }
             });
 
-        // Permission-only capsule (no channel suffix, per approved v3 prototype)
-        let cur_policy = state.policy_mode;
+        // Permission-only capsule (no channel suffix, per approved v3 prototype).
+        // Show the active execution's policy while a turn is running so the
+        // capsule always matches what the engine actually enforces.
+        let exec_policy = state
+            .executions
+            .get(&state.active_scope)
+            .map(|exec| exec.policy);
+        let cur_policy = exec_policy.map_or(state.policy_mode, |policy| policy.mode);
         let cur_channel = state.channel;
         let is_local = self.host.is_local_terminal();
         let target_available = (cur_channel == AiExecutionChannel::BackgroundSsh
@@ -412,8 +418,8 @@ impl AiPanel {
                     && !view.session_id.is_empty()
                     && view.connection_id == self.host.connection_id
             });
-        let cur_priv = state.allow_privilege_escalation;
-        let cur_prod_guard = state.production_guard;
+        let cur_priv = exec_policy.map_or(state.allow_privilege_escalation, |policy| policy.allow_privilege);
+        let cur_prod_guard = exec_policy.map_or(state.production_guard, |policy| policy.guard_production);
         let granted_turn = state.executions.get(&state.active_scope)
             .filter(|exec| !exec.grants.is_empty())
             .map(|exec| exec.turn_id);

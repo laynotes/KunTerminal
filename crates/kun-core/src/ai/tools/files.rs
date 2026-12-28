@@ -212,17 +212,22 @@ pub(super) async fn execute(
     call: &AiToolCall,
     cancel: &AtomicBool,
     preview: Option<&AiFilePreview>,
-) -> Result<AiToolResult, String> {
-    validate(call)?;
+) -> Result<AiToolResult, ToolExecError> {
+    validate(call).map_err(ToolExecError::preflight)?;
     let expected = if matches!(call, AiToolCall::WriteFile { .. }) {
         let approved = preview
             .filter(|p| p.binding == binding(target, call))
-            .ok_or("写入目标、身份或内容已改变，请重新预览并审批。")?;
+            .ok_or_else(|| {
+                ToolExecError::preflight("写入目标、身份或内容已改变，请重新预览并审批。".to_owned())
+            })?;
         approved.revision.as_ref()
     } else {
         None
     };
-    let channel = open(target, cancel).await?;
+    // Opening the channel never modifies remote files.
+    let channel = open(target, cancel)
+        .await
+        .map_err(ToolExecError::preflight)?;
     let authorized = || !cancel.load(Ordering::Acquire);
     let mut backup_path = None;
     let mut rollback = None;
@@ -255,6 +260,7 @@ pub(super) async fn execute(
                 .await
                 .map_err(|code| match code {
                     "NOT_AVAILABLE" => "已取消执行。".to_owned(),
+                    // The backup may already exist when the final revision check fails.
                     "DESTINATION_CHANGED" | "DESTINATION_EXISTS" => {
                         "远端文件已改变，请重新预览并审批。".to_owned()
                     }

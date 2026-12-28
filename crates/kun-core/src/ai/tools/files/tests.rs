@@ -113,7 +113,8 @@ async fn approval_binds_identity_route_path_content_and_is_mandatory() {
     let mut call = write();
     let approved = binding(&target, &call);
     let cancel = AtomicBool::new(false);
-    assert!(execute(&target, &call, &cancel, None).await.is_err());
+    let missing_preview = execute(&target, &call, &cancel, None).await.unwrap_err();
+    assert!(missing_preview.preflight);
     if let AiToolCall::WriteFile {
         content,
         remote_path,

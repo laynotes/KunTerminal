@@ -3,6 +3,7 @@
 use gpui_kit::{App, Context, Global};
 use kun_core::{
     ConfigStore,
+    ai::AiPolicyMode,
     config::{AiToolPolicy, HostToolPolicy},
 };
 use std::{collections::HashMap, time::SystemTime};
@@ -128,6 +129,28 @@ impl AiPanel {
                 state.policy_memory.ephemeral.remove(scope);
             }
             state.apply_policy(latest);
+        }
+        if let Some(exec) = state.executions.get_mut(scope) {
+            exec.policy.mode = state.policy_mode;
+            exec.policy.guard_production = state.production_guard;
+            exec.policy.allow_privilege = state.allow_privilege_escalation;
+            let read_only = exec.policy.mode == AiPolicyMode::ReadOnly;
+            if read_only {
+                exec.tool_queue.clear();
+                exec.grants.clear();
+            }
+            if let Some(pending) = &mut state.pending_action {
+                if !exec.policy.allow_privilege {
+                    pending.available_switches.clear();
+                }
+                // Withdraw the card rather than silently changing its execution identity.
+                if read_only
+                    || (!exec.policy.allow_privilege && pending.selected_switch_id.is_some())
+                {
+                    self.abort_active_turn(cx);
+                    return;
+                }
+            }
         }
         cx.notify();
     }

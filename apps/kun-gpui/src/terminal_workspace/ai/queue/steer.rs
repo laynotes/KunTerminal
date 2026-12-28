@@ -7,7 +7,7 @@ use super::super::{
 };
 use crate::{app::ai_settings::context_settings, i18n::tr};
 use gpui_kit::{Context, Window};
-use kun_core::{ConfigStore, ai::AiPolicyMode};
+use kun_core::ConfigStore;
 use uuid::Uuid;
 
 impl Turn {
@@ -176,9 +176,7 @@ impl AiPanel {
         exec.active_call = None;
         exec.grants.clear();
         exec.steering_pending = true;
-        if turn.workflow.hold.take().is_some() {
-            exec.policy.mode = AiPolicyMode::Strict;
-        }
+        turn.workflow.hold.take();
         let mut waiting = exec.active_trace_id.is_some();
         if let Some(plan) = turn.inline_plan.as_mut().filter(|p| p.pending()) {
             plan.confirming = false;

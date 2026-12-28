@@ -10,9 +10,7 @@ use super::{
 };
 use crate::i18n::tr;
 use gpui_kit::{App, Context, Window};
-use kun_core::ai::{
-    AiCommandProgress, AiCommandStage, AiExecutionChannel, AiPolicyMode, AiToolCall, redact,
-};
+use kun_core::ai::{AiCommandProgress, AiCommandStage, AiExecutionChannel, AiToolCall, redact};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -58,6 +56,9 @@ pub(super) struct RunInfo {
     pub read_only: bool,
     #[serde(skip)]
     pub ordinary_script: bool,
+    /// Rejected locally before any remote command was dispatched.
+    #[serde(skip)]
+    pub preflight: bool,
     #[serde(skip)]
     pub live: String,
     #[serde(skip)]
@@ -120,6 +121,7 @@ impl RunInfo {
         // A script can report a missing utility or no matches with exit 1.
         // This affects recovery only, never whether a command may run.
         if self.read_only
+            || self.preflight
             || (self.ordinary_script
                 && (!transport_error || timed_out)
                 && !output.contains("ACTION_RESULT_UNKNOWN"))
@@ -327,20 +329,17 @@ impl AiPanel {
 
     pub(super) fn stop_dependent_steps(&mut self, scope: &str, id: Uuid, hold: Option<Hold>) {
         let review_changes = hold.is_none() && self.find_turn_mut(scope, id).is_some_and(|turn|
-            matches!(turn.steps.last(), Some(super::model::TurnStep::Tool(run)) if !run.info.read_only));
+            matches!(turn.steps.last(), Some(super::model::TurnStep::Tool(run)) if !run.info.read_only && !run.info.preflight));
         if let Some(exec) = self.copilot.execution_mut(scope, id) {
             // Don't run the rest of a tool batch after a prerequisite failed.
             exec.tool_queue.clear();
             if hold.is_some() {
                 exec.advance_queue = false;
             }
+            // Drop session grants after unverified failures, but keep the
+            // policy mode the user explicitly chose.
             if hold.is_some() || review_changes {
                 exec.grants.clear();
-            }
-            // An unclassified script may have partially changed state. Keep
-            // analyzing, but ask before any new unverified change this turn.
-            if review_changes && exec.policy.mode == AiPolicyMode::Open {
-                exec.policy.mode = AiPolicyMode::Standard;
             }
         }
         if let Some(turn) = self.find_turn_mut(scope, id) {
@@ -423,13 +422,11 @@ impl AiPanel {
             exec.tool_queue.clear();
             exec.grants.clear();
             exec.advance_queue = false;
-            // Recovery may only propose new actions for explicit approval.
-            exec.policy.mode = AiPolicyMode::Strict;
         }
         let prompt = if summary_only {
             "Summarize the observed results and unfinished steps. Never claim a cancelled, skipped or unverified operation succeeded. Do not use tools."
         } else {
-            "Replan from the existing results. Verify the remote state with read-only checks first. Never replay a change or work around a denied operation. All further tools require approval."
+            "Replan from the existing results. Verify the remote state with read-only checks first. Never replay a change or work around a denied operation."
         };
         self.dispatch_turn_llm(
             scope,

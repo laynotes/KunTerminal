@@ -137,7 +137,7 @@ impl AiPanel {
                     el.child(
                         div()
                             .text_color(theme.secondary_text())
-                            .child(tr("重新规划会先核实状态，后续工具逐次确认。")),
+                            .child(tr("重新规划会先核实状态，再按当前权限策略继续。")),
                     )
                 })
                 .child(

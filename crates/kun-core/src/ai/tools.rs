@@ -497,11 +497,16 @@ pub fn openai_tool_definitions(
             "Leave empty (privilege escalation is disabled)."
         }
     });
+    let exec_description = if allow_privilege_escalation {
+        "Execute a shell command on the active server. Prefer read-only inspection commands first. If permission is denied and a switch_action_id is available, pass switch_action_id to request desktop-isolated privilege escalation."
+    } else {
+        "Execute a shell command on the active target without switching users. Prefer read-only inspection commands first. Do not pass switch_action_id: privilege escalation is unavailable for this target."
+    };
     let mut tools = vec![json!({
         "type": "function",
         "function": {
             "name": "exec_command",
-            "description": "Execute a shell command on the active server. Prefer read-only inspection commands first. If permission is denied and a switch_action_id is available, pass switch_action_id to request desktop-isolated privilege escalation.",
+            "description": exec_description,
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -944,6 +949,38 @@ fn is_stale_reused_error(code: &str, dispatched: bool, cancel: &AtomicBool) -> b
         )
 }
 
+/// Error from a background tool run. `preflight = true` guarantees the remote
+/// operation was never dispatched (nothing executed or written).
+#[derive(Debug)]
+pub struct ToolExecError {
+    pub message: String,
+    pub preflight: bool,
+}
+
+impl ToolExecError {
+    pub fn preflight(message: String) -> Self {
+        Self {
+            message,
+            preflight: true,
+        }
+    }
+}
+
+impl From<String> for ToolExecError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            preflight: false,
+        }
+    }
+}
+
+impl From<ToolExecError> for String {
+    fn from(err: ToolExecError) -> Self {
+        err.message
+    }
+}
+
 /// Execute an approved AI tool over the background SSH / SFTP channel,
 /// reusing MCP's isolated switch-user escalation and file transport.
 pub fn start_execute_tool(
@@ -951,7 +988,7 @@ pub fn start_execute_tool(
     call: AiToolCall,
     cancel: Arc<AtomicBool>,
     preview: Option<AiFilePreview>,
-) -> Result<tokio::task::JoinHandle<Result<AiToolResult, String>>, crate::CoreError> {
+) -> Result<tokio::task::JoinHandle<Result<AiToolResult, ToolExecError>>, crate::CoreError> {
     start_execute_tool_with_session(connection_id, call, cancel, preview, None, None)
 }
 
@@ -961,7 +998,7 @@ pub fn start_execute_tool_with_progress(
     cancel: Arc<AtomicBool>,
     preview: Option<AiFilePreview>,
     progress: Option<super::AiCommandProgress>,
-) -> Result<tokio::task::JoinHandle<Result<AiToolResult, String>>, crate::CoreError> {
+) -> Result<tokio::task::JoinHandle<Result<AiToolResult, ToolExecError>>, crate::CoreError> {
     start_execute_tool_with_session(connection_id, call, cancel, preview, progress, None)
 }
 
@@ -972,7 +1009,7 @@ pub fn start_execute_tool_with_session(
     preview: Option<AiFilePreview>,
     progress: Option<super::AiCommandProgress>,
     session: Option<AiSshSession>,
-) -> Result<tokio::task::JoinHandle<Result<AiToolResult, String>>, crate::CoreError> {
+) -> Result<tokio::task::JoinHandle<Result<AiToolResult, ToolExecError>>, crate::CoreError> {
     Ok(crate::ssh::ssh_runtime()?.spawn(async move {
         execute_tool_background(&connection_id, call, cancel, preview, progress, session).await
     }))
@@ -1081,10 +1118,10 @@ async fn execute_tool_background(
     preview: Option<AiFilePreview>,
     progress: Option<super::AiCommandProgress>,
     session: Option<AiSshSession>,
-) -> Result<AiToolResult, String> {
-    let check_cancelled = || {
+) -> Result<AiToolResult, ToolExecError> {
+    let check_cancelled = || -> Result<(), ToolExecError> {
         if cancel.load(Ordering::Acquire) {
-            Err("已取消执行。".to_owned())
+            Err(ToolExecError::from("已取消执行。".to_owned()))
         } else {
             Ok(())
         }
@@ -1092,7 +1129,8 @@ async fn execute_tool_background(
     check_cancelled()?;
     let started = std::time::Instant::now();
     let tool_name = call.name().to_owned();
-    let target = ToolTarget::resolve(&ConfigStore::default_store(), connection_id, &call)?;
+    let target = ToolTarget::resolve(&ConfigStore::default_store(), connection_id, &call)
+        .map_err(ToolExecError::preflight)?;
     match call {
         AiToolCall::ExecCommand { command, .. } => {
             let ToolTarget {
@@ -1627,6 +1665,9 @@ mod tests {
         let pty = openai_tool_definitions(false, false);
         assert_eq!(pty.len(), 1);
         assert_eq!(pty[0]["function"]["name"], "exec_command");
+        assert!(pty[0]["function"]["description"]
+            .as_str()
+            .is_some_and(|desc| desc.contains("Do not pass switch_action_id")));
         for tool in openai_tool_definitions(false, true) {
             assert!(
                 tool["function"]["parameters"]["properties"]

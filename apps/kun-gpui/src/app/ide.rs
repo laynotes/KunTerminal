@@ -351,7 +351,7 @@ impl KunTerminalApp {
                     }
                 } else {
                     let panel = self.terminal_workspace.read(cx).ai_panel.clone();
-                    panel.update(cx, |panel, cx| panel.focus_ai_input(window, cx));
+                    panel.update(cx, |panel, cx| panel.open_ai_panel(window, cx));
                 }
                 self.ide.reveal_active_tab();
                 self.record_layout(cx);

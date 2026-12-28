@@ -897,8 +897,10 @@ mod tests {
         let (turn_id, plan_id) = ids.unwrap();
         cx.run_until_parked();
         cx.update(|window, app| {
-            workspace.read(app).copilot.scroll.handle.scroll_to_bottom();
+            workspace.update(app, |panel, cx| panel.open_ai_panel(window, cx));
             window.render_frame(app);
+            let scroll = &workspace.read(app).copilot.scroll.handle;
+            assert_eq!(scroll.offset().y, -scroll.max_offset().y);
         });
         (workspace, turn_id, plan_id, cx)
     }

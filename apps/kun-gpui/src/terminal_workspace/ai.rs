@@ -393,6 +393,13 @@ impl AiPanel {
         });
     }
 
+    pub(crate) fn open_ai_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.copilot.auto_follow_bottom = true;
+        self.copilot.unread_below = false;
+        self.copilot.scroll.handle.scroll_to_bottom();
+        self.focus_ai_input(window, cx);
+    }
+
     pub(crate) fn focus_ai_input(&self, window: &mut Window, cx: &mut Context<Self>) {
         cx.focus_view(&self.copilot.input, window);
     }

@@ -332,3 +332,62 @@ fn steering_withdraws_the_old_approval_without_running_it(cx: &mut TestAppContex
         });
     });
 }
+
+#[gpui_kit::test]
+fn replan_preserves_open_policy_and_late_tools_respect_read_only(cx: &mut TestAppContext) {
+    use super::super::{AiHost, activity::Hold};
+    use kun_core::ai::ToolRequest;
+    let (panel, cx) = mounted(cx);
+    cx.update(|window, app| {
+        panel.update(app, |ws, cx| {
+            let host = kun_proto::Connection {
+                id: "test".into(),
+                ..Default::default()
+            };
+            ws.bind_host(AiHost::ide(Some(&host), None, cx), window, cx);
+            let scope = ws.copilot.active_scope.clone();
+            ws.edit_policy(&scope, |p| p.set_mode(AiPolicyMode::Open), cx);
+            ws.send_quick_prompt("inspect", window, cx);
+            let id = ws.copilot.turns[0].id;
+            ws.stop_dependent_steps(&scope, id, Some(Hold::Unknown));
+            assert!(ws.pause_at_boundary(&scope, id, cx));
+        });
+        window.render_frame(app);
+        window.click(("ai-task-resume", 0usize), app);
+        panel.update(app, |ws, cx| {
+            let scope = ws.copilot.active_scope.clone();
+            assert_eq!(
+                ws.copilot.executions[&scope].policy.mode,
+                AiPolicyMode::Open
+            );
+            ws.edit_policy(&scope, |p| p.set_mode(AiPolicyMode::ReadOnly), cx);
+        });
+        let calls = app.global::<Streams>().requests.borrow();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].0.enable_tools);
+        calls[1]
+            .1
+            .try_send(StreamEvent::Done(Reply {
+                tool_calls: vec![ToolRequest {
+                    call: AiToolCall::ExecCommand {
+                        command: "pwd".into(),
+                        switch_action_id: None,
+                        reason: String::new(),
+                    },
+                    native: None,
+                    remaining_steps: vec![],
+                }],
+                ..Default::default()
+            }))
+            .unwrap();
+    });
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let state = &panel.read(app).copilot;
+        assert!(state.pending_action.is_none());
+        assert_eq!(state.turns[0].tool_count(), 0);
+        let calls = app.global::<Streams>().requests.borrow();
+        assert_eq!(calls.len(), 3);
+        assert!(!calls[2].0.enable_tools);
+    });
+}

@@ -200,3 +200,60 @@ fn permission_popup_saves_to_this_host_and_updates_other_windows(cx: &mut TestAp
         );
     });
 }
+
+#[gpui_kit::test]
+fn policy_mode_edit_updates_the_active_execution_policy(cx: &mut TestAppContext) {
+    use super::super::model::ActiveExecution;
+    let (_dir, _store) = setup(cx);
+    cx.add_empty_window().update(|window, app| {
+        let panel = app.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+        panel.update(app, |panel, cx| {
+            panel.bind_host(remote("A", cx), window, cx);
+            let scope = panel.copilot.active_scope.clone();
+            panel.copilot.executions.insert(
+                scope.clone(),
+                ActiveExecution::new(
+                    (&panel.copilot).into(),
+                    uuid::Uuid::new_v4(),
+                    Some("A".into()),
+                    "A".into(),
+                    false,
+                    vec![],
+                    None,
+                ),
+            );
+            assert_eq!(panel.copilot.executions[&scope].policy.mode, AiPolicyMode::Standard);
+            panel.edit_policy(
+                &scope,
+                |p| {
+                    p.mode = AiPolicyMode::Open;
+                    p.allow_privilege = false;
+                    p.guard_production = true;
+                },
+                cx,
+            );
+            assert_eq!(panel.copilot.policy_mode, AiPolicyMode::Open);
+            let policy = panel.copilot.executions[&scope].policy;
+            assert_eq!(policy.mode, AiPolicyMode::Open);
+            assert!(!policy.allow_privilege);
+            assert!(policy.guard_production);
+
+            let exec = panel.copilot.executions.get_mut(&scope).unwrap();
+            let trace = uuid::Uuid::new_v4();
+            exec.active_trace_id = Some(trace);
+            exec.tool_queue.push_back(kun_core::ai::ToolRequest {
+                call: kun_core::ai::AiToolCall::ExecCommand {
+                    command: "pwd".into(),
+                    switch_action_id: None,
+                    reason: String::new(),
+                },
+                native: None,
+                remaining_steps: vec![],
+            });
+            panel.edit_policy(&scope, |p| p.set_mode(AiPolicyMode::ReadOnly), cx);
+            let exec = &panel.copilot.executions[&scope];
+            assert!(exec.tool_queue.is_empty());
+            assert_eq!(exec.active_trace_id, Some(trace));
+        });
+    });
+}

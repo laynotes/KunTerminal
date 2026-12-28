@@ -5,7 +5,7 @@ use super::super::{
 use super::*;
 use crate::{app::ai_settings::AiProviders, theme::KunTheme};
 use gpui_kit::{AppContext, TestAppContext, WeakEntity, base::Root, test::TestWindowExt};
-use kun_core::ai::{SwitchActionInfo, ToolRequest};
+use kun_core::ai::{AiPolicyMode, SwitchActionInfo, ToolRequest};
 
 fn fixture(panel: &mut AiPanel, cx: &mut Context<AiPanel>) -> Uuid {
     let mut turn = Turn::new_user_turn(
@@ -82,6 +82,50 @@ fn fixture(panel: &mut AiPanel, cx: &mut Context<AiPanel>) -> Uuid {
         compacted: false,
     }));
     id
+}
+
+#[gpui_kit::test]
+fn tightening_policy_withdraws_pending_approvals(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        gpui_kit::init(app);
+        app.set_global(AiProviders::default());
+    });
+    cx.add_empty_window().update(|window, app| {
+        for elevated in [false, true] {
+            let panel = app.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+            panel.update(app, |panel, cx| {
+                let id = fixture(panel, cx);
+                let scope = panel.copilot.active_scope.clone();
+                let exec = panel.copilot.execution_mut(&scope, id).unwrap();
+                if !elevated {
+                    let AiToolCall::ExecCommand {
+                        switch_action_id, ..
+                    } = &mut exec.tool_queue[0].call
+                    else {
+                        unreachable!()
+                    };
+                    *switch_action_id = None;
+                }
+                panel.run_next_queued_tool(scope.clone(), id, window, cx);
+                let card = panel.copilot.pending_action.as_ref().unwrap().id;
+                panel.edit_policy(
+                    &scope,
+                    |p| {
+                        if elevated {
+                            p.allow_privilege = false;
+                        } else {
+                            p.set_mode(AiPolicyMode::ReadOnly);
+                        }
+                    },
+                    cx,
+                );
+                assert!(panel.copilot.pending_action.is_none());
+                panel.approve_pending_tool(card, None, window, cx);
+                assert_eq!(panel.copilot.turns[0].status, TurnStatus::Cancelled);
+                assert_eq!(panel.copilot.turns[0].tool_count(), 1);
+            });
+        }
+    });
 }
 
 #[gpui_kit::test]
@@ -203,6 +247,12 @@ fn distinguish_read_failures_from_failed_and_unconfirmed_mutations() {
         info.hint,
         Some("请核对执行用户、文件权限和已保存的切换动作。")
     );
+    let mut preflight = RunInfo::default();
+    preflight.preflight = true;
+    assert_eq!(
+        preflight.failed("指定的提权快捷命令不存在或已不可用", true),
+        None
+    );
 }
 
 #[gpui_kit::test]
@@ -244,7 +294,7 @@ fn ordinary_script_failures_return_to_the_model_and_skip_the_batch(cx: &mut Test
             assert!(!panel.pause_at_boundary(&scope, id, cx));
             let exec = panel.copilot.execution(&scope, id).unwrap();
             assert!(exec.tool_queue.is_empty() && exec.grants.is_empty());
-            assert_eq!(exec.policy.mode, AiPolicyMode::Standard);
+            assert_eq!(exec.policy.mode, AiPolicyMode::Open);
             let mut scan = panel.describe_run(
                 &scope,
                 id,
