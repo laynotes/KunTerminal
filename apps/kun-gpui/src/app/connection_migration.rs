@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use gpui_kit::{Context, PathPromptOptions, Window};
+use gpui_kit::{AppContext, Context, PathPromptOptions, Window};
 use kun_core::config::transfer::{self, ExportFormat, ImportSourceKind};
 use kun_proto::{Connection, JumpHostMode};
 
@@ -83,6 +83,7 @@ pub(crate) struct MigrationResult {
 pub(crate) struct ConnectionMigrationUi {
     pub pane: MigrationPane,
     pub sources: Vec<MigrationSource>,
+    detecting: bool,
     pub preview: Option<MigrationPreview>,
     pub result: Option<MigrationResult>,
     pub message: Option<(bool, String)>,
@@ -97,6 +98,7 @@ impl Default for ConnectionMigrationUi {
         Self {
             pane: MigrationPane::Import,
             sources: Vec::new(),
+            detecting: false,
             preview: None,
             result: None,
             message: None,
@@ -130,8 +132,61 @@ fn needs_credentials(conn: &Connection) -> bool {
     if conn.auth_type.trim().eq_ignore_ascii_case("key") {
         conn.private_key_path.trim().is_empty()
     } else {
-        true
+        conn.password.trim().is_empty()
     }
+}
+
+fn remap_jump_host(
+    conn: &mut Connection,
+    id_map: &HashMap<String, String>,
+    selected_ids: &HashSet<String>,
+    existing_ids: &HashSet<String>,
+) {
+    if conn.jump_mode != JumpHostMode::Custom || conn.jump_host_id.is_empty() {
+        return;
+    }
+    if let Some(mapped) = id_map.get(&conn.jump_host_id) {
+        conn.jump_host_id = mapped.clone();
+    } else if !selected_ids.contains(&conn.jump_host_id)
+        && !existing_ids.contains(&conn.jump_host_id)
+    {
+        conn.jump_mode = JumpHostMode::Direct;
+        conn.jump_host_id.clear();
+    }
+}
+
+fn merge_overwrite(
+    existing: &Connection,
+    conn: &Connection,
+    group: String,
+    group_label: &str,
+) -> Connection {
+    let mut merged = existing.clone();
+    merged.name = conn.name.clone();
+    merged.host = conn.host.clone();
+    merged.port = conn.port;
+    merged.username = conn.username.clone();
+    merged.group = group;
+    merged.protocol = conn.protocol.clone();
+    merged.os_type = if conn.os_type.trim().is_empty() {
+        merged.os_type
+    } else {
+        conn.os_type.clone()
+    };
+    merged.jump_mode = conn.jump_mode;
+    merged.jump_host_id = conn.jump_host_id.clone();
+    if conn.auth_type.eq_ignore_ascii_case("key") {
+        merged.auth_type = "key".into();
+        if !conn.private_key_path.trim().is_empty() {
+            merged.private_key_path = conn.private_key_path.clone();
+            merged.private_key_name.clear();
+        }
+    } else {
+        merged.auth_type = "password".into();
+    }
+    merged.needs_credentials = needs_credentials(&merged);
+    merged.imported_from = group_label.to_owned();
+    merged
 }
 
 impl KunTerminalApp {
@@ -147,15 +202,27 @@ impl KunTerminalApp {
     }
 
     pub(crate) fn refresh_migration_sources(&mut self, cx: &mut Context<Self>) {
-        self.connection_migration.sources = transfer::detect_import_sources()
-            .into_iter()
-            .map(|source| MigrationSource {
-                kind: source.kind,
-                path: source.path,
-                connection_count: source.connection_count,
-            })
-            .collect();
-        cx.notify();
+        if self.connection_migration.detecting {
+            return;
+        }
+        self.connection_migration.detecting = true;
+        let work = cx.background_spawn(async move { transfer::detect_import_sources() });
+        cx.spawn(async move |this, cx| {
+            let sources = work.await;
+            let _ = this.update(cx, |app, cx| {
+                app.connection_migration.detecting = false;
+                app.connection_migration.sources = sources
+                    .into_iter()
+                    .map(|source| MigrationSource {
+                        kind: source.kind,
+                        path: source.path,
+                        connection_count: source.connection_count,
+                    })
+                    .collect();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn set_migration_pane(&mut self, pane: MigrationPane, cx: &mut Context<Self>) {
@@ -496,16 +563,7 @@ impl KunTerminalApp {
             if !group.is_empty() && !touched_groups.contains(&group) {
                 touched_groups.push(group.clone());
             }
-            if conn.jump_mode == JumpHostMode::Custom && !conn.jump_host_id.is_empty() {
-                if let Some(mapped) = id_map.get(&conn.jump_host_id) {
-                    conn.jump_host_id = mapped.clone();
-                } else if !selected_ids.contains(&conn.jump_host_id)
-                    && !existing_ids.contains(&conn.jump_host_id)
-                {
-                    conn.jump_mode = JumpHostMode::Direct;
-                    conn.jump_host_id.clear();
-                }
-            }
+            remap_jump_host(&mut conn, &id_map, &selected_ids, &existing_ids);
             match row.kind {
                 ImportRowKind::Invalid => {}
                 ImportRowKind::Duplicate if row.action == DuplicateAction::Overwrite => {
@@ -517,32 +575,7 @@ impl KunTerminalApp {
                         failed += 1;
                         continue;
                     };
-                    let mut merged = existing.clone();
-                    merged.name = conn.name.clone();
-                    merged.host = conn.host.clone();
-                    merged.port = conn.port;
-                    merged.username = conn.username.clone();
-                    merged.group = group;
-                    merged.protocol = conn.protocol.clone();
-                    merged.os_type = if conn.os_type.trim().is_empty() {
-                        merged.os_type
-                    } else {
-                        conn.os_type.clone()
-                    };
-                    merged.jump_mode = conn.jump_mode;
-                    merged.jump_host_id = conn.jump_host_id.clone();
-                    if conn.auth_type.eq_ignore_ascii_case("key") {
-                        merged.auth_type = "key".into();
-                        if !conn.private_key_path.trim().is_empty() {
-                            merged.private_key_path = conn.private_key_path.clone();
-                            merged.private_key_name.clear();
-                        }
-                    } else {
-                        merged.auth_type = "password".into();
-                    }
-                    merged.needs_credentials =
-                        existing.needs_credentials || needs_credentials(&conn);
-                    merged.imported_from = group_label.clone();
+                    let merged = merge_overwrite(existing, &conn, group, &group_label);
                     match self.config_store.save_connection(merged) {
                         Ok(saved) => {
                             if let Some(slot) = self
@@ -767,5 +800,75 @@ impl KunTerminalApp {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kun_proto::{Connection, JumpHostMode};
+
+    #[test]
+    fn overwrite_recomputes_credentials_from_merged_connection() {
+        let existing = Connection {
+            id: "old".into(),
+            auth_type: "password".into(),
+            password: "saved-secret".into(),
+            needs_credentials: true,
+            ..Default::default()
+        };
+        let incoming = Connection {
+            id: "new".into(),
+            name: "Web".into(),
+            host: "web.example".into(),
+            username: "ops".into(),
+            auth_type: "password".into(),
+            ..Default::default()
+        };
+        let merged = merge_overwrite(&existing, &incoming, "prod".into(), "Xshell");
+        assert_eq!(merged.password, "saved-secret");
+        assert!(!merged.needs_credentials);
+
+        let keyed = Connection {
+            auth_type: "key".into(),
+            private_key_path: "~/.ssh/id_ed25519".into(),
+            needs_credentials: true,
+            ..Default::default()
+        };
+        let merged = merge_overwrite(&existing, &keyed, "prod".into(), "Xshell");
+        assert_eq!(merged.auth_type, "key");
+        assert!(!merged.needs_credentials);
+    }
+
+    #[test]
+    fn jump_host_remap_handles_overwrite_and_copy() {
+        let id_map = HashMap::from([("imported-a".to_owned(), "existing-a".to_owned())]);
+        let selected_ids = HashSet::from(["imported-b".to_owned()]);
+        let existing_ids = HashSet::from(["existing-a".to_owned()]);
+        let mut conn = Connection {
+            jump_mode: JumpHostMode::Custom,
+            jump_host_id: "imported-a".into(),
+            ..Default::default()
+        };
+        remap_jump_host(&mut conn, &id_map, &selected_ids, &existing_ids);
+        assert_eq!(conn.jump_host_id, "existing-a");
+
+        let mut copy = Connection {
+            jump_mode: JumpHostMode::Custom,
+            jump_host_id: "imported-b".into(),
+            ..Default::default()
+        };
+        remap_jump_host(&mut copy, &id_map, &selected_ids, &existing_ids);
+        assert_eq!(copy.jump_mode, JumpHostMode::Custom);
+        assert_eq!(copy.jump_host_id, "imported-b");
+
+        let mut missing = Connection {
+            jump_mode: JumpHostMode::Custom,
+            jump_host_id: "gone".into(),
+            ..Default::default()
+        };
+        remap_jump_host(&mut missing, &id_map, &selected_ids, &existing_ids);
+        assert_eq!(missing.jump_mode, JumpHostMode::Direct);
+        assert!(missing.jump_host_id.is_empty());
     }
 }

@@ -93,11 +93,18 @@ impl ConfigStore {
         self.config_dir().join("backups")
     }
 
-    /// Snapshot the raw config before a connection import so it can be undone.
-    /// The copy stays inside the app config directory with user-only permissions.
+    /// Snapshot connection data before an import so only connections can be undone.
+    /// The snapshot stays inside the app config directory with user-only permissions.
     pub fn backup_connections(&self) -> Result<Option<PathBuf>, CoreError> {
         if !self.path.exists() {
             return Ok(None);
+        }
+        let state = self.read_raw_state_or_default()?;
+        let mut snapshot = Map::new();
+        for key in ["connections", "connectionGroups"] {
+            if let Some(value) = state.get(key) {
+                snapshot.insert(key.to_owned(), value.clone());
+            }
         }
         let dir = self.connection_backup_dir();
         fs::create_dir_all(&dir)
@@ -112,32 +119,56 @@ impl ConfigStore {
             .unwrap_or_default()
             .as_millis();
         let backup = dir.join(format!("connections-{stamp}.json"));
-        fs::copy(&self.path, &backup)
+        let text = serde_json::to_string_pretty(&Value::Object(snapshot))
+            .map_err(|err| CoreError::Internal(format!("序列化导入前备份失败: {err}")))?;
+        fs::write(&backup, text)
             .map_err(|err| CoreError::Internal(format!("创建导入前备份失败: {err}")))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&backup, fs::Permissions::from_mode(0o600));
         }
+        // Keep only the most recent snapshots.
+        if let Ok(entries) = fs::read_dir(&dir) {
+            let mut backups: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.starts_with("connections-") && name.ends_with(".json")
+                        })
+                })
+                .collect();
+            backups.sort();
+            while backups.len() > 10 {
+                let _ = fs::remove_file(backups.remove(0));
+            }
+        }
         Ok(Some(backup))
     }
 
-    /// Restore the raw config snapshot created by [`backup_connections`].
+    /// Restore the connection snapshot created by [`backup_connections`].
+    /// Unrelated config changes made after the import are kept.
     pub fn restore_connections_backup(&self, backup: &Path) -> Result<(), CoreError> {
         if !backup.is_file() {
             return Err(CoreError::Validation("找不到导入前备份文件".into()));
         }
         let raw = fs::read(backup)
             .map_err(|err| CoreError::Internal(format!("读取导入前备份失败: {err}")))?;
-        serde_json::from_slice::<Map<String, Value>>(&raw)
+        let snapshot = serde_json::from_slice::<Map<String, Value>>(&raw)
             .map_err(|err| CoreError::Validation(format!("导入前备份已损坏: {err}")))?;
         let _lock = lock_config()?;
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| CoreError::Internal(format!("创建配置目录失败: {err}")))?;
+        let mut state = self.read_raw_state_or_default()?;
+        for key in ["connections", "connectionGroups"] {
+            if let Some(value) = snapshot.get(key) {
+                state.insert(key.to_owned(), value.clone());
+            } else {
+                state.remove(key);
+            }
         }
-        fs::write(&self.path, raw)
-            .map_err(|err| CoreError::Internal(format!("恢复配置备份失败: {err}")))
+        self.write_raw_state(&state)
     }
 
     /// Reads existing `KunTerminal/config.json` in read-only mode so legacy Go configurations
@@ -1729,6 +1760,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+        store.save_theme("light").unwrap();
         assert_eq!(store.load_readonly().state.connections.len(), 2);
         #[cfg(unix)]
         {
@@ -1740,6 +1772,7 @@ mod tests {
         let restored = store.load_readonly();
         assert_eq!(restored.state.connections.len(), 1);
         assert_eq!(restored.state.connections[0].name, "Before");
+        assert_eq!(restored.state.settings.theme, "light");
     }
 
     #[test]

@@ -307,8 +307,8 @@ fn render_import_pane(
                         .text_size(px(11.0))
                         .text_color(theme.secondary_text())
                         .child(t(
-                            "支持 KunTerminal JSON、OpenSSH config、Xshell .xsh、CSV / Excel，也可拖放文件",
-                            "KunTerminal JSON, OpenSSH config, Xshell .xsh, CSV / Excel and more; drag and drop is supported",
+                            "支持 KunTerminal JSON、OpenSSH config、Xshell .xsh、CSV / Excel 等格式",
+                            "KunTerminal JSON, OpenSSH config, Xshell .xsh, CSV / Excel and more",
                         )),
                 ),
         )

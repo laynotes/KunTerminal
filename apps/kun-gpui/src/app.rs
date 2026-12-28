@@ -1430,7 +1430,6 @@ impl Render for KunTerminalApp {
                 self.current_tab == MainTab::Sftp
                     && self.connection_ui.editor.is_none()
                     && self.connection_ui.group_editor.is_none()
-                    && self.connection_ui.transfer.is_none()
                     && self.connection_ui.confirmation.is_none(),
                 |el| el.children(render_transfer_conflict(&self.sftp, &theme, cx)),
             )

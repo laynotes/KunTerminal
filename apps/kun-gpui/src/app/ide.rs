@@ -420,6 +420,7 @@ impl KunTerminalApp {
             }
             IdeAction::Apply if !self.ide.busy => self.apply_ide_prompt(window, cx),
             IdeAction::Cancel if !self.ide.busy => {
+                self.ide.pending_terminal_open = None;
                 self.dismiss_ide_prompt(window, cx);
             }
             _ => return,
@@ -1275,6 +1276,7 @@ impl KunTerminalApp {
     }
 
     fn ide_prompt(&mut self, kind: IdePromptKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.ide.pending_terminal_open = None;
         let return_focus = window.focused(cx);
         let focus = cx.focus_handle();
         let input = (!matches!(kind, IdePromptKind::Delete(..))).then(|| {
@@ -1341,9 +1343,11 @@ impl KunTerminalApp {
             return;
         };
         let Some(client) = self.ide.client.clone() else {
+            self.ide.pending_terminal_open = None;
             return;
         };
         let Some(profile) = self.ide.profile.clone() else {
+            self.ide.pending_terminal_open = None;
             return;
         };
         let name = prompt

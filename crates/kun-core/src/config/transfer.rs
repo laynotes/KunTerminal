@@ -481,17 +481,50 @@ pub fn export_connections_as(
         return Err(CoreError::Validation("请填写导出路径".into()));
     }
     let scope_group = scope_group.map(str::trim).filter(|g| !g.is_empty());
+    let in_scope = |conn: &Connection| scope_group.is_none_or(|group| conn.group.trim() == group);
+    let mut included: BTreeSet<String> = connections
+        .iter()
+        .filter(|conn| !conn.demo && in_scope(conn))
+        .map(|conn| conn.id.clone())
+        .collect();
+    let mut pending: Vec<String> = connections
+        .iter()
+        .filter(|conn| !conn.demo && in_scope(conn) && conn.jump_mode == JumpHostMode::Custom)
+        .map(|conn| conn.jump_host_id.clone())
+        .collect();
+    while let Some(id) = pending.pop() {
+        if id.trim().is_empty() || !included.insert(id.clone()) {
+            continue;
+        }
+        match connections.iter().find(|conn| !conn.demo && conn.id == id) {
+            Some(jump) => {
+                if jump.jump_mode == JumpHostMode::Custom {
+                    pending.push(jump.jump_host_id.clone());
+                }
+            }
+            None => {
+                included.remove(&id);
+            }
+        }
+    }
     let filtered: Vec<Connection> = connections
         .iter()
-        .filter(|conn| !conn.demo)
-        .filter(|conn| scope_group.is_none_or(|group| conn.group.trim() == group))
+        .filter(|conn| !conn.demo && included.contains(&conn.id))
         .cloned()
         .collect();
     if filtered.is_empty() {
         return Err(CoreError::Validation("没有可导出的连接".into()));
     }
     if format == ExportFormat::KunTerminal {
-        return export_connections_to_path(path, &filtered, groups);
+        let mut export_groups = groups.to_vec();
+        if scope_group.is_some() {
+            export_groups.retain(|group| {
+                filtered
+                    .iter()
+                    .any(|conn| conn.group.trim() == group.trim())
+            });
+        }
+        return export_connections_to_path(path, &filtered, &export_groups);
     }
     if path.exists() {
         return Err(CoreError::Validation(
@@ -1935,15 +1968,25 @@ fn resolve_openssh_hop(
     if hosts.iter().any(|h| h.alias.eq_ignore_ascii_case(host)) {
         return None;
     }
+    let port = port.unwrap_or(22);
+    let username = user
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::ai::local_username());
+    if let Some(existing) = import.connections.iter().find(|conn| {
+        conn.id.starts_with("openssh-hop-")
+            && conn.host.eq_ignore_ascii_case(host)
+            && conn.port == port
+            && conn.username.eq_ignore_ascii_case(&username)
+    }) {
+        return Some(existing.id.clone());
+    }
     let id = format!("openssh-hop-{}", Uuid::new_v4());
     import.connections.push(Connection {
         id: id.clone(),
         name: host.to_owned(),
         host: host.to_owned(),
-        port: port.unwrap_or(22),
-        username: user
-            .map(str::to_owned)
-            .unwrap_or_else(|| crate::ai::local_username()),
+        port,
+        username,
         auth_type: "password".into(),
         protocol: "ssh".into(),
         ..Connection::default()
@@ -2092,6 +2135,19 @@ pub fn connections_csv_template() -> String {
     out
 }
 
+/// Pick the first unused CSV template path so an edited download is never overwritten.
+fn next_template_path(dir: &Path) -> PathBuf {
+    let mut path = dir.join(CSV_TEMPLATE_FILENAME);
+    let mut suffix = 2;
+    while path.exists() {
+        path = dir.join(format!(
+            "KunTerminal-connections-template-{suffix}.csv"
+        ));
+        suffix += 1;
+    }
+    path
+}
+
 /// Write the CSV template into the user's Downloads directory (or home).
 pub fn write_connections_template() -> Result<PathBuf, CoreError> {
     let dir = dirs::download_dir()
@@ -2099,7 +2155,7 @@ pub fn write_connections_template() -> Result<PathBuf, CoreError> {
         .unwrap_or_else(|| PathBuf::from("."));
     fs::create_dir_all(&dir)
         .map_err(|err| CoreError::Internal(format!("创建模板目录失败: {err}")))?;
-    let path = dir.join(CSV_TEMPLATE_FILENAME);
+    let path = next_template_path(&dir);
     fs::write(&path, connections_csv_template())
         .map_err(|err| CoreError::Internal(format!("写入导入模板失败: {err}")))?;
     Ok(path)
@@ -2531,6 +2587,43 @@ Match host nope
     }
 
     #[test]
+    fn openssh_shared_proxy_jump_host_is_created_once() {
+        let text = r#"
+Host a
+    HostName a.internal
+    ProxyJump ops@bastion.example:2222
+
+Host b
+    HostName b.internal
+    ProxyJump ops@bastion.example:2222
+"#;
+        let import = parse_import(text).unwrap();
+        assert_eq!(import.connections.len(), 3);
+        let hops: Vec<_> = import
+            .connections
+            .iter()
+            .filter(|conn| conn.name == "bastion.example")
+            .collect();
+        assert_eq!(hops.len(), 1);
+        assert_eq!(hops[0].host, "bastion.example");
+        assert_eq!(hops[0].port, 2222);
+        let jumps: Vec<_> = ["a", "b"]
+            .iter()
+            .map(|name| {
+                import
+                    .connections
+                    .iter()
+                    .find(|conn| conn.name == *name)
+                    .unwrap()
+                    .jump_host_id
+                    .clone()
+            })
+            .collect();
+        assert_eq!(jumps[0], hops[0].id);
+        assert_eq!(jumps[1], hops[0].id);
+    }
+
+    #[test]
     fn xshell_session_imports_basic_fields_and_ignores_passwords() {
         let text = "[CONNECTION]\r\nProtocol=SSH\r\nHost=192.168.1.20\r\nPort=2200\r\n\r\n[CONNECTION:AUTHENTICATION]\r\nUserName=admin\r\nPassword=encrypted\r\nUserKey=C:\\keys\\id_rsa\r\n";
         let import = parse_import(text).unwrap();
@@ -2700,6 +2793,36 @@ Match host nope
     }
 
     #[test]
+    fn scoped_export_includes_jump_hosts_and_drops_unused_groups() {
+        let mut bastion = sample_conn("bastion", "Bastion");
+        bastion.group = "ops".into();
+        let mut web = sample_conn("web", "Web");
+        web.group = "prod".into();
+        web.jump_mode = JumpHostMode::Custom;
+        web.jump_host_id = "bastion".into();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scoped.json");
+        let conns = [bastion.clone(), web];
+        let groups = vec!["ops".to_string(), "prod".to_string(), "unused".to_string()];
+        assert_eq!(
+            export_connections_as(ExportFormat::KunTerminal, &path, &conns, &groups, Some("prod"))
+                .unwrap(),
+            2
+        );
+        let import = parse_import(&fs::read_to_string(&path).unwrap()).unwrap();
+        let names: BTreeSet<_> = import.connections.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains("Web"));
+        assert!(names.contains("Bastion"));
+        let imported_web = import.connections.iter().find(|c| c.name == "Web").unwrap();
+        assert_eq!(imported_web.jump_mode, JumpHostMode::Custom);
+        assert!(import
+            .connections
+            .iter()
+            .any(|c| c.id == imported_web.jump_host_id));
+        assert!(!import.groups.iter().any(|group| group == "unused"));
+    }
+
+    #[test]
     fn scope_stats_counts_connections_groups_and_jumps() {
         let mut a = sample_conn("a", "A");
         a.group = "prod".into();
@@ -2711,6 +2834,19 @@ Match host nope
         assert_eq!((all.connections, all.groups, all.jumps), (2, 1, 1));
         let prod = export_scope_stats(&[a, b], Some("prod"));
         assert_eq!(prod.connections, 2);
+    }
+
+    #[test]
+    fn template_download_does_not_overwrite_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join(CSV_TEMPLATE_FILENAME);
+        fs::write(&first, "edited by user").unwrap();
+        let second = next_template_path(dir.path());
+        assert_eq!(second.file_name().unwrap(), "KunTerminal-connections-template-2.csv");
+        fs::write(&second, "edited again").unwrap();
+        let third = next_template_path(dir.path());
+        assert_eq!(third.file_name().unwrap(), "KunTerminal-connections-template-3.csv");
+        assert_eq!(fs::read_to_string(first).unwrap(), "edited by user");
     }
 
     #[test]
