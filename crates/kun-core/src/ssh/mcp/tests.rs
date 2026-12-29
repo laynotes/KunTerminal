@@ -429,6 +429,19 @@ impl server::Handler for Peer {
         } else if command == b"large" {
             // Combined stdout and stderr size exceeds the cap.
             session.data(id, vec![b'x'; MAX_OUTPUT])?;
+        } else if command == b"large-utf8" {
+            // 25,000 CJK chars (75,000 bytes) crosses the 64 KiB cap mid-codepoint.
+            session.data(id, "你".repeat(25_000).into_bytes())?;
+        } else if command == b"slow" {
+            session.data(id, "partial line\n")?;
+            let handle = session.handle();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let _ = handle.eof(id).await;
+                let _ = handle.exit_status_request(id, 0).await;
+                let _ = handle.close(id).await;
+            });
+            return Ok(());
         } else if command != b"uptime" {
             session.data(id, "PRIVATE")?;
         }
@@ -548,6 +561,90 @@ async fn loopback_exec_requires_trust_and_approval_and_limits_results() {
     assert_eq!(action("no-status").await, Err(UNKNOWN));
     assert_eq!(action("refused").await, Err("EXEC_REFUSED"));
     assert_eq!(count.load(Ordering::SeqCst), 6);
+    server.abort();
+}
+
+#[tokio::test]
+async fn ai_exec_truncates_large_output_and_reports_timeout_with_partial_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let known = dir.path().join("known_hosts");
+    let (target, public, _count, _auths, server) = loopback().await;
+    accept_known_host_at(&known, "127.0.0.1", target.port as u16, &public).unwrap();
+    let route = SavedSshRoute {
+        target,
+        hops: vec![],
+        keepalive: 0,
+        port_forwards: vec![],
+    };
+
+    for cmd in ["large", "large-utf8"] {
+        let mut preview = Preview {
+            ai_exec: true,
+            ..Default::default()
+        };
+        let out = execute_tracked(
+            &route,
+            &known,
+            Operation::Exec {
+                command: cmd.into(),
+                preview: Some(&mut preview),
+            },
+            || true,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(out, Ok(json!({"exitCode": 0, "success": true})), "{cmd}");
+        assert!(preview.truncated, "{cmd}");
+        assert!(
+            preview.text.contains("[输出较长，已截断]"),
+            "{cmd}: {}",
+            preview.text
+        );
+        if cmd == "large-utf8" {
+            assert!(preview.text.contains('你'));
+        }
+    }
+
+    let mut ai_preview = Preview {
+        ai_exec: true,
+        ..Default::default()
+    };
+    let timeout_res = execute_tracked_with_timeout(
+        &route,
+        &known,
+        Operation::Exec {
+            command: "slow".into(),
+            preview: Some(&mut ai_preview),
+        },
+        || true,
+        None,
+        None,
+        Duration::from_millis(400),
+    )
+    .await;
+    assert_eq!(timeout_res, Err(COMMAND_TIMEOUT));
+    assert!(
+        ai_preview.text.contains("partial line"),
+        "{}",
+        ai_preview.text
+    );
+
+    let mut mcp_preview = Preview::default();
+    let mcp_timeout = execute_tracked_with_timeout(
+        &route,
+        &known,
+        Operation::Exec {
+            command: "slow".into(),
+            preview: Some(&mut mcp_preview),
+        },
+        || true,
+        None,
+        None,
+        Duration::from_millis(400),
+    )
+    .await;
+    assert_eq!(mcp_timeout, Err(UNKNOWN));
     server.abort();
 }
 

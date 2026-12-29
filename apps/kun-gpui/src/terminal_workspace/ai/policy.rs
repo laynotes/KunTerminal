@@ -24,12 +24,14 @@ impl Global for Changed {}
 
 pub(super) fn observe_changes(cx: &mut Context<AiPanel>) {
     cx.observe_global::<Changed>(|panel, cx| {
-        let scope = &cx.global::<Changed>().0;
-        if panel.copilot.active_scope == *scope
-            && let Some(id) = &panel.host.connection_id
+        let scope = cx.global::<Changed>().0.clone();
+        if panel.copilot.active_scope == scope
+            && let Some(id) = panel.host.connection_id.clone()
         {
-            panel.copilot.load_policy(scope, Some(id), cx);
-            cx.notify();
+            panel.copilot.load_policy(&scope, Some(&id), cx);
+            if !panel.sync_active_execution_policy(&scope, cx) {
+                cx.notify();
+            }
         }
     })
     .detach();
@@ -94,6 +96,40 @@ impl Copilot {
 }
 
 impl AiPanel {
+    fn sync_active_execution_policy(&mut self, scope: &str, cx: &mut Context<Self>) -> bool {
+        if scope != self.copilot.active_scope {
+            return false;
+        }
+        let state = &mut self.copilot;
+        if let Some(exec) = state.executions.get_mut(scope) {
+            exec.policy.mode = state.policy_mode;
+            exec.policy.guard_production = state.production_guard;
+            exec.policy.allow_privilege = state.allow_privilege_escalation;
+            let read_only = exec.policy.mode == AiPolicyMode::ReadOnly;
+            if read_only {
+                exec.tool_queue.clear();
+                exec.grants.clear();
+            } else if !exec.policy.allow_privilege {
+                exec.tool_queue
+                    .retain(|req| req.call.switch_action_id().is_none());
+                exec.grants.clear();
+            }
+            if let Some(pending) = &mut state.pending_action {
+                if !exec.policy.allow_privilege {
+                    pending.available_switches.clear();
+                }
+                // Withdraw the card rather than silently changing its execution identity.
+                if read_only
+                    || (!exec.policy.allow_privilege && pending.selected_switch_id.is_some())
+                {
+                    self.abort_active_turn(cx);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub(super) fn edit_policy(
         &mut self,
         scope: &str,
@@ -130,27 +166,8 @@ impl AiPanel {
             }
             state.apply_policy(latest);
         }
-        if let Some(exec) = state.executions.get_mut(scope) {
-            exec.policy.mode = state.policy_mode;
-            exec.policy.guard_production = state.production_guard;
-            exec.policy.allow_privilege = state.allow_privilege_escalation;
-            let read_only = exec.policy.mode == AiPolicyMode::ReadOnly;
-            if read_only {
-                exec.tool_queue.clear();
-                exec.grants.clear();
-            }
-            if let Some(pending) = &mut state.pending_action {
-                if !exec.policy.allow_privilege {
-                    pending.available_switches.clear();
-                }
-                // Withdraw the card rather than silently changing its execution identity.
-                if read_only
-                    || (!exec.policy.allow_privilege && pending.selected_switch_id.is_some())
-                {
-                    self.abort_active_turn(cx);
-                    return;
-                }
-            }
+        if self.sync_active_execution_policy(scope, cx) {
+            return;
         }
         cx.notify();
     }

@@ -16,6 +16,7 @@ use crate::switch_user;
 mod files;
 mod inspection;
 mod task_grant;
+pub use inspection::is_diagnostic_script;
 pub use task_grant::TaskGrant;
 pub use files::{
     AiFilePreview, AiFileRollback, AiRollbackPreview, start_apply_file_rollback,
@@ -1111,6 +1112,22 @@ impl ToolTarget {
     }
 }
 
+fn format_ssh_exec_error(prefix: &str, code: &str, partial: &str, cancelled: bool) -> String {
+    if cancelled {
+        return "已取消执行。".to_owned();
+    }
+    let header = match code {
+        ssh_mcp::COMMAND_TIMEOUT => "后台命令执行超时，已终止。",
+        ssh_mcp::OUTPUT_TOO_LARGE => "后台命令输出超过上限，已终止。",
+        _ => return format!("{prefix}：{code}"),
+    };
+    if partial.trim().is_empty() {
+        header.to_owned()
+    } else {
+        format!("{header}\n{partial}")
+    }
+}
+
 async fn execute_tool_background(
     connection_id: &str,
     call: AiToolCall,
@@ -1138,7 +1155,11 @@ async fn execute_tool_background(
                 known_hosts,
                 switch,
             } = target;
-            let mut preview = Preview { progress: progress.clone(), ..Preview::default() };
+            let mut preview = Preview {
+                progress: progress.clone(),
+                ai_exec: true,
+                ..Preview::default()
+            };
             let (out, switched_user) = if let Some((plan, password)) = switch {
                 let res = run_exec_switched_with_session(
                     &route,
@@ -1153,11 +1174,12 @@ async fn execute_tool_background(
                 )
                 .await
                 .map_err(|code| {
-                    if cancel.load(Ordering::Acquire) {
-                        "已取消执行。".to_owned()
-                    } else {
-                        format!("后台提权执行失败：{code}")
-                    }
+                    format_ssh_exec_error(
+                        "后台提权执行失败",
+                        code,
+                        &preview.text,
+                        cancel.load(Ordering::Acquire),
+                    )
                 })?;
                 (res, Some(plan.target))
             } else {
@@ -1172,11 +1194,12 @@ async fn execute_tool_background(
                 )
                 .await
                 .map_err(|code| {
-                    if cancel.load(Ordering::Acquire) {
-                        "已取消执行。".to_owned()
-                    } else {
-                        format!("后台 SSH 执行失败：{code}")
-                    }
+                    format_ssh_exec_error(
+                        "后台 SSH 执行失败",
+                        code,
+                        &preview.text,
+                        cancel.load(Ordering::Acquire),
+                    )
                 })?;
                 (res, None)
             };

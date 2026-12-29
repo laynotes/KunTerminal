@@ -257,3 +257,52 @@ fn policy_mode_edit_updates_the_active_execution_policy(cx: &mut TestAppContext)
         });
     });
 }
+
+#[gpui_kit::test]
+fn disabling_privilege_removes_elevated_queued_tools_and_clears_grants(cx: &mut TestAppContext) {
+    use super::super::model::ActiveExecution;
+    let (_dir, _store) = setup(cx);
+    cx.add_empty_window().update(|window, app| {
+        let panel = app.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+        panel.update(app, |panel, cx| {
+            panel.bind_host(remote("A", cx), window, cx);
+            let scope = panel.copilot.active_scope.clone();
+            let mut exec = ActiveExecution::new(
+                (&panel.copilot).into(),
+                uuid::Uuid::new_v4(),
+                Some("A".into()),
+                "A".into(),
+                false,
+                vec![],
+                None,
+            );
+            exec.policy.allow_privilege = true;
+            exec.grants.fixture();
+            exec.tool_queue.push_back(kun_core::ai::ToolRequest {
+                call: kun_core::ai::AiToolCall::ExecCommand {
+                    command: "cat /etc/shadow".into(),
+                    switch_action_id: Some("ops".into()),
+                    reason: String::new(),
+                },
+                native: None,
+                remaining_steps: vec![],
+            });
+            exec.tool_queue.push_back(kun_core::ai::ToolRequest {
+                call: kun_core::ai::AiToolCall::ExecCommand {
+                    command: "pwd".into(),
+                    switch_action_id: None,
+                    reason: String::new(),
+                },
+                native: None,
+                remaining_steps: vec![],
+            });
+            panel.copilot.executions.insert(scope.clone(), exec);
+            panel.edit_policy(&scope, |p| p.allow_privilege = false, cx);
+            let exec = &panel.copilot.executions[&scope];
+            assert!(!exec.policy.allow_privilege);
+            assert!(exec.grants.is_empty());
+            assert_eq!(exec.tool_queue.len(), 1);
+            assert!(exec.tool_queue[0].call.switch_action_id().is_none());
+        });
+    });
+}

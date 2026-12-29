@@ -30,12 +30,27 @@ const LENGTH: &str = "AI 服务已达到输出上限，请分段提问。";
 const PROVIDER_ERROR: &str = "AI 服务在生成回复时返回错误，请稍后重试。";
 const FILTERED: &str = "AI 服务已过滤本次回复，请调整提问内容。";
 
+#[cfg(test)]
 pub(super) async fn read<B: Body<Data = Bytes> + Unpin>(
     response: Response<B>,
     api: &AiApiProvider,
     sink: Option<&Sender<StreamEvent>>,
     enable_tools: bool,
 ) -> Result<Reply, CoreError>
+where
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    read_outcome(response, api, sink, enable_tools)
+        .await
+        .map(|(reply, _)| reply)
+}
+
+pub(super) async fn read_outcome<B: Body<Data = Bytes> + Unpin>(
+    response: Response<B>,
+    api: &AiApiProvider,
+    sink: Option<&Sender<StreamEvent>>,
+    enable_tools: bool,
+) -> Result<(Reply, bool), CoreError>
 where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
@@ -129,6 +144,7 @@ struct CallParts {
 #[derive(Default)]
 struct Accumulator {
     text: String,
+    flushed_len: usize,
     tools: BTreeMap<u64, CallParts>,
     legacy: bool,
     usage: Option<TokenUsage>,
@@ -237,12 +253,14 @@ impl Accumulator {
             Value::Null => {}
             _ => return Err(ai_error(INVALID)),
         }
-        // Preserve a length-limited final JSON reply for display only.
-        if (stream || is_length)
-            && self.text.len() > start
+        // Preserve a length-limited final JSON reply for display only, and hold
+        // back tool-like prefixes so raw JSON/special tokens never flash in chat.
+        if (is_length || (stream && !should_hold_tool_stream(self.enable_tools, &self.text)))
+            && self.text.len() > self.flushed_len
             && let Some(sink) = sink
         {
-            let _ = sink.try_send(StreamEvent::Delta(redact(&self.text[start..])));
+            let _ = sink.try_send(StreamEvent::Delta(redact(&self.text[self.flushed_len..])));
+            self.flushed_len = self.text.len();
         }
         let already_tool_finished = self.tool_finished;
         match reason.as_deref() {
@@ -342,7 +360,7 @@ impl Accumulator {
         Ok(())
     }
 
-    fn finish(self) -> Result<Reply, CoreError> {
+    fn finish(self) -> Result<(Reply, bool), CoreError> {
         if self.text.trim().is_empty() && self.tools.is_empty() {
             return Err(ai_error("AI 服务未返回消息。"));
         }
@@ -365,14 +383,43 @@ impl Accumulator {
                 .ok_or_else(|| ai_error(INCOMPLETE))?;
             reply.tool_calls.push(request);
         }
-        if allow_text_tools
-            && let Some(recovered) = super::text_tools::recover_text_tools(&self.text)
-        {
-            reply.text = redact(&recovered.text);
-            reply.tool_calls = recovered.tool_calls;
+        let mut needs_retry = false;
+        if allow_text_tools {
+            if let Some(recovered) = super::text_tools::recover_text_tools(&self.text) {
+                reply.text = redact(&recovered.text);
+                reply.tool_calls = recovered.tool_calls;
+            } else {
+                // Evaluate retry detection on raw unredacted text so redaction of
+                // trailing `api_key=...` never breaks JSON parsing.
+                needs_retry = super::text_tools::needs_api_format_retry(&self.text);
+            }
         }
-        Ok(reply)
+        Ok((reply, needs_retry))
     }
+}
+
+fn should_hold_tool_stream(enable_tools: bool, text: &str) -> bool {
+    if !enable_tools {
+        return false;
+    }
+    let trimmed = text.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with('{') {
+        return true;
+    }
+    let lower: String = trimmed
+        .chars()
+        .take(12)
+        .flat_map(char::to_lowercase)
+        .collect();
+    if "<tool_call".starts_with(&lower) || lower.starts_with("<tool_call") {
+        return true;
+    }
+    if "```json".starts_with(&lower) || lower.starts_with("```json") {
+        return true;
+    }
+    matches!(trimmed, "```" | "```\r" | "```\n" | "```\r\n")
+        || trimmed.starts_with("```\n{")
+        || trimmed.starts_with("```\r\n{")
 }
 
 fn is_empty_function_call(value: &Value) -> bool {

@@ -55,6 +55,8 @@ pub(super) struct RunInfo {
     pub task_authorized: bool,
     pub read_only: bool,
     #[serde(skip)]
+    pub diagnostic_script: bool,
+    #[serde(skip)]
     pub ordinary_script: bool,
     /// Rejected locally before any remote command was dispatched.
     #[serde(skip)]
@@ -112,18 +114,33 @@ impl RunInfo {
     }
 
     pub(super) fn failed(&mut self, output: &str, transport_error: bool) -> Option<Hold> {
-        let timed_out = self.local_bg && transport_error && output == "后台命令执行超时，已终止。";
+        const TIMEOUT_MSG: &str = "后台命令执行超时，已终止。";
+        const OUTPUT_CAP_MSG: &str = "后台命令输出超过上限，已终止。";
+
+        let timed_out = transport_error
+            && (output == TIMEOUT_MSG
+                || output
+                    .strip_prefix(TIMEOUT_MSG)
+                    .is_some_and(|rest| rest.starts_with('\n')));
+        let output_capped = transport_error
+            && (output == OUTPUT_CAP_MSG
+                || output
+                    .strip_prefix(OUTPUT_CAP_MSG)
+                    .is_some_and(|rest| rest.starts_with('\n')));
         self.hint = Some(if timed_out {
             "后台命令超过 120 秒，已停止该命令。"
+        } else if output_capped {
+            "命令输出过大，已停止读取；请缩小查询范围。"
         } else {
             failure_hint(output)
         });
-        // A script can report a missing utility or no matches with exit 1.
-        // This affects recovery only, never whether a command may run.
+        let bounded_stop = timed_out || output_capped;
+        // A diagnostic or ordinary script can report no matches with exit 1 or hit
+        // the bounded scan timeout. This affects recovery only, never authorization.
         if self.read_only
             || self.preflight
-            || (self.ordinary_script
-                && (!transport_error || timed_out)
+            || ((self.diagnostic_script || self.ordinary_script)
+                && (!transport_error || bounded_stop)
                 && !output.contains("ACTION_RESULT_UNKNOWN"))
         {
             None
@@ -184,6 +201,10 @@ impl AiPanel {
             approved,
             call.is_read_only(),
             cx,
+        );
+        info.diagnostic_script = matches!(
+            call,
+            AiToolCall::ExecCommand { command, .. } if kun_core::ai::is_diagnostic_script(command)
         );
         info.ordinary_script = matches!(call, AiToolCall::ExecCommand { command, switch_action_id: None, .. }
             if !kun_core::ai::dangerous_command(command))

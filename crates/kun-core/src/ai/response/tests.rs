@@ -278,7 +278,7 @@ async fn json_in_api_content_is_always_display_text_even_next_to_native_calls() 
 async fn recovers_standalone_and_special_token_polluted_tool_envelopes_when_tools_enabled() {
     // Exact pattern from hy4.1-flash via a gateway leaking chat-template tokens.
     let envelope = r#"{"reply":"先核对配置再修改","tool_call":{"tool":"exec_command","command":"Get-Content -Raw 'C:\\Users\\layco\\.claude\\settings.json'","reason":"读取配置"},"remaining_steps":["写入配置","验证生效"]}"#;
-    // Drop the final two braces and append leaked chat-template tokens.
+    // Drop the trailing `]}` and append leaked chat-template tokens.
     let truncated = format!(
         "{}{}",
         &envelope[..envelope.len() - 2],
@@ -296,15 +296,51 @@ async fn recovers_standalone_and_special_token_polluted_tool_envelopes_when_tool
             matches!(&answer.tool_calls[0].call, crate::ai::AiToolCall::ExecCommand { command, .. } if command == r#"Get-Content -Raw 'C:\Users\layco\.claude\settings.json'"#)
         );
 
-        let mid = text.len() / 2;
+        let mid = text.floor_char_boundary(text.len() / 2);
         let stream = format!(
             "{}{}data: [DONE]\n\n",
             delta(json!({"content": &text[..mid]})),
             delta(json!({"content": &text[mid..], "finish_reason": "stop"})),
         );
-        let streamed = decode_with_tools(stream, true).await.unwrap();
+        let (tx, rx) = async_channel::unbounded();
+        let streamed = read(
+            response(vec![Ok(stream.into())]),
+            &AiApiProvider::default(),
+            Some(&tx),
+            true,
+        )
+        .await
+        .unwrap();
         assert_eq!(streamed.text, "先核对配置再修改");
         assert_eq!(streamed.tool_calls.len(), 1);
+        // Raw JSON / leaked special-token deltas must not flash in the chat stream.
+        assert!(rx.try_recv().is_err());
+    }
+
+    // Normal text replies (including those starting with `<` or non-json fences)
+    // still flush every held character intact.
+    for normal in ["<p>hello</p>", "```sh\necho hi\n```"] {
+        let mid = normal.floor_char_boundary(normal.len() / 2).max(1);
+        let stream = format!(
+            "{}{}data: [DONE]\n\n",
+            delta(json!({"content": &normal[..mid]})),
+            delta(json!({"content": &normal[mid..], "finish_reason": "stop"})),
+        );
+        let (tx, rx) = async_channel::unbounded();
+        let reply = read(
+            response(vec![Ok(stream.into())]),
+            &AiApiProvider::default(),
+            Some(&tx),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.text, normal);
+        let mut emitted = String::new();
+        while let Ok(StreamEvent::Delta(chunk)) = rx.try_recv() {
+            emitted.push_str(&chunk);
+        }
+        assert_eq!(emitted, normal);
     }
 }
 

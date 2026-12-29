@@ -204,3 +204,53 @@ fn recognition_is_scoped_to_the_desktop_and_only_read_authorizations() {
         }
     ));
 }
+
+#[test]
+fn diagnostic_script_classifier_allows_compound_probes_only_for_recovery() {
+    let ob_probe = r#"cd /home/admin/myoceanbase/oceanbase_name/log; ls -la --time-style=+%F_%T observer.log* 2>/dev/null | awk '{print $6, $7}' | sort | tail -8; echo "=== files containing 12-29 09:3x/09:4x ==="; grep -l "2026-12-29 09:4" observer.log* 2>/dev/null | head"#;
+    assert!(!command(ob_probe).is_read_only());
+    assert!(is_diagnostic_script(ob_probe));
+
+    for ok in [
+        "timeout 10s grep -n ERROR /var/log/app.log | head -20",
+        "systemctl status nginx; journalctl -u nginx -n 50 --no-pager",
+        "awk '$3 > 100 {print $1, $3}' access.log",
+        "awk '{if ($3 > 100) print $1}' access.log",
+        "awk '/err|warn/ {print $0}' app.log",
+        "awk '{print}' /var/log/filesystem.log",
+        "sed -n '1,20p' /var/log/app.log",
+        "sed 's/error/WARN/g' /var/log/app.log",
+        "LC_ALL=C ps aux | grep -v grep | awk '{print $2}' 2>&1 | head -n 5",
+    ] {
+        assert!(is_diagnostic_script(ok), "{ok}");
+    }
+
+    for denied in [
+        "systemctl restart nginx",
+        "sed -i 's/a/b/' /etc/app.conf",
+        "sed 's/a/b/w /tmp/out' /etc/hosts",
+        "sed 's/.*/id/e' /etc/hosts",
+        "sed -n '1w /tmp/out' /etc/hosts",
+        "sed -f /tmp/script /etc/hosts",
+        "awk '{system(\"id\")}' /etc/passwd",
+        "awk 'BEGIN { system\t(\"id\") }'",
+        "awk 'BEGIN { print \"x\" > \"/tmp/a\" }'",
+        "awk 'BEGIN { print \"x\" >> \"/tmp/a\" }'",
+        "awk 'BEGIN { print \"id\" | \"sh\" }'",
+        "awk 'BEGIN { \"id\" | getline }'",
+        "find /var/log -name '*.log' -delete",
+        "echo hi > /tmp/out",
+        "cat a >> /tmp/out",
+        "ls $(id)",
+        "ls `id`",
+        "sysctl -w net.ipv4.ip_forward=1",
+        "ip route del default",
+        "env rm /tmp/a",
+        "command rm /tmp/a",
+        "sort -o /tmp/out /tmp/in",
+        "fuser -k 8080/tcp",
+        "date -s 2026-01-01",
+    ] {
+        assert!(!is_diagnostic_script(denied), "{denied}");
+    }
+}

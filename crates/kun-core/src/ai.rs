@@ -39,7 +39,7 @@ pub use tools::{
     AiExecutionChannel, AiFilePreview, AiPolicyMode, AiToolCall, AiToolResult, BUILTIN_SKILLS,
     BuiltinSkill, KnowledgeHit, SwitchActionInfo, ToolApprovalDecision, available_switch_actions,
     compute_unified_diff, dangerous_command, evaluate_tool_policy, extract_search_terms,
-    match_knowledge_docs, match_knowledge_docs_relevant, start_execute_tool,
+    is_diagnostic_script, match_knowledge_docs, match_knowledge_docs_relevant, start_execute_tool,
     start_probe_host_profile, start_read_file_preview, validate_ai_file_path,
 };
 
@@ -207,7 +207,7 @@ pub enum StreamEvent {
     Error(String),
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct ChatRequest {
     pub history: Vec<Message>,
     pub prompt: String,
@@ -223,9 +223,7 @@ pub async fn chat(provider: AIProviderSettings, request: ChatRequest) -> Result<
     if provider.mode.trim().eq_ignore_ascii_case("openai") {
         let api = active_api(&provider);
         let timeout = request_timeout(&api, TIMEOUT)?;
-        return tokio::time::timeout(timeout, call_api(&provider, &api, request, None))
-            .await
-            .map_err(|_| ai_error("AI 请求超时。"))?;
+        return call_api(&provider, &api, request, timeout, None).await;
     }
     let body = tokio::time::timeout(TIMEOUT, call_cli(provider, request))
         .await
@@ -259,17 +257,7 @@ pub fn start_chat_stream(
         let res = if provider.mode.trim().eq_ignore_ascii_case("openai") {
             let api = active_api(&provider).into_owned();
             match request_timeout(&api, TIMEOUT) {
-                Ok(timeout) => {
-                    match tokio::time::timeout(
-                        timeout,
-                        call_api(&provider, &api, request, Some(&tx)),
-                    )
-                    .await
-                    {
-                        Ok(inner) => inner,
-                        Err(_) => Err(ai_error("AI 请求超时。")),
-                    }
-                }
+                Ok(timeout) => call_api(&provider, &api, request, timeout, Some(&tx)).await,
                 Err(err) => Err(err),
             }
         } else {
@@ -596,6 +584,7 @@ async fn call_api(
     provider: &AIProviderSettings,
     api: &AiApiProvider,
     request: ChatRequest,
+    timeout: Duration,
     sink: Option<&async_channel::Sender<StreamEvent>>,
 ) -> Result<Reply, CoreError> {
     if !request.attachments.is_empty() && !api.multi_modal {
@@ -623,11 +612,6 @@ async fn call_api(
     let has_ssh = request.has_ssh_connection;
     let mut payload = serde_json::Map::new();
     payload.insert("model".into(), json!(provider.openai_model.trim()));
-    let request_for_retry = if request.enable_tools {
-        Some(request.clone())
-    } else {
-        None
-    };
     payload.insert("messages".into(), json!(model_messages(request, true)));
     if sink.is_some() {
         payload.insert("stream".into(), json!(true));
@@ -653,7 +637,7 @@ async fn call_api(
         api: &AiApiProvider,
         sink: Option<&async_channel::Sender<StreamEvent>>,
         enable_tools: bool,
-    ) -> Result<Reply, CoreError> {
+    ) -> Result<(Reply, bool), CoreError> {
         let body = Value::Object(payload.clone()).to_string();
         let mut http_req = Request::post(uri)
             .body(Full::new(Bytes::from(body)))
@@ -663,28 +647,68 @@ async fn call_api(
             .request(http_req)
             .await
             .map_err(|err| ai_error(format!("连接 AI 服务失败：{err}")))?;
-        response::read(response, api, sink, enable_tools).await
+        response::read_outcome(response, api, sink, enable_tools).await
     }
-    let first = send_once(&client, uri.clone(), headers.clone(), &payload, api, sink, enable_tools).await?;
-    if !enable_tools
-        || !first.tool_calls.is_empty()
-        || !text_tools::needs_api_format_retry(&first.text)
-    {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let (mut first, needs_retry) = tokio::time::timeout_at(
+        deadline,
+        send_once(
+            &client,
+            uri.clone(),
+            headers.clone(),
+            &payload,
+            api,
+            sink,
+            enable_tools,
+        ),
+    )
+    .await
+    .map_err(|_| ai_error("AI 请求超时。"))??;
+    if !enable_tools || !first.tool_calls.is_empty() || !needs_retry {
+        return Ok(first);
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining < Duration::from_millis(500) {
         return Ok(first);
     }
     // Gateways or models that put tool-call JSON (possibly with leaked special
-    // tokens) into content fail native tool calling. Offer one correction pass
-    // without streaming partial text over the conversation buffer.
-    let Some(mut retry_request) = request_for_retry else {
-        return Ok(first);
-    };
-    retry_request.instructions.push_str(
-        " Format correction: your previous response wrote a desktop tool call in message content (as JSON text, with special tokens, or mixed with prose), so KunTerminal did not execute anything. Request actions ONLY through the native tools/function_calls mechanism; never write tool_call JSON or special tokens in message content. Emit the single next tool request now via tools, or give a plain-language answer without any JSON envelope.",
+    // tokens) into content fail native tool calling. Offer one non-streaming
+    // correction pass with the redacted assistant excerpt and fall back to
+    // `first` on timeout or error.
+    let mut retry_payload = payload;
+    retry_payload.remove("stream");
+    let mut retry_headers = headers;
+    retry_headers.insert(
+        header::ACCEPT,
+        header::HeaderValue::from_static("application/json"),
     );
-    let mut retry_payload = payload.clone();
-    retry_payload.insert("messages".into(), json!(model_messages(retry_request, true)));
-    match send_once(&client, uri, headers, &retry_payload, api, None, enable_tools).await {
-        Ok(reply) if !reply.tool_calls.is_empty() || !reply.text.trim().is_empty() => Ok(reply),
+    let trimmed_first = first.text.trim();
+    let excerpt = if trimmed_first.len() <= 2048 {
+        trimmed_first
+    } else {
+        &trimmed_first[..trimmed_first.floor_char_boundary(2048)]
+    };
+    if let Some(Value::Array(msgs)) = retry_payload.get_mut("messages") {
+        msgs.push(json!({"role": "assistant", "content": excerpt}));
+        msgs.push(json!({
+            "role": "user",
+            "content": "Format correction: your previous response wrote a desktop tool call in message content (as JSON text, with special tokens, or mixed with prose), so KunTerminal did not execute anything. Request actions ONLY through the native tools/function_calls mechanism; never write tool_call JSON or special tokens in message content. Emit the single next tool request now via tools, or give a plain-language answer without any JSON envelope."
+        }));
+    }
+    match tokio::time::timeout(
+        remaining,
+        send_once(&client, uri, retry_headers, &retry_payload, api, None, enable_tools),
+    )
+    .await
+    {
+        Ok(Ok((mut reply, _)))
+            if !reply.tool_calls.is_empty() || !reply.text.trim().is_empty() =>
+        {
+            if reply.usage.is_none() {
+                reply.usage = first.usage.take();
+            }
+            Ok(reply)
+        }
         _ => Ok(first),
     }
 }
@@ -1245,7 +1269,13 @@ mod tests {
             timeout_seconds: 5,
             ..Default::default()
         };
-        let first_body = json!({"choices":[{"message":{"content":"我先看一下：{\"reply\":\"核对\",\"tool_call\":{\"tool\":\"exec_command\",\"command\":\"whoami\"}}"}}]}).to_string();
+        let first_body = format!(
+            "{}data: [DONE]\n\n",
+            format_args!(
+                "data: {}\n\n",
+                json!({"choices":[{"delta":{"content":"我先看一下：<tool_call>{\"name\":\"exec_command\",\"arguments\":{\"command\":\"curl http://127.0.0.1?api_key=demo-secret-val\"}}</tool_call>"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}})
+            )
+        );
         let second_body = json!({"choices":[{"message":{
             "content": null,
             "tool_calls":[{"id":"call_1","type":"function","function":{"name":"exec_command","arguments":"{\"command\":\"whoami\"}"}}]
@@ -1269,14 +1299,29 @@ mod tests {
                 reader.read_exact(&mut payload).await.unwrap();
                 let sent: Value = serde_json::from_slice(&payload).unwrap();
                 let prompt_text = sent["messages"].to_string();
+                let headers_lower = headers.to_ascii_lowercase();
                 if round == 0 {
+                    assert_eq!(sent.get("stream"), Some(&json!(true)));
+                    assert!(headers_lower.contains("\r\naccept: text/event-stream, application/json\r\n"));
                     assert!(!prompt_text.contains("Format correction:"));
                     assert!(sent.get("tools").is_some());
                 } else {
-                    assert!(prompt_text.contains("Format correction:"));
+                    let messages = sent["messages"].as_array().unwrap();
+                    let excerpt = messages[messages.len() - 2]["content"].as_str().unwrap();
+                    let correction = messages[messages.len() - 1]["content"].as_str().unwrap();
+                    assert!(sent.get("stream").is_none());
+                    assert!(headers_lower.contains("\r\naccept: application/json\r\n"));
+                    assert!(correction.contains("Format correction:"));
+                    assert!(excerpt.contains("[REDACTED]"));
+                    assert!(!prompt_text.contains("demo-secret-val"));
                 }
+                let content_type = if round == 0 {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                };
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
                     reply_body.len()
                 );
                 reader.get_mut().write_all(response.as_bytes()).await.unwrap();
@@ -1289,14 +1334,109 @@ mod tests {
             providers: vec![provider],
             ..Default::default()
         };
-        let reply = chat(settings, ChatRequest {
-            prompt: "查看当前用户".into(),
-            enable_tools: true,
-            ..Default::default()
-        }).await.unwrap();
+        let (_abort, rx) = start_chat_stream(
+            settings,
+            ChatRequest {
+                prompt: "查看当前用户".into(),
+                enable_tools: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut done_reply = None;
+        while let Ok(event) = rx.recv().await {
+            if let StreamEvent::Done(reply) = event {
+                done_reply = Some(reply);
+                break;
+            }
+        }
+        let reply = done_reply.unwrap();
         assert_eq!(reply.tool_calls.len(), 1);
         assert_eq!(reply.tool_calls[0].call.summary(), "whoami");
+        assert_eq!(reply.usage.unwrap().total_tokens, 30);
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn api_retry_timeout_or_error_falls_back_to_first_reply() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        for simulate_timeout in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let provider = AiApiProvider {
+                id: "retry-fallback".into(),
+                base_url: format!("http://{}", listener.local_addr().unwrap()),
+                api_key: "test-key".into(),
+                timeout_seconds: 1,
+                ..Default::default()
+            };
+            let first_text = "我先看一下：{\"reply\":\"核对\",\"tool_call\":{\"tool\":\"exec_command\",\"command\":\"whoami\"}}";
+            let first_body = json!({"choices":[{"message":{"content": first_text}}]}).to_string();
+            let server = tokio::spawn(async move {
+                for round in 0..2 {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut reader = BufReader::new(stream);
+                    let mut headers = String::new();
+                    while !headers.ends_with("\r\n\r\n") {
+                        assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                    }
+                    let mut length = 0usize;
+                    for line in headers.lines() {
+                        if let Some(size) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = size.trim().parse().unwrap();
+                        }
+                    }
+                    let mut payload = vec![0; length];
+                    reader.read_exact(&mut payload).await.unwrap();
+                    if round == 0 {
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first_body}",
+                            first_body.len()
+                        );
+                        reader
+                            .get_mut()
+                            .write_all(response.as_bytes())
+                            .await
+                            .unwrap();
+                    } else if simulate_timeout {
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                    } else {
+                        let err = r#"{"error":{"message":"upstream busy"}}"#;
+                        let response = format!(
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err}",
+                            err.len()
+                        );
+                        reader
+                            .get_mut()
+                            .write_all(response.as_bytes())
+                            .await
+                            .unwrap();
+                    }
+                }
+            });
+            let settings = AIProviderSettings {
+                mode: "openai".into(),
+                openai_model: "demo".into(),
+                active_provider_id: provider.id.clone(),
+                providers: vec![provider],
+                ..Default::default()
+            };
+            let reply = chat(
+                settings,
+                ChatRequest {
+                    prompt: "查看当前用户".into(),
+                    enable_tools: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(reply.text, first_text);
+            assert!(reply.tool_calls.is_empty());
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]

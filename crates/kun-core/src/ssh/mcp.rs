@@ -19,6 +19,9 @@ pub(crate) struct Preview {
     pub progress: Option<crate::ai::AiCommandProgress>,
     pub text: String,
     pub truncated: bool,
+    /// Desktop AI exec_command truncates output > 64 KiB instead of failing
+    /// with ACTION_RESULT_UNKNOWN and reports COMMAND_TIMEOUT / OUTPUT_TOO_LARGE.
+    pub ai_exec: bool,
 }
 
 impl Preview {
@@ -72,8 +75,45 @@ impl Preview {
             text.truncate(text.floor_char_boundary(limit - 4));
             text.push_str("\n…");
         }
-        Self { text, truncated, progress: None }
+        Self {
+            text,
+            truncated,
+            progress: None,
+            ai_exec: false,
+        }
     }
+}
+
+fn trim_incomplete_utf8(bytes: &[u8]) -> &[u8] {
+    match std::str::from_utf8(bytes) {
+        Ok(_) => bytes,
+        Err(err) if err.error_len().is_none() => &bytes[..err.valid_up_to()],
+        Err(_) => bytes,
+    }
+}
+
+fn finalize_ai_preview(
+    slot: &mut Preview,
+    data: &[u8],
+    route: &SavedSshRoute,
+    extra_secrets: &[&str],
+    overflowed: bool,
+) {
+    let mut updated =
+        Preview::from_bytes_with_secrets(trim_incomplete_utf8(data), route, extra_secrets);
+    updated.ai_exec = true;
+    if overflowed {
+        updated.truncated = true;
+    }
+    if updated.truncated && !updated.text.is_empty() && !updated.text.contains("[输出较长，已截断]")
+    {
+        if let Some(base) = updated.text.strip_suffix("\n…") {
+            updated.text = format!("{base}\n… [输出较长，已截断]");
+        } else {
+            updated.text.push_str("\n… [输出较长，已截断]");
+        }
+    }
+    *slot = updated;
 }
 
 #[derive(Default, Clone)]
@@ -107,8 +147,11 @@ pub(crate) enum Operation<'a> {
 }
 
 const MAX_OUTPUT: usize = 64 * 1024;
+const AI_DRAIN_LIMIT: usize = 16 * 1024 * 1024;
 const BAD_METRICS: &str = "INVALID_CHECK_RESULT";
 const UNKNOWN: &str = "ACTION_RESULT_UNKNOWN";
+pub(crate) const COMMAND_TIMEOUT: &str = "COMMAND_TIMEOUT";
+pub(crate) const OUTPUT_TOO_LARGE: &str = "OUTPUT_TOO_LARGE";
 type Response = Result<Value, &'static str>;
 
 pub(crate) fn valid_service(name: &str) -> bool {
@@ -449,13 +492,36 @@ pub(crate) async fn execute_tracked(
     shared: Option<&AuthenticatedSsh>,
     dispatched_flag: Option<&std::sync::atomic::AtomicBool>,
 ) -> Response {
-    let (command, action, check, preview) = match op {
+    let is_action = !matches!(op, Operation::Check { .. });
+    execute_tracked_with_timeout(
+        route,
+        known_hosts,
+        op,
+        before_exec,
+        shared,
+        dispatched_flag,
+        Duration::from_secs(if is_action { 120 } else { 15 }),
+    )
+    .await
+}
+
+pub(crate) async fn execute_tracked_with_timeout(
+    route: &SavedSshRoute,
+    known_hosts: &Path,
+    op: Operation<'_>,
+    before_exec: impl FnOnce() -> bool,
+    shared: Option<&AuthenticatedSsh>,
+    dispatched_flag: Option<&std::sync::atomic::AtomicBool>,
+    limit: Duration,
+) -> Response {
+    let (command, action, check, mut preview) = match op {
         Operation::Check { request } => (health_command(request)?, false, Some(request), None),
         Operation::Action { command } => (command, true, None, None),
         Operation::Exec { command, preview } => (command, true, None, preview),
     };
+    let ai_exec = preview.as_ref().is_some_and(|p| p.ai_exec);
     let mut live_route = None;
-    let deadline = Instant::now() + Duration::from_secs(if action { 120 } else { 15 });
+    let deadline = Instant::now() + limit;
     // `client::Handle` is not `Clone`: a reused session is borrowed for the
     // duration of the call, so the broker must keep it alive (and unchanged).
     let handle = match shared {
@@ -487,11 +553,10 @@ pub(crate) async fn execute_tracked(
         }
     };
     let mut captured = Vec::new();
-    let mut dispatched = false;
-    let result = timeout_at(deadline, async {
-        let mut channel = handle
-            .channel_open_session()
+    let result = async {
+        let mut channel = timeout_at(deadline, handle.channel_open_session())
             .await
+            .map_err(|_| "TIMEOUT")?
             .map_err(|_| "SSH_FAILED")?;
         if !before_exec() {
             return Err("NOT_AVAILABLE");
@@ -499,41 +564,70 @@ pub(crate) async fn execute_tracked(
         if Instant::now() >= deadline {
             return Err("TIMEOUT");
         }
-        channel
-            .exec(true, command)
+        timeout_at(deadline, channel.exec(true, command))
             .await
+            .map_err(|_| "TIMEOUT")?
             .map_err(|_| "SSH_FAILED")?;
-        dispatched = true;
         if let Some(flag) = dispatched_flag {
             flag.store(true, std::sync::atomic::Ordering::Release);
         }
         if let Some(progress) = preview.as_ref().and_then(|p| p.progress.as_ref()) {
             progress.set_stage(crate::ai::AiCommandStage::WaitingOutput);
         }
-        // Even a saved action which unexpectedly reads stdin should receive EOF.
-        let _ = channel.eof().await;
-        receive(
-            &mut channel,
-            action,
-            check,
-            preview.is_some().then_some(&mut captured),
-            preview.as_ref().and_then(|p| p.progress.as_ref()).map(|p| (p, route)),
-        )
-        .await
-    })
-    .await
-    .unwrap_or(Err(if action && dispatched {
-        UNKNOWN
-    } else {
-        "TIMEOUT"
-    }));
+        let recv_result = timeout_at(deadline, async {
+            // Even a saved action which unexpectedly reads stdin should receive EOF.
+            let _ = channel.eof().await;
+            receive(
+                &mut channel,
+                action,
+                check,
+                ai_exec,
+                preview.is_some().then_some(&mut captured),
+                preview
+                    .as_ref()
+                    .and_then(|p| p.progress.as_ref())
+                    .map(|p| (p, route)),
+            )
+            .await
+        })
+        .await;
+        match recv_result {
+            Ok(Ok((val, overflowed))) => {
+                if let Some(slot) = preview.as_deref_mut() {
+                    if ai_exec {
+                        finalize_ai_preview(slot, &captured, route, &[], overflowed);
+                    } else {
+                        *slot = Preview::from_bytes(&captured, route);
+                    }
+                }
+                Ok(val)
+            }
+            Ok(Err(OUTPUT_TOO_LARGE)) if ai_exec => {
+                let _ = timeout(Duration::from_millis(300), channel.close()).await;
+                if let Some(slot) = preview.as_deref_mut() {
+                    finalize_ai_preview(slot, &captured, route, &[], true);
+                }
+                Err(OUTPUT_TOO_LARGE)
+            }
+            Ok(Err(err)) => Err(err),
+            Err(_) => {
+                let _ = timeout(Duration::from_millis(300), channel.close()).await;
+                if action && ai_exec {
+                    if let Some(slot) = preview.as_deref_mut() {
+                        finalize_ai_preview(slot, &captured, route, &[], captured.len() >= MAX_OUTPUT);
+                    }
+                    Err(COMMAND_TIMEOUT)
+                } else if action {
+                    Err(UNKNOWN)
+                } else {
+                    Err("TIMEOUT")
+                }
+            }
+        }
+    }
+    .await;
 
     let mut result = result;
-    if result.is_ok()
-        && let Some(preview) = preview
-    {
-        *preview = Preview::from_bytes(&captured, route);
-    }
     if let Ok(value) = &mut result
         && let Some(journal) = check.and_then(|request| request.journal.as_ref())
     {
@@ -561,36 +655,89 @@ async fn receive(
     channel: &mut Channel<client::Msg>,
     action: bool,
     check: Option<&CheckRequest>,
+    ai_exec: bool,
     mut capture: Option<&mut Vec<u8>>,
     live: Option<(&crate::ai::AiCommandProgress, &SavedSshRoute)>,
-) -> Response {
+) -> Result<(Value, bool), &'static str> {
     let uncertain = if action { UNKNOWN } else { "CHECK_FAILED" };
     let mut accepted = false;
     let mut status = None;
     let mut stdout = Vec::new();
     let mut remaining = MAX_OUTPUT;
+    let mut total_bytes = 0usize;
+    let mut overflowed = false;
     loop {
         match channel.wait().await {
             Some(ChannelMsg::Success) => accepted = true,
             Some(ChannelMsg::Failure) => return Err("EXEC_REFUSED"),
             Some(ChannelMsg::ExitSignal { .. }) | None => return Err(uncertain),
             Some(ChannelMsg::Data { data }) => {
-                remaining = remaining.checked_sub(data.len()).ok_or(uncertain)?;
-                if !action {
-                    stdout.extend_from_slice(&data);
-                } else if let Some(bytes) = &mut capture {
-                    bytes.extend_from_slice(&data);
-                    if let Some((progress, route)) = live {
-                        progress.update(bytes, |data| Preview::scrub(data, route, &[], MAX_OUTPUT).text);
+                if !ai_exec {
+                    remaining = remaining.checked_sub(data.len()).ok_or(uncertain)?;
+                    if !action {
+                        stdout.extend_from_slice(&data);
+                    } else if let Some(bytes) = &mut capture {
+                        bytes.extend_from_slice(&data);
+                        if let Some((progress, route)) = live {
+                            progress.update(bytes, |data| {
+                                Preview::scrub(data, route, &[], MAX_OUTPUT).text
+                            });
+                        }
+                    }
+                } else {
+                    total_bytes = total_bytes.saturating_add(data.len());
+                    if total_bytes > AI_DRAIN_LIMIT {
+                        return Err(OUTPUT_TOO_LARGE);
+                    }
+                    if let Some(bytes) = &mut capture {
+                        let room = MAX_OUTPUT.saturating_sub(bytes.len());
+                        if data.len() > room {
+                            overflowed = true;
+                        }
+                        let take = room.min(data.len());
+                        if take > 0 {
+                            bytes.extend_from_slice(&data[..take]);
+                            if let Some((progress, route)) = live {
+                                progress.update(bytes, |data| {
+                                    Preview::scrub(trim_incomplete_utf8(data), route, &[], MAX_OUTPUT)
+                                        .text
+                                });
+                            }
+                        }
                     }
                 }
             }
             Some(ChannelMsg::ExtendedData { data, .. }) => {
-                remaining = remaining.checked_sub(data.len()).ok_or(uncertain)?;
-                if let Some(bytes) = &mut capture {
-                    bytes.extend_from_slice(&data);
-                    if let Some((progress, route)) = live {
-                        progress.update(bytes, |data| Preview::scrub(data, route, &[], MAX_OUTPUT).text);
+                if !ai_exec {
+                    remaining = remaining.checked_sub(data.len()).ok_or(uncertain)?;
+                    if let Some(bytes) = &mut capture {
+                        bytes.extend_from_slice(&data);
+                        if let Some((progress, route)) = live {
+                            progress.update(bytes, |data| {
+                                Preview::scrub(data, route, &[], MAX_OUTPUT).text
+                            });
+                        }
+                    }
+                } else {
+                    total_bytes = total_bytes.saturating_add(data.len());
+                    if total_bytes > AI_DRAIN_LIMIT {
+                        return Err(OUTPUT_TOO_LARGE);
+                    }
+                    if let Some(bytes) = &mut capture {
+                        let room = MAX_OUTPUT.saturating_sub(bytes.len());
+                        if data.len() > room {
+                            overflowed = true;
+                        }
+                        let take = room.min(data.len());
+                        if take > 0 {
+                            bytes.extend_from_slice(&data[..take]);
+                            if let Some((progress, route)) = live {
+                                progress.update(bytes, |data| {
+                                    Preview::scrub(trim_incomplete_utf8(data), route, &[], MAX_OUTPUT)
+                                        .text
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -606,11 +753,11 @@ async fn receive(
     }
     let exit = status.filter(|_| accepted).ok_or(uncertain)?;
     if action {
-        Ok(json!({ "exitCode": exit, "success": exit == 0 }))
+        Ok((json!({ "exitCode": exit, "success": exit == 0 }), overflowed))
     } else if exit != 0 {
         Err("CHECK_FAILED")
     } else {
-        parse_metrics(&stdout, check.ok_or(BAD_METRICS)?)
+        Ok((parse_metrics(&stdout, check.ok_or(BAD_METRICS)?)?, overflowed))
     }
 }
 
@@ -862,6 +1009,8 @@ pub(crate) async fn execute_switched_tracked(
     if !crate::switch_user::valid_su_user(&plan.target) {
         return Err("INVALID_ARGUMENTS");
     }
+    let ai_exec = preview.as_ref().is_some_and(|p| p.ai_exec);
+    let extra_secrets: Vec<&str> = password.into_iter().collect();
     let mut live_route = None;
     let deadline = Instant::now() + Duration::from_secs(120);
     let ssh = match shared {
@@ -908,6 +1057,7 @@ pub(crate) async fn execute_switched_tracked(
             flag.store(true, std::sync::atomic::Ordering::Release);
         }
         let auth_deadline = Instant::now() + Duration::from_secs(15);
+        let mut total_bytes = 0usize;
         loop {
             // Root/NOPASSWD skips the password prompt. Once the command starts,
             // use the execution deadline even when no password was needed.
@@ -924,9 +1074,20 @@ pub(crate) async fn execute_switched_tracked(
             } else {
                 deadline.min(auth_deadline)
             };
-            let msg = timeout_at(step_deadline, channel.channel.wait())
-                .await
-                .map_err(|_| if dispatched { UNKNOWN } else { "TIMEOUT" })?;
+            let msg = match timeout_at(step_deadline, channel.channel.wait()).await {
+                Ok(msg) => msg,
+                Err(_) => {
+                    if dispatched && ai_exec {
+                        let was_overflowed = observer.overflowed();
+                        let raw = observer.take_output();
+                        if let Some(slot) = preview {
+                            finalize_ai_preview(slot, &raw, route, &extra_secrets, was_overflowed);
+                        }
+                        return Err(COMMAND_TIMEOUT);
+                    }
+                    return Err(if dispatched { UNKNOWN } else { "TIMEOUT" });
+                }
+            };
             let bytes = match msg {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
                     data
@@ -941,6 +1102,16 @@ pub(crate) async fn execute_switched_tracked(
                 }
                 Some(_) => continue,
             };
+            if ai_exec {
+                total_bytes = total_bytes.saturating_add(bytes.len());
+                if total_bytes > AI_DRAIN_LIMIT {
+                    let raw = observer.take_output();
+                    if let Some(slot) = preview {
+                        finalize_ai_preview(slot, &raw, route, &extra_secrets, true);
+                    }
+                    return Err(OUTPUT_TOO_LARGE);
+                }
+            }
             match observer.feed(&bytes) {
                 crate::switch_user::ExecSignal::Waiting => {
                     if let Some(progress) = preview.as_ref().and_then(|p| p.progress.as_ref()) {
@@ -948,8 +1119,8 @@ pub(crate) async fn execute_switched_tracked(
                             progress.set_stage(crate::ai::AiCommandStage::WaitingOutput);
                         }
                         progress.update(observer.running_output(), |data| {
-                            let secrets: Vec<_> = password.into_iter().collect();
-                            Preview::scrub(data, route, &secrets, MAX_OUTPUT).text
+                            Preview::scrub(trim_incomplete_utf8(data), route, &extra_secrets, MAX_OUTPUT)
+                                .text
                         });
                     }
                 }
@@ -967,13 +1138,17 @@ pub(crate) async fn execute_switched_tracked(
                     channel.send(&format!("{password}\n")).await?;
                 }
                 crate::switch_user::ExecSignal::Finished(exit) => {
-                    if observer.overflowed() {
+                    let was_overflowed = observer.overflowed();
+                    if was_overflowed && !ai_exec {
                         return Err(UNKNOWN);
                     }
                     let raw = observer.take_output();
                     if let Some(slot) = preview {
-                        let extra: Vec<&str> = password.into_iter().collect();
-                        *slot = Preview::from_bytes_with_secrets(&raw, route, &extra);
+                        if ai_exec {
+                            finalize_ai_preview(slot, &raw, route, &extra_secrets, was_overflowed);
+                        } else {
+                            *slot = Preview::from_bytes_with_secrets(&raw, route, &extra_secrets);
+                        }
                     }
                     return Ok(json!({
                         "exitCode": exit,
@@ -985,7 +1160,7 @@ pub(crate) async fn execute_switched_tracked(
                     return Err(err.code());
                 }
             }
-            if observer.overflowed() {
+            if observer.overflowed() && !ai_exec {
                 return Err(UNKNOWN);
             }
         }

@@ -315,3 +315,57 @@ fn ordinary_script_failures_return_to_the_model_and_skip_the_batch(cx: &mut Test
         });
     });
 }
+
+#[gpui_kit::test]
+fn diagnostic_ssh_timeout_and_grep_exit_one_recover_even_on_production_or_elevated(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|app| {
+        gpui_kit::init(app);
+        app.set_global(AiProviders::default());
+    });
+    cx.add_empty_window().update(|window, app| {
+        let panel = app.new(|cx| AiPanel::new(WeakEntity::new_invalid(), window, cx));
+        panel.update(app, |panel, cx| {
+            let id = fixture(panel, cx);
+            let scope = panel.copilot.active_scope.clone();
+            let exec = panel.copilot.execution_mut(&scope, id).unwrap();
+            exec.production = true;
+
+            let ob_cmd = r#"cd /home/admin/myoceanbase/oceanbase_name/log; ls -la --time-style=+%F_%T observer.log* 2>/dev/null | awk '{print $6, $7}' | sort | tail -8; echo "=== files containing 12-29 09:3x/09:4x ==="; grep -l "2026-12-29 09:4" observer.log* 2>/dev/null | head"#;
+            let diag_call = AiToolCall::ExecCommand {
+                command: ob_cmd.to_owned(),
+                switch_action_id: Some("ops".into()),
+                reason: "inspect rotated logs".into(),
+            };
+            let mut diag = panel.describe_run(&scope, id, &diag_call, true, cx);
+            assert!(!diag.read_only && diag.diagnostic_script && !diag.local_bg);
+            assert_eq!(
+                diag.failed("后台命令执行超时，已终止。\n2026-12-29_09:45:47 observer.log", true),
+                None
+            );
+            assert_eq!(
+                diag.failed("后台命令输出超过上限，已终止。\nline", true),
+                None
+            );
+            assert_eq!(diag.failed("", false), None);
+            assert_eq!(
+                diag.failed("ACTION_RESULT_UNKNOWN", true),
+                Some(Hold::Unknown)
+            );
+
+            let mutate_call = AiToolCall::ExecCommand {
+                command: "systemctl restart observer".into(),
+                switch_action_id: Some("ops".into()),
+                reason: "restart service".into(),
+            };
+            let mut mutate = panel.describe_run(&scope, id, &mutate_call, true, cx);
+            assert!(!mutate.read_only && !mutate.diagnostic_script);
+            assert_eq!(
+                mutate.failed("后台命令执行超时，已终止。", true),
+                Some(Hold::Unknown)
+            );
+            assert_eq!(mutate.failed("failed", false), Some(Hold::Failed));
+        });
+    });
+}

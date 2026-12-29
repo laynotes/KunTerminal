@@ -609,7 +609,7 @@ impl AiPanel {
         let mut instructions = String::new();
         if agent_enabled {
             instructions.push_str(
-                "You assist with authorized troubleshooting. KunTerminal owns execution on the current target. Use only the supplied tools to request actions. Prefer read-only inspection. Give a concise reason in the user's language. Never request passwords. Never assume approval, denial or completion without an observed result. Avoid repeating completed operations. ",
+                "You assist with authorized troubleshooting. KunTerminal owns execution on the current target. Use only the supplied tools to request actions. Prefer read-only inspection. Give a concise reason in the user's language. Never request passwords. Never assume approval, denial or completion without an observed result. Avoid repeating completed operations. When inspecting logs, check file sizes and timestamps first, then target only the relevant active file with bounded tail/head or grep -m limits; avoid grepping wildcards like *.log* across rotated archives in one command. ",
             );
             instructions.push_str(" For multi-step work, supply remaining_steps on the last tool request with short task titles in the user's language for work still planned AFTER this batch. Revise as needed. Never include shell commands, file contents or secrets there. A plan is informational only. Only report completion supported by actual tool observations. ");
             if let Some(cwd) = &exec.local_cwd {
@@ -1548,6 +1548,7 @@ impl AiPanel {
                 .copilot
                 .execution(&scope, turn_id)
                 .map(|exec| exec.ssh_session.0.clone());
+            let live_final = live.clone();
             match start_execute_tool_with_session(
                 conn_id,
                 call,
@@ -1581,6 +1582,15 @@ impl AiPanel {
                         };
                         let _ =
                             this.update_in(cx, |ws, window, cx| {
+                                if let Some(latest) = live_final.take()
+                                    && let Some(turn) = ws.find_turn_mut(&scope, turn_id)
+                                    && let Some(TurnStep::Tool(run)) = turn
+                                        .steps
+                                        .iter_mut()
+                                        .find(|s| matches!(s, TurnStep::Tool(r) if r.id == trace_id))
+                                {
+                                    run.info.live = latest;
+                                }
                                 if preflight_error {
                                     ws.mark_tool_preflight(&scope, turn_id, trace_id);
                                 }
@@ -1667,6 +1677,7 @@ impl AiPanel {
                 );
                 return;
             };
+            let live_final = live.clone();
             let job =
                 start_execute_local_command(command, Some(cwd), cancel_flag.clone(), Some(live));
             match job {
@@ -1685,6 +1696,15 @@ impl AiPanel {
                             }),
                         };
                         let _ = this.update_in(cx, |ws, window, cx| {
+                            if let Some(latest) = live_final.take()
+                                && let Some(turn) = ws.find_turn_mut(&scope, turn_id)
+                                && let Some(TurnStep::Tool(run)) = turn
+                                    .steps
+                                    .iter_mut()
+                                    .find(|s| matches!(s, TurnStep::Tool(r) if r.id == trace_id))
+                            {
+                                run.info.live = latest;
+                            }
                             ws.complete_agent_tool(
                                 &scope, turn_id, trace_id, host_name, outcome, window, cx,
                             );
@@ -1810,6 +1830,21 @@ impl AiPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let is_probe = self
+            .copilot
+            .execution(scope, turn_id)
+            .is_some_and(|exec| exec.active_trace_id == Some(trace_id))
+            && self
+                .find_turn_mut(scope, turn_id)
+                .and_then(|t| {
+                    t.steps.iter().find_map(|s| match s {
+                        TurnStep::Tool(r) if r.id == trace_id => {
+                            Some(r.info.read_only || r.info.diagnostic_script)
+                        }
+                        _ => None,
+                    })
+                })
+                .unwrap_or(false);
         let Some(exec) = self
             .copilot
             .execution_mut(scope, turn_id)
@@ -1822,7 +1857,13 @@ impl AiPanel {
         exec.active_trace_id = None;
         exec.pty_running = false;
         exec.guard.finish(match &outcome {
-            Ok(result) => !result.success,
+            Ok(result) => {
+                if is_probe && result.exit_code == Some(1) && result.output.trim().is_empty() {
+                    false
+                } else {
+                    !result.success
+                }
+            }
             Err(err) => !err.contains("已取消"),
         });
 
@@ -1882,17 +1923,18 @@ impl AiPanel {
                     } else {
                         ToolRunState::Failed
                     };
-                    run.output = if run.info.local_bg {
-                        redact(&crate::i18n::error(&err))
-                    } else {
-                        redact(&err)
+                    let formatted = match err.split_once('\n') {
+                        Some((head, tail)) => format!("{}\n{tail}", crate::i18n::error(&head)),
+                        None => crate::i18n::error(&err),
                     };
+                    run.output = redact(&formatted);
                     run.duration_ms = Some(run.running_elapsed_ms());
                     hold = run.info.failed(&err, true);
-                    if !run.info.live.is_empty() {
+                    if !err.contains('\n') && !run.info.live.is_empty() {
                         run.output
                             .push_str(&format!("\n{}", std::mem::take(&mut run.info.live)));
                     }
+                    run.info.live.clear();
                     run.expanded = !cancelled;
                 }
                 (cmd, redact(&err), false, cancelled, None, 0)

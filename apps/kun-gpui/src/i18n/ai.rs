@@ -127,6 +127,8 @@ pub(super) fn translate(label: &str) -> Option<&'static str> {
         "后台命令等待失败" => "Failed while waiting for background command",
         "后台命令超过 120 秒，已停止该命令。" => "The background command exceeded 120 seconds and was stopped.",
         "后台命令执行超时，已终止。" => "Background command timed out and was terminated.",
+        "后台命令输出超过上限，已终止。" => "Background command output exceeded the limit and was stopped.",
+        "命令输出过大，已停止读取；请缩小查询范围。" => "Command output was too large and reading stopped; narrow the query scope.",
         "内置工具通过独立的 SSH/SFTP 通道执行，无需开启 MCP 服务。" => "Built-in tools use a separate SSH/SFTP connection. The MCP service is optional.",
         "本地 CLI 生成回答和工具请求。KunTerminal 按 AI 面板的权限和通道执行，无需配置 MCP。" => "The local CLI writes replies and proposes tool calls. KunTerminal runs them under the policy and channel in the AI panel. No MCP setup is required.",
         "代码片段已附加，点击附件可预览。" => {
