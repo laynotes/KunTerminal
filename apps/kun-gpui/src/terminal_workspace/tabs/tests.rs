@@ -1,5 +1,6 @@
 use super::*;
 use crate::persistence::DesktopRuntime;
+use crate::views::confirm::ConfirmTestExt;
 use gpui_kit::{TestAppContext, base::Root, test::TestWindowExt};
 
 fn fixture(window: &mut Window, cx: &mut App) -> Entity<TerminalWorkspace> {
@@ -165,7 +166,7 @@ fn reopening_ssh_requires_confirmation(cx: &mut TestAppContext) {
         gpui_kit::init(app);
         app.set_global(DesktopRuntime::with_config(config));
     });
-    let cx = cx.add_empty_window();
+    let cx = crate::views::confirm::test_window(cx);
     let ws = cx.update(|window, app| {
         let ws = fixture(window, app);
         ws.update(app, |ws, cx| {
@@ -175,15 +176,15 @@ fn reopening_ssh_requires_confirmation(cx: &mut TestAppContext) {
         });
         ws
     });
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer(tr("取消"));
+    assert!(cx.has_confirm_dialog());
+    cx.answer_confirm(false);
     cx.run_until_parked();
     cx.update(|window, app| {
         assert_eq!(ws.read(app).tabs.len(), 2);
         ws.update(app, |ws, cx| ws.reopen_tab(window, cx));
     });
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer(t("重新打开", "Reopen"));
+    assert!(cx.has_confirm_dialog());
+    cx.answer_confirm(true);
     cx.run_until_parked();
     cx.update(|_, app| {
         let ws = ws.read(app);
@@ -234,10 +235,10 @@ fn shortcut_on_empty_workspace_rejects_changed_ssh_target(cx: &mut TestAppContex
             app,
         );
     });
-    assert!(cx.has_pending_prompt());
+    assert!(cx.has_confirm_dialog());
     conn.host = "changed.invalid".into();
     config.save_connection(conn).unwrap();
-    cx.simulate_prompt_answer(t("重新打开", "Reopen"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     cx.update(|_, cx| {
         assert!(ws.read(cx).tabs.is_empty());

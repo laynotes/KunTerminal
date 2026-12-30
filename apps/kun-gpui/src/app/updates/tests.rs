@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::{MainTab, SettingsTab, ai_settings::AiProviders};
+use crate::views::confirm::ConfirmTestExt;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
 use gpui_kit::{AppContext, TestAppContext, Window, base::Root, px, size, test::TestWindowExt};
@@ -458,7 +459,7 @@ fn mirror_settings_switch_reorder_and_reset_persist(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn install_rechecks_other_windows_and_never_quits_on_cancel(cx: &mut TestAppContext) {
     let _dir = setup(cx);
-    let cx = cx.add_empty_window();
+    let cx = crate::views::confirm::test_window(cx);
     let (a, b) = cx.update(|window, cx| {
         let mut new_window = || {
             cx.new(|cx| {
@@ -489,8 +490,12 @@ fn install_rechecks_other_windows_and_never_quits_on_cancel(cx: &mut TestAppCont
         Center::request_install(window, cx);
         windows
     });
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer(t("稍后安装", "Later"));
+    assert!(cx.has_confirm_dialog());
+    cx.update(|window, _| {
+        assert_eq!(window.find("cancel").label(), Some(t("稍后安装", "Later")));
+        assert_eq!(window.find("ok").label(), Some(t("继续安装", "Continue")));
+    });
+    cx.answer_confirm(false);
     cx.run_until_parked();
     cx.update(|window, cx| {
         assert!(cx.global::<Center>().package.is_some());
@@ -498,7 +503,7 @@ fn install_rechecks_other_windows_and_never_quits_on_cancel(cx: &mut TestAppCont
         Center::request_install(window, cx);
         b.update(cx, |app, _| app.ide.busy = true);
     });
-    cx.simulate_prompt_answer(t("继续安装", "Continue"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     cx.update(|_, cx| {
         let state = cx.global::<Center>();

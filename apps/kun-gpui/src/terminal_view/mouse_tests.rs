@@ -3,6 +3,7 @@
 use std::sync::Mutex;
 
 use super::*;
+use crate::views::confirm::ConfirmTestExt;
 use gpui_kit::test::{TestEventExt, TestWindowExt};
 use gpui_kit::{InputEvent, Modifiers, TestAppContext, VisualTestContext};
 use kun_terminal::PtyError;
@@ -31,20 +32,26 @@ fn terminal(
 ) {
     cx.update(gpui_kit::init);
     let transport = Arc::new(TestTransport::default());
-    let (pane, cx) = cx.add_window_view(|_, cx| {
-        let mut view = TerminalView::new(
-            "session".into(),
-            "pane".into(),
-            "host",
-            Some("profile".into()),
-            transport.clone(),
-            ThemeSkin::Paper,
-            14.0,
-            cx,
-        );
-        view.status = TerminalSessionStatus::Active;
-        view
+    let mut created = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let pane = cx.new(|cx| {
+            let mut view = TerminalView::new(
+                "session".into(),
+                "pane".into(),
+                "host",
+                Some("profile".into()),
+                transport.clone(),
+                ThemeSkin::Paper,
+                14.0,
+                cx,
+            );
+            view.status = TerminalSessionStatus::Active;
+            view
+        });
+        created = Some(pane.clone());
+        gpui_kit::base::Root::new(pane, window, cx)
     });
+    let pane = created.unwrap();
     cx.update(|window, app| {
         window.render_frame(app);
         pane.update(app, |view, cx| {
@@ -560,17 +567,22 @@ fn multiline_paste_confirmation_and_theme_and_visual_bell_work(cx: &mut TestAppC
         assert_eq!(*transport.0.lock().unwrap(), [b"single".to_vec()]);
         transport.0.lock().unwrap().clear();
 
-        app.write_to_clipboard(ClipboardItem::new_string("echo 1\necho 2".into()));
+        app.write_to_clipboard(ClipboardItem::new_string(format!("{}\necho 2", "a".repeat(61))));
+        window.focus(&pane.read(app).focus_handle.clone(), app);
         pane.update(app, |view, cx| view.paste_clipboard(window, cx));
     });
-    cx.simulate_prompt_answer(crate::i18n::tr("取消"));
+    let (_, preview) = cx.pending_confirm().unwrap();
+    assert!(preview.contains(&format!("{}…\necho 2", "a".repeat(60))));
+    cx.answer_confirm(false);
     cx.run_until_parked();
+    cx.update(|window, app| assert!(pane.read(app).focus_handle.is_focused(window)));
     assert!(transport.0.lock().unwrap().is_empty());
 
     cx.update(|window, app| {
+        app.write_to_clipboard(ClipboardItem::new_string("echo 1\necho 2".into()));
         pane.update(app, |view, cx| view.paste_clipboard(window, cx));
     });
-    cx.simulate_prompt_answer(crate::i18n::tr("粘贴"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     assert_eq!(*transport.0.lock().unwrap(), [b"echo 1\recho 2".to_vec()]);
 }

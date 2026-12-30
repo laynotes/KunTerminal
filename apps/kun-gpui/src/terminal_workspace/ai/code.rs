@@ -5,8 +5,7 @@ use gpui_kit::base::SelectableText;
 use gpui_kit::component::text::{MarkdownExtensions, MarkdownNode, markdown_ast};
 use gpui_kit::component::{ActiveTheme, Disableable, WindowExt};
 use gpui_kit::{
-    App, ClipboardItem, Context, IntoElement, PromptLevel, SharedString, WeakEntity, Window, div,
-    prelude::*, px,
+    App, ClipboardItem, Context, IntoElement, SharedString, WeakEntity, Window, div, prelude::*, px,
 };
 use kun_core::ai::{SuggestedCommand, redact};
 
@@ -237,17 +236,22 @@ impl AiPanel {
             return;
         }
         let target = pane.read(cx).display_title();
-        let title = format!("{} · {target}", tr("执行此命令？"));
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &title,
-            Some(&code),
-            &[tr("取消"), tr("执行")],
-            cx,
-        );
+        let production = pane.read(cx).connection_id.as_deref().is_some_and(|id| {
+            self.app.read_with(cx, |app, _| app.is_production(id)).unwrap_or(false)
+        });
+        let answer = crate::views::confirm::Confirm::new(
+            IconName::Terminal,
+            tr("执行此命令？"),
+            tr("目标终端"),
+            tr("执行"),
+        )
+        .panel(target)
+        .production(production)
+        .code(code.clone())
+        .open(window, cx);
         let session = session.to_owned();
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = this.update_in(cx, |ws, window, cx| {
                     // Never redirect a pending confirmation to a different tab,
                     // split or reconnected SSH session.

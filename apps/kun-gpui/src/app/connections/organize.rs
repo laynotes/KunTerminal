@@ -11,7 +11,7 @@ use crate::persistence::DesktopRuntime;
 use crate::views::connections::{columns::Columns, visible_connections};
 use crate::views::controls::{notice_notification, warning_notification};
 use gpui_kit::component::WindowExt;
-use gpui_kit::{ClickEvent, ClipboardItem, KeyDownEvent, Modifiers, PromptLevel};
+use gpui_kit::{ClickEvent, ClipboardItem, KeyDownEvent, Modifiers};
 use kun_core::ConnectionChange;
 use kun_proto::{LegacyConfigState, McpPolicy};
 use std::time::Duration;
@@ -475,6 +475,7 @@ impl KunTerminalApp {
             expected.commands = self.config_store.load_readonly().state.commands;
         }
         let mut grant_policy = None;
+        let mut subject = String::new();
         let title = match &change {
             Some(ConnectionChange::Login(_, id)) if !id.is_empty() => {
                 let Some(cmd) = expected.commands.commands.iter().find(|cmd| &cmd.id == id) else {
@@ -485,16 +486,11 @@ impl KunTerminalApp {
                 } else {
                     &cmd.title
                 };
+                subject = format!("{} · {title}", t("登录命令", "Login command"));
                 if english() {
-                    format!(
-                        "Run “{title}” on login and reconnect for {} servers?",
-                        ids.len()
-                    )
+                    format!("Run on login and reconnect for {} servers?", ids.len())
                 } else {
-                    format!(
-                        "为 {} 台服务器设置登录和重连时自动运行「{title}」？",
-                        ids.len()
-                    )
+                    format!("为 {} 台服务器设置登录和重连时自动运行的命令？", ids.len())
                 }
             }
             Some(ConnectionChange::Login(..)) => t(
@@ -511,10 +507,11 @@ impl KunTerminalApp {
                         .map(|c| c.name.as_str())
                         .unwrap_or("—"),
                 };
+                subject = format!("{} · {jump}", t("跳板机", "Jump host"));
                 if english() {
-                    format!("Change jump host to {jump} for {} servers?", ids.len())
+                    format!("Change the jump host for {} servers?", ids.len())
                 } else {
-                    format!("将 {} 台服务器的跳板机设为「{jump}」？", ids.len())
+                    format!("更改 {} 台服务器的跳板机？", ids.len())
                 }
             }
             Some(ConnectionChange::Mcp(_, true)) => {
@@ -568,30 +565,22 @@ impl KunTerminalApp {
                 format!("另有 {remaining} 台")
             });
         }
-        if let Some(mode) = grant_policy {
-            lines.insert(0, policy_hint(mode).into());
-            lines.insert(0, t(
-                "本机 MCP 客户端可查看以下连接的别名、主机地址和端口。此设置在重启后仍然有效。",
-                "Local MCP clients can see the following aliases, host addresses and ports. This setting persists after restart.",
-            ).into());
-        }
-        let details = lines.join("\n");
-        let confirm = if grant_policy == Some(McpPolicy::Open) {
-            t("启用放开模式", "Enable open mode")
-        } else if change.is_none() {
-            tr("连接")
+        let button = if change.is_none() { tr("连接") } else { tr("保存") };
+        let dialog = if let Some(mode) = grant_policy {
+            let open = mode == McpPolicy::Open;
+            let dialog = crate::views::confirm::Confirm::new(
+                gpui_kit::assets::IconName::ShieldAlert,
+                title,
+                t("本机 MCP 客户端可查看以下连接的别名、主机地址和端口。此设置在重启后仍然有效。", "Local MCP clients can see the following aliases, host addresses and ports. This setting persists after restart."),
+                if open { t("启用放开模式", "Enable open mode") } else { button },
+            ).warning(policy_hint(mode));
+            if open { dialog.danger() } else { dialog }
         } else {
-            tr("保存")
+            crate::views::confirm::Confirm::new(gpui_kit::assets::IconName::Server, title, &subject, button)
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &title,
-            Some(&details),
-            &[tr("取消"), confirm],
-            cx,
-        );
+        let answer = dialog.panel(lines.join("\n")).open(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() != Some(1) {
+            if answer.await.ok() != Some(true) {
                 return;
             }
             let _ = this.update_in(cx, |app, window, cx| {

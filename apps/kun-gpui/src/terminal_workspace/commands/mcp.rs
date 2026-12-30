@@ -1,7 +1,6 @@
 use super::*;
 use crate::i18n::english;
 use crate::views::controls::warning_notification;
-use gpui_kit::PromptLevel;
 
 pub(super) fn access_label(allowed: bool) -> &'static str {
     match (allowed, english()) {
@@ -46,12 +45,12 @@ impl TerminalWorkspace {
         let (title, note, action, body_line) = match kind {
             kun_core::McpCommandKind::Command => (
                 if english() {
-                    "Allow MCP clients to request this command on any shared server?"
+                    "Allow this command on all shared servers?"
                 } else {
-                    "允许 MCP 客户端在所有已授权服务器上申请执行此命令？"
+                    "允许 MCP 在所有已授权服务器上申请执行此命令？"
                 },
                 if english() {
-                    "Clients can see its name. Check for sensitive information. Depending on your MCP policy, this command can run without further approval."
+                    "MCP clients can see the command name and request execution. Check for sensitive information. Your policy may allow execution without further approval."
                 } else {
                     "客户端可看到命令名称。请确认不含敏感信息。根据当前 MCP 限制程度，命令可能无需再次确认即可执行。"
                 },
@@ -60,7 +59,7 @@ impl TerminalWorkspace {
             ),
             kun_core::McpCommandKind::SwitchUser { target } => (
                 if english() {
-                    "Allow MCP clients to use this switch-user command on shared servers?"
+                    "Allow MCP user switching on shared servers?"
                 } else {
                     "允许 MCP 客户端在已授权服务器上调用此切换用户命令？"
                 },
@@ -80,16 +79,18 @@ impl TerminalWorkspace {
         } else {
             &command.title
         };
-        let details = format!("{name}\n{body_line}\n\n{note}");
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::views::confirm::Confirm::new(
+            gpui_kit::assets::IconName::ShieldCheck,
             title,
-            Some(&details),
-            &[tr("取消"), action],
-            cx,
-        );
+            name,
+            action,
+        )
+        .warning(note)
+        .danger()
+        .code(body_line)
+        .open(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = this.update_in(cx, |ws, window, cx| {
                     ws.set_mcp_command_access(&command, true, window, cx)
                 });

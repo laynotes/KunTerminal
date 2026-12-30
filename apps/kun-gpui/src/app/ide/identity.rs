@@ -88,13 +88,20 @@ impl KunTerminalApp {
         };
         let dirty = self.ide.dirty_files(cx);
         let answer = (!dirty.is_empty()).then(|| {
-            window.prompt(
-                PromptLevel::Warning,
+            let target = match &identity {
+                FileIdentity::Login => &profile.username,
+                FileIdentity::Temporary { name, .. } => name,
+                FileIdentity::Saved(action) => &action.target_user,
+            };
+            crate::views::confirm::Confirm::new(
+                gpui_kit::assets::IconName::UserCheck,
                 tr("切换远端文件用户？"),
-                Some(tr("切换后会关闭当前文件，未保存的修改将丢弃。")),
-                &[tr("取消"), tr("切换")],
-                cx,
+                tr("切换后会关闭当前文件，未保存的修改将丢弃。"),
+                tr("切换"),
             )
+            .panel(format!("{} → {target}", self.ide.user))
+            .danger()
+            .open(window, cx)
         });
         let store = self.config_store.clone();
         let backend = self.backend.clone();
@@ -103,7 +110,7 @@ impl KunTerminalApp {
         self.ide.message = None;
         cx.spawn_in(window, async move |this, cx| {
             if let Some(answer) = answer
-                && answer.await.ok() != Some(1)
+                && answer.await.ok() != Some(true)
             {
                 let _ = this.update(cx, |app, cx| {
                     app.ide.busy = false;

@@ -968,8 +968,11 @@ fn build_menus(state: MenuState) -> Vec<MenuSpec> {
         )
         .disabled(!split_ready)
         .checked(state.pane_zoomed),
-        MenuEntry::action(t("均分窗格", "Equalize Split Panes"), MenuCommand::EqualizeSplits)
-            .disabled(!split_ready),
+        MenuEntry::action(
+            t("均分窗格", "Equalize Split Panes"),
+            MenuCommand::EqualizeSplits,
+        )
+        .disabled(!split_ready),
         MenuEntry::Separator,
         MenuEntry::action(
             t("终端搜索", "Find in Terminal"),
@@ -1170,9 +1173,29 @@ impl KunTerminalApp {
         self.switch_tab(MainTab::Settings, window, cx);
     }
 
-    pub(super) fn on_quit_request(
+    pub(crate) fn request_quit(_: &crate::Quit, cx: &mut App) {
+        use gpui_kit::component::WindowExt;
+
+        // Root dialogs take focus outside the app view, so route Quit globally.
+        let Some(handle) = cx.active_window().or_else(|| cx.windows().into_iter().next()) else {
+            cx.quit();
+            return;
+        };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                if window.has_active_dialog(cx) {
+                    return;
+                }
+                let view = gpui_kit::base::Root::read(window, cx).view().clone();
+                if let Ok(app) = view.downcast::<Self>() {
+                    app.update(cx, |app, cx| app.on_quit_request(window, cx));
+                }
+            });
+        });
+    }
+
+    fn on_quit_request(
         &mut self,
-        _: &crate::Quit,
         window: &mut Window,
         cx: &mut gpui_kit::Context<Self>,
     ) {
@@ -1197,47 +1220,22 @@ impl KunTerminalApp {
             cx.quit();
             return;
         }
-        let mut details = Vec::new();
-        if !remote_sessions.is_empty() {
-            if crate::i18n::english() {
-                if prod_count > 0 {
-                    details.push(format!(
-                        "{} active SSH session(s) ({prod_count} marked production)",
-                        remote_sessions.len()
-                    ));
-                } else {
-                    details.push(format!("{} active SSH session(s)", remote_sessions.len()));
-                }
-            } else if prod_count > 0 {
-                details.push(format!(
-                    "{} 个活跃 SSH 会话（含 {prod_count} 个生产环境）",
-                    remote_sessions.len()
-                ));
-            } else {
-                details.push(format!("{} 个活跃 SSH 会话", remote_sessions.len()));
-            }
-        }
-        if transfer_count > 0 {
-            if crate::i18n::english() {
-                details.push(format!("{transfer_count} active/queued file transfer(s)"));
-            } else {
-                details.push(format!("{transfer_count} 个进行中或排队的文件传输"));
-            }
-        }
-        let message = if crate::i18n::english() {
-            format!("Exiting now will interrupt: {}.", details.join(", "))
-        } else {
-            format!("当前有{}，退出后将会中断。", details.join("、"))
-        };
-        let answer = window.prompt(
-            gpui_kit::PromptLevel::Warning,
+        let counts = [
+            (t("活跃 SSH 会话", "Active SSH sessions"), remote_sessions.len()),
+            (t("其中生产环境", "Production sessions"), prod_count),
+            (t("进行中或排队的文件传输", "Active or queued transfers"), transfer_count),
+        ];
+        let answer = crate::views::confirm::Confirm::new(
+            gpui_kit::assets::IconName::Power,
             t("确认退出 KunTerminal？", "Quit KunTerminal?"),
-            Some(&message),
-            &[t("取消", "Cancel"), t("退出", "Quit")],
-            cx,
-        );
+            t("退出将中断以下会话或任务。", "Quitting will interrupt the following sessions or tasks."),
+            t("退出", "Quit"),
+        )
+        .counts(counts.into_iter().filter(|(_, count)| *count > 0))
+        .danger()
+        .open(window, cx);
         cx.spawn_in(window, async move |_, cx| {
-            if answer.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = cx.update(|_, cx| cx.quit());
             }
         })
@@ -1580,6 +1578,7 @@ mod tests {
     use super::*;
     use crate::app::ai_settings::AiProviders;
     use crate::persistence::DesktopRuntime;
+    use crate::views::confirm::ConfirmTestExt;
     use gpui_kit::base::{GlobalState, Root};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AppContext as _, TestAppContext, size};
@@ -2045,13 +2044,18 @@ mod tests {
             Root::new(view, window, cx)
         });
         cx.update(|window, cx| {
+            cx.on_action(KunTerminalApp::request_quit);
             window.render_frame(cx);
             window.dispatch_action(Box::new(crate::Quit), cx);
         });
         cx.run_until_parked();
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer(t("取消", "Cancel"));
+        assert!(cx.has_confirm_dialog());
+        cx.update(|window, cx| window.dispatch_action(Box::new(crate::Quit), cx));
         cx.run_until_parked();
+        assert!(cx.has_confirm_dialog());
+        cx.answer_confirm(false);
+        cx.run_until_parked();
+        assert!(!cx.has_confirm_dialog());
         assert!(holder.is_some());
     }
 

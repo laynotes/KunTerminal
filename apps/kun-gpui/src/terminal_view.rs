@@ -22,9 +22,9 @@ use gpui_kit::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, Font, FontStyle,
     FontWeight, GlobalElementId, Hsla, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PaintQuad, Pixels, Point, PromptLevel,
-    ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window, div, fill, outline, point, prelude::*, px, relative, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PaintQuad, Pixels, Point, ShapedLine,
+    SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    Window, div, fill, outline, point, prelude::*, px, relative, size,
 };
 use kun_proto::{TerminalBellMode, TerminalRightClickAction};
 use kun_terminal::{
@@ -583,30 +583,30 @@ impl TerminalView {
                 if idx > 0 {
                     preview.push('\n');
                 }
-                for ch in line.chars().take(60) {
-                    if preview.chars().count() >= 180 {
-                        break;
-                    }
-                    preview.push(ch);
+                let mut chars = line.chars();
+                preview.extend(chars.by_ref().take(60));
+                if chars.next().is_some() {
+                    preview.push('…');
                 }
             }
-            if text.lines().count() > 3 || text.chars().count() > 180 {
+            if line_count > 3 {
                 preview.push_str("\n…");
             }
             let detail = if crate::i18n::english() {
-                format!("About to paste {line_count} lines into the terminal:\n\n{preview}")
+                format!("About to paste {line_count} lines into the terminal:")
             } else {
-                format!("即将向终端粘贴 {line_count} 行内容：\n\n{preview}")
+                format!("即将向终端粘贴 {line_count} 行内容：")
             };
-            let answer = window.prompt(
-                PromptLevel::Warning,
+            let answer = crate::views::confirm::Confirm::new(
+                IconName::ClipboardPaste,
                 crate::i18n::tr("确认粘贴多行内容？"),
-                Some(&detail),
-                &[crate::i18n::tr("取消"), crate::i18n::tr("粘贴")],
-                cx,
-            );
+                &detail,
+                crate::i18n::tr("粘贴"),
+            )
+            .code(preview)
+            .open(window, cx);
             cx.spawn_in(window, async move |this, cx| {
-                if answer.await.ok() == Some(1) {
+                if answer.await.ok() == Some(true) {
                     let _ = this.update_in(cx, |view, window, cx| {
                         view.send_pasted_text(&text, cx);
                         window.focus(&view.focus_handle, cx);

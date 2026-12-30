@@ -10,6 +10,7 @@ use super::*;
 use crate::terminal_view::TerminalView;
 use crate::terminal_workspace::ai::render_message;
 use crate::theme::{KunTheme, ThemeMode};
+use crate::views::confirm::ConfirmTestExt;
 
 #[derive(Default)]
 struct Sink(Mutex<Vec<u8>>);
@@ -115,14 +116,20 @@ fn sending_requires_confirmation_for_the_same_terminal(cx: &mut TestAppContext) 
     let (pane, sink, cx) = reply(cx, "```sh\ntail -n 20 example.sql\n```");
     cx.update(|window, app| window.click("ai-code-send", app));
     assert!(sink.0.lock().unwrap().is_empty());
-    let (title, command) = cx.pending_prompt().unwrap();
-    assert!(title.contains("Demo server"));
-    assert_eq!(command, "tail -n 20 example.sql");
-    cx.simulate_prompt_answer(tr("取消"));
+    let (title, target) = cx.pending_confirm().unwrap();
+    assert_eq!(title, tr("执行此命令？"));
+    assert!(target.contains("Demo server"));
+    cx.update(|window, _| {
+        let code = window.find("confirm-code");
+        assert!(gpui_kit::base::test_support::texts(window).iter().any(|text| {
+            text.path().starts_with(code.path()) && text.text() == "tail -n 20 example.sql"
+        }));
+    });
+    cx.answer_confirm(false);
     cx.run_until_parked();
     assert!(sink.0.lock().unwrap().is_empty());
     cx.update(|window, app| window.click("ai-code-send", app));
-    cx.simulate_prompt_answer(tr("执行"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     assert_eq!(*sink.0.lock().unwrap(), b"tail -n 20 example.sql\r");
     sink.0.lock().unwrap().clear();
@@ -130,7 +137,7 @@ fn sending_requires_confirmation_for_the_same_terminal(cx: &mut TestAppContext) 
         window.click("ai-code-send", app);
         pane.update(app, |view, _| view.session_id = "reconnected".into());
     });
-    cx.simulate_prompt_answer(tr("执行"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     assert!(sink.0.lock().unwrap().is_empty());
 }
@@ -176,6 +183,6 @@ fn redacted_commands_can_be_copied_but_not_executed(cx: &mut TestAppContext) {
             "echo token=[REDACTED]"
         );
     });
-    assert!(!cx.has_pending_prompt());
+    assert!(!cx.has_confirm_dialog());
     assert!(sink.0.lock().unwrap().is_empty());
 }

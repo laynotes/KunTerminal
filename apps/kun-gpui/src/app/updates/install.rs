@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::sftp::Side;
 use crate::update_install;
-use gpui_kit::{PromptLevel, Window};
+use gpui_kit::Window;
 use kun_core::daemon::{DaemonBackend, PROTOCOL_VERSION};
 
 /// Compare exact sessions when returning from the native prompt or staging
@@ -87,26 +87,15 @@ impl Restart {
         Ok(plan)
     }
 
-    fn warning(&self) -> String {
+    fn counts(&self) -> [(&'static str, usize); 5] {
         let ssh = self.sessions.iter().filter(|(_, ssh)| *ssh).count();
-        let local = self.sessions.len() - ssh;
-        let (windows, files, forwards) = (self.windows, self.file_connections, self.forwards.len());
-        let mut text = if crate::i18n::english() {
-            format!(
-                "Windows: {windows}  ·  SSH: {ssh}  ·  Local: {local}\nFile connections: {files}  ·  Port forwards: {forwards}\n\nAll windows will close. File connections and forwards will stop."
-            )
-        } else {
-            format!(
-                "{windows} 个窗口 · {ssh} 个 SSH 会话 · {local} 个本地终端\n{files} 个文件连接 · {forwards} 条端口转发\n\n安装会关闭所有窗口，断开文件连接并停止转发。"
-            )
-        };
-        if !self.sessions.is_empty() {
-            text.push_str(t(
-                "当前终端会话将断开，请先保存工作。",
-                " Active terminals will disconnect. Save your work first.",
-            ));
-        }
-        text
+        [
+            (t("窗口", "Windows"), self.windows),
+            (t("SSH 会话", "SSH sessions"), ssh),
+            (t("本地终端", "Local terminals"), self.sessions.len() - ssh),
+            (t("文件连接", "File connections"), self.file_connections),
+            (t("端口转发", "Port forwards"), self.forwards.len()),
+        ]
     }
 }
 
@@ -158,14 +147,17 @@ impl Center {
             "安装更新并重启 KunTerminal？",
             "Install and restart KunTerminal?",
         );
-        let detail = format!("v{VERSION} → v{}\n{}", release.version, approved.warning());
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::views::confirm::Confirm::new(
+            gpui_kit::assets::IconName::Download,
             title,
-            Some(&detail),
-            &[t("稍后安装", "Later"), t("继续安装", "Continue")],
-            cx,
-        );
+            &format!("v{VERSION}"),
+            t("继续安装", "Continue"),
+        )
+        .target_version(&release.version)
+        .counts(approved.counts().into_iter().filter(|(_, count)| *count > 0))
+        .warning(t("请先保存工作。安装将关闭所有窗口、断开连接并停止转发。", "Save your work first. Installation closes all windows, disconnects sessions and stops port forwarding."))
+        .cancel(t("稍后安装", "Later"))
+        .open(window, cx);
         let dir = cx
             .global::<DesktopRuntime>()
             .config
@@ -175,7 +167,7 @@ impl Center {
         state.problem = None;
         state.activity = Activity::Confirming;
         cx.spawn(async move |cx| {
-            if answer.await.ok() != Some(1) {
+            if answer.await.ok() != Some(true) {
                 cx.update(|cx| cx.global_mut::<Self>().activity = Activity::Idle);
                 return;
             }

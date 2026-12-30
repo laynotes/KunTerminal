@@ -1,4 +1,5 @@
 use super::*;
+use crate::views::confirm::ConfirmTestExt;
 use gpui_kit::{
     ScrollDelta, TestAppContext, VisualTestContext, WeakEntity, base::Root, point, size,
     test::TestWindowExt,
@@ -287,7 +288,10 @@ fn history_duplicates_require_an_explicit_copy_and_keep_matching_search(cx: &mut
         let draft = panel.draft.as_ref().unwrap().command.as_ref().unwrap();
         let body = draft.body.clone();
         body.update(app, |input, cx| input.set_value("git diff", window, cx));
-        assert_eq!(ws.read(app).command_panel.history_duplicate(&ctx, app), None);
+        assert_eq!(
+            ws.read(app).command_panel.history_duplicate(&ctx, app),
+            None
+        );
         body.update(app, |input, cx| input.set_value("df -h", window, cx));
         assert_eq!(
             ws.read(app).command_panel.history_duplicate(&ctx, app),
@@ -488,25 +492,20 @@ fn mcp_command_grant_is_confirmed_checked_for_staleness_and_revocable(cx: &mut T
             });
         });
     };
-    let confirm = if crate::i18n::english() {
-        "Allow"
-    } else {
-        "允许"
-    };
     toggle(true, cx);
-    assert!(cx.has_pending_prompt());
+    assert!(cx.has_confirm_dialog());
     assert!(!allowed());
     store
         .update_commands(|s| s.commands[0].command = "uptime".into())
         .unwrap();
-    cx.simulate_prompt_answer(confirm);
+    cx.answer_confirm(true);
     cx.run_until_parked();
     assert!(!allowed());
     toggle(true, cx);
-    cx.simulate_prompt_answer(confirm);
+    cx.answer_confirm(true);
     cx.run_until_parked();
     assert!(allowed());
     toggle(false, cx);
     assert!(!allowed());
-    assert!(!cx.has_pending_prompt());
+    assert!(!cx.has_confirm_dialog());
 }

@@ -9,7 +9,7 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, Pixels,
-    PromptLevel, SharedString, Window, div, prelude::*, px,
+    SharedString, Window, div, prelude::*, px,
 };
 use kun_proto::command_key;
 use uuid::Uuid;
@@ -503,21 +503,21 @@ impl TerminalWorkspace {
         let session = view.session_id.clone();
         let (cols, prompt_cols) = view.prompt_cursor_context();
         let script = integration_script(cols, prompt_cols);
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::views::confirm::Confirm::new(
+            IconName::SquareTerminal,
             t(
-                "在当前 Bash 或 Zsh 会话启用目录联动和命令分块？",
-                "Enable folder tracking and command blocks for this Bash or Zsh session?",
+                "启用目录联动和命令分块？",
+                "Enable folder tracking and command blocks?",
             ),
-            Some(t(
-                "仅在当前会话注入临时钩子，不修改远端启动文件，也不写入命令历史。",
-                "Injects a temporary hook into this session only. Shell startup files and command history are left unchanged.",
-            )),
-            &[t("取消", "Cancel"), t("仅本次会话", "This session")],
-            cx,
-        );
+            t(
+                "仅在当前 Bash 或 Zsh 会话注入临时钩子，不修改远端启动文件，也不写入命令历史。",
+                "Adds a temporary hook to this Bash or Zsh session only. Shell startup files and command history are left unchanged.",
+            ),
+            t("仅本次会话", "This session"),
+        )
+        .open(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = this.update_in(cx, |ws, window, cx| {
                     if ws.focused_pane_entity().as_ref() != Some(&pane)
                         || pane.read(cx).session_id != session
@@ -544,18 +544,20 @@ impl TerminalWorkspace {
     }
 
     fn clear_history(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::views::confirm::Confirm::new(
+            IconName::Eraser,
             t("清空所有窗口的命令历史？", "Clear history for all windows?"),
-            Some(t(
+            t(
                 "同时删除收藏和输出预览。",
                 "This also removes favorites and output previews.",
-            )),
-            &[t("取消", "Cancel"), t("清空", "Clear")],
-            cx,
-        );
+            ),
+            t("清空", "Clear"),
+        )
+        .warning(t("清空后无法恢复。", "This cannot be undone."))
+        .danger()
+        .open(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = this.update(cx, |ws, cx| {
                     cx.global_mut::<History>().clear();
                     ws.history.reset();

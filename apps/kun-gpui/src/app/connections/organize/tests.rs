@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::ai_settings::AiProviders;
+use crate::views::confirm::ConfirmTestExt;
 use gpui_kit::{
     MouseButton, TestAppContext, VisualTestContext,
     base::Root,
@@ -362,19 +363,19 @@ fn inherited_route_requires_confirmation_and_undo_returns_each_original_group(
         });
     };
     cx.update(move_to_protected);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer(tr("取消"));
+    assert!(cx.has_confirm_dialog());
+    cx.answer_confirm(false);
     cx.run_until_parked();
     assert_eq!(f.groups(), ["Prod", "Lab", "Prod", "Ops"]);
     cx.update(move_to_protected);
-    cx.simulate_prompt_answer(t("确认移动", "Move"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     assert_eq!(f.groups(), ["Protected", "Protected", "Prod", "Ops"]);
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.click("connection-undo", cx);
     });
-    cx.simulate_prompt_answer(t("撤销移动", "Undo move"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     assert_eq!(f.groups(), ["Prod", "Lab", "Prod", "Ops"]);
 }
@@ -390,7 +391,7 @@ fn stale_confirmation_cannot_move_an_edited_profile(cx: &mut TestAppContext) {
     let mut changed = profile("a", "Prod");
     changed.host = "other.invalid".into();
     f.store.save_connection(changed).unwrap();
-    cx.simulate_prompt_answer(t("确认移动", "Move"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     assert_eq!(f.groups()[0], "Prod");
     cx.update(|_, cx| {
@@ -457,8 +458,8 @@ fn batch_open_has_separate_tabs_for_unmeasured_profiles_and_waits_for_confirmati
             prior
         })
     });
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer(tr("取消"));
+    assert!(cx.has_confirm_dialog());
+    cx.answer_confirm(false);
     cx.run_until_parked();
     cx.update(|window, cx| {
         f.app.update(cx, |app, cx| {
@@ -471,7 +472,7 @@ fn batch_open_has_separate_tabs_for_unmeasured_profiles_and_waits_for_confirmati
             );
         });
     });
-    cx.simulate_prompt_answer(tr("连接"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     cx.update(|_, cx| {
         let app = f.app.read(cx);
@@ -537,8 +538,8 @@ fn batch_ssh_preferences_require_confirmation_and_leave_other_profiles_alone(
             f.app
                 .update(cx, |app, cx| app.run_batch(ids.clone(), action, window, cx))
         });
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer(tr("保存"));
+        assert!(cx.has_confirm_dialog());
+        cx.answer_confirm(true);
         cx.run_until_parked();
     }
     cx.update(|window, cx| {
@@ -684,16 +685,16 @@ fn mcp_grant_requires_confirmation_and_revocation_is_immediate(cx: &mut TestAppC
     };
     let selection = vec!["a".to_owned(), "b".to_owned()];
     change(selection.clone(), McpAccess::Inherit, cx);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer(tr("取消"));
+    assert!(cx.has_confirm_dialog());
+    cx.answer_confirm(false);
     cx.run_until_parked();
     assert_eq!(access(), [false; 4]);
     change(selection, McpAccess::Inherit, cx);
-    cx.simulate_prompt_answer(tr("保存"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     assert_eq!(access(), [true, true, false, false]);
     change(vec!["a".into()], McpAccess::Deny, cx);
-    assert!(!cx.has_pending_prompt());
+    assert!(!cx.has_confirm_dialog());
     assert_eq!(access(), [false, true, false, false]);
 }
 
@@ -729,12 +730,12 @@ fn mcp_toolbar_only_changes_selected_visible_ssh_profiles(cx: &mut TestAppContex
         window.press("enter", cx);
     });
     cx.run_until_parked();
-    let (title, details) = cx.pending_prompt().expect("missing mode confirmation");
+    let (title, details) = cx.pending_confirm().expect("missing mode confirmation");
     assert!(title.contains(policy_label(McpPolicy::Open)) && title.contains('2'));
     assert!(details.contains(policy_hint(McpPolicy::Open)));
     assert!(details.contains("a.invalid") && details.contains("c.invalid"));
     assert!(!details.contains("ftp.invalid") && !details.contains("b.invalid"));
-    cx.simulate_prompt_answer(t("启用放开模式", "Enable open mode"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     let modes = || {
         f.store
@@ -769,9 +770,9 @@ fn mcp_toolbar_only_changes_selected_visible_ssh_profiles(cx: &mut TestAppContex
         window.press("enter", cx);
     });
     cx.run_until_parked();
-    let (title, _) = cx.pending_prompt().expect("missing standard confirmation");
+    let (title, _) = cx.pending_confirm().expect("missing standard confirmation");
     assert!(title.contains(policy_label(McpPolicy::Standard)));
-    cx.simulate_prompt_answer(tr("保存"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     assert_eq!(
         modes(),
@@ -793,7 +794,7 @@ fn mcp_toolbar_only_changes_selected_visible_ssh_profiles(cx: &mut TestAppContex
         window.press("enter", cx);
     });
     cx.run_until_parked();
-    assert!(!cx.has_pending_prompt());
+    assert!(!cx.has_confirm_dialog());
     assert!(modes().is_empty());
     assert!(
         f.store
@@ -825,13 +826,13 @@ fn mcp_all_switch_preserves_manual_modes_and_blocks_stale_choices(cx: &mut TestA
             );
         });
     });
-    assert!(cx.has_pending_prompt());
+    assert!(cx.has_confirm_dialog());
     cx.update(|window, cx| {
         f.app
             .update(cx, |app, cx| app.set_mcp_allow_all_ssh(true, window, cx));
     });
     cx.run_until_parked();
-    cx.simulate_prompt_answer(tr("保存"));
+    cx.answer_confirm(true);
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -853,7 +854,7 @@ fn mcp_all_switch_preserves_manual_modes_and_blocks_stale_choices(cx: &mut TestA
             app.set_mcp_allow_all_ssh(false, window, cx);
         });
     });
-    assert!(!cx.has_pending_prompt());
+    assert!(!cx.has_confirm_dialog());
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -889,7 +890,7 @@ fn group_context_menu_goes_from_shared_forward_to_rename(cx: &mut TestAppContext
         window.press("enter", cx);
     });
     cx.run_until_parked();
-    assert!(!cx.has_pending_prompt());
+    assert!(!cx.has_confirm_dialog());
     cx.update(|_, cx| {
         assert!(f.app.read(cx).connection_ui.group_editor.is_some());
     });

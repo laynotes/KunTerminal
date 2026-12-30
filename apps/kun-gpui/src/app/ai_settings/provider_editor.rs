@@ -867,15 +867,18 @@ impl KunTerminalApp {
         let Some(entry) = cx.global::<AiProviders>().provider_by_id(&id) else {
             return;
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::views::confirm::Confirm::new(
+            IconName::Trash,
             tr("删除提供商？"),
-            Some(&entry.name),
-            &[tr("取消"), tr("删除")],
-            cx,
-        );
+            "",
+            tr("删除"),
+        )
+        .panel(entry.name.clone())
+        .warning(tr("删除后无法恢复。"))
+        .danger()
+        .open(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = this.update_in(cx, |app, window, cx| {
                     let catalog = cx.global::<AiProviders>();
                     if catalog.provider_by_id(&id).as_ref() == Some(&entry)

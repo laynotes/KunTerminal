@@ -1,4 +1,5 @@
 use super::*;
+use crate::views::confirm::ConfirmTestExt;
 use gpui_kit::{TestAppContext, WeakEntity, base::Root, test::TestWindowExt};
 use kun_terminal::{PtyError, PtyEvent, TerminalTransport};
 use std::sync::Arc;
@@ -285,8 +286,8 @@ fn panel_collects_echoed_commands_and_fills_without_an_enter(cx: &mut TestAppCon
         window.render_frame(app);
         window.click("history-clear", app);
     });
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer(t("清空", "Clear"));
+    assert!(cx.has_confirm_dialog());
+    cx.answer_confirm(true);
     cx.run_until_parked();
     cx.update(|_, app| assert!(app.global::<History>().entries.is_empty()));
 }

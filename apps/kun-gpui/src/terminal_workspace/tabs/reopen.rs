@@ -71,18 +71,19 @@ impl TerminalWorkspace {
                 )
             })
             .collect::<Vec<_>>();
-        let prompt = window.prompt(
-            gpui_kit::PromptLevel::Warning,
+        let prompt = crate::views::confirm::Confirm::new(
+            gpui_kit::assets::IconName::ClockArrowLeft,
             t(
-                "新建以下 SSH 会话并运行已绑定的登录命令？",
-                "Start these SSH sessions and run their configured login commands?",
+                "重新打开 SSH 会话？",
+                "Reopen SSH sessions?",
             ),
-            Some(&destinations.join("\n")),
-            &[tr("取消"), t("重新打开", "Reopen")],
-            cx,
-        );
+            t("将新建以下会话并运行各自绑定的登录命令。", "These sessions will reconnect and run their configured login commands."),
+            t("重新打开", "Reopen"),
+        )
+        .panel(destinations.join("\n"))
+        .open(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if prompt.await.ok() == Some(1) {
+            if prompt.await.ok() == Some(true) {
                 let _ = this.update_in(cx, |ws, window, cx| {
                     ws.restore_closed(&tab_id, targets, window, cx)
                 });

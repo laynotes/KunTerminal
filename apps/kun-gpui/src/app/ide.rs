@@ -12,7 +12,7 @@ use crate::i18n::tr;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Position};
 use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, PromptLevel, ScrollHandle,
+    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, ScrollHandle,
     UniformListScrollHandle, Window,
 };
 use kun_core::CoreError;
@@ -247,15 +247,19 @@ impl KunTerminalApp {
                     return;
                 }
                 if self.ide.documents.iter().any(|doc| doc.dirty(cx)) {
-                    let answer = window.prompt(
-                        PromptLevel::Warning,
+                    let target = self.saved_connection(&id);
+                    let answer = crate::views::confirm::Confirm::new(
+                        gpui_kit::assets::IconName::Server,
                         tr("切换主机？"),
-                        Some(tr("切换后会关闭当前文件，未保存的修改将丢弃。")),
-                        &[tr("取消"), tr("切换")],
-                        cx,
-                    );
+                        tr("切换后会关闭当前文件，未保存的修改将丢弃。"),
+                        tr("切换"),
+                    )
+                    .panel(target.map_or_else(|| id.clone(), |c| format!("{} · {}", c.name, c.host)))
+                    .production(target.is_some_and(|c| c.marks.production))
+                    .danger()
+                    .open(window, cx);
                     cx.spawn_in(window, async move |this, cx| {
-                        if answer.await.ok() == Some(1) {
+                        if answer.await.ok() == Some(true) {
                             let _ = this.update_in(cx, |app, window, cx| {
                                 app.begin_ide_request(&id, false, window, cx)
                             });
@@ -512,16 +516,19 @@ impl KunTerminalApp {
             && !self.ide.matches_host(&conn)
             && self.ide.documents.iter().any(|doc| doc.dirty(cx))
         {
-            let answer = window.prompt(
-                PromptLevel::Warning,
+            let answer = crate::views::confirm::Confirm::new(
+                gpui_kit::assets::IconName::Server,
                 tr("切换主机？"),
-                Some(tr("切换后会关闭当前文件，未保存的修改将丢弃。")),
-                &[tr("取消"), tr("切换")],
-                cx,
-            );
+                tr("切换后会关闭当前文件，未保存的修改将丢弃。"),
+                tr("切换"),
+            )
+            .panel(format!("{} · {}", conn.name, conn.host))
+            .production(conn.marks.production)
+            .danger()
+            .open(window, cx);
             let id = conn.id.clone();
             cx.spawn_in(window, async move |this, cx| {
-                if answer.await.ok() == Some(1) {
+                if answer.await.ok() == Some(true) {
                     let _ = this.update_in(cx, |app, window, cx| {
                         app.switch_tab(super::MainTab::Ide, window, cx);
                         app.begin_ide_request(&id, false, window, cx);
@@ -656,19 +663,21 @@ impl KunTerminalApp {
                             .to_str()
                             .map(str::to_owned)
                             .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-                        let detail = format!(
-                            "文件树当前身份「{}」无权读取「{}」。切换到「{}」身份后可重新读取。",
-                            app.ide.user, shown, pending.terminal_user
-                        );
-                        let answer = window.prompt(
-                            PromptLevel::Warning,
+                        let detail = if crate::i18n::english() {
+                            format!("“{}” cannot read this file. Switch to “{}” and retry?", app.ide.user, pending.terminal_user)
+                        } else {
+                            format!("当前用户「{}」无权读取此文件。切换到「{}」后重试？", app.ide.user, pending.terminal_user)
+                        };
+                        let answer = crate::views::confirm::Confirm::new(
+                            gpui_kit::assets::IconName::KeyRound,
                             tr("当前文件身份无权限读取"),
-                            Some(detail.as_str()),
-                            &[tr("取消"), tr("切换身份并重试")],
-                            cx,
-                        );
+                            &detail,
+                            tr("切换身份并重试"),
+                        )
+                        .panel(shown)
+                        .open(window, cx);
                         cx.spawn_in(window, async move |this, cx| {
-                            if answer.await.ok() == Some(1) {
+                            if answer.await.ok() == Some(true) {
                                 let _ = this.update_in(cx, |app, window, cx| {
                                     app.retry_terminal_open_with_identity(pending, window, cx);
                                 });
@@ -1044,21 +1053,21 @@ impl KunTerminalApp {
         {
             return;
         }
-        if self
-            .ide
-            .documents
-            .iter()
-            .any(|doc| paths.contains(&doc.path) && doc.dirty(cx))
-        {
-            let answer = window.prompt(
-                PromptLevel::Warning,
+        let dirty: Vec<_> = self.ide.documents.iter()
+            .filter(|doc| paths.contains(&doc.path) && doc.dirty(cx))
+            .map(|doc| doc.name.as_str()).collect();
+        if !dirty.is_empty() {
+            let answer = crate::views::confirm::Confirm::new(
+                gpui_kit::assets::IconName::Files,
                 tr("关闭所选标签？"),
-                Some(tr("未保存的修改将丢弃。")),
-                &[tr("取消"), tr("关闭")],
-                cx,
-            );
+                tr("以下文件的未保存修改将丢弃。"),
+                tr("关闭"),
+            )
+            .panel(dirty.join("\n"))
+            .danger()
+            .open(window, cx);
             cx.spawn_in(window, async move |this, cx| {
-                if answer.await.ok() == Some(1) {
+                if answer.await.ok() == Some(true) {
                     let _ = this.update_in(cx, |app, window, cx| {
                         app.remove_ide_documents(&paths, window, cx)
                     });
@@ -1125,15 +1134,17 @@ impl KunTerminalApp {
             return;
         };
         if doc.dirty(cx) {
-            let answer = window.prompt(
-                PromptLevel::Warning,
+            let answer = crate::views::confirm::Confirm::new(
+                gpui_kit::assets::IconName::RefreshCw,
                 tr("重新读取远端文件？"),
-                Some(&doc.name),
-                &[tr("取消"), tr("重新读取")],
-                cx,
-            );
+                tr("重新读取会丢弃此文件未保存的修改。"),
+                tr("重新读取"),
+            )
+            .panel(doc.name.clone())
+            .danger()
+            .open(window, cx);
             cx.spawn_in(window, async move |this, cx| {
-                if answer.await.ok() == Some(1) {
+                if answer.await.ok() == Some(true) {
                     let _ = this.update_in(cx, |app, window, cx| {
                         app.reload_ide_document(path, window, cx)
                     });

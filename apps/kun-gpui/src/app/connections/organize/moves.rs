@@ -87,7 +87,7 @@ pub(super) fn impact(state: &LegacyConfigState, moves: &[Move]) -> Result<Option
                 )
             } else {
                 format!(
-                    "{} · 移除 {removed} 条原分组转发，继承 {added} 条新分组转发",
+                    "{} · 移除 {removed} 条转发，继承 {added} 条转发",
                     new.name
                 )
             });
@@ -105,7 +105,6 @@ pub(super) fn impact(state: &LegacyConfigState, moves: &[Move]) -> Result<Option
             format!("另有 {} 项变化", count - 7)
         });
     }
-    notes.push(t("已连接的终端会保留。失效的共享转发将停止，新规则按下次连接时的设置启动。","Open terminals will stay connected. Removed shared forwards will stop. New rules follow their startup settings on next connection.").into());
     Ok(Some(notes.join("\n")))
 }
 
@@ -160,24 +159,32 @@ impl KunTerminalApp {
         let title = if undo {
             t("将连接移回原分组？", "Restore the previous groups?").into()
         } else if english() {
-            format!("Move {count} connections to “{to}”?")
+            format!("Move {count} connections?")
         } else {
-            format!("将 {count} 个连接移动到「{to}」？")
+            format!("移动 {count} 个连接？")
         };
         let button = if undo {
             t("撤销移动", "Undo move")
         } else {
             t("确认移动", "Move")
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &title,
-            Some(&details),
-            &[tr("取消"), button],
-            cx,
-        );
+        let destination = if undo { String::new() } else {
+            format!("{} · {to}", t("目标分组", "Destination group"))
+        };
+        let answer = crate::views::confirm::Confirm::new(
+            gpui_kit::assets::IconName::FolderSync,
+            title,
+            &destination,
+            button,
+        )
+        .panel(details)
+        .warning(t(
+            "终端保持连接。失效的共享转发将停止，新规则在下次连接时按设置启动。",
+            "Terminals stay connected. Removed shared forwards stop. New rules follow their startup settings on next connection.",
+        ))
+        .open(window, cx);
         cx.spawn(async move |this, cx| {
-            if answer.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = this.update(cx, |app, cx| app.finish_move(moves, undo, &snapshot, cx));
             }
         })

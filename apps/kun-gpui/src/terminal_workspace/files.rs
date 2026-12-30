@@ -131,6 +131,7 @@ impl TerminalWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::confirm::ConfirmTestExt;
     use gpui_kit::{AppContext, TestAppContext};
 
     struct Sink(async_channel::Sender<Vec<u8>>);
@@ -209,8 +210,8 @@ mod tests {
             }
             window.press("enter", app);
         });
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer(tr("取消"));
+        assert!(cx.has_confirm_dialog());
+        cx.answer_confirm(false);
         cx.run_until_parked();
         assert!(writes.is_empty());
     }

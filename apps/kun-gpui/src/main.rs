@@ -118,7 +118,7 @@ fn main() {
         gpui_kit::init(cx);
         terminal_fonts::register(cx.text_system());
         cx.bind_keys(terminal_view::key_bindings());
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(KunTerminalApp::request_quit);
         cx.on_action(|_: &TrayOpenWindow, cx| show_main_window(cx));
         cx.on_app_quit(|cx| {
             app::mcp::stop(cx);

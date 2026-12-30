@@ -1345,7 +1345,6 @@ impl Render for KunTerminalApp {
             .text_color(theme.text)
             .overflow_hidden()
             .track_focus(&self.root_focus)
-            .on_action(cx.listener(Self::on_quit_request))
             .on_action(cx.listener(Self::on_new_window))
             .on_action(cx.listener(Self::on_check_updates))
             .when(cfg!(target_os = "macos"), |el| {

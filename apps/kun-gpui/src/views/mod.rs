@@ -1,3 +1,4 @@
+pub(crate) mod confirm;
 pub mod connections;
 pub(crate) mod controls;
 pub mod ide;

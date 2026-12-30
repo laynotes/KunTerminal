@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use gpui_kit::{
     Anchor, AnyElement, AnyWindowHandle, App, Context, FontWeight, Global, MouseButton,
-    PromptLevel, SharedString, WeakEntity, Window,
+    SharedString, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -2254,18 +2254,27 @@ impl KunTerminalApp {
         }
 
         let revision = state.access_revision;
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::views::confirm::Confirm::new(
+            gpui_kit::assets::IconName::ShieldAlert,
             t("启用放开模式？", "Enable open mode?"),
-            Some(t(
-                "所有跟随全局的已共享连接将自动批准本机 MCP 客户端执行命令、操作终端和读写文件，包括覆盖文件和传输本机文件。单独设置的模式保持不变。此设置在重启后仍然有效。",
-                "Local MCP clients can run commands, use terminals, overwrite files and transfer local files without approval on shared connections that follow the default. Individual modes stay unchanged. This setting persists after restart.",
-            )),
-            &[t("取消", "Cancel"), t("启用放开模式", "Enable open mode")],
-            cx,
-        );
+            t(
+                "以下权限适用于跟随全局设置的共享连接，单独设置的模式不变。",
+                "Applies to shared connections that use the global policy. Individual settings stay unchanged.",
+            ),
+            t("启用放开模式", "Enable open mode"),
+        )
+        .panel(t(
+            "• 执行命令、操作终端\n• 读取、写入和覆盖文件\n• 传输本地和远程文件",
+            "• Run commands and control terminals\n• Read, write and overwrite files\n• Transfer local and remote files",
+        ))
+        .warning(t(
+            "本机 MCP 客户端无需再次确认即可执行这些操作。此设置在重启后仍然有效。",
+            "Local MCP clients can do this without further approval, even after restart.",
+        ))
+        .danger()
+        .open(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = this.update_in(cx, |app, window, cx| {
                     let state = cx.global::<State>();
                     // A policy or scope change in a second window invalidates
@@ -2312,21 +2321,30 @@ impl KunTerminalApp {
             return;
         }
         let revision = state.access_revision;
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::views::confirm::Confirm::new(
+            gpui_kit::assets::IconName::ShieldAlert,
             t(
                 "全部允许快捷命令（含切换用户）？",
                 "Allow all quick commands (including switch-user)?",
             ),
-            Some(t(
-                "所有已保存的普通单行快捷命令和标准「切换用户」命令都将对 MCP 客户端可用。桌面端通过 SSH 无回显输入切换用户密码，不会发送给客户端。在设为「放开」的服务器上，客户端可自动提权并执行命令。",
-                "All eligible plain single-line commands and standard switch-user commands will be exposed to MCP clients. KunTerminal enters passwords over SSH with echo disabled and does not share them with clients. On connections set to Open, clients can elevate and execute commands automatically.",
-            )),
-            &[t("取消", "Cancel"), t("全部允许", "Allow all")],
-            cx,
-        );
+            t(
+                "MCP 客户端将可调用所有已保存的普通单行快捷命令和标准切换用户命令。",
+                "MCP clients will have access to all eligible single-line and standard switch-user commands.",
+            ),
+            t("全部允许", "Allow all"),
+        )
+        .panel(t(
+            "切换用户密码通过 SSH 无回显输入，不会发送给客户端。",
+            "KunTerminal enters passwords over SSH with echo disabled and never sends them to clients.",
+        ))
+        .warning(t(
+            "在放开模式下，客户端可以自动提权并执行命令。",
+            "In Open mode, clients can elevate privileges and run commands automatically.",
+        ))
+        .danger()
+        .open(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = this.update_in(cx, |app, window, cx| {
                     let state = cx.global::<State>();
                     if state.access_revision == revision {

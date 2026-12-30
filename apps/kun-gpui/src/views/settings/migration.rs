@@ -54,24 +54,28 @@ fn notice(theme: &KunTheme) -> AnyElement {
 }
 
 fn message_banner(theme: &KunTheme, ok: bool, message: &str) -> AnyElement {
+    let (icon, color, background) = if ok {
+        (IconName::CircleCheck, theme.success_text(), theme.success_soft)
+    } else {
+        (IconName::CircleAlert, theme.error_text(), theme.danger_soft)
+    };
     div()
+        .flex()
+        .items_start()
+        .gap(px(8.0))
+        .w_full()
+        .min_w_0()
         .px(px(12.0))
         .py(px(8.0))
         .rounded(px(8.0))
         .border_1()
-        .border_color(if ok { theme.success } else { theme.danger })
-        .bg(if ok {
-            theme.success_soft
-        } else {
-            theme.danger_soft
-        })
+        .border_color(color.opacity(0.22))
+        .bg(background)
         .text_size(px(11.5))
-        .text_color(if ok {
-            theme.success_text()
-        } else {
-            theme.error_text()
-        })
-        .child(message.to_owned())
+        .line_height(px(18.0))
+        .text_color(color)
+        .child(div().flex_shrink_0().pt(px(2.)).child(Icon::new(icon).size(px(14.)).text_color(color)))
+        .child(div().flex_1().min_w_0().whitespace_normal().child(message.to_owned()))
         .into_any_element()
 }
 
@@ -203,7 +207,9 @@ pub(super) fn render(
         .child(page_header(theme))
         .child(tabs(theme, migration, app.clone()))
         .child(notice(theme));
-    if let Some((ok, message)) = &migration.message {
+    if migration.pane == MigrationPane::Import
+        && let Some((ok, message)) = migration.message.as_deref()
+    {
         root = root.child(message_banner(theme, *ok, message));
     }
     root.child(match migration.pane {
@@ -1599,11 +1605,8 @@ fn render_export_pane(
                         .child(t("保存到", "Save to")),
                 )
                 .child(path_row)
-                .children(migration.export_feedback.as_ref().map(|(ok, message)| {
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(if *ok { theme.success_text() } else { theme.error_text() })
-                        .child(message.clone())
+                .children(migration.export_feedback.as_deref().map(|(ok, message)| {
+                    message_banner(theme, *ok, message)
                 })),
         )
         .into_any_element()

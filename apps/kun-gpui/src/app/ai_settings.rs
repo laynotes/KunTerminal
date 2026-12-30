@@ -18,7 +18,7 @@ use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputSt
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, PathPromptOptions, PromptLevel, Role,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, PathPromptOptions, Role,
     SharedString, WeakEntity, Window, div, prelude::*, px, relative,
 };
 use kun_core::ConfigLoadResult;
@@ -573,15 +573,18 @@ impl KunTerminalApp {
         };
         let title = self.ai_settings.name.read(cx).value().to_string();
         let asset = self.ai_settings.asset;
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::views::confirm::Confirm::new(
+            IconName::Trash,
             tr("删除条目？"),
-            Some(&title),
-            &[tr("取消"), tr("删除")],
-            cx,
-        );
+            "",
+            tr("删除"),
+        )
+        .panel(if title.trim().is_empty() { id.clone() } else { title })
+        .warning(tr("删除后无法恢复。"))
+        .danger()
+        .open(window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() == Some(1) {
+            if answer.await.ok() == Some(true) {
                 let _ = this.update_in(cx, |app, window, cx| {
                     if app.ai_settings.asset == asset
                         && app.ai_settings.entry_id.as_ref() == Some(&id)

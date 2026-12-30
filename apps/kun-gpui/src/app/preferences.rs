@@ -913,6 +913,7 @@ mod tests {
     use super::*;
     use crate::app::{MainTab, ai_settings::AiProviders, connections::ConnectionAction};
     use crate::persistence::DesktopRuntime;
+    use crate::views::confirm::ConfirmTestExt;
     use gpui_kit::{TestAppContext, VisualTestContext, base::Root, px, size, test::TestWindowExt};
     use kun_core::ConfigStore;
     use kun_proto::Connection;
@@ -984,8 +985,8 @@ mod tests {
             window.click("mcp-allow-all-commands", cx);
         });
         cx.run_until_parked();
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer(crate::app::mcp::t("全部允许", "Allow all"));
+        assert!(cx.has_confirm_dialog());
+        cx.answer_confirm(true);
         cx.run_until_parked();
         cx.update(|window, cx| {
             assert!(store.load_readonly().state.settings.mcp_allow_all_commands);
@@ -1146,7 +1147,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn mcp_scope_and_policy_persist_and_sync_across_windows(cx: &mut TestAppContext) {
-        use crate::app::mcp::{State, t};
+        use crate::app::mcp::State;
         use kun_proto::McpPolicy;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1229,23 +1230,23 @@ mod tests {
         verify(cx, McpPolicy::Strict, false);
         assert_eq!(shared(), ["manual"]);
         click(cx, "mcp-policy-open");
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer(t("取消", "Cancel"));
+        assert!(cx.has_confirm_dialog());
+        cx.answer_confirm(false);
         cx.run_until_parked();
         verify(cx, McpPolicy::Strict, false);
         click(cx, "mcp-policy-open");
         // The other window changed the policy while the warning was visible.
         click(&mut other, "mcp-policy-standard");
-        cx.simulate_prompt_answer(t("启用放开模式", "Enable open mode"));
+        cx.answer_confirm(true);
         cx.run_until_parked();
         verify(cx, McpPolicy::Standard, false);
         click(cx, "mcp-policy-open");
-        cx.simulate_prompt_answer(t("启用放开模式", "Enable open mode"));
+        cx.answer_confirm(true);
         cx.run_until_parked();
         verify(cx, McpPolicy::Open, false);
         assert_eq!(shared(), ["manual"]);
         click(cx, "mcp-policy-open");
-        assert!(!cx.has_pending_prompt());
+        assert!(!cx.has_confirm_dialog());
         click(&mut other, "mcp-policy-standard");
         verify(cx, McpPolicy::Standard, false);
     }

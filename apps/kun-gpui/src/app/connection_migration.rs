@@ -2,13 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui_kit::{AppContext, Context, PathPromptOptions, Window};
 use kun_core::config::transfer::{self, ExportFormat, ImportSourceKind};
 use kun_proto::{Connection, JumpHostMode};
 
 use super::{KunTerminalApp, MainTab};
+use crate::feedback::Timed;
 use crate::views::settings::SettingsTab;
+
+const MIGRATION_FEEDBACK_DURATION: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MigrationPane {
@@ -86,11 +90,11 @@ pub(crate) struct ConnectionMigrationUi {
     detecting: bool,
     pub preview: Option<MigrationPreview>,
     pub result: Option<MigrationResult>,
-    pub message: Option<(bool, String)>,
+    pub message: Option<Timed<(bool, String)>>,
     pub export_format: ExportFormat,
     pub export_scope: Option<String>,
     pub export_path: String,
-    pub export_feedback: Option<(bool, String)>,
+    pub export_feedback: Option<Timed<(bool, String)>>,
 }
 
 impl Default for ConnectionMigrationUi {
@@ -294,8 +298,7 @@ impl KunTerminalApp {
             Err(error) => {
                 self.connection_migration.preview = None;
                 self.connection_migration.result = None;
-                self.connection_migration.message = Some((false, error.to_string()));
-                cx.notify();
+                self.migration_feedback(false, error.to_string(), cx);
                 return;
             }
         };
@@ -466,6 +469,14 @@ impl KunTerminalApp {
         }
     }
 
+    fn migration_feedback(&mut self, ok: bool, message: String, cx: &mut Context<Self>) {
+        self.connection_migration.message = Some(Timed::with_duration(
+            (ok, message), MIGRATION_FEEDBACK_DURATION, cx,
+            |app| app.connection_migration.message = None,
+        ));
+        cx.notify();
+    }
+
     pub(crate) fn download_migration_template(&mut self, cx: &mut Context<Self>) {
         match transfer::write_connections_template() {
             Ok(path) => {
@@ -474,13 +485,12 @@ impl KunTerminalApp {
                 } else {
                     format!("CSV 导入模板已保存到 {}", path.display())
                 };
-                self.connection_migration.message = Some((true, message));
+                self.migration_feedback(true, message, cx);
             }
             Err(error) => {
-                self.connection_migration.message = Some((false, error.to_string()));
+                self.migration_feedback(false, error.to_string(), cx);
             }
         }
-        cx.notify();
     }
 
     pub(crate) fn migration_cancel_preview(&mut self, cx: &mut Context<Self>) {
@@ -498,8 +508,7 @@ impl KunTerminalApp {
                 Ok(path) => path,
                 Err(error) => {
                     self.connection_migration.preview = Some(preview);
-                    self.connection_migration.message = Some((false, error.to_string()));
-                    cx.notify();
+                    self.migration_feedback(false, error.to_string(), cx);
                     return;
                 }
             }
@@ -670,7 +679,7 @@ impl KunTerminalApp {
             message.push_str(&errors.join("; "));
         }
         if added == 0 && failed == 0 {
-            self.connection_migration.message = Some((false, message));
+            self.migration_feedback(false, message, cx);
             return;
         }
         self.connection_migration.result = Some(MigrationResult {
@@ -683,8 +692,7 @@ impl KunTerminalApp {
             imported_names,
             undone: false,
         });
-        self.connection_migration.message = Some((failed == 0, message));
-        cx.notify();
+        self.migration_feedback(failed == 0, message, cx);
     }
 
     pub(crate) fn undo_migration_import(&mut self, cx: &mut Context<Self>) {
@@ -695,27 +703,19 @@ impl KunTerminalApp {
             return;
         }
         let Some(backup) = result.backup_path.clone() else {
-            self.connection_migration.message = Some((
-                false,
-                crate::i18n::tr("本次导入没有可用的备份，无法撤销。").to_owned(),
-            ));
-            cx.notify();
+            self.migration_feedback(false, crate::i18n::tr("本次导入没有可用的备份，无法撤销。").to_owned(), cx);
             return;
         };
         match self.config_store.restore_connections_backup(&backup) {
             Ok(()) => {
                 result.undone = true;
                 self.refresh_mcp_connections(cx);
-                self.connection_migration.message = Some((
-                    true,
-                    crate::i18n::tr("已撤销本次导入，并恢复到导入前的连接配置。").to_owned(),
-                ));
+                self.migration_feedback(true, crate::i18n::tr("已撤销本次导入，并恢复到导入前的连接配置。").to_owned(), cx);
             }
             Err(error) => {
-                self.connection_migration.message = Some((false, error.to_string()));
+                self.migration_feedback(false, error.to_string(), cx);
             }
         }
-        cx.notify();
     }
 
     pub(crate) fn dismiss_migration_result(&mut self, cx: &mut Context<Self>) {
@@ -786,19 +786,21 @@ impl KunTerminalApp {
             &self.config_info.state.connection_groups,
             scope.as_deref(),
         );
-        match result {
+        let feedback = match result {
             Ok(count) => {
                 let message = if crate::i18n::english() {
                     format!("Exported {count} connection(s) to {}", path.display())
                 } else {
                     format!("已导出 {count} 个连接 → {}", path.display())
                 };
-                self.connection_migration.export_feedback = Some((true, message));
+                (true, message)
             }
-            Err(error) => {
-                self.connection_migration.export_feedback = Some((false, error.to_string()));
-            }
-        }
+            Err(error) => (false, error.to_string()),
+        };
+        self.connection_migration.export_feedback = Some(Timed::with_duration(
+            feedback, MIGRATION_FEEDBACK_DURATION, cx,
+            |app| app.connection_migration.export_feedback = None,
+        ));
         cx.notify();
     }
 }
