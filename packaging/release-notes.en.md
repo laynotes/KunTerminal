@@ -1,6 +1,7 @@
-### Reliable automatic command alias application after user switches
+### Confirmation dialogs and operation feedback
 
-- Fixed intermittent failures to auto-apply command aliases after switching users via `su` / `sudo`: pressing Enter or starting to type the next command (such as `cd`) within the 250ms prompt settle window no longer discards automatic injection; the new shell ownership is confirmed immediately and aliases are silently reconciled once the prompt becomes idle and settled again.
-- Fixed active IME preedit composition during the 250ms settle window interrupting or stalling alias application: preedit now pauses the settle timer and resumes idle prompt detection as soon as preedit ends.
-- Fixed missed user-switch detection after `↑` / `↓` history recall, `Ctrl+R` reverse search, or `Ctrl+L` screen clear, where `\r` line resets and screen-clear / vertical cursor moves previously dropped the echoed switch command.
-- Fixed a race where rapid Enters, pastes, or restored sessions before `su` / `sudo` could drop switch watching, and added regression tests covering these paths.
+- Confirmation dialogs now match the app theme and slide gently into the center of the window. Long content scrolls while the action buttons stay visible. Deletions, history clearing and permission grants highlight the risks involved.
+- Check the target terminal and production label before running a command. Command and multiline paste previews use a monospace font, and an ellipsis marks each truncated line in paste previews.
+- Quit and update dialogs list affected sessions or tasks. Closing files shows which files have unsaved changes, and reloading warns that unsaved edits will be lost. Fixed a file permission message that appeared in Chinese in the English interface.
+- Cancel gets initial focus, so pressing Enter or `Esc` immediately dismisses the dialog without running the action. Requesting quit again while a dialog is open no longer bypasses session and file transfer safeguards.
+- Connection migration messages for template downloads, imports, undo and exports now match the theme and disappear after 30 seconds. Import results and the undo option remain available.
