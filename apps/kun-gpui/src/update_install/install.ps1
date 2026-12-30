@@ -19,7 +19,7 @@ function Get-TargetProcesses([string]$targetExe, [string]$exeName) {
     $escaped = $exeName.Replace("'", "''")
     $query = "SELECT ProcessId, ExecutablePath, CommandLine FROM Win32_Process WHERE Name='$escaped'"
     $searcher = New-Object System.Management.ManagementObjectSearcher($query)
-    $matches = @()
+    $targetProcesses = @()
     try {
         foreach ($proc in $searcher.Get()) {
             $execPath = $proc['ExecutablePath']
@@ -31,7 +31,7 @@ function Get-TargetProcesses([string]$targetExe, [string]$exeName) {
                 $cmd = [string]$proc['CommandLine']
                 $isMcp = $cmd -match '(^|\s)"?--mcp-stdio"?(\s|$)'
                 $isDaemon = $cmd -match '(^|\s)"?--core-daemon"?(\s|$)'
-                $matches += [PSCustomObject]@{
+                $targetProcesses += [PSCustomObject]@{
                     Id     = [int]$proc['ProcessId']
                     Mcp    = [bool]$isMcp
                     Daemon = [bool]$isDaemon
@@ -41,7 +41,7 @@ function Get-TargetProcesses([string]$targetExe, [string]$exeName) {
     } finally {
         $searcher.Dispose()
     }
-    return $matches
+    return $targetProcesses
 }
 
 function Stop-And-Wait([string]$targetExe, [string]$exeName, [bool]$mcpOnly) {
