@@ -51,14 +51,14 @@ struct Stream {
     switched_session: Option<String>,
     // A submit only arms the next echo. Never interpret a password or a
     // command from raw input, even when command history is disabled.
-    watch_switch: bool,
+    watch_switch: u8,
     switch_origin: Option<String>,
     shell_change: Option<(Transition, Option<String>)>,
     switch_exit: Option<String>,
     line: String,
     cursor: usize,
     overflow: bool,
-    carriage: bool,
+    unpositioned: bool,
     prompt: Option<String>,
     continuation: Option<String>,
     integrated: bool,
@@ -115,8 +115,8 @@ impl Stream {
     fn reset_line(&mut self) {
         self.line.clear();
         self.cursor = 0;
-        self.carriage = false;
         self.overflow = false;
+        self.unpositioned = false;
     }
 
     fn move_left(&mut self, count: usize) {
@@ -213,7 +213,7 @@ impl Stream {
             return;
         };
         let text = command.or_else(|| {
-            if self.overflow {
+            if self.overflow || self.unpositioned {
                 return None;
             }
             self.line
@@ -246,6 +246,7 @@ impl Stream {
         if !self.integrated
             && !self.alt
             && !self.overflow
+            && !self.unpositioned
             && self.line.len() <= 512
             && looks_like_prompt(&self.line)
             && syntax::prompt_command(&self.line).is_none()
@@ -303,27 +304,38 @@ impl Stream {
     }
 
     fn inspect_switch_echo(&mut self) {
-        if !std::mem::take(&mut self.watch_switch) || self.alt || self.overflow {
+        if self.watch_switch == 0 {
             return;
         }
-        let echoed = self
-            .prompt
-            .as_deref()
-            .filter(|prompt| !prompt.trim().is_empty())
-            .and_then(|prompt| {
-                self.line
-                    .strip_prefix(prompt)
-                    .map(|command| (prompt, command))
+        self.watch_switch -= 1;
+        let origin = if self.watch_switch == 0 {
+            self.switch_origin.take()
+        } else {
+            self.switch_origin.clone()
+        };
+        if self.alt || self.overflow {
+            return;
+        }
+        let echoed = (!self.unpositioned)
+            .then(|| {
+                self.prompt
+                    .as_deref()
+                    .filter(|prompt| !prompt.trim().is_empty())
+                    .and_then(|prompt| {
+                        self.line
+                            .strip_prefix(prompt)
+                            .map(|command| (prompt, command))
+                    })
             })
+            .flatten()
             .or_else(|| syntax::prompt_command(&self.line));
         if let Some((prompt, command)) = echoed
             && let Some(change) = syntax::transition(command)
         {
-            let from = self
-                .switch_origin
-                .take()
-                .or_else(|| syntax::prompt_user(prompt).map(str::to_owned));
+            let from = origin.or_else(|| syntax::prompt_user(prompt).map(str::to_owned));
             self.shell_change = Some((change, from));
+            self.watch_switch = 0;
+            self.switch_origin = None;
             // A login shell will normally not have the original OSC hooks.
             // Its own prompt markers, if present, will re-enable integration.
             self.integrated = false;
@@ -337,7 +349,7 @@ impl Stream {
         } else if !self.take_continuation()
             && let Some(run) = &mut self.running
         {
-            run.append(&self.line, self.overflow);
+            run.append(&self.line, self.overflow || self.unpositioned);
         }
         self.prompt = None;
         self.reset_line();
@@ -375,9 +387,6 @@ impl Perform for Stream {
         if self.alt {
             return;
         }
-        if self.carriage {
-            self.reset_line();
-        }
         if self.cursor > self.line.len() {
             self.cursor = self.line.len();
         }
@@ -406,7 +415,7 @@ impl Perform for Stream {
 
     fn execute(&mut self, byte: u8) {
         match byte {
-            b'\r' => self.carriage = true,
+            b'\r' => self.cursor = 0,
             b'\n' => self.newline(),
             b'\t' => self.print(' '),
             8 | 0x7f => self.move_left(1),
@@ -417,7 +426,8 @@ impl Perform for Stream {
     fn csi_dispatch(&mut self, params: &vte::Params, intermediate: &[u8], _: bool, action: char) {
         if intermediate == b"?" && matches!(params.iter().next(), Some([1049] | [1047] | [47])) {
             self.alt = action == 'h';
-            self.watch_switch = false;
+            self.watch_switch = 0;
+            self.switch_origin = None;
             self.continuation = None;
             self.in_command = false;
             self.reset_line();
@@ -433,11 +443,19 @@ impl Perform for Stream {
             'G' => self.move_to_column(csi_parameter(params, 0, 1)),
             'H' | 'f' => self.move_to_column(csi_parameter(params, 1, 1)),
             'K' => self.erase_in_line(csi_mode(params)),
-            'J' if matches!(csi_mode(params), 2 | 3) => self.overflow = true,
+            'J' => match csi_mode(params) {
+                0 => self.erase_in_line(0),
+                2 | 3 => {
+                    self.line.clear();
+                    self.cursor = 0;
+                    self.unpositioned = true;
+                }
+                _ => {}
+            },
             'P' => self.delete_chars(csi_parameter(params, 0, 1)),
             '@' => self.insert_spaces(csi_parameter(params, 0, 1)),
             'X' => self.erase_chars(csi_parameter(params, 0, 1)),
-            'A' | 'B' => self.overflow = true,
+            'A' | 'B' => self.unpositioned = true,
             _ => {}
         }
     }
@@ -494,7 +512,10 @@ impl Perform for Stream {
         }
         match *marker {
             b"A" => {
-                self.watch_switch = false;
+                if self.in_command {
+                    self.watch_switch = 0;
+                    self.switch_origin = None;
+                }
                 self.integrated = true;
                 self.user = None;
                 self.in_command = false;
@@ -506,6 +527,7 @@ impl Perform for Stream {
                 self.integrated = true;
                 self.dirty = false;
                 self.overflow = false;
+                self.unpositioned = false;
                 self.in_command = false;
                 self.prompt = Some(self.line.clone());
             }
@@ -545,7 +567,11 @@ impl Perform for Stream {
                 if !self.line.is_empty()
                     && let Some(run) = &mut self.running
                 {
-                    run.append(&self.line, self.overflow);
+                    run.append(&self.line, self.overflow || self.unpositioned);
+                }
+                if self.in_command {
+                    self.watch_switch = 0;
+                    self.switch_origin = None;
                 }
                 self.finish(code);
                 self.prompt = None;
@@ -698,21 +724,37 @@ impl TerminalView {
 
     pub(super) fn track_history_input(&mut self, data: &[u8], cx: &mut Context<Self>) {
         let enabled = self.command_history.sync(cx.try_global::<History>());
+        let payload = data
+            .strip_prefix(b"\x1b[200~")
+            .and_then(|rest| rest.strip_suffix(b"\x1b[201~"))
+            .unwrap_or(data);
         if data == b"\x03" || data == b"\x04" {
-            self.command_history.stream.watch_switch = false;
-        } else if matches!(data.last(), Some(b'\r' | b'\n')) {
+            self.command_history.stream.watch_switch = 0;
+            self.command_history.stream.switch_origin = None;
+        } else if matches!(payload.last(), Some(b'\r' | b'\n')) {
+            let mut body = payload;
+            while let Some(rest) = body.strip_suffix(b"\r").or_else(|| body.strip_suffix(b"\n")) {
+                body = rest;
+            }
+            let single_line = !body.iter().any(|b| matches!(b, b'\r' | b'\n'));
             let stream = &mut self.command_history.stream;
-            stream.watch_switch = self.shell == "posix"
-                && (stream.prompt.is_some() || syntax::prompt_command(&stream.line).is_some())
+            if self.shell == "posix"
+                && !stream.in_command
                 && self.capture.is_none()
                 && self.command_run.is_none()
                 && self.alias_inject.is_none()
                 && !self.engine.is_alt_screen()
-                && !data[..data.len() - 1]
-                    .iter()
-                    .any(|b| matches!(b, b'\r' | b'\n'));
-            if stream.watch_switch {
-                stream.switch_origin = stream.user.clone();
+                && single_line
+            {
+                if stream.user.is_some() {
+                    stream.switch_origin = stream.user.clone();
+                } else if stream.watch_switch == 0 {
+                    stream.switch_origin = None;
+                }
+                stream.watch_switch = stream.watch_switch.saturating_add(1).min(16);
+            } else if !single_line {
+                stream.watch_switch = 0;
+                stream.switch_origin = None;
             }
         }
         self.command_history.stream.input(
@@ -819,7 +861,8 @@ impl TerminalView {
     }
 
     pub(super) fn replay_history_metadata(&mut self, bytes: &[u8], restored: bool) {
-        self.command_history.stream.watch_switch = false;
+        self.command_history.stream.watch_switch = 0;
+        self.command_history.stream.switch_origin = None;
         self.command_history.feed(bytes);
         self.command_history.stream.switch_exit = None;
         self.command_history.stream.forget();

@@ -190,7 +190,7 @@ impl TerminalView {
         }
         if !auto_apply_aliases(cx) {
             self.pending_alias_sync = false;
-        } else if self.alias_ready().is_ok() {
+        } else if !self.alias_shells.typing() && self.alias_ready().is_ok() {
             self.reconcile_aliases(false, cx);
         }
     }
@@ -214,6 +214,7 @@ impl TerminalView {
             cx.emit(AliasStateChanged);
         }
         self.pending_alias_sync = false;
+        self.alias_shells.deferred = None;
     }
 
     pub(super) fn cancel_pending_alias_inject(&mut self, cx: &mut Context<Self>) {
@@ -230,6 +231,7 @@ impl TerminalView {
             pending.automatic = false;
         }
         self.pending_alias_sync = false;
+        self.alias_shells.deferred = None;
         let had_prompt = matches!(
             self.alias_inject.as_ref().map(|i| &i.phase),
             Some(Phase::Waiting {
@@ -285,6 +287,19 @@ impl TerminalView {
             .then_some(line)
     }
 
+    pub(super) fn alias_ime_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.ime_marked_text.is_empty() {
+            self.clear_pending_shell_settle();
+            if let Some(Phase::Waiting { settle, .. }) =
+                self.alias_inject.as_mut().map(|i| &mut i.phase)
+            {
+                *settle = None;
+            }
+        } else {
+            self.observe_alias_output(cx);
+        }
+    }
+
     /// Called after history observation for every output chunk.
     pub(super) fn observe_alias_output(&mut self, cx: &mut Context<Self>) {
         if self.alias_shells.waiting() {
@@ -292,7 +307,11 @@ impl TerminalView {
             return;
         }
         let Some(inject) = &self.alias_inject else {
-            return self.try_flush_alias_sync(cx);
+            self.try_flush_alias_sync(cx);
+            if self.alias_inject.is_none() && self.alias_shells.deferred.is_some() {
+                self.observe_deferred_alias_sync(cx);
+            }
+            return;
         };
         if let Phase::Sent { echo, .. } = &inject.phase {
             if echo.is_done() && self.alias_prompt_ready() {
@@ -474,6 +493,7 @@ impl TerminalView {
         self.alias_inject = None;
         self.alias_feedback = None;
         self.pending_alias_sync = false;
+        self.alias_shells.deferred = None;
     }
 
     pub(crate) fn alias_ready(&self) -> Result<(), &'static str> {
@@ -497,6 +517,7 @@ impl TerminalView {
         self.send_alias_script(script, None, self.alias_shells.revision, false, cx)?;
         self.alias_shells.current.unconfirmed = false;
         self.pending_alias_sync = false;
+        self.alias_shells.deferred = None;
         Ok(())
     }
 

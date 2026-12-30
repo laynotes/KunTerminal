@@ -19,6 +19,11 @@ pub(super) struct ShellState {
     nonce: Option<String>,
 }
 
+pub(super) struct Deferred {
+    typing: bool,
+    settle: Option<Task<()>>,
+}
+
 #[derive(Default)]
 pub(in crate::terminal_view) struct Shells {
     pub(super) definitions: Vec<CommandAlias>,
@@ -26,6 +31,7 @@ pub(in crate::terminal_view) struct Shells {
     pub(super) current: ShellState,
     parents: Vec<ShellState>,
     pub(super) pending: Option<Pending>,
+    pub(super) deferred: Option<Deferred>,
 }
 
 pub(super) struct Pending {
@@ -99,6 +105,11 @@ impl Shells {
     pub(super) fn waiting(&self) -> bool {
         self.pending.is_some()
     }
+
+    pub(super) fn typing(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.typing)
+            || self.deferred.as_ref().is_some_and(|d| d.typing)
+    }
 }
 
 impl TerminalView {
@@ -136,6 +147,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         let shells = &mut self.alias_shells;
+        shells.deferred = None;
         if self.shell != "posix"
             || (shells.definitions.is_empty()
                 && shells.current.applied.is_empty()
@@ -189,6 +201,13 @@ impl TerminalView {
             return;
         }
         let Some(pending) = &mut self.alias_shells.pending else {
+            if let Some(deferred) = &mut self.alias_shells.deferred {
+                let finished_line = data == b"\x03"
+                    || data == b"\x04"
+                    || matches!(data.last(), Some(b'\r' | b'\n'));
+                deferred.typing = !finished_line;
+                deferred.settle = None;
+            }
             return;
         };
         // Track only whether a line is outstanding. Never collect a password.
@@ -203,11 +222,11 @@ impl TerminalView {
                 pending.settle = None;
                 pending.automatic = false;
                 pending.cancelled = true;
+                pending.typing = false;
             }
         } else if pending.settle.take().is_some() && pending.typing {
-            // Yield before the user's text is echoed. An empty Enter instead
-            // cancels the timer and waits for the next prompt redraw.
-            pending.automatic = false;
+            // Yield before the user's text is echoed, but keep automatic sync
+            // deferred until the next idle prompt.
             self.finish_shell_change(cx);
         }
     }
@@ -254,23 +273,83 @@ impl TerminalView {
             ..Default::default()
         };
         self.pending_alias_sync = false;
+        self.alias_shells.deferred = None;
         cx.emit(AliasStateChanged);
         if notify && auto_apply_aliases(cx) && !self.alias_shells.definitions.is_empty() {
             self.show_alias_feedback(tr(MANUAL).to_owned(), false, cx);
         }
     }
 
+    pub(in crate::terminal_view) fn observe_deferred_alias_sync(&mut self, cx: &mut Context<Self>) {
+        if !auto_apply_aliases(cx)
+            || self.alias_shells.current.unconfirmed
+            || self.alias_shells.current.revision == Some(self.alias_shells.revision)
+        {
+            self.alias_shells.deferred = None;
+            return;
+        }
+        if self.engine.is_alt_screen() {
+            if let Some(deferred) = &mut self.alias_shells.deferred {
+                deferred.settle = None;
+            }
+            return;
+        }
+        let ready = self.alias_prompt_ready() && self.alias_inject.is_none();
+        let Some(deferred) = &mut self.alias_shells.deferred else {
+            return;
+        };
+        let ready = ready && !deferred.typing;
+        deferred.settle = ready.then(|| {
+            let timer = cx.background_executor().timer(SETTLE);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |view, cx| view.flush_deferred_alias_sync(cx));
+            })
+        });
+    }
+
+    fn flush_deferred_alias_sync(&mut self, cx: &mut Context<Self>) {
+        let Some(deferred) = &mut self.alias_shells.deferred else {
+            return;
+        };
+        deferred.settle = None;
+        if deferred.typing || !self.alias_prompt_ready() || self.alias_inject.is_some() {
+            return;
+        }
+        self.alias_shells.deferred = None;
+        if auto_apply_aliases(cx)
+            && !self.alias_shells.current.unconfirmed
+            && self.alias_shells.current.revision != Some(self.alias_shells.revision)
+        {
+            self.reconcile_aliases(true, cx);
+        }
+    }
+
+    pub(in crate::terminal_view) fn clear_pending_shell_settle(&mut self) {
+        if let Some(pending) = &mut self.alias_shells.pending {
+            pending.settle = None;
+        }
+        if let Some(deferred) = &mut self.alias_shells.deferred {
+            deferred.settle = None;
+        }
+    }
+
     fn finish_shell_change(&mut self, cx: &mut Context<Self>) {
+        if let Some(pending) = &mut self.alias_shells.pending {
+            pending.settle = None;
+        }
         if !self.alias_prompt_ready() || self.alias_inject.is_some() {
             return;
         }
         let Some(pending) = self.alias_shells.pending.take() else {
             return;
         };
-        let apply = pending.automatic && !pending.typing && auto_apply_aliases(cx);
+        let automatic = pending.automatic && auto_apply_aliases(cx);
+        let typing = pending.typing;
+        let apply = automatic && !typing;
         let account = self.alias_prompt_user();
         match self.alias_shells.resolve(pending, account) {
-            Outcome::Unknown => return self.invalidate_alias_owner(apply, cx),
+            Outcome::Unknown => return self.invalidate_alias_owner(automatic, cx),
             Outcome::Unchanged => {
                 if apply {
                     self.try_flush_alias_sync(cx);
@@ -279,11 +358,15 @@ impl TerminalView {
             Outcome::Entered | Outcome::Returned => {
                 self.pending_alias_sync = false;
                 let shells = &self.alias_shells;
-                if apply
-                    && !shells.current.unconfirmed
-                    && shells.current.revision != Some(shells.revision)
-                {
+                let needs_sync = !shells.current.unconfirmed
+                    && shells.current.revision != Some(shells.revision);
+                if needs_sync && apply {
                     self.reconcile_aliases(true, cx);
+                } else if needs_sync && automatic && typing {
+                    self.alias_shells.deferred = Some(Deferred {
+                        typing: true,
+                        settle: None,
+                    });
                 }
             }
         }

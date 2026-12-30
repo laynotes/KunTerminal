@@ -1090,6 +1090,7 @@ impl EntityInputHandler for TerminalView {
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.ime_marked_text.is_empty() {
             self.ime_marked_text.clear();
+            self.alias_ime_changed(cx);
             cx.notify();
         }
     }
@@ -1101,6 +1102,7 @@ impl EntityInputHandler for TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let had_marked = !self.ime_marked_text.is_empty();
         self.ime_marked_text.clear();
         if !new_text.is_empty() {
             if new_text.contains('\n') || new_text.contains('\r') {
@@ -1109,6 +1111,9 @@ impl EntityInputHandler for TerminalView {
                 self.write_bytes(new_text.as_bytes(), cx);
             }
         } else {
+            if had_marked {
+                self.alias_ime_changed(cx);
+            }
             cx.notify();
         }
     }
@@ -1124,6 +1129,7 @@ impl EntityInputHandler for TerminalView {
         self.cancel_command_with_feedback(cx);
         self.selection_offer = None;
         self.ime_marked_text = new_text.to_string();
+        self.alias_ime_changed(cx);
         cx.notify();
     }
 

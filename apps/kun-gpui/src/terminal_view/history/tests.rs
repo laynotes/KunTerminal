@@ -425,3 +425,35 @@ fn internal_setup_stays_out_of_another_shells_history() {
         }
     }
 }
+
+#[test]
+fn switch_echo_survives_readline_history_ctrl_r_and_prompt_sp() {
+    // Bash history navigation (down arrow from longer command to shorter su).
+    let mut rec = Recorder::default();
+    rec.feed(b"[root@MCDCAP ~]# echo hello world long command");
+    rec.stream.watch_switch = 1;
+    rec.feed(
+        b"\r\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[Csu -  capaa\x1b[K\r\n",
+    );
+    assert_eq!(
+        rec.stream.shell_change,
+        Some((Transition::Enter("capaa".into()), Some("root".into())))
+    );
+
+    // Bash Ctrl+R reverse-i-search submission.
+    let mut rec = Recorder::default();
+    rec.feed(b"[root@MCDCAP ~]# ");
+    rec.feed(b"\r\x1b[5@(reverse-i-search)`capaa': su -  capaa");
+    rec.stream.watch_switch = 1;
+    rec.feed(b"\r\x1b[10P[root@MCDCAP ~]#\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\r\n");
+    assert_eq!(
+        rec.stream.shell_change,
+        Some((Transition::Enter("capaa".into()), Some("root".into())))
+    );
+
+    // zsh PROMPT_SP redraw before the idle prompt.
+    let mut rec = Recorder::default();
+    rec.feed(b"old\r \r\r\x1b[0m\x1b[27m\x1b[24m\x1b[J[root@MCDCAP ~]# \x1b[K\x1b[?2004h");
+    assert_eq!(rec.stream.prompt.as_deref(), Some("[root@MCDCAP ~]# "));
+    assert!(rec.stream.idle());
+}

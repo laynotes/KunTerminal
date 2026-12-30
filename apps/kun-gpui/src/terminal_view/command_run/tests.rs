@@ -1465,6 +1465,108 @@ fn alias_switch_ignores_replay_and_yields_to_typing_before_echo(cx: &mut TestApp
     s.pane.update(cx, |view, cx| view.write_bytes(b"pwd", cx));
     cx.executor().advance_clock(Duration::from_millis(700));
     s.assert_input(&["su - root", "\r", "pwd"]);
+    // Once the typed command finishes and the prompt settles, deferred sync runs.
+    s.pane.update(cx, |view, cx| view.write_bytes(b"\r", cx));
+    s.output("pwd\r\n/root\r\n[root@MCDCAP ~]# ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(1);
+}
+
+#[gpui_kit::test]
+fn screenshot_sequence_defers_aliases_across_fast_enter_and_cd(cx: &mut TestAppContext) {
+    let (s, cx) = Session::new(cx, false);
+    let aliases = s.switch_aliases(cx);
+    let guarded = kun_proto::alias_injection(&aliases, "posix").unwrap();
+    let script = format!("{}\r", guarded.line);
+
+    // Bastion menu -> 0 -> pipelined Enters before su -  capaa.
+    s.output("||Enter your choice:", cx);
+    s.pane.update(cx, |view, cx| view.write_bytes(b"0\r", cx));
+    s.output("0\r\n[root@MCDCAP ~]#", cx);
+    s.pane.update(cx, |view, cx| {
+        view.write_bytes(b"\r", cx);
+        view.write_bytes(b"\r", cx);
+    });
+    s.output("\r\n[root@MCDCAP ~]#\r\n[root@MCDCAP ~]#", cx);
+    s.pane
+        .update(cx, |view, cx| view.write_bytes(b"su -  capaa\r", cx));
+    s.output("su -  capaa\r\nLast login: Wed Dec 30 14:23:26 CST 2026 on tty\r\n", cx);
+    s.output("[capaa@MCDCAP ~]$", cx);
+    // Two quick Enters and immediate cd /data/ within the 250ms settle window.
+    cx.executor().advance_clock(Duration::from_millis(100));
+    s.pane.update(cx, |view, cx| view.write_bytes(b"\r", cx));
+    s.output("\r\n[capaa@MCDCAP ~]$", cx);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    s.pane
+        .update(cx, |view, cx| view.write_bytes(b"cd /data/", cx));
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(0);
+
+    s.output("cd /data/\r\n[capaa@MCDCAP data]$", cx);
+    s.pane.update(cx, |view, cx| view.write_bytes(b"\r", cx));
+    s.output("\r\n[capaa@MCDCAP data]$", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(1);
+    assert_eq!(
+        s.writes.0.lock().unwrap().last().unwrap(),
+        script.as_bytes()
+    );
+}
+
+#[gpui_kit::test]
+fn alias_switch_handles_readline_ctrl_r_ctrl_l_and_ime_preedit(cx: &mut TestAppContext) {
+    // 1. Readline history recall (down arrow from longer command).
+    let (s, cx) = Session::new(cx, false);
+    s.switch_aliases(cx);
+    s.output("[root@MCDCAP ~]# echo hello world long command", cx);
+    s.pane.update(cx, |view, cx| view.write_bytes(b"\r", cx));
+    s.output(
+        "\r\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[Csu -  capaa\x1b[K\r\n[capaa@MCDCAP ~]$ ",
+        cx,
+    );
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(1);
+
+    // 2. Ctrl+R reverse-i-search submit.
+    let (s, cx) = Session::new(cx, false);
+    s.switch_aliases(cx);
+    s.output("[root@MCDCAP ~]# \r\x1b[5@(reverse-i-search)`capaa': su -  capaa", cx);
+    s.pane.update(cx, |view, cx| view.write_bytes(b"\r", cx));
+    s.output(
+        "\r\x1b[10P[root@MCDCAP ~]#\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\r\n[capaa@MCDCAP ~]$ ",
+        cx,
+    );
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(1);
+
+    // 3. Ctrl+L screen clear right before su -  capaa.
+    let (s, cx) = Session::new(cx, false);
+    s.switch_aliases(cx);
+    s.output("\x1b[H\x1b[2J[root@MCDCAP ~]# ", cx);
+    s.submit_echoed("su -  capaa", cx);
+    s.output("\r\n[capaa@MCDCAP ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(1);
+
+    // 4. IME preedit during SETTLE pauses injection and resumes on dismiss.
+    let (s, cx) = Session::new(cx, false);
+    s.switch_aliases(cx);
+    s.output("[root@MCDCAP ~]# ", cx);
+    s.submit_echoed("su -  capaa", cx);
+    s.output("\r\n[capaa@MCDCAP ~]$ ", cx);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    s.pane.update(cx, |view, cx| {
+        view.ime_marked_text = "cd".into();
+        view.alias_ime_changed(cx);
+    });
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(0);
+    s.pane.update(cx, |view, cx| {
+        view.ime_marked_text.clear();
+        view.alias_ime_changed(cx);
+    });
+    cx.executor().advance_clock(Duration::from_millis(700));
+    s.assert_alias_writes(1);
 }
 
 #[gpui_kit::test]
